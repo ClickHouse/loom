@@ -97,8 +97,8 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   setting `remove_empty_parts = 0` on the replicated tables that take sequential quorum
   inserts (`TABLES` in `server/core/schema/quorum_parts.py`). It leaves out one partitioned
   by org: `loom.namespaces` of a deployment that changed from the ClickHouse authority to
-  Postgres, where each deletion of an org with rows written since the change causes the
-  error. It repairs no table already in that state.
+  Postgres, where an org's deletion drops the org's partition instead, which causes no
+  error. Neither repairs a table already in that state.
 - **Check:** the partition's id is the part's name up to the first `_` (`all` for a table with
   no partition key). Count the rows it still holds on each replica, without
   `select_sequential_consistency`:
@@ -138,8 +138,10 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   `remove_empty_parts`. A boot that applied its files and stopped at a table setting
   (`setting:<name>` in its error) has none pending when it starts again, so it needs
   `loom migrate` too. `loom doctor` names each table that `loom migrate` has still to set
-  on its `remove_empty_parts` line. Neither covers a `loom.namespaces` partitioned by org,
-  so the deletion of an org can bring the error back there: repeat the repair then.
+  on its `remove_empty_parts` line. Neither names a `loom.namespaces` partitioned by org:
+  an org's deletion needs no setting there. An instance consolidation that takes an org
+  back out of its target deletes its rows there, and can bring the error back: repeat the
+  repair then.
 
 ### Writes take seconds after a ClickHouse Cloud replica restart
 
@@ -737,6 +739,28 @@ lists the checks that prove a call reached the intended provider.
   subprocess it names. Different calls at each deadline mean the pass is too large for its
   deadline (a big backlog, a slow provider); `grep '<name>:'` shows what the pass logged
   before it.
+
+### A pass holds the workers' event loop
+
+- **Symptom:** under the Postgres authority a workers pod logs
+  `supervisor lease: no renewal within 15 s; stopping the workers` (T/2 at the default TTL)
+  and starts them again, and `GET /v1/admin/workers.status` shows a worker's last pass
+  `failed` with `LoopHeld`.
+- **Check:** `kubectl logs <workers pod> | grep 'held the event loop'`. Each WARNING names
+  the task that held the loop, and its worker when the task belongs to a pass, how long it
+  held the loop, and the loop thread's stack taken during the hold. The stack starts at the
+  task's outermost coroutine and ends at the step that kept the loop; a deep one keeps both
+  ends around `... N frames`. A line with no stack is a hold the watch found only once it
+  was over, such as a step that kept the GIL. A pass that held the loop and still finished
+  keeps `loop_hold_s` in its row's `detail`.
+- **Fix:** move the step off the loop (`asyncio.to_thread`), or bound it so the pass awaits
+  between batches. A line with no stack points at a step that keeps the GIL, which blocks
+  the loop from a thread too: run it in a process pool, or split it into chunks with an
+  await between them. Until then a holder a lapse cuts waits at least its interval after
+  each cut, while the workers stopped with it run again at once; a holder that never
+  finishes a pass fires [LoomWorkerSuccessOld](alerts.md#loomworkersuccessold). A hold no
+  cut pass is named for makes a rerun the next lapse cuts wait its interval instead
+  ([background workers](../architecture/failure-and-recovery.md#background-workers)).
 
 ### No worker runs at all
 

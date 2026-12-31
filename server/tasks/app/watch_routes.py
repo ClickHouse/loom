@@ -42,7 +42,6 @@ from server.auth import agents, namespace_labels
 from server.core import per_item_scope, ratelimit, request_work, tenant_slots
 from server.core.listed_names import quoted_name
 from server.core.naming import sent_name_refusal
-from server.core.principals import subject_in
 from server.observability import budget
 from server.settings import settings
 from server.tasks.api.models_task import SEQ_MAX
@@ -216,7 +215,7 @@ async def _resolve_key(
             "task.updates",
             row["owner_namespace"],
             org=token_org or org,
-            actor=subject_in(auth, org) if auth is not None else None,
+            actor=ratelimit.bucket_actor(auth, org),
             label="task.watch",
             traffic_class=traffic_class,
             org_tier=not ratelimit.org_charged(),

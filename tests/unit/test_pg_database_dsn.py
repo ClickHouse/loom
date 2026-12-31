@@ -71,8 +71,12 @@ def test_the_integration_suite_stops_at_start(
     pytester.syspathinsert(ROOT)
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     result = pytester.runpytest("-p", "no:randomly")
-    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    # Any other exception in the hook is the internal error, with its cause in the output.
+    assert result.ret == pytest.ExitCode.USAGE_ERROR, result.stdout.str() + result.stderr.str()
     result.stderr.fnmatch_lines(["*export LOOM_PG_DSN*"])
     # The ClickHouse authority runs without one.
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-    pytester.runpytest("-p", "no:randomly").assert_outcomes(passed=1)
+    result = pytester.runpytest("-p", "no:randomly")
+    # A hook that stops this run leaves no summary line for the outcomes.
+    assert result.ret == pytest.ExitCode.OK, result.stdout.str() + result.stderr.str()
+    result.assert_outcomes(passed=1)

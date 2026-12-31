@@ -28,18 +28,21 @@ from server.memory.domain import code_change
 from server.memory.domain.code_change import REVISE
 from server.memory.store import code_links as store
 from server.memory.store.code_links import LinkRow
+from server.memory.store.rows import key_in_namespace
 from server.settings import settings
 
 
 async def revised_namespaces(links: list[LinkRow]) -> set[tuple[str, str]]:
-    """The (org, namespace) pairs among `links`' memories whose policy is `revise`."""
+    """The (org, namespace) pairs among `links`' memories whose policy is `revise`, each
+    under the name its memory is stored under: a labelled memory's in its target's derived
+    shadow, ruled by the target's policy (`code_change.policy_for`)."""
     by_org: dict[str, set[str]] = defaultdict(set)
     for a in links:
         by_org[a["org"]].add(a["namespace"])
     out: set[tuple[str, str]] = set()
     for org, nss in by_org.items():
-        policies = await store.code_change_policies(org, sorted(nss))
-        out |= {(org, ns) for ns in nss if code_change.policy_of(policies.get(ns, "")) == REVISE}
+        policies = await store.code_change_policies(org, code_change.policy_namespaces(nss))
+        out |= {(org, ns) for ns in nss if code_change.policy_for(policies, ns) == REVISE}
     return out
 
 
@@ -51,6 +54,27 @@ class _Revised:
     updated: dict[tuple[str, str], LinkRow] = field(default_factory=dict)
     due: set[tuple[str, str]] = field(default_factory=set)
     failed: set[tuple[str, str]] = field(default_factory=set)
+
+
+def _policy_heads(
+    candidates: list[dict[str, Any]],
+    links: dict[str, list[LinkRow]],
+    pending: dict[str, list[LinkRow]],
+) -> tuple[dict[str, dict[str, Any]], set[str]]:
+    """The policy queue groups links by ID. A restore can leave several holders
+    or a link from a different key. Leave those IDs due without revising a copy."""
+    heads: dict[str, dict[str, Any]] = {}
+    ambiguous: set[str] = set()
+    for candidate in candidates:
+        if candidate.get("tombstoned_at") is not None:
+            continue
+        mid = candidate["mid"]
+        if mid in heads or not all(
+            code_renames.belongs_to(candidate, link) for link in links[mid] + pending[mid]
+        ):
+            ambiguous.add(mid)
+        heads[mid] = candidate
+    return heads, ambiguous
 
 
 async def apply_policies(
@@ -80,15 +104,26 @@ async def apply_policies(
     pending: dict[str, list[LinkRow]] = defaultdict(list)  # names that wait for a definition
     for a in await store.for_memories(org, due):
         (pending if a["state"] == "pending" else links)[a["memory_id"]].append(a)
-    heads = {h["mid"]: h for h in await store.memory_heads(org, due)}
+    heads, ambiguous = _policy_heads(await store.memory_heads(org, due), links, pending)
     policies = await store.code_change_policies(
-        org, sorted({h["namespace"] for h in heads.values()})
+        org, code_change.policy_namespaces(h["namespace"] for h in heads.values())
     )
     rows: list[LinkRow] = []  # settled without a judgement: written once, at the end
     for mid in due:
         try:
-            row = heads.get(mid)
-            if row is None or row.get("tombstoned_at") is not None:
+            if mid in ambiguous:
+                # A full page of restored IDs must not block later work. Only
+                # move the marks read by this queue to the back.
+                rows += _behind(
+                    [
+                        a
+                        for a in links[mid] + pending[mid]
+                        if a["code_namespace"] == cns
+                        and a["fingerprint_version"] == fingerprint_version()
+                    ]
+                )
+                continue
+            if (row := heads.get(mid)) is None:
                 rows += store.tombstones(links[mid])  # the memory is gone: so are its links
                 continue
             want = inputs_now(org, row)
@@ -116,7 +151,7 @@ async def apply_policies(
                     result.renamed += 1
                     continue  # linked again from its new text: read by the next pass
             if mine:
-                policy = code_change.policy_of(policies.get(str(row["namespace"]), ""))
+                policy = code_change.policy_for(policies, str(row["namespace"]))
                 spent = budget.judgements
                 out = await _revise(org, row, mine, policy, head, files, budget, result)
                 if out is not None and budget.judgements < spent:
@@ -226,8 +261,9 @@ async def _revise(
             continue
         # read again right before the judge: one rewritten, held or labelled `high`
         # since is judged no further, what was judged of it dropped
-        if not await _unchanged(org, row):
-            return _Revised()
+        unchanged = await _unchanged(org, row)
+        if not unchanged:
+            return None if unchanged is None else _Revised()
         try:
             link = await _judge(claim, a, texts, head, budget, writer=str(row.get("actor") or ""))
         except customer.HOLDS + (LLMDisabledError,):
@@ -239,16 +275,29 @@ async def _revise(
             continue
         if link is not None:
             out.updated[key] = link
-            result.suggested += bool(link["suggestion"])
-    if out.updated and not await _unchanged(org, row):
-        return _Revised()
+    # An unsure verdict or a definition we could not read also clears the mark.
+    # Check the holder before settling any of these links.
+    if len(out.due) + len(out.failed) < len(changed):
+        unchanged = await _unchanged(org, row)
+        if not unchanged:
+            return None if unchanged is None else _Revised()
+        result.suggested += sum(bool(a["suggestion"]) for a in out.updated.values())
     return None if len(out.due) == len(changed) else out
 
 
-async def _unchanged(org: str, row: dict[str, Any]) -> bool:
-    """Whether memory `row` is still as read, and the judge may still read it."""
-    now = await store.memory_heads(org, [row["mid"]])
-    return bool(now) and inputs_now(org, now[0]) == inputs_now(org, row) and _judgeable(now[0])
+async def _unchanged(org: str, row: dict[str, Any]) -> bool | None:
+    """Whether the same row can still be judged. Defer when the ID no longer
+    identifies this holder. Its mark must survive until the next pass."""
+    live = [
+        h for h in await store.memory_heads(org, [row["mid"]]) if h.get("tombstoned_at") is None
+    ]
+    if (
+        len(live) != 1
+        or live[0]["namespace"] != row["namespace"]
+        or key_in_namespace(live[0]) != key_in_namespace(row)
+    ):
+        return None
+    return inputs_now(org, live[0]) == inputs_now(org, row) and _judgeable(live[0])
 
 
 def _judgeable(row: dict[str, Any]) -> bool:

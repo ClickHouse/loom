@@ -41,6 +41,36 @@ def _record() -> dict[str, Any]:
     }
 
 
+@pytest.mark.parametrize(("enabled", "authenticated"), [(False, True), (True, False), (True, True)])
+@pytest.mark.asyncio
+async def test_restricted_turns_require_the_switch_authentication_and_the_destination_fleet(
+    monkeypatch, enabled: bool, authenticated: bool
+) -> None:
+    from server.auth import machines
+    from server.cli import instance_activity as activity
+    from server.knowledge.app import mirror_readiness
+
+    run = _run()
+    run.bundle.manifest["content"] = {"a": ["docs"]}
+    run.bundle.rows = lambda section: int(section == "mirrored_turns")
+    monkeypatch.setattr(activity.pg, "enabled", lambda: False)
+    monkeypatch.setattr(
+        activity,
+        "settings",
+        SimpleNamespace(storage="clickhouse", auth_actually_required=lambda: authenticated),
+    )
+    monkeypatch.setattr(mirror_readiness, "asked", lambda: enabled)
+
+    async def refuse(ch, migration):
+        assert ch is run.ch and migration == label_scope.TURN_PER_ITEM_MIGRATION
+        raise bundle.TransferRefused("destination fleet")
+
+    monkeypatch.setattr(machines, "require_fleet", refuse)
+    reason = "destination fleet" if enabled and authenticated else "mirrored turns require"
+    with pytest.raises(bundle.TransferRefused, match=reason):
+        await activity.transfer(run, dry=True)
+
+
 @pytest.mark.asyncio
 async def test_a_mapped_turn_keeps_both_the_item_and_the_person(monkeypatch) -> None:
     from server.cli import instance_mirrored as m

@@ -2055,7 +2055,9 @@ class MemoryClient:
         Returns `{cleared_at, rows_affected: {table: count}, total, locked_skipped,
         skipped_protected}`; locked rows stay and are counted in `locked_skipped`, and so
         do those only a person may change (`skipped_protected`), but on a person's own
-        call.
+        call. Where the caller's label scope leaves out a row of the namespace,
+        `rows_affected` is `{}` and every count 0, since a count could tell of a row the
+        caller is not served.
         History remains, but restoration and re-writing refused content are
         blocked. For physical erasure across stores use `erasure.request_user_id` or
         `erasure.request_namespace`.
@@ -2221,12 +2223,13 @@ class MemoryClient:
         *,
         decision: Literal["keep_canonical", "keep_duplicate", "keep_both"],
         confirm_canonical_key: str,
+        if_match_pair: str = "",
     ) -> MemoryDedupResolveOutput:
         """Resolve one duplicate pair (ADMIN role), named by the two memory
         ids of a `dedup_list` cluster.
 
-        `confirm_canonical_key` must equal the canonical row's key —
-        mid-weight defense mirroring memory.clear's `confirm_subject`.
+        Repeat the original's key in `confirm_canonical_key`. Pass the copy's
+        `pair_revision` in `if_match_pair` to refuse changes since the preview.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -2236,6 +2239,8 @@ class MemoryClient:
             "decision": decision,
             "confirm_canonical_key": confirm_canonical_key,
         }
+        if if_match_pair:
+            payload["if_match_pair"] = if_match_pair
         return cast(
             "MemoryDedupResolveOutput",
             await self._agent.transport.post("/v1/memory.dedup_resolve", payload),

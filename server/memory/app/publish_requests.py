@@ -5,10 +5,13 @@ to a target to publish it there (docs/architecture/labels.md, "Publication reque
 own token over HTTP, never an agent or a bot acting for them); any other caller's row is
 answered as for a missing row. It names the holders (`holders_for`): the people with the
 declassify role on every item's collection whom every item's list admits, who write the
-target and whom every other namespace entry of the row's label admits. With none it is
+target and whom every other namespace entry of the row's label admits. With none, only
+a preview of an earlier request to that destination can answer. A new request is
 refused 409 `no_publisher`. A row carrying a person entry an audience read put there is
-refused 422 `audience_person_entry` before any holder is chosen. One request is open per row
-and target, on the row's version as it was opened (its `label_set_id` and
+refused 422 `audience_person_entry` before any holder is chosen, and a decision's or
+another kind's row whose copy would be stored apart 422 `label_too_wide`, since every
+disclosure of it is refused (`disclosure.kind_disclosure_refusal`). One request is open per
+row and target, on the row's version as it was opened (its `label_set_id` and
 `content_sha256`) and naming the holders it was opened for: asked again of other holders,
 it is opened anew. Two calls that read the same last request open the same one
 (`_request_id`). None is opened until every live replica withdraws requests on a revision
@@ -69,9 +72,9 @@ from server.memory.api.models_publish import (
     PublicationRequestView,
     RequestState,
 )
-from server.memory.app import disclosure, labels
+from server.memory.app import disclosure, id_namespace, labels
 from server.memory.app.declassify import is_bot
-from server.memory.app.id_namespace import namespace_for_id
+from server.memory.app.id_namespace import checking_id, namespace_for_id
 from server.memory.domain import labels as label_rules
 from server.memory.domain.worklist import (
     PUBLICATION_DECLINED,
@@ -106,6 +109,11 @@ OWN_CALL_TEXT: Final = (
 DECLINE_OWN_CALL_TEXT: Final = (
     "Decline a publication request signed in as yourself, in the dashboard or with the CLI: "
     "the answer is your decision, which an agent or a bot acting for you does not make."
+)
+# A request for a kind's row whose disclosure would store it apart
+# (`disclosure.kind_disclosure_refusal`).
+KIND_ROW_REQUEST_TEXT: Final = disclosure.KIND_ROW_PUBLISH_TEMPLATE.replace(
+    "{outcome}", "No request was opened."
 )
 # The fan-out of one list's reads of the requests' rows and label scopes.
 _READS_AT_ONCE: Final = namespace_labels.REQUEST_CHECKS_AT_ONCE
@@ -210,26 +218,19 @@ async def named_requests(org: str) -> tuple[OpenRequest, ...]:
 
 
 async def _heads_by_shadow(
-    org: str,
-    requests: Iterable[OpenRequest | Request],
-    *,
-    strong: bool = False,
-    in_target: bool = False,
+    org: str, requests: Iterable[OpenRequest], *, strong: bool = False
 ) -> dict[str, MemoryRow]:
     """The live head of each of `requests`' rows in the shadow it was requested in, by
     memory id: one read of the heads per shadow, `_READS_AT_ONCE` side by side, with
-    sequential consistency for `strong`. With `in_target`, the live head that carries each
-    row's id in that shadow's target instead, a copy of the row stored there under its id:
-    one read of the heads per target."""
+    sequential consistency for `strong`."""
     wanted: dict[str, list[str]] = defaultdict(list)
     for r in requests:
-        name = naming.target_of(r.namespace) if in_target else r.namespace
-        wanted[name].append(r.memory_id)
+        wanted[r.namespace].append(r.memory_id)
     found = await bounded_gather(
         _READS_AT_ONCE,
         (
-            memory_repo.heads_by_ids_for_write(org, name, ids, strong=strong)
-            for name, ids in wanted.items()
+            memory_repo.heads_by_ids_for_write(org, shadow, ids, strong=strong)
+            for shadow, ids in wanted.items()
         ),
     )
     return {mid: head for heads in found for mid, head in heads.items()}
@@ -365,7 +366,7 @@ async def declined_waiting(
 ) -> tuple[int, bool, list[Entry]]:
     """The `publication_declined` entries of `namespace`: the caller's requests of rows
     kept there that were declined and not asked again, the newest close first. A request
-    whose row `memory.publish_request` does not find for the caller is not listed
+    whose row `memory.publish_request` does not find there for the caller is not listed
     (`_with_kept_row`): no new request can settle it. The second value says the read of the
     declined requests stopped at `DECLINED_READ_MAX`, whatever namespace they name: the
     count is then a floor."""
@@ -375,7 +376,7 @@ async def declined_waiting(
         return 0, False, []
     found = await store.declined_for(org, [person], DECLINED_READ_MAX)
     asked = [r for r in found if naming.target_of(r.namespace) == namespace]
-    mine = await _with_kept_row(org, asked, person)
+    mine = await _with_kept_row(org, namespace, asked, person)
     entries = [
         _entry(
             PUBLICATION_DECLINED, r.memory_id, r.request_id, r.target, r.closed_at or r.opened_at
@@ -385,42 +386,68 @@ async def declined_waiting(
     return len(entries), len(found) >= DECLINED_READ_MAX, entries[: max(0, limit)]
 
 
-async def _with_kept_row(org: str, requests: Sequence[Request], person: str) -> list[Request]:
-    """Those of `requests` whose row a new request finds (`_own_kept_row`, a read by id,
-    which answers the newest row of the id under the target and its shadow that the caller's
-    label scope admits): the row's live head in the shadow it was requested in
-    (`_heads_by_shadow`) is kept for `person`, the caller's label scope of that shadow's
-    target admits it, and any live head that carries its id in the target and that the scope
-    admits is older. A share, or a disclosure's copy stored in that shadow, is the row's next
-    version under its id, without the kept entry. A copy stored in the target under the
-    row's id, as the person's own disclosure of a label that names no namespace stores it,
-    stands beside the kept row, and the read by id answers the copy. One read of the heads
-    per shadow, then one per target of a head kept for `person` that its scope admits, each
-    such target's scope built once."""
-    live = await _heads_by_shadow(org, requests)
-    kept = [
-        r
-        for r in requests
-        if (head := live.get(r.memory_id)) is not None
-        and label_rules.kept_person(label_rules.row_label(head)[0]) == person
-    ]
-    shadows = sorted({r.namespace for r in kept})
-    built = await bounded_gather(
-        _READS_AT_ONCE, (label_scope.scope(org, [naming.target_of(s)]) for s in shadows)
-    )
-    labels_of = dict(zip(shadows, built, strict=True))
+async def _with_kept_row(
+    org: str, namespace: str, requests: Sequence[Request], person: str
+) -> list[Request]:
+    """Those of `requests`, each of a row kept in `namespace`'s shadow, whose row a new
+    request finds there (`_own_kept_row`, a read by id, which answers the newest row of the
+    id under the namespace and its shadow that the caller's label scope admits): the row's
+    live head in the shadow is kept for `person`, the caller's label scope of `namespace`
+    admits it, and any live head that carries its id in `namespace` itself and that the
+    scope admits is older. `memory_repo.served_heads_by_ids` states that rule, a tie going
+    to the namespace's own head, for a read that serves the heads and notes each for audit:
+    this list serves no row and notes none. A share, or a disclosure's copy stored in the
+    shadow, is the row's next version under its id, without the kept entry. A copy stored in
+    `namespace` under the row's id, as the person's own disclosure of a label that names no
+    namespace stores it, stands beside the kept row, and the read by id answers the copy.
+    None of a soft-deleted `namespace`, whose ids no op addressed by an id finds
+    (`id_namespace.without_soft_deleted`), and BackendUnavailableError while the directory
+    that says so cannot be read, which the worklist answers as a kind it could not read. A
+    request whose id a second namespace the caller reaches holds live is listed, though the
+    op finds no one row of it (`id_namespace.namespace_for_id`): this list reads `namespace`
+    alone. Nor one of a decision's or another kind's row whose disclosure would store it
+    apart (`disclosure.kind_disclosure_refusal`), which `memory.publish_request` refuses.
+    An id a restore left under two keys of one name is judged by that name's newest head of
+    it alone, though the read by id reads the older one too.
 
-    def admitted(r: Request, head: MemoryRow) -> bool:
-        return label_scope.admits(head, labels_of[r.namespace], table="loom.memory")
+    One read of the shadow's heads, then, for the heads kept for `person`, the scope, and
+    one read of the namespace's own heads for those the scope admits and whose disclosure
+    is not refused, with no second read when every one is refused."""
+    if not requests or namespace in await id_namespace.soft_deleted(org):
+        return []
+    shadow = naming.shadow_of(namespace)
+    live = await memory_repo.heads_by_ids_for_write(org, shadow, [r.memory_id for r in requests])
+    kept = {
+        mid: head
+        for mid, head in live.items()
+        if label_rules.kept_person(label_rules.row_label(head)[0]) == person
+    }
+    if not kept:
+        return []
+    scope = await label_scope.scope(org, [namespace])
 
-    read = [r for r in kept if admitted(r, live[r.memory_id])]
-    copies = await _heads_by_shadow(org, read, in_target=True)
+    def admitted(head: MemoryRow) -> bool:
+        return label_scope.admits(head, scope, table="loom.memory")
+
+    # A kind's row whose disclosure would store it apart: `memory.publish_request` refuses
+    # every new request on it, judged on the head read, a row the scope admits.
+    read = {
+        mid: head
+        for mid, head in kept.items()
+        if admitted(head)
+        and disclosure.kind_disclosure_refusal(head.memory_type, head.tags, head.input_namespaces)
+        is None
+    }
+    copies = await memory_repo.heads_by_ids_for_write(org, namespace, list(read)) if read else {}
     return [
         r
-        for r in read
-        if (copy := copies.get(r.memory_id)) is None
-        or copy.version < live[r.memory_id].version
-        or not admitted(r, copy)
+        for r in requests
+        if (head := read.get(r.memory_id)) is not None
+        and (
+            (copy := copies.get(r.memory_id)) is None
+            or copy.version < head.version
+            or not admitted(copy)
+        )
     ]
 
 
@@ -511,16 +538,26 @@ async def handle_publish_request(input: MemoryPublishRequestInput) -> MemoryPubl
     target = input.target
     if target is not None:
         _refuse_reserved(target)
-    row = await _own_kept_row(input.org, input.memory_id)
+    with checking_id():
+        row = await _own_kept_row(input.org, input.memory_id)
     if row is None:
         request_work.drop_row_namespace()
         return MemoryPublishRequestOutput(found=False, dry_run=input.dry_run)
     # The op's name is written out: tests/unit/test_ledger_row_handler_namespace.py reads it.
+    # A kept row's request names who can disclose its source items.
+    request_work.mark_mirrored()
     await gate_row("memory.publish_request")
     org, memory_id = input.org, str(row.memory_id)
     entries = list(row.input_namespaces)
     if label_scope.holds_audience_entry(entries):
         raise AudiencePersonEntryError()
+    # A kind's row whose copy would be stored apart: every holder's disclosure of it is
+    # refused, so no request asks one, its dry run included.
+    refused = disclosure.kind_disclosure_refusal(
+        row.memory_type, row.tags, entries, text=KIND_ROW_REQUEST_TEXT
+    )
+    if refused is not None:
+        raise refused
     label_set_id, content = int(row.label_set_id), hash_text(row.content_sha256)
     found = state_of(await store.of_row(org, memory_id), target)
     # Open on a version the row moved on from: answered as withdrawn, and closed only by the
@@ -536,7 +573,9 @@ async def handle_publish_request(input: MemoryPublishRequestInput) -> MemoryPubl
     if asked_to:
         _, items = await labels.items_of_set(org, str(row.namespace), label_set_id)
         holders = await holders_for(org, entries, items, asked_to)
-    if target is not None and not holders:
+    # The author may still need the outcome of an earlier request after
+    # its last reviewer lost the role, or the source changed.
+    if target is not None and not holders and not (input.dry_run and last is not None):
         raise PreconditionFailedError(
             NO_PUBLISHER_TEXT.format(target=target), reason="no_publisher"
         )
@@ -705,6 +744,7 @@ async def close_on_removal(head: Any) -> None:
 
 
 __all__ = [
+    "KIND_ROW_REQUEST_TEXT",
     "close_on_disclosure",
     "close_on_removal",
     "declined_waiting",

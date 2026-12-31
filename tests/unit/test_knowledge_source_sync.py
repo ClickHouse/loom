@@ -28,7 +28,7 @@ from server.code.app.index import repo_registry, shards
 from server.code.app.index.pass_budget import PassBudget
 from server.core import leases
 from server.core.ch import current_query_tag, sequential_reads_active
-from server.core.errors import OverloadedError, ValidationError
+from server.core.errors import ErasureUnfinished, OverloadedError, ValidationError
 from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import (
@@ -137,6 +137,8 @@ class _World:
         self.upserts: list[Any] = []
         # The turn map each write handed the upsert, by address.
         self.turn_maps: dict[str, Any] = {}
+        # The stored `derived_from` edge of each address: its source and the revision named.
+        self.links: dict[str, tuple[str, int]] = {}
         self.fail_listing: int = 0
         # Formats an extractor is configured for, and those its service declares.
         self.routes: set[str] = {"pdf", "pptx", "docx"}
@@ -285,6 +287,32 @@ class _World:
                 )
         return moved[:limit]
 
+    async def summaries_unlinked(
+        self, org: str, ns: str, tag: str, *, after: str, limit: int
+    ) -> list[dict[str, str]]:
+        # An old text is listed too: what the claim decides of it is then seen.
+        copies = self._copies(ns, tag, searchable_only=False, pictures=False)
+        live = {d["source_uri"]: int(d["revision"]) for d in copies}
+        unlinked = []
+        for d in sorted(copies, key=lambda d: d["source_uri"]):
+            uri, built = d["source_uri"], int(d["transcript_revision"] or 0)
+            transcript = self.docs[uri]["metadata"].get("source_transcript_uri", "")
+            linked, at = self.links.get(uri, ("", 0))
+            if (
+                d["ingested_format"] == "meeting_summary"
+                and uri > after
+                and 0 < built <= live.get(transcript, 0)
+                and not (linked == transcript and at >= built)
+            ):
+                unlinked.append(
+                    {
+                        "source_uri": uri,
+                        "transcript_uri": transcript,
+                        "transcript_revision": str(built),
+                    }
+                )
+        return unlinked[:limit]
+
     async def source_documents(self, org: str, ns: str, tag: str) -> list[dict[str, Any]]:
         return await self.source_revisions(org, ns, tag, searchable_only=False)
 
@@ -373,6 +401,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         "revisions_at",
         "summary_orphans",
         "summaries_moved",
+        "summaries_unlinked",
         "source_documents",
         "count_documents",
         "container_counts",
@@ -447,9 +476,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
                 content=d.get("content", ""),
                 version=d.get("version", 1),
                 revision=d.get("revision", 1),
-                ingested_at="2026-01-01T00:00:00",
+                ingested_at=d.get("ingested_at") or datetime.now(UTC).replace(tzinfo=None),
                 actor=d["actor"],
                 tags=d["tags"],
+                metadata=json.dumps(d.get("metadata", {})),
                 access_json=d.get("access_json", ""),
             )
         )
@@ -482,6 +512,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             "access_json": access_list.to_json(permissions),
             "author_kind": kw.get("author_kind", ""),
         }
+        for d in inp.derived_from or ():
+            w.links[inp.source_uri] = (d.source_uri, d.revision)
 
     async def _delete(inp: Any, **_: Any) -> Any:
         deleted = w.docs.pop(inp.source_uri, None) is not None
@@ -871,6 +903,30 @@ def test_a_failed_reconverting_write_is_tried_again(
     monkeypatch.setattr(writes, "handle_knowledge_upsert", real)
     asyncio.run(source_sync.run_sync(full=True))
     assert "data:" not in world.docs[uri]["content"]
+
+
+# Fails when a sync item an unfinished erasure held back is recorded as the item's own
+# failure: a held ingest job is of class `dependency`, and a retry of dependency failures
+# would miss the item.
+def test_a_write_an_unfinished_erasure_holds_back_waits_as_a_dependency_s_failure(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.files = [_file("doc1", DOCS, REV1)]
+    uri = _stored(world, "doc1", DOCS, OLD_EXPORT)
+
+    async def held(inp: Any, **_: Any) -> Any:
+        raise ErasureUnfinished(
+            "A document write waits for an unfinished erasure that may reach it",
+            whole_namespace=True,
+        )
+
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", held)
+    asyncio.run(source_sync.run_sync())
+    [revision, passes, reason] = _detail(world)["file_waits"]["doc1"]
+    assert (revision, passes, reason) == (REV1, 1, failures.ERASURE_WAIT)
+    assert failures.reason_class(reason) == "dependency"
+    assert failures.dependency_of_reason(reason) is None  # no dependency is down
+    assert "data:" in world.docs[uri]["content"]
 
 
 def test_a_document_given_up_on_is_not_fetched_again_for_its_pictures(world: _World) -> None:
@@ -1612,6 +1668,42 @@ def test_a_write_cut_before_its_chunks_is_done_again(
     asyncio.run(source_sync.run_sync())
     assert [inp.source_uri for inp, _ in world.upserts] == [_uri("doc1")]
     assert world.docs[_uri("doc1")].get("chunks", True)
+
+
+def test_a_write_the_org_s_embedding_route_held_holds_the_source_uncharged(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write whose embedding call the org's embedding route held stops the turn: the
+    source is held for the route's wait, no file is charged a pass, nothing after it is
+    written, and the process's shared embedder hold, which every org's pass reads, stays
+    off. The next turn writes once the route serves."""
+    from server.core.errors import EmbeddingRouteHeld
+
+    real = writes.handle_knowledge_upsert
+
+    tried: list[str] = []
+
+    async def held(inp: Any, *a: Any, **kw: Any) -> Any:
+        tried.append(inp.source_uri)
+        raise EmbeddingRouteHeld("the org's embedding route is held", hold_s=40)
+
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", held)
+    world.files = [
+        _file("doc1", DOCS, "2026-01-01T00:00:00.000Z"),
+        _file("doc2", DOCS, "2026-01-02T00:00:00.000Z"),
+    ]
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world)
+    assert detail["status"] == "dependency_hold", detail.get("error")
+    hold = detail["dependency_hold"]
+    assert (hold["dependency"], hold["backoff_s"]) == ("embedder", 40)
+    assert _waits(world) == {} and detail["unconverted"] == 0
+    assert len(tried) == 1, "the turn writes nothing after the hold"
+    assert dependency_holds.held_shared() is None
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", real)
+    asyncio.run(source_sync.run_sync())
+    assert sorted(world.docs) == [_uri("doc1"), _uri("doc2")]
+    assert _detail(world)["status"] == "ok"
 
 
 def test_an_extractor_whose_capabilities_cannot_be_read_holds_the_turn(world: _World) -> None:
@@ -4101,7 +4193,8 @@ _WRITES = ("write_document", "write_item", "write_native")
 def test_every_sync_kind_holds_a_checks_refusal() -> None:
     """Fails when a sync kind writes a document where a `CHECKS_REQUIRED` refusal would
     leave its `try` unhandled: the turn would fail on a file an administrator must
-    record results for, and fetch it again every pass. A module-level function that
+    record results for, and fetch it again every pass. A `try` that catches every
+    `Exception` also catches `EmbeddingRouteHeld`, which holds the source uncharged. A module-level function that
     writes outside any `try` of its own hands its refusals to its caller: a call of it, by
     name or attribute in any census file, is a write, which a `try` of the caller holds,
     and it is never passed as a value."""
@@ -4169,6 +4262,9 @@ def test_every_sync_kind_holds_a_checks_refusal() -> None:
                 if isinstance(n, ast.Name)
             }
             assert "ChecksRequiredError" in caught, f"{name}:{attempt.lineno}"
+            if "Exception" in caught:
+                # A broad catch would charge the item for its org's embedding route hold.
+                assert "EmbeddingRouteHeld" in caught, f"{name}:{attempt.lineno}"
             writers[name] = writers.get(name, 0) + 1
             covered[name] = covered.get(name, 0) + len(calls)
     assert wrapped == {"source_sync_slack.py": ("_write_item",)}

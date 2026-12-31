@@ -82,7 +82,9 @@ from server.core.errors import (
     BackendUnavailableError,
     ChecksRequiredError,
     DocumentLockedError,
+    EmbeddingRouteHeld,
     EmbedTimeoutError,
+    ErasureUnfinished,
     HoldsUnreadableError,
     LegalHoldError,
     OverloadedError,
@@ -173,11 +175,19 @@ from server.knowledge.domain.ingest_states import (
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import datasets as datasets_repo
-from server.knowledge.store import discussion_turns, held_items, ingestions, pg_datasets, pg_jobs
+from server.knowledge.store import (
+    discussion_turns,
+    erasure_hold,
+    held_items,
+    ingestions,
+    pg_datasets,
+    pg_jobs,
+)
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, OlderNotRetired
 from server.knowledge.store.ingestions import Lane
 from server.knowledge.store.pg_documents import HeadMoved
+from server.llm import customer
 from server.memory.domain.provenance import kept_text_class
 from server.observability import metrics
 from server.observability.otel import traced
@@ -233,6 +243,8 @@ _TRANSIENT = (
     ExtractorUnavailable,
     HoldsUnreadableError,
 )
+# How often a job an unfinished erasure holds back asks again (`_erasure_wait`).
+_ERASURE_WAIT = timedelta(seconds=30)  # not a setting: an erasure's steps run within minutes
 # How long a deleted or cancelled job's transcription runs on: its job is read again this
 # often while the call runs.
 WATCH_S = 15.0  # not a setting: a cut call frees its transcriber this soon
@@ -468,11 +480,12 @@ async def _drop_unsent(job: dict[str, Any]) -> None:
 
 async def _delete_unsent(job: dict[str, Any], uri: str, version: int) -> None:
     """`_drop_unsent`'s two deletes, bound by the org and namespace the job was taken by:
-    one's failure is logged and does not skip the other."""
+    one's failure is logged and does not skip the other. A publish an unfinished erasure
+    held back runs them too (`_held_back`)."""
     from server.knowledge.store import chunks as chunks_repo
 
     org, ns, job_id = job["org"], job["namespace"], job["ingestion_id"]
-    # The job's row is gone: each warning names the scope and the version beside its id.
+    # The job's row may be gone: each warning names the scope and the version beside its id.
     try:
         with governance_journal.not_journalled("knowledge.reingest"):
             await chunks_repo.delete_versions(org, ns, [(uri, version)])
@@ -497,6 +510,21 @@ async def _delete_unsent(job: dict[str, Any], uri: str, version: int) -> None:
             version,
             error_summary(e),
         )
+
+
+async def _held_back(job: dict[str, Any], uri: str, version: int) -> None:
+    """Delete what a publish put in before an unfinished erasure held its document row
+    back (ErasureUnfinished, raised before the row was sent): the chunk version and its
+    dataset rows (`_delete_unsent`), not retired, so their text and author do not outlive
+    the erasure, and the vectors the chunks put in the index table
+    (`chunk_writes.reset_after_erasure`). Raises nothing but a cancel of its task, which
+    leaves the deletes running to their end."""
+
+    async def deletes() -> None:
+        await _delete_unsent(job, uri, version)
+        await chunk_writes.reset_after_erasure(job["org"], job["namespace"])
+
+    await shielded(deletes(), name="knowledge.ingest.held_back_version")
 
 
 async def _gone(job: dict[str, Any]) -> bool:
@@ -1553,10 +1581,15 @@ async def _publish(
             )
             # an ingested document's chunks follow its blocks: no key output keyed them
             effects = WriteContext.stored(
-                row, route="knowledge.ingest", actor=row["actor"], prior=prior, keys_digest=""
+                row,
+                route="knowledge.ingest",
+                actor=row["actor"],
+                prior=prior,
+                keys_digest="",
+                answers=False,
             )
             await _current(job)  # a deleted job writes no document row
-            values = await _insert_held(job, parsed, revision, now, prior)
+            values = await _insert_held(job, parsed, row, now, prior)
             in_flight = True
             try:
                 landed = await _insert_landing(row, prior, parsed.admission, values)
@@ -1572,33 +1605,40 @@ async def _publish(
             lease.let_expire()
         raise
     except Exception as e:
-        if in_flight and isinstance(e, _TRANSIENT) and _may_have_landed(e):
-            lease.let_expire()
-            raise _InsertUncertain(e) from e
+        _raise_if_uncertain(e, in_flight, lease)
         if published:  # whatever failed after the row, the publish stands
             raise _AfterRow(revision, OlderNotRetired.unwrap(e)) from e
+        if isinstance(e, ErasureUnfinished):  # the row was not sent: the job waits
+            await _held_back(job, uri, version)
         raise
     return job, revision
 
 
 async def _insert_held(
-    job: dict[str, Any], parsed: Parsed, revision: int, at: datetime, prior: DocumentRow | None
+    job: dict[str, Any],
+    parsed: Parsed,
+    row: DocumentInsertRow,
+    at: datetime,
+    prior: DocumentRow | None,
 ) -> screening.HeldWrite:
     """The held rows of the values the version's text holds (`screening.held_rows`), put
-    in before the document row, since a person's list of held values joins on its
+    in before `row`, the document row, since a person's list of held values joins on its
     revision; taken back when their own insert fails. They store the author the document
-    row stores over `prior` (`_stored_author`)."""
+    row stores over `prior` (`_stored_author`) and its label; a job decides over the head
+    as read, so it carries every row its text keeps a placeholder of."""
     values = await screening.held_write(
         await screening.held_rows(
             parsed.screened,
             org=job["org"],
             namespace=job["namespace"],
             source_uri=job["source_uri"],
-            revision=revision,
+            revision=int(row["revision"]),
             chunk_of=_chunk_of(parsed),
             author=_stored_author(job, prior, parsed),
             actor=str(job["actor"]),
             at=at,
+            label=held_items.label_of(row),
+            scope=None,
         )
     )
     try:
@@ -1766,10 +1806,22 @@ def _served_original(job: dict[str, Any]) -> tuple[str, str, str]:
     return job["sha256"], job["content_type"], job["filename"]
 
 
+def _raise_if_uncertain(e: Exception, in_flight: bool, lease: Any) -> None:
+    """Raise `_InsertUncertain` when the document row's insert was in flight and failed
+    in a way that may still land it, the lease left to expire: the row may be in, so the
+    job is neither failed nor retried by this run."""
+    if in_flight and isinstance(e, _TRANSIENT) and _may_have_landed(e):
+        lease.let_expire()
+        raise _InsertUncertain(e) from e
+
+
 def _may_have_landed(e: Exception) -> bool:
     """Whether a transient failure of the document's insert may still have written it:
     a ClickHouse insert that failed may land later; a Postgres commit only when its
-    answer was lost."""
+    answer was lost; never an unfinished erasure's refusal, raised before the row was
+    sent."""
+    if isinstance(e, ErasureUnfinished):
+        return False
     if isinstance(e, PostgresUnavailableError):
         return pg.may_have_committed(e)
     return True
@@ -1811,9 +1863,12 @@ async def _insert_document(
 async def _refuse_early(job: dict[str, Any]) -> DocumentRow | None:
     """End the job before anything is extracted or embedded when the review refuses it
     over the source's newest row (advisory: the publish judges again under the claim),
-    or when it is a new source of an org at its documents limit. Returns that row."""
+    or when it is a new source of an org at its documents limit, and wait (ErasureUnfinished,
+    `_erasure_wait`) while an unfinished erasure may reach its namespace, whose store would
+    refuse the document row after the embed. Returns that row."""
     # not served: a write's prior row; the write serves no text
     org, ns, uri = job["org"], job["namespace"], job["source_uri"]
+    await erasure_hold.hold(org, ns, what="A document ingest")
     prior = await documents_repo.get_one(org, ns, uri, include_superseded=True)
     await _judge(job, prior)
     room = await org_quota.room(org, org_quota.DOCUMENTS)
@@ -1908,6 +1963,25 @@ async def _hold(
     return "pending"
 
 
+async def _erasure_wait(job: dict[str, Any], e: ErasureUnfinished) -> str:
+    """Back to pending for `_ERASURE_WAIT`, the attempt given back: an unfinished erasure
+    may reach the job's namespace (ErasureUnfinished, raised before anything was sent), a
+    wait for that scope, not a failure of the job or of a store. Its class is `dependency`
+    (`failures.ERASURE_WAIT`), as a held sync item's is. An erasure of the namespace
+    deletes the job; one abandoned lets its next run publish."""
+    await _retire_unpublished(job)
+    await _save(
+        job,
+        state="pending",
+        attempts=int(job["attempts"]) - 1,
+        error_code="retrying",
+        error_message=_told(job, "retrying", str(e))[:2000],
+        failure_class=failures.failure_class(e),
+        next_attempt_at=_now() + _ERASURE_WAIT,
+    )
+    return "pending"
+
+
 async def _run_again(job: dict[str, Any]) -> str:
     """Back to pending at once, the attempt not counted: the run stopped for
     another write (an approval), not for a failure."""
@@ -1945,6 +2019,18 @@ async def _after_failure(job: dict[str, Any], e: Exception, *, refund: bool = Tr
         return "processing"
     if isinstance(e, datasets.ApprovalLanded):
         return await _run_again(job)
+    if isinstance(e, ErasureUnfinished):
+        return await _erasure_wait(job, e)
+    if isinstance(e, EmbeddingRouteHeld | customer.SwitchUnread):
+        # The org's embedding route held the call, or a fail-closed copy is unread (the
+        # embedding routes, the model-call switch or the extraction policies): this job
+        # waits, no attempt spent, and no other org's.
+        if isinstance(e, EmbeddingRouteHeld):
+            wait_s = e.hold_s
+        else:
+            wait_s = settings.model_calls_policy_refresh_seconds
+        held = dependency_holds.held_for("embedder", wait_s)
+        return await _hold(job, str(e), held, refund=refund)
     if isinstance(e, _TRANSIENT):
         # A dependency confirmed down holds the job uncharged; one that answers (this
         # job's own input draws the failure) charges it. An extractor is asked, and held,
@@ -2972,6 +3058,7 @@ async def _publish_recheck(job: dict[str, Any], r: _Recheck, lease: Any) -> tupl
                 actor=RECHECK_HIDDEN_ACTOR,
                 prior=head,
                 keys_digest=keys,
+                answers=False,
             )
             await _current(job)  # a deleted job writes no document row
             in_flight = True
@@ -2991,12 +3078,12 @@ async def _publish_recheck(job: dict[str, Any], r: _Recheck, lease: Any) -> tupl
             lease.let_expire()
         raise
     except Exception as e:
-        if in_flight and isinstance(e, _TRANSIENT) and _may_have_landed(e):
-            lease.let_expire()
-            raise _InsertUncertain(e) from e
+        _raise_if_uncertain(e, in_flight, lease)
         if published:
             raise _AfterRow(live.revision, OlderNotRetired.unwrap(e)) from e
-        if carried:  # shielded: a cancelled run's cleanup still runs
+        if rechunked and isinstance(e, ErasureUnfinished):  # its chunks and tables go
+            await _held_back(job, uri, version)
+        elif carried:  # shielded: a cancelled run's cleanup still runs
             await asyncio.shield(datasets_repo.forget(org, ns, [uri], only=version))
         raise
     return chunks, rechunked

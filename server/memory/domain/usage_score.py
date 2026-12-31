@@ -11,12 +11,14 @@ from typing import Final
 
 from server.settings import settings
 
-# The migration every live process runs before the fold recomputes the scores an older build
-# wrote (schemas/migrations/366_usage_formula_gate.sql): that build counts recalls, and would
-# write its counts back while it leads the fold.
-USAGE_FORMULA_MIGRATION: Final = 366
-# What the fold's saved cursor ends with once that recompute started.
-FORMULA_MARK: Final = "helped-1"
+# The migration every live process runs before the fold folds every memory's totals again,
+# into `loom.memory_folds` (schemas/migrations/550_memory_folds.sql): an older build folds
+# into `loom.memory_reinforcement` alone, so until then the new table holds an older score
+# for a memory that build folded since the migration ran.
+FOLD_MIGRATION: Final = 550
+# What the fold's saved cursor ends with once that pass over every memory started. An older
+# build's own mark is a different string, which this build keeps as it found it.
+FOLD_MARK: Final = "helped-1:memory"
 
 _UINT32_MAX: Final = 2**32 - 1  # not a setting: the most the UInt32 column holds
 

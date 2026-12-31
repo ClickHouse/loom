@@ -746,9 +746,9 @@ class ProfilePreview(BaseModel):
     """What a profile change would do to the source's stored items: a sample of them,
     read as the caller may read them, and nothing written."""
 
-    # The items previewed, at most 200: of a mirrored source the copies the caller's
-    # listing of it selects first. An item the caller cannot read is neither listed nor
-    # counted.
+    # The items previewed, at most 200: of a mirrored or observed source the copies the
+    # caller's listing of it selects first. An item the caller cannot read is neither
+    # listed nor counted.
     sampled: int
     # The items with a change, a match, a drop or a refusal, at most 50.
     items: list[PreviewItem] = Field(default_factory=list)
@@ -1628,7 +1628,8 @@ class FailedCountsOut(BaseModel):
         0,
         ge=0,
         description="Items given up while a dependency (the embedder, an extractor, the "
-        "store, the upstream) did not answer.",
+        "store, the upstream) did not answer, or while an unfinished erasure held back "
+        "their write.",
     )
     queued: int = Field(
         0,
@@ -2325,10 +2326,11 @@ class KnowledgeSourceSync(BaseModel):
     # Why, as reason -> files: no_address (no https link), no_extractor, too_large,
     # http_<status> (the source refused or failed that file), unreachable,
     # extraction_failed:<code>, extractor_unavailable, fetch_failed:<error>,
-    # write_refused:<code>, write_failed:<error>; for a source assigned to a worker
-    # subject too_large, failed, over_cap (the source is at its document limit),
-    # over_budget (the model gateway refused the embedding call for the namespace's
-    # identity), and for its originals no_extractor, extraction_failed, object_missing,
+    # write_refused:<code>, write_failed:<error>, erasure_unfinished (a write an
+    # unfinished erasure held back); for a source assigned to a worker subject
+    # too_large, failed, over_cap (the source is at its document limit), over_budget
+    # (the model gateway refused the embedding call for the namespace's identity), and
+    # for its originals no_extractor, extraction_failed, object_missing,
     # object_mismatch, object_refused and object_outside.
     unconverted_reasons: dict[str, int] = Field(default_factory=dict)
     failed_reasons: dict[str, int] = Field(
@@ -2536,9 +2538,11 @@ class KnowledgeSourceSync(BaseModel):
         default=None,
         description="How many credential-shaped values the source's documents hold aside "
         "(`hold` secret policy), counted to 201: `knowledge.source.held` lists them. "
-        "`knowledge.source.list` fills it; null there for a source whose copies are in a "
-        "mirror, whose list leaves out the documents a reader may not read, and when the "
-        "count could not be read (noted in `degraded`); null on every other read.",
+        "`knowledge.source.list` fills it for a namespace admin whose read no audience "
+        "narrows, who alone may list them; null there for any other caller, for a source "
+        "whose copies are in a mirror, whose list leaves out the documents a reader may not "
+        "read, and when the count could not be read (noted in `degraded`); null on every "
+        "other read.",
     )
     dependency_hold: DependencyHoldOut | None = Field(
         default=None,
@@ -3161,16 +3165,10 @@ class SourceExtractor(BaseModel):
     # The items its scan stopped short in since then, at the item's scan budget or reads,
     # so the rest of each went unread.
     read_in_part: int = 0
-    # Its audit, to a namespace admin; null to any other caller and while it cannot be
-    # read. What its links are read as: strong, or lead wherever links are read.
+    # What its links are read as, to a namespace admin: strong, or lead wherever links are
+    # read; null to any other caller and while its audit cannot be read. Its labels and
+    # interval are knowledge.links.audit's, over the samples the caller may read.
     serving: Literal["strong", "lead"] | None = None
-    # Its labelled samples.
-    labels: int | None = None
-    # The Wilson lower bound of its precision; null also with no label yet.
-    lower_bound: float | None = None
-    # More correct labels after which its links serve strong (as the audit op answers
-    # it); null when they serve strong already or no number does.
-    labels_to_promote: int | None = None
 
 
 class ExtractorDefault(BaseModel):
@@ -3603,12 +3601,15 @@ class KnowledgeSourceEntry(BaseModel):
     propose: KnowledgeSourcePropose | None = Field(default=None, description=_PROPOSE)
     # Legal holds, answered to a namespace admin only: whether a hold names the source
     # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
-    # many of its documents any hold preserves (by the source or by address), and per
-    # cause the deletions of its documents that wait on a hold.
+    # many of the documents you read of it any hold preserves (by the source or by
+    # address), and per cause the deletions of its documents that wait on a hold.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
     documents_on_hold: int | None = None
     deferred_deletions: dict[str, int] | None = None
+    # True when your labels may hide a document of the namespace, so `deferred_deletions`,
+    # which counts every document's records, is left out; absent otherwise.
+    hold_counts_withheld: bool | None = None
     # Source retention (docs/architecture/source-governance.md); a source whose copies live
     # elsewhere takes none and answers the defaults.
     retention_days: int = Field(
@@ -3675,7 +3676,8 @@ class KnowledgeSourceEntry(BaseModel):
         None,
         description="Decisions mined from this source's documents that were retired, deleted "
         "for good or kept after their document was removed; null when the counts could not "
-        "be read.",
+        "be read. Counts the decisions whose row you can read; `deleted` reads 0 when your "
+        "labels leave rows of the namespace out.",
     )
     card: SourceCardSummary | None = Field(default=None, description=_CARD)
     contract: ContractView | None = Field(default=None, description=_CONTRACT)
@@ -5037,20 +5039,25 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     # The source updated.
     name: str
     # The source's items as now stored; a Slack source's channel items as its channels are
-    # shown.
+    # shown; on a request narrowed to an audience no team item of a mirrored tracker source.
     items: list[dict[str, Any]] = Field(default_factory=list)
     # The file kinds a gdrive source reads; [] for another kind.
     include: list[str] = Field(default_factory=list)
-    # The config in the form that names ids per kind, or {} when an item has no place in it.
+    # The config in the form that names ids per kind, or {} when an item has no place in it;
+    # on a request narrowed to an audience a recording source's people only as the call sent
+    # them.
     config: dict[str, Any] = Field(default_factory=dict)
-    # The items this call added, a Slack source's channel items as its channels are shown.
+    # The items this call added, a Slack source's channel items as its channels are shown;
+    # on a request narrowed to an audience no team item of a mirrored tracker source.
     added: list[dict[str, Any]] = Field(default_factory=list)
     # The items this call removed, as the source held them, a Slack source's channel items
-    # as its channels are shown.
+    # as its channels are shown; on a request narrowed to an audience no team item of a
+    # mirrored tracker source.
     removed: list[dict[str, Any]] = Field(default_factory=list)
-    # Slack only: the channels confirm_channels confirmed, each waiting for its notice read
-    # from the next sync pass, and each the propose item offered once a person adds the
-    # app; [] otherwise.
+    # Slack only, [] otherwise: the channels confirm_channels confirmed, on a request
+    # narrowed to an audience those of them its view shows. Each waiting for its notice is
+    # read from the next sync pass, and each the propose item offered once a person adds
+    # the app.
     confirmed: list[str] = Field(default_factory=list)
     # Slack only: the channels of `confirmed` the propose item offered; [] otherwise.
     proposed_channels: list[str] = Field(default_factory=list)
@@ -5059,8 +5066,10 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
     author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
     # What the probe of the added items found, or with none added, of the kept file items
-    # a changed `include` probes; nothing checked when neither ran. A github attestation
-    # given in the call probes every repository the source then holds, which it covers.
+    # a changed `include` probes; empty on a request narrowed to an audience for a mirrored
+    # recording source or tracker source with member access. Nothing checked when neither
+    # probe ran. A github attestation given in the call probes every repository the source
+    # then holds, which it covers.
     probe: KnowledgeSourceProbe = Field(default_factory=KnowledgeSourceProbe)
     copies: str = Field(default="", description=_COPIES)
     copies_withheld_at: str = Field(
@@ -5162,7 +5171,8 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         default=None,
         exclude_if=lambda value: value is None,
         description="With profile and dry_run: what the change would do to the source's "
-        "stored items; left out otherwise.",
+        "stored items, answered with the source's name and nothing else of it; left out "
+        "otherwise.",
     )
     group_evidence: KnowledgeSourceGroupEvidencePreview | None = Field(
         default=None,
@@ -5619,12 +5629,15 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     propose: KnowledgeSourcePropose | None = Field(default=None, description=_PROPOSE)
     # Legal holds, answered to a namespace admin only: whether a hold names the source
     # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
-    # many of its documents any hold preserves (by the source or by address), and per
-    # cause the deletions of its documents that wait on a hold.
+    # many of the documents you read of it any hold preserves (by the source or by
+    # address), and per cause the deletions of its documents that wait on a hold.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
     documents_on_hold: int | None = None
     deferred_deletions: dict[str, int] | None = None
+    # True when your labels may hide a document of the namespace, so `deferred_deletions`,
+    # which counts every document's records, is left out; absent otherwise.
+    hold_counts_withheld: bool | None = None
     # The source's retirements and removals over the last 30 days, by mechanism and cause,
     # and its newest listing decision, for its namespace's admins; absent for other callers,
     # and for a mirrored source.
@@ -5700,7 +5713,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         "namespace admins only, null otherwise.",
     )
     # Decisions mined from this source's documents that the cascade retired, deleted for
-    # good or kept after their document was removed.
+    # good or kept after their document was removed, of those whose row you can read
+    # (`deleted` reads 0 when your labels leave rows of the namespace out).
     cascade: CascadeCounts = Field(default_factory=CascadeCounts)
     # Decisions mined from this source's live documents: those a removal would retire or
     # delete, and those a person stands behind that would stay. Approximate: a row a

@@ -129,12 +129,12 @@ def test_cli_prints_withheld_not_zero(
     assert (code, err) == (0, "")
     assert out.split("\n") == [
         "copy rule runbooks revision 3, from alice-notes: run, source counts withheld",
-        "applied 1, failed 0; 1 undecided before this call",
+        "applied 1; 1 undecided before this call",
         "outcome: ran",
         "  runbook/deploy: proposed",
         "",
     ]
-    for word in ("matched", "would_apply", "noop", "refused", "already_copied", "None"):
+    for word in ("matched", "would_apply", "failed", "noop", "refused", "already_copied", "None"):
         assert word not in out
 
 
@@ -221,6 +221,30 @@ def test_a_row_says_in_words_why_a_memory_is_not_copied(
     # The JSON keeps the codes.
     code, out, _ = _run(capsys, "--json")
     assert json.loads(out)["rows"] == rows
+
+
+def test_a_kind_row_refused_for_its_label_says_what_the_owner_can_do(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a decision's or another kind's row a run refused for a label stored apart
+    is printed as a label too wide, whose fix never lets the row through, or does not say
+    what the owner can do."""
+    rows = [
+        {"memory_key": "d", "status": "refused", "reason": "kind_row_apart"},
+        {"memory_key": "w", "status": "refused", "reason": "label_too_wide"},
+    ]
+    reply = {**ANSWER, "rows": rows, "reasons": {"kind_row_apart": 1, "label_too_wide": 1}}
+    _wired(monkeypatch, tmp_path, _Wire(reply))
+    code, out, _ = _run(capsys)
+    assert code == 0
+    lines = out.split("\n")
+    kind = (
+        "a decision's or another kind's row cannot be copied apart here; narrow the rule's "
+        "type, key prefix or tags, or have the destination's default label cover the source"
+    )
+    assert f"  d: skipped, {kind}" in lines
+    assert "  w: skipped, its copy's label would name too many namespaces" in lines
+    assert f"reasons: 1 {kind}; 1 its copy's label would name too many namespaces" in lines
 
 
 RULE: dict[str, Any] = {
@@ -446,18 +470,18 @@ def test_list_prints_the_last_run_and_the_next_due(
     assert (code, err) == (0, "")
     assert out.split("\n") == [
         f"a-ran {_HEAD}{_LIVE}"
-        "last run 2030-01-03T03:04:05 ran: proposed 2, failed 1, 5 undecided; "
+        "last run 2030-01-03T03:04:05 ran: proposed 2 that every reader sees, failed 1, 5 undecided that every reader sees; "
         "next due 2030-01-04T03:04:05",
         _SELECTS,
         f"b-never {_HEAD}{_LIVE}never run; next due 2030-01-02T03:04:05",
         _SELECTS,
         f"c-refused {_HEAD}schedule: none; "
-        "last run 2030-01-03T03:04:05 refused (restricted): proposed 0, failed 0, 5 undecided",
+        "last run 2030-01-03T03:04:05 refused (restricted): proposed 0 that every reader sees, failed 0, 5 undecided that every reader sees",
         _SELECTS,
         f"d-never {_HEAD}schedule: none; never run",
         _SELECTS,
         f"e-by-hand {_HEAD}schedule: none; "
-        "last run by hand 2030-01-03T03:04:05 ran: proposed 2, failed 1, 5 undecided",
+        "last run by hand 2030-01-03T03:04:05 ran: proposed 2 that every reader sees, failed 1, 5 undecided that every reader sees",
         _SELECTS,
         "",
     ]
@@ -478,7 +502,7 @@ def test_list_prints_no_reason_the_server_withheld(
     _wired(monkeypatch, tmp_path, _Rules(rules))
     code, out, err = _copy_rule(capsys, "list")
     assert (code, err) == (0, "")
-    counts = ": proposed 0, failed 0, 5 undecided"
+    counts = ": proposed 0 that every reader sees, failed 0, 5 undecided that every reader sees"
     assert out.split("\n") == [
         f"runbooks {_HEAD}schedule: none; last run 2030-01-03T03:04:05 refused{counts}",
         _SELECTS,
@@ -487,6 +511,25 @@ def test_list_prints_no_reason_the_server_withheld(
         _SELECTS,
         "",
     ]
+
+
+def test_list_prints_no_failed_count_for_a_source_the_caller_does_not_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The server names a rule's source and counts its failed writes only to a reader of
+    the source; anyone else reads a blank source and `failed` 0. A failed write is the
+    source's, so that line prints no count of them, least of all 0."""
+    unread = {**LAST_RUN, "reason": None, "failed": 0}
+    rules = [{**RULE, "from_namespace": "", "last_run": unread, "next_due": None}]
+    _wired(monkeypatch, tmp_path, _Rules(rules))
+    code, out, err = _copy_rule(capsys, "list")
+    assert (code, err) == (0, "")
+    line = out.split("\n")[0]
+    assert line.endswith(
+        "last run 2030-01-03T03:04:05 ran: "
+        "proposed 2 that every reader sees, 5 undecided that every reader sees"
+    )
+    assert "failed" not in line
 
 
 def test_schedule_against_a_server_that_ignores_the_fields_fails_and_says_so(
@@ -1010,7 +1053,7 @@ def test_runs_reads_the_audit_log_as_the_dashboard_does(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     ran = {**SUBJECT, "dry_run": False, "would_apply": 0, "applied": 2, "authorized_by": "alice"}
-    kept = {name: ran[name] for name in ("rule_id", "revision", "dry_run", "failed")}
+    kept = {name: ran[name] for name in ("rule_id", "revision", "dry_run")}
     hidden = {"source_counts": "withheld"}
     withheld = {**kept, **hidden, "applied": 1, "authorized_by": "alice"}
     rows = [
@@ -1036,7 +1079,7 @@ def test_runs_reads_the_audit_log_as_the_dashboard_does(
     counts = "applied 2, failed 0, noop 1, refused 0"
     assert out.split("\n") == [
         f"2030-01-03T03:04:05.000  runbooks revision 3  scheduled run: {counts}; by alice",
-        "2030-01-03T02:00:00.000  runbooks revision 3  requested run: applied 1, failed 0, "
+        "2030-01-03T02:00:00.000  runbooks revision 3  requested run: applied 1, "
         "source counts withheld; by alice, requested by ci-bot",
         f"2030-01-03T01:00:00.000  runbooks revision 3  requested run: {counts}; "
         "by alice, requested by ci-bot",

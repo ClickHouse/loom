@@ -4,12 +4,13 @@ for the tests that check which workflow jobs and modes run."""
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 
 
-def expression_value(expression: str, context: dict[str, object]) -> object:
+def expression_value(expression: str, context: Mapping[str, object]) -> object:
     """The expression's value, worked out as Python: `&&`, `||`, `!`, `==`/`!=` on
-    strings, the contexts as lookups. `&&` and `||` answer one of their operands, as
-    on GitHub.
+    strings, `startsWith` on strings, the contexts as lookups. `&&` and `||`
+    answer one of their operands, as on GitHub.
 
     It covers the operators the workflows here use, the way they use them. It
     differs from GitHub elsewhere: GitHub's `!` binds tighter than `==` and
@@ -27,5 +28,9 @@ def expression_value(expression: str, context: dict[str, object]) -> object:
     text = re.sub(r"\b(inputs|github)\.([\w]+)", lambda m: f"C({m.group(0)!r})", text)
     text = text.replace("cancelled()", "False").replace("&&", " and ").replace("||", " or ")
     text = re.sub(r"!(?!=)", " not ", text)
+
+    def starts_with(value: str, prefix: str) -> bool:
+        return value.casefold().startswith(prefix.casefold())
+
     # eval of our own workflow file's expressions, rewritten to Python above.
-    return eval(text, {"N": context["N"], "C": context["C"]})
+    return eval(text, {"N": context["N"], "C": context["C"], "startsWith": starts_with})

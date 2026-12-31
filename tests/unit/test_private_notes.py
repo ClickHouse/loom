@@ -18,8 +18,15 @@ from server.auth import service_accounts
 from server.auth.authz import Role
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.auth.personal_namespace import AbsorbUnlanded, PersonalNamespaceBusy
 from server.core import request_work
-from server.core.errors import KeyInUseError, PrivateUnavailableError
+from server.core.errors import (
+    BackendUnavailableError,
+    KeyInUseError,
+    LoomServerError,
+    OverloadedError,
+    PrivateUnavailableError,
+)
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import private_echo, private_notes, write
 from server.memory.domain.trust import fold_principal, subject_of
@@ -131,6 +138,39 @@ def test_the_dashboard_drops_the_step_meant_for_an_agent() -> None:
     dialog = Path(__file__).resolve().parents[2] / "frontend/src/flows/AddMemoryDialog.tsx"
     step = re.search(r'const FOR_AGENTS = "(.+)";', dialog.read_text(encoding="utf-8"))
     assert step and private_notes.refusal("busy").endswith(f"second.{step[1]}")
+
+
+@pytest.mark.parametrize(
+    ("raised", "answered", "wait", "said"),
+    [
+        (PersonalNamespaceBusy("personal-ann"), OverloadedError, 1, "busy"),
+        (AbsorbUnlanded(ORG), BackendUnavailableError, 60, "absorb"),
+    ],
+)
+def test_a_home_not_made_yet_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+    raised: Exception,
+    answered: type[LoomServerError],
+    wait: int,
+    said: str,
+) -> None:
+    """Another request making the namespace clears in a second; an absorb that brings the
+    org may take hours."""
+
+    async def no_home(*_: Any, **__: Any) -> None:
+        return None
+
+    async def provision(*_: Any) -> None:
+        raise raised
+
+    monkeypatch.setattr(private_notes, "home_of", no_home)
+    monkeypatch.setattr(private_notes, "ensure_personal_namespace", provision)
+    monkeypatch.setattr(private_notes, "get_client", lambda: None)
+    with pytest.raises(answered) as refused:
+        asyncio.run(private_notes._home_or_new(ORG, ANN))
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["retry_after_s"]) == (503, wait)
+    assert detail["message"] == private_notes.refusal(said)
 
 
 @pytest.mark.parametrize("op", ["memory.set", "memory.pin"])

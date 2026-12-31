@@ -715,7 +715,7 @@ def row_env(monkeypatch: pytest.MonkeyPatch) -> NS:
         ]
         return queue.Asserted({i: e.asserted[i] for i, _ in rows if i in e.asserted}, undos)
 
-    async def head(org: str, namespace: str, mid: str) -> Any:
+    async def head(org: str, namespace: str, mid: str, *, selected: Any = None) -> Any:
         return e.heads.get(mid)
 
     async def retire(org: str, namespace: str, row: Any, peer: Any, *, why: Any) -> Any:
@@ -6740,6 +6740,43 @@ async def test_a_flag_against_a_row_no_longer_live_is_cleared_with_its_audit(
     assert row_env.stamped == ["office_city"]
 
 
+@pytest.mark.parametrize("case", ["target", "same_key", "flags", "undecided"])
+async def test_an_ambiguous_peer_is_excluded_before_ranking(case: str) -> None:
+    key = "office_city" if case == "same_key" else "first"
+    rows = [_peer_row("m2", "s2", "valid", "Paris")]
+    near = [_near("s2", "valid", 0.3), _near("s3", key, 0.1)]
+    if case == "target":
+        rows.append(_peer_row("m1", "s3", key, "London"))
+    else:
+        near.append(_near("s4", "other", 0.2))
+        rows.append(_peer_row("m3", "s3", key, "London"))
+        rows.append(_peer_row("m3", "s4", "other", "Rome") | {"undecided": case == "undecided"})
+    flagged = frozenset({"m2", "m3"}) if case == "flags" else frozenset()
+    cluster = await queue.cluster_peers(
+        _q(memory_id="m1"), floor=0.6, limit=2, prefer=flagged, ch=_ClusterCH(near, rows)
+    )
+    assert [p["memory_id"] for p in cluster.peers] == ["m2"]
+    assert not cluster.flags_left
+
+
+async def test_a_restored_copy_cannot_replace_the_queued_row_before_the_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = _mem()
+    copy = _mem(session_id="other", version=2)
+
+    async def get_by_id(memory_id: str, **kw: Any) -> Any:
+        return row if kw.get("at_key") == queue.key_identity(row) else copy
+
+    async def protected(*args: Any) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(resolver.memory_repo, "get_by_id", get_by_id)
+    monkeypatch.setattr(queue, "protected_ids", protected)
+    fresh, _ = await resolver._still_unprotected("o", row, [])
+    assert fresh is row
+
+
 async def test_a_row_whose_flags_are_all_dead_is_released_and_never_left_conflicted(
     row_env: NS,
 ) -> None:
@@ -6836,6 +6873,11 @@ async def test_unlinking_a_pair_leaves_other_flags_and_reactivates_a_row_left_wi
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", write)
     monkeypatch.setattr(memory_repo, "mirror_status_to_embeddings", mirror)
+    # The same id and hash under a different lock cannot lose its flag.
+    original = _mem("m1", agent="other", status="conflicted", conflict_with=["m2"])
+    assert not await resolver._unlink("o", original, "m2")
+    assert written == []
+
     assert await resolver._clear("o", stored["m1"], stored["m2"]) is True
     by_id = {w["memory_id"]: w for w in written}
     assert by_id["m1"]["conflict_with"] == ["m9"] and by_id["m1"]["status"] == "conflicted"
@@ -6931,7 +6973,7 @@ def retire_env(monkeypatch: pytest.MonkeyPatch) -> NS:
 
     e.heads = {}  # the loser's head, read when nothing was tracked
 
-    async def head(org: str, namespace: str, mid: str) -> Any:
+    async def head(org: str, namespace: str, mid: str, *, selected: Any = None) -> Any:
         return e.heads.get(mid)
 
     monkeypatch.setattr(resolver, "_head", head)

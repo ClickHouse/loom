@@ -1401,8 +1401,13 @@ was served nothing.
   value that matches a refusal has `withheld: "refused"`. A key that ever held a `high`
   version has `withheld: "high"` on `served` and on `now`: `memory.get` with `version`
   reads it, checks the role and writes the sensitive-read audit row. The text of a key
-  its writer deleted since is returned, marked `since: "deleted"`. A failed fence read
-  refuses the call with 503.
+  its writer deleted since is returned, marked `since: "deleted"`. Each version named is
+  read at itself, as `memory.get` with `version` reads it: the key's versions at or below
+  it, with one versions statement for each slice of the versions named that fits one
+  form field, so the number of those statements depends on the versions its receipts
+  name alone, never on how many versions a key holds or on versions the caller may not
+  read. The rows they read include such versions, and the refusal probe's statements
+  follow the answers, as for `memory.get`. A failed fence read refuses the call with 503.
 - **A document's passages are those of the ingestion the run read.** A passage is
   returned while its ingestion is stored: a chunk an erasure stamped, a document an
   unfinished erasure may cover and a copy withheld from reads are not returned. A
@@ -1962,7 +1967,7 @@ When reads answer and this returns nothing, the server log says why:
 | Log line                                                              | Meaning                                                                                                                                                                                                                                             |
 | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `read receipts not written: a live replica is older than migration …` | A replica of an older build still serves. The line carries the answers not recorded since the process started, or says the read was refused for a read `audit_reads_required` covers.                                                               |
-| `read receipts not written: no recent read of the replica list`       | The process's heartbeat has no recent read of the list of live replicas. The line carries the answers not recorded since the process started, or says the read was refused for a read `audit_reads_required` covers.                                |
+| `read receipts not written: no recent read of the replica list`       | The process has no recent read of the list of live replicas. The line carries the answers not recorded since the process started, or says the read was refused for a read `audit_reads_required` covers.                                            |
 | `loom.read_receipts rows dropped past the queue bound`                | The store is slower than the reads. The line carries the rows dropped since the process started. `loom.read_receipts_private` has a line of its own.                                                                                                |
 | `loom.read_receipts insert failed`                                    | An insert failed. The line carries the inserts failed since the process started, the rows this insert lost and the error. `loom.read_receipts_private` has a line of its own.                                                                       |
 | `read-receipt note failed`                                            | A note raised. The read answered, and that revision was not noted.                                                                                                                                                                                  |
@@ -2153,7 +2158,12 @@ end-user token for them carries the subject `user:<id>`, which a row stores as i
   not), an account whose verified contact email it is, a grant written under it (revoked
   included), or a `request` row of the op ledger whose subject it is with no
   `impersonated_by`, the trace an operator-minted user token leaves
-  (`aliases.held_by_loom_principal`). Under the Postgres authority the grants, the accounts
+  (`aliases.held_by_loom_principal`). The grant and the `request` row are matched by the
+  bare address: a grant written under `user:<address>` and the `request` rows of an
+  end-user token (`subject` = `user:<address>`) do not make the address a Loom principal,
+  so a person erasure deletes that end user's read records and scrubs its ledger rows,
+  while its `user:<address>` grants stay until a user erasure of the address. Under the
+  Postgres authority the grants, the accounts
   and their links are read from their Postgres heads, which hold every grant written and
   every link made or dropped since the copy, and a non-ASCII capital folds there as it does
   in ClickHouse. Until the grants' and the links' copies have passed the check cannot be

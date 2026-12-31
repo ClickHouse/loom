@@ -62,8 +62,8 @@ def test_outcome_run_negative_emits_one_harm_per_resolved_row(env) -> None:
     fake, events = env
     fake.all.append(
         [
-            {"memory_id": "id-a", "memory_key": "k1"},
-            {"memory_id": "id-b", "memory_key": "k2"},
+            {"memory_id": "id-a", "memory_key": "k1", "namespace": "n"},
+            {"memory_id": "id-b", "memory_key": "k2", "namespace": "n"},
         ]
     )
     out = asyncio.run(
@@ -88,13 +88,13 @@ def test_outcome_run_positive_and_used_are_unchanged(env) -> None:
     from server.memory.app.ops import handle_memory_outcome_run
 
     fake, events = env
-    fake.all.append([{"memory_id": "id-a", "memory_key": "k1"}])
+    fake.all.append([{"memory_id": "id-a", "memory_key": "k1", "namespace": "n"}])
     asyncio.run(
         handle_memory_outcome_run(
             MemoryOutcomeRunInput(org="o", namespace="n", outcome="positive", memory_keys=["k1"])
         )
     )
-    fake.all.append([{"memory_id": "id-a", "memory_key": "k1"}])
+    fake.all.append([{"memory_id": "id-a", "memory_key": "k1", "namespace": "n"}])
     asyncio.run(
         handle_memory_outcome_run(
             MemoryOutcomeRunInput(org="o", namespace="n", outcome="used", memory_keys=["k1"])
@@ -232,17 +232,57 @@ _ID_A = "00000000-0000-0000-0000-00000000000a"
 _ID_B = "00000000-0000-0000-0000-00000000000b"
 
 
+@pytest.mark.parametrize(
+    ("removal", "labelled_org", "withheld"),
+    [(True, False, True), (False, True, True), (False, False, False)],
+    ids=["scope-reads-labels", "labelled-org", "plain-org"],
+)
+def test_an_outcome_of_recalled_keys_holds_its_store_figures_back_where_a_row_may_be_hidden(
+    env, monkeypatch, removal, labelled_org, withheld
+) -> None:
+    """Fails when memory.outcome_run's read of the recalled rows (`_recalled_rows`) keeps
+    the request's store figures in an org that may hold a row its caller is not served:
+    the read prunes by the namespace name and judges after the merge, so its rows and bytes
+    grow with a row at the key that the caller's labels leave out, and `Server-Timing` and
+    the ledger row would tell that row from no row. Decided by the scope and the org before
+    the read: a scope that reads a label column holds them back whatever the org check
+    answers, and otherwise an org that holds no labelled row keeps its figures."""
+    from server.core import label_scope, request_work
+    from server.memory.app.ops import handle_memory_outcome_run
+
+    async def load(org, targets):
+        unheld = {"n": (_REMOVAL,)} if removal else {}
+        return label_scope.LabelScope(targets=tuple(targets), unheld=unheld)
+
+    async def possible(org: str) -> bool:
+        return labelled_org
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+    fake, _ = env
+    fake.all.append([{"memory_id": "id-a", "memory_key": "k1", "namespace": "n"}])
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        out = asyncio.run(
+            handle_memory_outcome_run(
+                MemoryOutcomeRunInput(
+                    org="o", namespace="n", outcome="positive", memory_keys=["k1"]
+                )
+            )
+        )
+    assert out.applied == 1
+    assert bag.store_parts_withheld is withheld
+
+
 def test_an_outcome_of_a_runs_keys_credits_and_counts_only_what_the_caller_reads(
     env, monkeypatch
 ) -> None:
     """Fails when memory.outcome_run counts in `keys_matched` a key the run's trace lists
     that the caller's label scope does not serve, credits a row of a served key that no
     served hit came from, or reads the recalled rows beyond the namespace's own: a
-    labelled row, stored in the derived shadow, would be credited and counted in `applied`
-    under the namespace named, where the usage fold finds no memory of the shadow's
-    (`_recalled_rows`). A key whose hits name no row of the namespace's own, a hit of the
-    shadow or one an older build logged, can take no credit: it is neither judged nor
-    counted."""
+    labelled row, stored in the derived shadow, would be credited and counted in
+    `applied`. A key whose hits name no row of the namespace's own, a hit of the shadow or
+    one an older build logged, can take no credit: it is neither judged nor counted."""
     from server.core import label_scope
     from server.memory import store as memory_repo
     from server.memory.app.ops import handle_memory_outcome_run

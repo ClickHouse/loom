@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from server.core import lease_writes, pg, pg_lease, rmt_carry
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, ErasureUnfinished
 from server.erasure.store import consent, steps_pg
 from server.memory.store import blacklist_policy, pg_memory, refusals, summary_sources
 from server.settings import settings
@@ -178,10 +178,10 @@ async def test_an_open_erasure_refuses_a_digest_before_its_delivery(
 
     async def unfinished(*_a: Any) -> None:
         log.append(("check", None))
-        raise refusals.ErasureUnfinished("an erasure is running", whole_namespace=True)
+        raise ErasureUnfinished("an erasure is running", whole_namespace=True)
 
     monkeypatch.setattr(refusals, "check_postgres", unfinished)
-    with pytest.raises(refusals.ErasureUnfinished):
+    with pytest.raises(ErasureUnfinished):
         await summary_sources.insert_verified_summaries(_CH(log), [ROW])
     assert fences == []
     assert _kinds(log) == ["BEGIN", "lock", "check", "ROLLBACK"]

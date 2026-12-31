@@ -617,7 +617,7 @@ def test_the_session_delete_refusal_names_the_session_and_the_namespace_through_
 
     monkeypatch.setattr(conversations.session_lexical, "session_writers", _two_writers)
     monkeypatch.setattr(conversations, "my_writer_list", _mine)
-    message = _raised(conversations._authorize_session_delete(ORG, name, name, "alice"))
+    message = _raised(conversations._authorize_session_delete(ORG, name, name, "alice", "alice"))
     quoted = quoted_name(name)
     assert message == (
         f"part of session {quoted} was written by another writer or before Loom recorded "
@@ -1097,8 +1097,8 @@ def test_the_org_directory_names_the_org_through_the_rule(
     row, change, words = _DIRECTORY[text]
 
     @asynccontextmanager
-    async def _changing(org: str) -> AsyncIterator[dict[str, Any] | None]:
-        yield row
+    async def _changing(org: str) -> AsyncIterator[tuple[dict[str, Any] | None, list[Any]]]:
+        yield row, []
 
     async def _used(org: str) -> bool:
         return True
@@ -1368,10 +1368,9 @@ def test_an_org_update_refusal_names_the_org_through_the_rule(
         return {"version": 3}
 
     monkeypatch.setattr(org_ops, "_admin", lambda **kwargs: "admin")
-    monkeypatch.setattr(org_ops, "current_caller", lambda: ("alice", org))
     monkeypatch.setattr(org_ops.org_admin_changes, "org_here", _row)
     change, words = _UPDATES[text]
-    with pytest.raises(LoomServerError) as refused:
+    with acting_as(principal(org=org)), pytest.raises(LoomServerError) as refused:
         asyncio.run(org_ops.handle_update(OrgUpdateInput(name=org, version=1, **change)))
     _reads(refused.value.message, words.format(org=quoted_name(org)), org)
 

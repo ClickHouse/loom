@@ -17,9 +17,13 @@ from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import lexical_leg, rewrite_leg, search, search_legs
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery
+from server.llm.embedding_route import Reads
 from server.observability import degradations
 from server.settings import settings
 from tests.unit.fusion_fake import DEFAULT_FUSION
+
+# A search's reads: one standard namespace, which no route of these tests serves.
+READS = Reads.of("acme", ("default",))
 
 
 def _input(**fields: Any) -> KnowledgeSearchInput:
@@ -45,7 +49,8 @@ class _Model:
 def world(monkeypatch: pytest.MonkeyPatch) -> tuple[_Model, list[str]]:
     model, embedded = _Model("A deploy rolls back by redeploying the previous image."), []
 
-    async def embed(_embedder: object, text: str) -> list[float]:
+    async def embed(_embedder: object, text: str, *, reads: object) -> list[float]:
+        assert reads == READS  # the answer embeds as the search's own query does
         embedded.append(text)
         return [0.5, 0.5]
 
@@ -62,9 +67,9 @@ async def test_a_rewrite_ranks_by_the_query_and_its_hypothetical_answer(
     """Fails when the leg's vector is not the query embedded with the model's answer, or
     a search that ran it names it served otherwise."""
     model, embedded = world
-    assert await rewrite_leg.resolve(_input(rewrite="on")) == ([0.5, 0.5], None)
+    assert await rewrite_leg.resolve(_input(rewrite="on"), reads=READS) == ([0.5, 0.5], None)
     assert embedded == [f"how do deploys roll back\n{model.answer}"]
-    assert await rewrite_leg.resolve(_input()) == ((), None)
+    assert await rewrite_leg.resolve(_input(), reads=READS) == ((), None)
     assert model.calls == 1
 
 
@@ -81,7 +86,7 @@ async def test_a_search_with_no_vector_ranking_is_served_without_a_rewrite(
     """Fails when a search ordered by date, or lexical only, calls the model for a leg
     nothing would rank by, or does not say why it served none."""
     model, _ = world
-    vector, off = await rewrite_leg.resolve(_input(rewrite="on", **fields))
+    vector, off = await rewrite_leg.resolve(_input(rewrite="on", **fields), reads=READS)
     assert vector == () and off is not None
     assert (off.field, off.requested, off.served, off.setting, off.reason) == (
         "rewrite",
@@ -100,7 +105,7 @@ async def test_the_setting_off_serves_no_rewrite_and_names_itself(
     answer does not name the setting that served it off."""
     model, _ = world
     monkeypatch.setattr(settings, "search_rewrite_enabled", False)
-    vector, off = await rewrite_leg.resolve(_input(rewrite="on"))
+    vector, off = await rewrite_leg.resolve(_input(rewrite="on"), reads=READS)
     assert vector == () and off is not None
     assert (off.served, off.setting, off.reason) == ("off", "search_rewrite_enabled", None)
     assert model.calls == 0
@@ -112,7 +117,7 @@ async def test_a_read_that_may_call_no_model_serves_no_rewrite(
     """Fails when a read under `reads_llm_free` calls the model for its rewrite."""
     model, _ = world
     monkeypatch.setattr(rewrite_leg, "reads_llm_free", lambda: True)
-    vector, off = await rewrite_leg.resolve(_input(rewrite="on"))
+    vector, off = await rewrite_leg.resolve(_input(rewrite="on"), reads=READS)
     assert vector == () and off is not None and off.setting == "reads_llm_free"
     assert model.calls == 0
 
@@ -125,7 +130,7 @@ async def test_a_deployment_with_no_model_serves_no_rewrite_and_notes_nothing(
     model, embedded = world
     monkeypatch.setattr(settings, "llm_provider", "none")
     with degradations.scoped():
-        vector, off = await rewrite_leg.resolve(_input(rewrite="on"))
+        vector, off = await rewrite_leg.resolve(_input(rewrite="on"), reads=READS)
         noted = degradations.current()
     assert vector == () and off is not None
     assert (off.served, off.setting, off.reason) == ("off", "llm_provider", None)
@@ -141,7 +146,7 @@ async def test_a_model_that_fails_or_outlasts_its_bound_serves_the_search_withou
     model, embedded = world
     model.error = error
     with degradations.scoped(), caplog.at_level(logging.WARNING):
-        vector, off = await rewrite_leg.resolve(_input(rewrite="on"))
+        vector, off = await rewrite_leg.resolve(_input(rewrite="on"), reads=READS)
         noted = degradations.current()
     assert vector == () and off is not None and off.reason == "no_answer"
     assert any("knowledge: rewrite_dropped" in note for note in noted)
@@ -155,12 +160,12 @@ async def test_an_answer_that_cannot_be_embedded_serves_the_search_without_it(
     """Fails when an embedder failure on the rewrite fails the search, or leaves no
     degradation note."""
 
-    async def broken(_embedder: object, _text: str) -> list[float]:
+    async def broken(_embedder: object, _text: str, **_k: object) -> list[float]:
         raise RuntimeError("embedder down")
 
     monkeypatch.setattr(rewrite_leg, "bounded_embed", broken)
     with degradations.scoped():
-        vector, off = await rewrite_leg.resolve(_input(rewrite="on"))
+        vector, off = await rewrite_leg.resolve(_input(rewrite="on"), reads=READS)
         noted = degradations.current()
     assert vector == () and off is not None and off.reason == "embed_failed"
     assert any("knowledge: rewrite_dropped" in note for note in noted)

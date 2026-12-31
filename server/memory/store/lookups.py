@@ -10,7 +10,7 @@ from typing import Any
 from server.core import label_scope, pg
 from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.memory.domain import probation
-from server.memory.domain.search_sql import EMBEDDINGS
+from server.memory.domain.search_sql import EMBEDDINGS, user_session_bounds
 from server.memory.domain.search_types import split_chunk_key
 from server.memory.domain.set_chunk_session import CAPTURE_SOURCE, set_chunk_session_id
 
@@ -74,6 +74,8 @@ async def find_by_identifier(
     scope: str = "private",
     agent: str = "*",
     user_id: str | None = None,
+    session_id: str | None,
+    session_ids: list[str],
     ch: _CHClient | None = None,
     case_insensitive: bool = False,
     order: str = "cosine",
@@ -127,11 +129,12 @@ async def find_by_identifier(
     for i, v in enumerate(ids):
         params[f"id{i}"] = v
     # Identity eligibility MUST match the main vector leg (_build_where): this
-    # feeds memory.ask synthesis at rank 1.0, so a missing scope/agent/user
-    # predicate would inject another agent's or user's own memories into a
+    # feeds memory.ask synthesis at rank 1.0, so a missing scope/agent/user/session
+    # predicate would inject another agent's, user's or session's memories into a
     # grounded answer on a shared namespace. Scope `private` is per-agent (agent
     # '*'/'-' = cross-agent read); shared rows carry the sentinel agent, so the scope
-    # predicate alone is right there. TTL drop mirrors the main leg too.
+    # predicate alone is right there. The user, the session and the session set are the
+    # fact leg's terms (`user_session_bounds`). TTL drop mirrors the main leg too.
     ident_where = [
         "org = {org:String}",
         await label_scope.where(
@@ -146,9 +149,7 @@ async def find_by_identifier(
     if scope == "private" and agent not in ("*", "-"):
         ident_where.append("agent = {agent:String}")
         params["agent"] = agent
-    if user_id is not None:
-        ident_where.append("user_id = {user_id:String}")
-        params["user_id"] = user_id
+    ident_where.extend(user_session_bounds(user_id, session_id, session_ids, params, alias=""))
     ident_where.append(f"({conds})")
     where_sql = " AND ".join(ident_where)
     qv = [float(x) for x in (query_embedding or []) if isinstance(x, (int, float))]
@@ -184,19 +185,35 @@ _CHUNK_KEY = "org, namespace, session_id, chunk_index, content_sha256"
 
 
 async def with_parent_classes(
-    rows: list[dict[str, Any]], *, org: str, namespace: str, ch: _CHClient | None = None
+    rows: list[dict[str, Any]],
+    *,
+    org: str,
+    namespace: str,
+    scope: str = "private",
+    agent: str = "*",
+    user_id: str | None = None,
+    session_id: str | None,
+    session_ids: list[str],
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """`rows`, chunk rows that name their `parent_memory_key`, each with `parent_classes`:
-    the classes the live rows of its parent key store under any identity in `namespace`
-    (`provenance.chunk_class`), `[]` for a chunk with no parent key or none the read finds,
-    and `parent_unattested_external`: whether one of those rows is an `external` row no
-    attestation covers (`verified`), which memory.ask's probation reads for the chunk, as
-    the chunk leg names it. For a chunk whose parent the read finds no row of it is false.
+    the classes the live rows of its parent key store in `namespace` inside the bounds
+    the chunks were read under (`provenance.chunk_class`), `[]` for a chunk with no parent
+    key or none the read finds, and `parent_unattested_external`: whether one of those
+    rows is an `external` row no attestation covers (`verified`), which memory.ask's
+    probation reads for the chunk, as the chunk leg names it. For a chunk whose parent the
+    read finds no row of it is false.
     While the ask's pool holds such rows out it is also true for a chunk the hold takes by
     the class its own row stores or by the turns it copies (`held_by_copied_turns`). One
     keyed read over the parent keys `rows` name, after the chunk reads: the parent keys
     bound as constants let the `memory_key` skip index prune, where a join keyed by a
     chunk read's subquery would run its scan of the chunks' text a second time.
+
+    The bounds are the finders': the agent under scope `private` with an agent named, the
+    user when one is named, and the session and the session set (`user_session_bounds`).
+    A row of the key outside them classes and holds no chunk, and a read that names none
+    of them reads the key's rows under any identity. The session and the session set are
+    required, so no caller reads every session by leaving them out.
 
     Under the Postgres authority the read is of the heads (`pg_memory.parent_heads`), as
     the chunk leg's is: a long `memory.set` value's chunks reach ClickHouse once the write
@@ -205,10 +222,21 @@ async def with_parent_classes(
     revision the classes of the version before; neither holds them."""
     keys = sorted({str(r.get("parent_memory_key") or "") for r in rows} - {""})
     parents: dict[str, tuple[list[str], bool]] = {}
+    bound_agent = agent if scope == "private" and agent not in ("*", "-") else None
     if keys and pg.enabled():
         from server.memory.store import pg_memory
 
-        read = await pg_memory.parent_heads(org, namespace, [], keys)
+        read = await pg_memory.parent_heads(
+            org,
+            namespace,
+            [],
+            keys,
+            agent=bound_agent,
+            user_id=user_id,
+            session_id=session_id,
+            session_ids=session_ids,
+            run_id=None,
+        )
         parents = {
             k: (list(h.classes), bool(h.unattested_external)) for k, h in read.key_heads.items()
         }
@@ -216,6 +244,11 @@ async def with_parent_classes(
         ch = ch or _default_client()
         params: dict[str, Any] = {"org": org, "keys": keys}
         names = await label_scope.where(params, org=org, targets=[namespace], table=EMBEDDINGS)
+        reach = ["memory_key IN {keys:Array(String)}"]
+        if bound_agent is not None:
+            reach.append("agent = {agent:String}")
+            params["agent"] = bound_agent
+        reach += user_session_bounds(user_id, session_id, session_ids, params, alias="")
         found = await ch.query_all(
             f"""
             SELECT memory_key, groupUniqArray(source_class) AS parent_classes,
@@ -225,7 +258,7 @@ async def with_parent_classes(
             WHERE org = {{org:String}}
               AND {names}
               AND tombstoned_at IS NULL
-              AND memory_key IN {{keys:Array(String)}}
+              AND {" AND ".join(reach)}
             GROUP BY memory_key
             """,
             params=params,
@@ -241,6 +274,13 @@ async def with_parent_classes(
     return await held_by_copied_turns(out, org=org, namespace=namespace, ch=ch)
 
 
+# A link that names a turn: the link of an imported chunk with no user names its chunk in
+# its place, the first half of the chunk's hash (`chunk_links.chunk_link_id`), and copies
+# no turn, so a read of turns leaves it out whether or not the caller reads its chunk.
+_NAMES_A_TURN = (
+    "evidence_id IS NOT NULL"
+    " AND replaceAll(toString(evidence_id), '-', '') != substring(toString(content_sha256), 1, 32)"
+)
 # The chunks among `{chunks}`, those whose own row stores no class, each with what the
 # read found of the turns its links name: whether the evidence row of one of them stores
 # the class memory.ask's probation holds (`held`), how many of its links name a turn
@@ -267,7 +307,7 @@ _COPIED_TURNS_SQL = f"""
           AND namespace IN {{nss:Array(String)}}
           AND (session_id, chunk_index) IN {{chunks:Array(Tuple(String, UInt32))}}
           AND tombstoned_at IS NULL
-          AND evidence_id IS NOT NULL
+          AND {_NAMES_A_TURN}
     ) AS s
     LEFT JOIN (
         SELECT namespace, evidence_id,
@@ -283,7 +323,7 @@ _COPIED_TURNS_SQL = f"""
               WHERE org = {{org:String}}
                 AND namespace IN {{nss:Array(String)}}
                 AND (session_id, chunk_index) IN {{chunks:Array(Tuple(String, UInt32))}}
-                AND evidence_id IS NOT NULL
+                AND {_NAMES_A_TURN}
           )
         GROUP BY namespace, evidence_id
     ) AS t
@@ -313,7 +353,7 @@ _COPIED_HELD_SQL = f"""
                 WHERE org = {{org:String}}
                   AND namespace IN {{nss:Array(String)}}
                   AND (session_id, chunk_index) IN {{chunks:Array(Tuple(String, UInt32))}}
-                  AND evidence_id IS NOT NULL
+                  AND {_NAMES_A_TURN}
             )
           GROUP BY evidence_id
           HAVING argMax(source_class, created_at) = '{probation.HELD_TURN_CLASS}'
@@ -369,11 +409,14 @@ async def held_by_copied_turns(
     class the same session's other requests wrote at its indexes, under any writer, and
     those cut again for requests of no session share the session `-`. That only adds
     holds, and the second read is theirs too: a link another writer's request stored
-    names a turn that is not under the row's own. A chunk whose row stores a class has
-    neither limit: its hold reads no link. A key whose last field is no `UInt32`, the
-    type of a chunk's index, names no chunk: its row is a memory row keyed as a chunk
-    is, which copies no turn and is held as a fact is, when it stores `external` and
-    nobody attested it (`probation.read_row_is_probationary`)."""
+    names a turn that is not under the row's own. The link of an import with no user names
+    its chunk in place of a turn and copies none, so both reads leave it out
+    (`_NAMES_A_TURN`): a chunk the caller may not read neither holds one nor brings on the
+    second read. A chunk whose row stores a class has neither limit: its hold reads no
+    link. A key whose last field is no `UInt32`, the type of a chunk's index, names no
+    chunk: its row is a memory row keyed as a chunk is, which copies no turn and is held
+    as a fact is, when it stores `external` and nobody attested it
+    (`probation.read_row_is_probationary`)."""
     if not probation.held_out():
         return rows
     known = probation.copied_turn_holds()
@@ -453,6 +496,8 @@ async def find_chunks_by_identifier(
     scope: str = "private",
     agent: str = "*",
     user_id: str | None = None,
+    session_id: str | None,
+    session_ids: list[str],
     ch: _CHClient | None = None,
     case_insensitive: bool = False,
     markers: list[str] | None = None,
@@ -470,15 +515,15 @@ async def find_chunks_by_identifier(
     the root cause, file:line and fix PR sit in the chunk the fact was cut
     from. Same exact-substring predicate, same identity eligibility as the
     chunk leg (org, namespace, agent under scope `private` with an agent named,
-    user when one is named — a chunk stamped '-' is then excluded; chunks carry
-    no scope column), ordered by cosine relevance to
-    the question when a vector is given, else longest first. Rows come back in
-    the hit shape the injector reads: `memory_key` is the chunk key
-    `chunk:{session}:{idx}`, `content_excerpt` the chunk text, with the namespace
-    the chunk is stored in, its trace (`source_url`), the class its row stores
-    (`source_class`, which memory.ask's probation reads first) and its
-    `parent_memory_key`, whose classes `with_parent_classes` reads once over every chunk
-    an answer took (`provenance.chunk_class`)."""
+    user when one is named — a chunk stamped '-' is then excluded — and the session
+    and the session set the read is bounded to; chunks carry no scope column),
+    ordered by cosine relevance to the question when a vector is given, else
+    longest first. Rows come back in the hit shape the injector reads: `memory_key`
+    is the chunk key `chunk:{session}:{idx}`, `content_excerpt` the chunk text,
+    with the namespace the chunk is stored in, its trace (`source_url`), the class
+    its row stores (`source_class`, which memory.ask's probation reads first) and
+    its `parent_memory_key`, whose classes `with_parent_classes` reads once over
+    every chunk an answer took (`provenance.chunk_class`)."""
     ch = ch or _default_client()
     ids = [str(i).strip().lstrip("@") for i in (identifiers or []) if str(i).strip().lstrip("@")][
         :8
@@ -504,9 +549,7 @@ async def find_chunks_by_identifier(
     if scope == "private" and agent not in ("*", "-"):
         where.append("agent = {agent:String}")
         params["agent"] = agent
-    if user_id is not None:
-        where.append("user_id = {user_id:String}")
-        params["user_id"] = user_id
+    where.extend(user_session_bounds(user_id, session_id, session_ids, params, alias=""))
     where.append(f"({conds})")
     marks = [str(m) for m in (markers or []) if str(m).strip()][:16]
     if marks:
@@ -561,6 +604,8 @@ async def find_chunks_by_session_date(
     scope: str = "private",
     agent: str = "*",
     user_id: str | None = None,
+    session_id: str | None,
+    session_ids: list[str],
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Verbatim chunks whose SESSION date (the session digest's valid_at, the
@@ -571,10 +616,10 @@ async def find_chunks_by_session_date(
     last weekend" -> the weekend); a question about what was MENTIONED on a
     day needs the transcript clock instead. Same identity eligibility as the
     chunk leg (agent under scope `private` with an agent named, user when one
-    is named). Rows come back
-    in the injector's hit shape: `memory_key` = `chunk:{session}:{idx}`, with the
-    namespace the chunk is stored in, its `source_url`, its `source_class` and its
-    `parent_memory_key`, as `find_chunks_by_identifier` gives them."""
+    is named, and the session and the session set the read is bounded to). Rows
+    come back in the injector's hit shape: `memory_key` = `chunk:{session}:{idx}`,
+    with the namespace the chunk is stored in, its `source_url`, its `source_class`
+    and its `parent_memory_key`, as `find_chunks_by_identifier` gives them."""
     ch = ch or _default_client()
     if int(limit) <= 0 or not start_date or not end_date:
         return []
@@ -593,9 +638,7 @@ async def find_chunks_by_session_date(
     if scope == "private" and agent not in ("*", "-"):
         chunk_terms.append("c.agent = {agent:String}")
         params["agent"] = agent
-    if user_id is not None:
-        chunk_terms.append("c.user_id = {user_id:String}")
-        params["user_id"] = user_id
+    chunk_terms.extend(user_session_bounds(user_id, session_id, session_ids, params, alias="c"))
     where = [
         "c.org = {org:String}",
         label_scope.namespaces_sql(label, params, alias="c", table="loom.memory_chunks"),
@@ -674,6 +717,8 @@ async def find_by_key_facet(
     scope: str = "private",
     agent: str = "*",
     user_id: str | None = None,
+    session_id: str | None,
+    session_ids: list[str],
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Every active memory whose key ends in one of `facets` ("_age",
@@ -683,10 +728,10 @@ async def find_by_key_facet(
     attribute in the window, and top-k similarity returns the top k of it.
 
     Identity eligibility mirrors `find_by_identifier` and the main vector leg
-    (scope / agent / user_id / TTL / status): these rows reach synthesis, so a
-    missing predicate would leak another agent's or user's own facts on a
-    shared namespace. Ordered by key so one entity's facts sit together and a
-    truncated list is deterministic.
+    (scope / agent / user_id / session_id / session_ids / TTL / status): these rows
+    reach synthesis, so a missing predicate would leak another agent's, user's or
+    session's facts on a shared namespace. Ordered by key so one entity's facts sit
+    together and a truncated list is deterministic.
     """
     ch = ch or _default_client()
     fs = []
@@ -723,9 +768,7 @@ async def find_by_key_facet(
     if scope == "private" and agent not in ("*", "-"):
         where.append("agent = {agent:String}")
         params["agent"] = agent
-    if user_id is not None:
-        where.append("user_id = {user_id:String}")
-        params["user_id"] = user_id
+    where.extend(user_session_bounds(user_id, session_id, session_ids, params, alias=""))
     where.append(f"({conds})")
     return await ch.query_all(
         f"""
@@ -780,6 +823,8 @@ async def find_by_key_prefix(
     scope: str = "private",
     agent: str = "*",
     user_id: str | None = None,
+    session_id: str | None,
+    session_ids: list[str],
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Every active memory whose key starts with one of `prefixes` followed
@@ -823,9 +868,7 @@ async def find_by_key_prefix(
     if scope == "private" and agent not in ("*", "-"):
         where.append("agent = {agent:String}")
         params["agent"] = agent
-    if user_id is not None:
-        where.append("user_id = {user_id:String}")
-        params["user_id"] = user_id
+    where.extend(user_session_bounds(user_id, session_id, session_ids, params, alias=""))
     where.append(f"({conds})")
     # Rows are shared out per prefix (LIMIT n BY): with twelve prefixes and one
     # cap ordered by key, the entities late in the alphabet would lose every
@@ -875,6 +918,8 @@ async def find_by_content_terms(
     scope: str = "private",
     agent: str = "*",
     user_id: str | None = None,
+    session_id: str | None,
+    session_ids: list[str],
     cues: list[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
@@ -888,7 +933,7 @@ async def find_by_content_terms(
     `cues` — the question's own content words ("capital") — order each
     term's share so the row that answers comes before the rows that merely
     name the entity (e.g. six rows name "Italy" and the capital row sorts
-    fourth by key)."""
+    fourth by key). Identity eligibility mirrors `find_by_key_facet`."""
     ch = ch or _default_client()
     ts: list[str] = []
     for t in terms or []:
@@ -931,9 +976,7 @@ async def find_by_content_terms(
     if scope == "private" and agent not in ("*", "-"):
         where.append("agent = {agent:String}")
         params["agent"] = agent
-    if user_id is not None:
-        where.append("user_id = {user_id:String}")
-        params["user_id"] = user_id
+    where.extend(user_session_bounds(user_id, session_id, session_ids, params, alias=""))
     where.append(f"({conds})")
     cue_list = [
         " ".join(str(c).split()).strip().lower() for c in (cues or []) if len(str(c).strip()) >= 3

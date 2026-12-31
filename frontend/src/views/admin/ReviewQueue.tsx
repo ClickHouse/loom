@@ -90,6 +90,7 @@ import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import { BusyButton } from "../../components/ui/BusyButton";
+import { RetryNamespaceAccess } from "../../components/RetryNamespaceAccess";
 import { Loading } from "../../components/ui/Loading";
 import { JOB_KEY_MISSING, RESOLVER_OFF, useHealthProblems } from "../../components/ProblemsBanner";
 import { ScopeBadge } from "../../components/ScopeBadge";
@@ -124,6 +125,7 @@ import { isMemoryNamespace } from "../../lib/namespace";
 import { PageContainer } from "../../layout/PageContainer";
 import { docsText } from "../../lib/docsText";
 import { learningSource } from "../../lib/learningWords";
+import { CHANGES_ASKED, LOOM_SUGGESTED } from "../../lib/worklistWords";
 
 // The Decisions tab's code loads when the tab first opens, with its rows' quotes and review
 // actions.
@@ -374,6 +376,7 @@ export const OTHER_KINDS = [
   "evidence_changed",
   "stale_section",
   "stale_term",
+  "skill_evidence_changed",
   "stale_verification",
   "review",
   "suite_draft",
@@ -619,7 +622,8 @@ function countNotice(
       const missing = d.kinds.filter((k) => tabWork(work, [k]) === "unknown");
       if (!missing.length) return [];
       if (d.tab === "suggestions" && missing.length === 1) {
-        const list = missing[0] === SUGGESTION_KIND ? "links and kinds" : "change requests";
+        // The list whose count is missing, by its heading on the tab.
+        const list = missing[0] === SUGGESTION_KIND ? LOOM_SUGGESTED : CHANGES_ASKED;
         return [`${QUEUE_TABS.suggestions} (${list})`];
       }
       return [QUEUE_TABS[d.tab]];
@@ -1191,6 +1195,7 @@ export function ReviewQueue() {
           </p>
         </div>
       )}
+      <RetryNamespaceAccess key={`access/${scopeKey}`} read={queueRole} namespace={identity.namespace} />
       {notice && (
         <p className="mt-0 mb-3 text-sm text-text-muted" role="note">
           {notice}

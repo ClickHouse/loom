@@ -105,6 +105,20 @@ def keyed_main(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.usefixtures("keyed_main")
+@pytest.mark.parametrize("cached", [False, True])
+def test_extraction_can_use_its_own_model(monkeypatch: pytest.MonkeyPatch, cached: bool) -> None:
+    from server.memory.app.extract.client import _extractor_client
+
+    main = llm_client.get_llm_client()
+    updated = settings.model_copy(update={"memory_extract_model": "claude-haiku-4-5"})
+    monkeypatch.setattr("server.settings.settings", updated)
+    assert _extractor_client(llm_cache=cached).model == "claude-haiku-4-5"
+    assert llm_client.get_llm_client() is main
+    updated.memory_extract_model = ""
+    assert _extractor_client(llm_cache=cached).model == main.model
+
+
+@pytest.mark.usefixtures("keyed_main")
 @pytest.mark.parametrize(
     ("fallback", "why"),
     [("gpt-6-luna", "OPENAI_API_KEY is not set"), ("fake-echo-1", "it is the fake model")],

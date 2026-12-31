@@ -23,6 +23,7 @@ from server.core import ch_params, label_scope
 from server.core.decision_origins import RELEASED_DEFAULT_ORIGINS
 from server.core.diagnostics import codes_only
 from server.core.hashing import served_content_sha256
+from server.core.naming import shadow_of
 from server.knowledge.api.models_decision_strata import (
     DecisionSampleInput,
     OriginFigures,
@@ -37,6 +38,7 @@ from server.knowledge.store.documents import RevisionHead
 from server.memory.app import decision_mirror, decision_sample
 from server.memory.app.decision_sample import MinedOn, Review
 from server.memory.domain.decision_people import PEOPLE_FIELDS
+from server.memory.domain.decision_scope import decision_key, item_key
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.review_state import CORRECTABLE_FIELDS, ReviewOutcome, ReviewRecord
 from server.memory.store import decision_reviews as review_store
@@ -827,16 +829,30 @@ async def test_a_mirrored_decision_counts_only_while_the_item_it_governs_from_ad
     assert (admitted.figures["meeting"].decision_precision.n, admitted.caller_counted) == (1, 1)
 
 
+# A key a narrowing leaves a decision of the namespace's own items at in the mirror: under
+# a list origin's digest; the namespace key, as an earlier build's move kept it; or the
+# namespace key with a scope's or a list origin's digest and an older build's digest after
+# it, where that build copies a part.
+_MIRROR_KEYS = {
+    "under a list origin": item_key("P", "Q?", "drive/a"),
+    "a plain key": decision_key("P", "Q?"),
+    "after a scope's key": f"{decision_key('P', 'Q?')}~s0123abcd~{'e' * 16}",
+    "after an item's key": f"{item_key('P', 'Q?', 'drive/a')}~{'e' * 16}",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_MIRROR_KEYS))
 async def test_a_decision_narrowed_into_the_mirror_counts_only_for_a_caller_its_list_admits(
-    world: World,
+    world: World, shape: str
 ) -> None:
-    """A decision of the namespace's own item that a narrowing moved into the mirror with
-    its id, key and review records reads its review there. Fails when the review is read
-    in the namespace alone, so it reads pending for every caller once moved; when it
-    counts in the stored figures, which count no decision the mirror stores; or when it
-    counts or is read for a caller the list of the item it governs from refuses."""
+    """A decision of the namespace's own item that a narrowing moved or copied into the
+    mirror with its review records reads its review there, whatever its key. Fails when
+    the review is read in the namespace alone, so it reads pending for every caller, the
+    key shapes no per-item read derives among them; when it counts in the stored figures,
+    which count no decision the mirror stores; or when it counts or is read for a caller
+    the list of the item it governs from refuses."""
     world.mirror = MIRROR
-    own = _precision(0, "meeting", "calls")
+    own = {**_precision(0, "meeting", "calls"), "memory_key": _MIRROR_KEYS[shape]}
     world.add(own)
     world.governs[own["memory_key"]] = "doc://m0#src"
     world.reviews[(MIRROR, own["memory_id"])] = Review("correct")
@@ -888,10 +904,12 @@ async def test_a_label_refused_admins_progress_leaves_out_the_review(
     stored = [_review_row(item["memory_id"], 0, "confirm", now, now)]
     unheld: list[str] = []
 
-    async def heads_by_ids_for_write(
-        org: str, ns: str, ids: Sequence[str], **_: Any
-    ) -> dict[str, MemoryRow]:
-        return {i: head for i in ids if i == head.memory_id and ns == NS}
+    async def rows_by_ids(
+        org: str, ids: Sequence[str], names: str, params: dict[str, Any], **_: Any
+    ) -> list[MemoryRow]:
+        # The store's statement finds the row by id under the names bound; the read keeps
+        # it as the caller's label admits it.
+        return [head] if head.memory_id in ids and NS in params["lk_n"] else []
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         return label_scope.LabelScope(
@@ -904,7 +922,7 @@ async def test_a_label_refused_admins_progress_leaves_out_the_review(
 
     ch = RecordingCH().on("FROM loom.decision_reviews", records)
     monkeypatch.setattr(review_store, "_default_client", lambda: ch)
-    monkeypatch.setattr(reads, "heads_by_ids_for_write", heads_by_ids_for_write)
+    monkeypatch.setattr(reads, "_clickhouse_rows_by_ids", rows_by_ids)
     monkeypatch.setattr(label_scope, "_loader", loader)
 
     held = await app.handle_decision_sample(_input("report"))
@@ -993,7 +1011,7 @@ async def test_a_stored_correction_reaches_the_people_figures_through_the_review
 
     ch = RecordingCH().on("FROM loom.decision_reviews", records)
     monkeypatch.setattr(review_store, "_default_client", lambda: ch)
-    monkeypatch.setattr(decision_sample, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(decision_sample, "own_heads_by_ids", heads_by_ids)
 
     out = await app.handle_decision_sample(_input("report"))
     figs = out.figures["meeting"]
@@ -2000,12 +2018,11 @@ async def test_a_refused_callers_statements_read_alike_whatever_the_mirror_holds
     world: World, monkeypatch: pytest.MonkeyPatch, action: str
 ) -> None:
     """The decision of a precision item of the namespace's own is checked in the mirror,
-    which holds its key once a narrowing moved it there. Fails when, for a caller the list
-    of the item that decision governs from refuses, a report's or a get's statements that
-    count in `Server-Timing`, or the tag they carry, differ between a mirror that holds
-    the key and one that does not: the check tags its own statements, and that tag must
-    end with it."""
-    from server.core.ch import current_query_tag, query_tag, set_query_tag
+    which holds it once a narrowing moved or copied it there. Fails when, for a caller the
+    list of the item that decision governs from refuses, a report's or a get's statements
+    that count in `Server-Timing`, or the tag they carry, differ between a mirror that
+    holds the key and one that does not."""
+    from server.core.ch import current_query_tag, query_tag
 
     world.mirror = MIRROR
     item = _precision(0, "meeting", "calls")
@@ -2023,7 +2040,6 @@ async def test_a_refused_callers_statements_read_alike_whatever_the_mirror_holds
 
     async def admitted_copies(*args: Any) -> Any:
         checks.append(current_query_tag())
-        set_query_tag("knowledge.mirror.document_admission")  # as the real check tags its own
         return await check(*args)
 
     monkeypatch.setattr(decision_mirror.source_documents, "admitted_copies", admitted_copies)
@@ -2386,7 +2402,7 @@ async def test_a_review_says_whether_its_decisions_head_carries_a_label(
 
     ch = RecordingCH().on("FROM loom.decision_reviews", lambda sql, params: [])
     monkeypatch.setattr(review_store, "_default_client", lambda: ch)
-    monkeypatch.setattr(decision_sample, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(decision_sample, "own_heads_by_ids", heads_by_ids)
     gone = "00000000-0000-4000-8000-000000000003"
     out = await READ_REVIEWS(ORG, [(NS, ids["free"]), (NS, ids["marked"]), (NS, gone)])
     assert {mid: r.carries_label for (_, mid), r in out.items()} == {
@@ -2394,6 +2410,40 @@ async def test_a_review_says_whether_its_decisions_head_carries_a_label(
         ids["marked"]: True,
         gone: False,
     }
+
+
+async def test_a_report_reads_no_head_of_the_namespaces_shadow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a sampled decision's review, or the read of the decisions a sample names,
+    takes a head the heads read by id serves from the namespace's derived shadow: a report
+    reads none of the shadow's heads, so no figure turns on the shadow's label state."""
+    mid = "00000000-0000-4000-8000-000000000001"
+    moved = MemoryRow(
+        memory_id=mid, org=ORG, namespace=shadow_of(NS), agent=EXTRACTOR_AGENT, user_id="-",
+        session_id="-", memory_key=f"decision:{mid}", memory_type="decision",
+        value={"decision": "Ship it"}, confidence=1.0, version=1, pinned=False,
+        created_at=T0.replace(tzinfo=None), expires_at=None, actor="agent:x", label_set_id=7,
+    )  # fmt: skip
+
+    named: list[list[str]] = []
+
+    async def stored(_org: str, ids: Any, _names: str, params: Any, **_: Any) -> list[MemoryRow]:
+        named.append(params["lk_n"])
+        return [moved] if moved.namespace in params["lk_n"] else []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        shadows = {shadow_of(t): (7,) for t in targets or ()}
+        return label_scope.LabelScope(targets=targets, shadows=shadows)
+
+    ch = RecordingCH().on("FROM loom.decision_reviews", lambda sql, params: [])
+    monkeypatch.setattr(review_store, "_default_client", lambda: ch)
+    monkeypatch.setattr(reads, "_clickhouse_rows_by_ids", stored)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    out = await READ_REVIEWS(ORG, [(NS, mid)])
+    assert (out[(NS, mid)].outcome, out[(NS, mid)].carries_label) == ("pending", False)
+    assert await decision_sample.served_decisions(ORG, NS, [(moved.memory_key, mid)]) == set()
+    assert named == [[NS], [NS]]
 
 
 async def test_the_record_a_key_is_judged_by_is_read_whatever_the_caller_reads(

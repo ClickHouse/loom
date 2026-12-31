@@ -25,9 +25,8 @@ and the write it sends next is kept for the agent's person, as that row is.
 naming `--include-per-item`, which lists them. LangChain's memory retriever, which needs
 its extra, reads the same way. So do the recalls of a client outside the test's event loop,
 at each setting and under the limits, which reach this process's server on a loopback
-port: CrewAI's, through a `SyncAgent` that runs its own loop on its own thread; AutoGen's,
-in an interpreter whose path holds its extra and the standard library alone; and the
-TypeScript ones (`sdk/typescript/test/integ/memory-recall-per-item.test.ts`), in node."""
+port. CrewAI and AutoGen each run with their own dependencies, and the TypeScript clients
+run in node (`sdk/typescript/test/integ/memory-recall-per-item.test.ts`)."""
 
 from __future__ import annotations
 
@@ -40,7 +39,7 @@ import sys
 import warnings
 from asyncio.subprocess import PIPE, STDOUT
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -462,18 +461,18 @@ async def test_a_hits_next_replayed_as_given_reads_the_copy_whole() -> None:
 # where a read records its items (`recorded`).
 #
 # `P`'s list names x and l. Bot w's rows of `eng~derived` carry `P` (`pricing` among them:
-# A, labelled for `P`'s readers by another writer), and so does the decision w's run drew
+# A, labelled for `P`'s readers by another writer), and so does the plan w's run drew
 # from `P`. x's personal agent read `P`, then wrote B, which Loom kept for x. Each recall
 # below runs on a fresh token of that agent: its writer is the agent's, so B is its own,
 # and its writes gather only the reads that token made.
 
 ROW_A = "pricing"
-DECISION = "decision"
+PLAN = "plan"
 ROW_B = "kept-b"
 # What each of the three rows holds, which a recall for it finds.
 TEXTS = {
     ROW_A: STORED[ROW_A],
-    DECISION: "Ship the price list with the export screen next quarter.",
+    PLAN: "Ship the price list with the export screen next quarter.",
     ROW_B: "Next quarter the price list moves to the east archive.",
 }
 RECALLED = set(TEXTS)
@@ -504,15 +503,15 @@ def recorded(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _memory_rows(made: Writes) -> PerItemWorld:
-    """The decision bot w's run drew from `P`, and B, which x's agent wrote after it read
+    """The plan bot w's run drew from `P`, and B, which x's agent wrote after it read
     `P`, kept for x."""
     w = made.w
-    sent = await made.bot_run("decision-run", w.item_p)
-    body = {"namespace": ENG, "agent": WRITER_AGENT, "memory_key": DECISION}
-    decided = await w.ok(
-        "wr", "memory.set", {**body, "value": TEXTS[DECISION], "memory_type": "decision"}, **sent
+    sent = await made.bot_run("plan-run", w.item_p)
+    body = {"namespace": ENG, "agent": WRITER_AGENT, "memory_key": PLAN}
+    planned = await w.ok(
+        "wr", "memory.set", {**body, "value": TEXTS[PLAN], "memory_type": "preference"}, **sent
     )
-    assert decided["withheld"]["kept_in"] is None, decided
+    assert planned["withheld"]["kept_in"] is None, planned
     w.tokens["x-agent"] = _agent_token(w)
     fetched = {"namespace": ENG, "source_uri": w.p.public_uri, "include_per_item": True}
     assert (await w.ok("x-agent", "knowledge.get", fetched))["found"]
@@ -667,7 +666,7 @@ async def test_a_previous_release_s_memory_search_serves_its_own_row(
     """A previous release's SDK sends no `include_per_item` and no mark: its memory search
     is an earlier client's read, served the rows its writer wrote and none another writer
     drew from `P`, and the write it sends next draws on what it read. Fails when it serves
-    A or the decision, leaves out B, or the next write is not kept for x as B is."""
+    A or the plan, leaves out B, or the next write is not kept for x as B is."""
     w = await _memory_rows(writes)
     token = _agent_token(w)
     build = {"X-Loom-SDK": previous_build("loom-py")}
@@ -731,7 +730,7 @@ async def test_a_memory_retriever_reads_as_the_client_asks(
     writes: Writes,  # noqa: F811
 ) -> None:
     """LangChain's memory retriever sends the client's setting: at `"own"` it serves B
-    alone, at `True` A and the decision too."""
+    alone, at `True` A and the plan too."""
     from loom.integrations.langchain import LoomMemoryRetriever
 
     w = await _memory_rows(writes)
@@ -743,9 +742,8 @@ async def test_a_memory_retriever_reads_as_the_client_asks(
 
 
 # --- The recalls of a client outside the test's event loop, which reach this process's server
-# on a loopback port, each setting on a new token of x's agent: CrewAI's, whose `SyncAgent`
-# runs a loop of its own on its own thread, and AutoGen's and the TypeScript ones, in another
-# process. Each reads as the core case: at `"own"` B alone, no answer marked, and the next
+# on a loopback port, each setting on a new token of x's agent. Each reads as the core
+# case: at `"own"` B alone, no answer marked, and the next
 # write kept for x; at `False` none, and the next write stored in `eng`; at `True` all three,
 # an answer marked, and the next write kept for x; under `eng`'s limits at `off`, B alone,
 # while the application's own search serves all three.
@@ -758,7 +756,7 @@ PHASES: tuple[tuple[bool | str, bool], ...] = (
     (True, True),
 )
 # The memory type and user each row is stored under, which a recall that names one reaches.
-STORED_AS = {ROW_A: ("semantic", "-"), DECISION: ("decision", "-"), ROW_B: ("semantic", "x")}
+STORED_AS = {ROW_A: ("semantic", "-"), PLAN: ("preference", "-"), ROW_B: ("semantic", "x")}
 # The TypeScript SDK, whose recall cases need its packages installed.
 TS_SDK = Path(__file__).resolve().parents[2] / "sdk" / "typescript"
 
@@ -782,27 +780,6 @@ class _Sent:
     per_item: Any
     mirrored: bool
     ignored: Sequence[str]
-
-
-def _recording(sent: list[_Sent]) -> Callable[[httpx.Response], Awaitable[None]]:
-    """A response hook for an SDK client's `httpx` client that records in `sent` each request
-    the client sent."""
-    from loom.per_item import FIELD, READ_HEADER
-
-    async def heard(response: httpx.Response) -> None:
-        await response.aread()
-        request, answer = response.request, response.json()
-        sent.append(
-            _Sent(
-                op=request.url.path.removeprefix("/v1/"),
-                read=request.headers.get(READ_HEADER),
-                per_item=json.loads(request.content).get(FIELD, "-"),
-                mirrored=answer.get("mirrored") is True,
-                ignored=answer.get("ignored_args") or (),
-            )
-        )
-
-    return heard
 
 
 def _check_recall(
@@ -862,39 +839,49 @@ async def _each_phase(
             await _then_kept_or_stored(made, token, setting, f"after-{label}-{n}")
 
 
-def _crew_recall(
-    url: str, org: str, token: str, setting: bool | str, families: Path | None
+async def _client_recall(
+    framework: str,
+    target: str | None,
+    url: str,
+    org: str,
+    token: str,
+    setting: bool | str,
+    families: Path,
+    *,
+    automatic: bool = True,
 ) -> tuple[set[str], list[_Sent]]:
-    """CrewAI's recall over a `SyncAgent` of `eng` at `url` on `token` at `setting`, one
-    recall of a new memory for each row's text: the rows of `TEXTS` it served and the
-    requests it sent. Inside automatic work when `families` names a directory, each recall
-    a new conversation's family there, since a family an answer marked stops its later
-    automatic reads. It blocks, so the test runs it off its loop, which serves the requests."""
-    from loom import SyncAgent
-    from loom.integrations.crewai import LoomCrewMemory
-    from loom.session_protection import SessionProtection
+    """Run the client apart from the server. With a private target only that directory
+    and the standard library are on the interpreter's path."""
+    asked = {"base_url": url, "org": org, "namespace": ENG, "token": token, "setting": setting}
+    request = json.dumps(
+        {**asked, "families": str(families), "automatic": automatic, "texts": [*TEXTS.values()]}
+    )
+    script = Path(__file__).with_name("_framework_recall.py")
+    child = await asyncio.create_subprocess_exec(
+        sys.executable,
+        *(["-S", "-P"] if target else []),
+        str(script),
+        framework,
+        stdin=PIPE,
+        stdout=PIPE,
+        stderr=PIPE,
+        env={**os.environ, "PYTHONPATH": target} if target else None,
+    )
+    try:
+        out, err = await asyncio.wait_for(child.communicate(request.encode()), timeout=120)
+    finally:
+        if child.returncode is None:
+            with suppress(ProcessLookupError):
+                child.kill()
+            await child.communicate()
+    assert child.returncode == 0, err.decode()[-4000:]
+    answer = json.loads(out)
+    return set(answer["found"]) & RECALLED, [_Sent(**s) for s in answer["sent"]]
 
-    found: set[str] = set()
-    sent: list[_Sent] = []
-    with SyncAgent(
-        org,
-        ENG,
-        "recaller",
-        base_url=url,
-        api_key=token,
-        auto_run=False,
-        automatic_per_item=setting,
-    ) as agent:
-        agent.transport._client.event_hooks["response"].append(_recording(sent))
-        for text in TEXTS.values():
-            memory = LoomCrewMemory(agent=agent, honour_abstain=False)
-            family = SessionProtection.create(base=families) if families else None
-            with family.automatic() if family else nullcontext():
-                found |= {match.record.id for match in memory.recall(text, limit=10)}
-    return found & RECALLED, sent
 
-
-@pytest.mark.skipif(_missing("crewai"), reason="needs the crewai extra")
+@pytest.mark.skipif(
+    not os.environ.get("LOOM_CREWAI_CLIENT") and _missing("crewai"), reason="needs the crewai extra"
+)
 @pytest.mark.usefixtures("recorded")
 async def test_a_crew_s_memory_recall_reads_as_the_client_asks(
     writes: Writes,  # noqa: F811
@@ -903,44 +890,25 @@ async def test_a_crew_s_memory_recall_reads_as_the_client_asks(
 ) -> None:
     """CrewAI's recall over a `SyncAgent`, outside automatic work and inside it, at each
     setting. Fails as `_check_recall` and `_each_phase` say."""
+    target = os.environ.get("LOOM_CREWAI_CLIENT")
     w = await _memory_rows(writes)
     async with on_port(w.http._transport.app) as url:
 
         async def recall(token: str, setting: bool | str, clamped: bool) -> None:
-            for families in (None, tmp_path / "families"):
-                found, sent = await asyncio.to_thread(
-                    _crew_recall, url, w.org, token, setting, families
+            for automatic in (False, True):
+                found, sent = await _client_recall(
+                    "crewai",
+                    target,
+                    url,
+                    w.org,
+                    token,
+                    setting,
+                    tmp_path / "families",
+                    automatic=automatic,
                 )
                 _check_recall(found, sent, setting, clamped)
 
         await _each_phase(writes, monkeypatch, "crew", recall)
-
-
-async def _autogen_recall(
-    target: str, url: str, org: str, token: str, setting: bool | str, families: Path
-) -> tuple[set[str], list[_Sent]]:
-    """`_autogen_recall.py` run against `url` on `token` at `setting` by this interpreter
-    with `-S -P`, whose path then holds `target` and the standard library alone: the rows of
-    `TEXTS` it served and the requests it sent. Each text is read by a client of its own,
-    which binds a new session protection family under `families` and declares it, since a
-    family an answer marked stops its later automatic reads."""
-    asked = {"base_url": url, "org": org, "namespace": ENG, "token": token, "setting": setting}
-    request = json.dumps({**asked, "families": str(families), "texts": [*TEXTS.values()]})
-    script = Path(__file__).with_name("_autogen_recall.py")
-    child = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-S",
-        "-P",
-        str(script),
-        stdin=PIPE,
-        stdout=PIPE,
-        stderr=PIPE,
-        env={**os.environ, "PYTHONPATH": target},
-    )
-    out, err = await child.communicate(request.encode())
-    assert child.returncode == 0, err.decode()[-4000:]
-    answer = json.loads(out)
-    return set(answer["found"]) & RECALLED, [_Sent(**s) for s in answer["sent"]]
 
 
 @pytest.mark.usefixtures("recorded")
@@ -962,7 +930,9 @@ async def test_autogen_s_memory_recall_reads_as_the_client_asks(
 
         async def recall(token: str, setting: bool | str, clamped: bool) -> None:
             families = tmp_path / "families"
-            found, sent = await _autogen_recall(target, url, w.org, token, setting, families)
+            found, sent = await _client_recall(
+                "autogen", target, url, w.org, token, setting, families
+            )
             _check_recall(found, sent, setting, clamped)
 
         await _each_phase(writes, monkeypatch, "autogen", recall)
