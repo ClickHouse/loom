@@ -33659,7 +33659,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_count_readers.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1267. **A worklist read several calls share notes what it served in each of them, and a
+1280. **A worklist read several calls share notes what it served in each of them, and a
       kind read per caller is shared only by the calls of one token, org host and reach**
       (no migration, no setting, no wire field, no stored form; `worklist._noted`,
       `worklist._note`, `request_work.rows_apart`, `reach.cuts_seen`,
