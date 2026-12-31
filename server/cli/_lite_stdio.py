@@ -18,7 +18,8 @@ import os
 import queue
 import sys
 import threading
-from collections.abc import Callable, Iterator
+import time
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -36,6 +37,9 @@ STDIO_MCP_QUERY = "toolset=coding&schema_profile=compact"
 
 _POLL_S = 0.25  # not a setting: how often the stdio loop checks child health and stop signals
 _REQUEST_TIMEOUT_S = 600.0  # not a setting: one stdio MCP request's wait on local Lite
+_STREAM_READ_TIMEOUT_S = 630.0  # not a setting: slightly above LISTEN_MAX_S for SSE streams
+_STREAM_DRAIN_S = 0.25  # not a setting: brief drain for finishing SSE streams on stdio EOF
+_STREAM_CLOSE_JOIN_S = 0.05  # not a setting: short join after closing active SSE streams
 _CLOSE_TIMEOUT_S = 5.0  # not a setting: best-effort session close on stdio EOF
 _CONNECT_TIMEOUT_S = 10.0  # not a setting: loopback connect bound for the stdio bridge
 _WRITE_TIMEOUT_S = 30.0  # not a setting: loopback write bound for the stdio bridge
@@ -43,6 +47,7 @@ _POOL_TIMEOUT_S = 10.0  # not a setting: loopback pool bound for the stdio bridg
 
 # Stateless (2026-07-28) methods whose `Mcp-Name` header repeats a body field.
 _MODERN_NAMED_BY = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}
+_LISTEN_METHOD = "subscriptions/listen"
 
 
 @dataclass(frozen=True)
@@ -183,7 +188,7 @@ def _request_headers(
     """HTTP headers for one outgoing JSON-RPC message and whether it is stateless."""
     headers = {
         "Content-Type": "application/json",
-        "Accept": "application/json",
+        "Accept": "application/json, text/event-stream",
     }
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -209,6 +214,232 @@ def _request_headers(
     return headers, False
 
 
+def _is_event_stream(resp: httpx.Response) -> bool:
+    """Whether `resp` carries an SSE (`text/event-stream`) payload."""
+    media_type = str(resp.headers.get("content-type", "")).split(";", 1)[0].strip().lower()
+    return media_type == "text/event-stream"
+
+
+def _is_listen_request(parsed: Any) -> bool:
+    """Whether `parsed` is a JSON-RPC `subscriptions/listen` request."""
+    return isinstance(parsed, dict) and parsed.get("method") == _LISTEN_METHOD and "id" in parsed
+
+
+def _iter_sse_events(lines: Iterable[str]) -> Iterator[str]:
+    """Yield each SSE event's `data` payload from `lines`, skipping comments and blanks."""
+    data: list[str] = []
+    for line in lines:
+        if not line:
+            if data:
+                yield "\n".join(data)
+                data.clear()
+            continue
+        if line.startswith(":"):
+            continue
+        if line.startswith("data:"):
+            value = line[5:]
+            data.append(value[1:] if value.startswith(" ") else value)
+    if data:
+        yield "\n".join(data)
+
+
+class _Bridge:
+    """Stateful stdio-to-HTTP MCP bridge supporting concurrent SSE subscription streams."""
+
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        rpc_out: Any,
+        token: str,
+        query: str,
+        client_factory: Callable[..., httpx.Client],
+    ) -> None:
+        root = base_url.rstrip("/")
+        self.endpoint = f"{root}/mcp?{query}" if query else f"{root}/mcp"
+        self.close_url = f"{root}/mcp"
+        self.rpc_out = rpc_out
+        self.token = token
+        self.client_factory = client_factory
+        self.timeout = httpx.Timeout(
+            connect=_CONNECT_TIMEOUT_S,
+            read=_REQUEST_TIMEOUT_S,
+            write=_WRITE_TIMEOUT_S,
+            pool=_POOL_TIMEOUT_S,
+        )
+        self.stream_timeout = httpx.Timeout(
+            connect=_CONNECT_TIMEOUT_S,
+            read=_STREAM_READ_TIMEOUT_S,
+            write=_WRITE_TIMEOUT_S,
+            pool=_POOL_TIMEOUT_S,
+        )
+        self.session_id = ""
+        self.protocol_version = ""
+        self._write_lock = threading.Lock()
+        self._stream_lock = threading.Lock()
+        self._active_streams: set[httpx.Response] = set()
+        self._threads: list[threading.Thread] = []
+        self.broken = threading.Event()
+        self._closing = threading.Event()
+
+    def write(self, payload: Any) -> bool:
+        with self._write_lock:
+            if self.broken.is_set():
+                return False
+            try:
+                _write_frame(self.rpc_out, payload)
+            except (BrokenPipeError, OSError):
+                self.broken.set()
+                return False
+            return True
+
+    def _emit_error(self, parsed: Any, message: str) -> bool:
+        if isinstance(parsed, dict) and "id" in parsed:
+            return self.write(_err(parsed.get("id"), SERVER_ERROR, message))
+        return True
+
+    def _forward_sse(self, resp: httpx.Response, parsed: Any) -> bool:
+        for raw_event in _iter_sse_events(resp.iter_lines()):
+            if self._closing.is_set():
+                return True
+            try:
+                frame = json.loads(raw_event)
+            except (ValueError, UnicodeDecodeError):
+                print(
+                    f"! loom lite --stdio: unexpected non-JSON SSE event from {self.endpoint}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return self._emit_error(parsed, "Loom Lite returned malformed SSE event")
+            if not self.write(frame):
+                return False
+        return True
+
+    def _forward_json(self, resp: httpx.Response, parsed: Any, *, modern: bool) -> bool:
+        if resp.status_code == 202 or not resp.content.strip():
+            return True
+        try:
+            body = json.loads(resp.content)
+        except (ValueError, UnicodeDecodeError):
+            print(
+                f"! loom lite --stdio: unexpected non-JSON HTTP {resp.status_code} "
+                f"from {self.endpoint}",
+                file=sys.stderr,
+                flush=True,
+            )
+            return self._emit_error(parsed, f"Loom Lite returned HTTP {resp.status_code}")
+        if (
+            not modern
+            and isinstance(parsed, dict)
+            and parsed.get("method") == "initialize"
+            and isinstance(body, dict)
+        ):
+            result = body.get("result")
+            if isinstance(result, dict) and isinstance(result.get("protocolVersion"), str):
+                self.protocol_version = result["protocolVersion"]
+        return self.write(body)
+
+    def _start_listen(
+        self, stripped: bytes, parsed: Any, headers: dict[str, str], *, modern: bool
+    ) -> None:
+        self._threads = [t for t in self._threads if t.is_alive()]
+        thread = threading.Thread(
+            target=self._run_listen,
+            args=(stripped, parsed, headers, modern),
+            name="loom-lite-stdio-listen",
+            daemon=True,
+        )
+        self._threads.append(thread)
+        thread.start()
+
+    def _run_listen(
+        self, stripped: bytes, parsed: Any, headers: dict[str, str], modern: bool
+    ) -> None:
+        try:
+            with (
+                self.client_factory(
+                    timeout=self.stream_timeout, follow_redirects=False
+                ) as stream_client,
+                stream_client.stream(
+                    "POST", self.endpoint, content=stripped, headers=headers
+                ) as resp,
+            ):
+                with self._stream_lock:
+                    if self._closing.is_set():
+                        return
+                    self._active_streams.add(resp)
+                try:
+                    if _is_event_stream(resp):
+                        self._forward_sse(resp, parsed)
+                    else:
+                        resp.read()
+                        self._forward_json(resp, parsed, modern=modern)
+                finally:
+                    with self._stream_lock:
+                        self._active_streams.discard(resp)
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            if self._closing.is_set() or self.broken.is_set():
+                return
+            print(
+                f"! loom lite --stdio: MCP subscription failed: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+            self._emit_error(parsed, f"Loom Lite unreachable: {exc}")
+
+    def handle_message(self, client: httpx.Client, stripped: bytes) -> tuple[bool, bool]:
+        """Forward one JSON-RPC line. Returns `(keep_going, transport_failed)`."""
+        parsed = _try_parse_json(stripped)
+        headers, modern = _request_headers(
+            parsed,
+            session_id=self.session_id,
+            protocol_version=self.protocol_version,
+            token=self.token,
+        )
+        if _is_listen_request(parsed):
+            self._start_listen(stripped, parsed, headers, modern=modern)
+            return True, False
+        try:
+            with client.stream("POST", self.endpoint, content=stripped, headers=headers) as resp:
+                if not modern and (sid := resp.headers.get("mcp-session-id")):
+                    self.session_id = sid
+                if _is_event_stream(resp):
+                    return self._forward_sse(resp, parsed), False
+                resp.read()
+                return self._forward_json(resp, parsed, modern=modern), False
+        except httpx.HTTPError as exc:
+            print(
+                f"! loom lite --stdio: MCP request failed: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+            return self._emit_error(parsed, f"Loom Lite unreachable: {exc}"), True
+
+    def shutdown_streams(self, *, drain: bool) -> None:
+        if drain:
+            deadline = time.monotonic() + _STREAM_DRAIN_S
+            for thread in list(self._threads):
+                if (remaining := deadline - time.monotonic()) > 0:
+                    thread.join(timeout=remaining)
+        self._closing.set()
+        with self._stream_lock:
+            active = list(self._active_streams)
+        for resp in active:
+            with contextlib.suppress(Exception):
+                resp.close()
+        for thread in list(self._threads):
+            thread.join(timeout=_STREAM_CLOSE_JOIN_S)
+
+    def close_session(self, client: httpx.Client) -> None:
+        if not self.session_id:
+            return
+        close_headers = {"Mcp-Session-Id": self.session_id}
+        if self.token:
+            close_headers["Authorization"] = f"Bearer {self.token}"
+        with contextlib.suppress(httpx.HTTPError, OSError):
+            client.delete(self.close_url, headers=close_headers, timeout=_CLOSE_TIMEOUT_S)
+
+
 def bridge_stdio(
     base_url: str,
     *,
@@ -225,101 +456,30 @@ def bridge_stdio(
     called periodically while idle and may raise `KeyboardInterrupt` (stop signal) or
     return an integer exit code (owned server exited).
     """
-    root = base_url.rstrip("/")
-    endpoint = f"{root}/mcp?{query}" if query else f"{root}/mcp"
-    close_url = f"{root}/mcp"
-    timeout = httpx.Timeout(
-        connect=_CONNECT_TIMEOUT_S,
-        read=_REQUEST_TIMEOUT_S,
-        write=_WRITE_TIMEOUT_S,
-        pool=_POOL_TIMEOUT_S,
+    bridge = _Bridge(
+        base_url, rpc_out=rpc_out, token=token, query=query, client_factory=client_factory
     )
-    session_id = ""
-    protocol_version = ""
-
-    with client_factory(timeout=timeout, follow_redirects=False) as client:
+    drain = False
+    with client_factory(timeout=bridge.timeout, follow_redirects=False) as client:
         try:
             while True:
+                if bridge.broken.is_set():
+                    return 0
                 if tick is not None and (code := tick()) is not None:
                     return code
                 got, raw = stdin_lines.next_line(_POLL_S)
                 if not got:
                     continue
                 if raw is None:
+                    drain = True
                     return 0
-                stripped = raw.strip()
-                if not stripped:
+                if not (stripped := raw.strip()):
                     continue
-
-                parsed = _try_parse_json(stripped)
-                headers, modern = _request_headers(
-                    parsed,
-                    session_id=session_id,
-                    protocol_version=protocol_version,
-                    token=token,
-                )
-
-                try:
-                    resp = client.post(endpoint, content=stripped, headers=headers)
-                except httpx.HTTPError as exc:
-                    print(
-                        f"! loom lite --stdio: MCP request failed: {exc}",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-                    if isinstance(parsed, dict) and "id" in parsed:
-                        _write_frame(
-                            rpc_out,
-                            _err(parsed.get("id"), SERVER_ERROR, f"Loom Lite unreachable: {exc}"),
-                        )
-                    if tick is not None and (code := tick()) is not None:
-                        return code
-                    continue
-
-                if not modern and (sid := resp.headers.get("mcp-session-id")):
-                    session_id = sid
-
-                if resp.status_code == 202 or not resp.content.strip():
-                    continue
-
-                try:
-                    body = json.loads(resp.content)
-                except (ValueError, UnicodeDecodeError):
-                    print(
-                        f"! loom lite --stdio: unexpected non-JSON HTTP {resp.status_code} "
-                        f"from {endpoint}",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-                    if isinstance(parsed, dict) and "id" in parsed:
-                        _write_frame(
-                            rpc_out,
-                            _err(
-                                parsed.get("id"),
-                                SERVER_ERROR,
-                                f"Loom Lite returned HTTP {resp.status_code}",
-                            ),
-                        )
-                    continue
-
-                if (
-                    not modern
-                    and isinstance(parsed, dict)
-                    and parsed.get("method") == "initialize"
-                    and isinstance(body, dict)
-                ):
-                    result = body.get("result")
-                    if isinstance(result, dict) and isinstance(result.get("protocolVersion"), str):
-                        protocol_version = result["protocolVersion"]
-
-                try:
-                    _write_frame(rpc_out, body)
-                except (BrokenPipeError, OSError):
+                keep_going, failed = bridge.handle_message(client, stripped)
+                if not keep_going:
                     return 0
+                if failed and tick is not None and (code := tick()) is not None:
+                    return code
         finally:
-            if session_id:
-                close_headers = {"Mcp-Session-Id": session_id}
-                if token:
-                    close_headers["Authorization"] = f"Bearer {token}"
-                with contextlib.suppress(httpx.HTTPError, OSError):
-                    client.delete(close_url, headers=close_headers, timeout=_CLOSE_TIMEOUT_S)
+            bridge.shutdown_streams(drain=drain)
+            bridge.close_session(client)

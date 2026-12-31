@@ -14,14 +14,17 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import contextlib
 import io
 import json
 import os
+import queue
 import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -250,6 +253,260 @@ def test_bridge_returns_jsonrpc_error_on_transport_failure() -> None:
     assert len(replies) == 1
     assert replies[0]["id"] == 9
     assert replies[0]["error"]["code"] == -32000
+
+
+def _listen_request(req_id: Any = "sub-1") -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "method": "subscriptions/listen",
+        "params": {
+            "notifications": {"toolsListChanged": True},
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+            },
+        },
+    }
+
+
+def test_bridge_streams_subscriptions_listen_frames_from_mcp_listen() -> None:
+    """SSE frames produced by `mcp_listen.listen_frames` are forwarded one JSON-RPC frame
+    per line while keep-alive comments are skipped."""
+    from server.transport import mcp_listen
+
+    now = [0.0]
+    digests = iter(["v1", "v1", "v2"])
+
+    async def _collect() -> list[str]:
+        async def digest(_name: str) -> str:
+            return next(digests)
+
+        async def ended() -> bool:
+            return False
+
+        async def disconnected() -> bool:
+            return False
+
+        async def sleep(dt: float) -> None:
+            # First tick triggers keepalive (>= KEEPALIVE_S), second triggers list_changed,
+            # third reaches LISTEN_MAX_S to emit the final result frame.
+            if now[0] == 0.0:
+                now[0] += mcp_listen.KEEPALIVE_S
+            elif now[0] < mcp_listen.KEEPALIVE_S + 1.0:
+                now[0] += 1.0
+            else:
+                now[0] += mcp_listen.LISTEN_MAX_S
+
+        out: list[str] = []
+        async for chunk in mcp_listen.listen_frames(
+            "sub-1",
+            {"toolsListChanged": True},
+            digest=digest,
+            ended=ended,
+            disconnected=disconnected,
+            clock=lambda: now[0],
+            sleep=sleep,
+        ):
+            out.append(chunk)
+        return out
+
+    sse_chunks = asyncio.run(_collect())
+    assert any(chunk.startswith(": keepalive") for chunk in sse_chunks)
+    payload = "".join(sse_chunks).encode("utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["mcp-method"] == "subscriptions/listen"
+        assert "text/event-stream" in request.headers["accept"]
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/event-stream; charset=utf-8"},
+            content=payload,
+        )
+
+    code, replies = _run_bridge([json.dumps(_listen_request("sub-1"))], handler)
+    assert code == 0
+    assert len(replies) == 3
+    assert replies[0]["method"] == "notifications/subscriptions/acknowledged"
+    assert replies[0]["params"]["notifications"] == {"toolsListChanged": True}
+    assert replies[1]["method"] == "notifications/tools/list_changed"
+    assert replies[2]["id"] == "sub-1" and "result" in replies[2]
+
+
+def test_bridge_services_second_request_while_subscription_is_open() -> None:
+    """A long-lived `subscriptions/listen` SSE stream must not block subsequent stdin
+    requests; frames from both arrive as separate newline-delimited JSON-RPC messages."""
+    from server.transport import mcp_listen
+
+    second_handled = threading.Event()
+    ack_written = threading.Event()
+    second_written = threading.Event()
+    all_frames: list[dict[str, Any]] = []
+    frames_lock = threading.Lock()
+
+    class _StreamOut:
+        def write(self, data: bytes) -> int:
+            for ln in data.decode("utf-8").splitlines():
+                if not ln.strip():
+                    continue
+                msg = json.loads(ln)
+                with frames_lock:
+                    all_frames.append(msg)
+                if msg.get("method") == "notifications/subscriptions/acknowledged":
+                    ack_written.set()
+                elif msg.get("id") == "req-2":
+                    second_written.set()
+            return len(data)
+
+        def flush(self) -> None:
+            pass
+
+    class _QueueInput:
+        def __init__(self) -> None:
+            self._q: queue.Queue[bytes] = queue.Queue()
+
+        def push(self, line: bytes) -> None:
+            self._q.put(line)
+
+        def readline(self) -> bytes:
+            return self._q.get()
+
+    class _LiveListenStream(httpx.SyncByteStream):
+        def __iter__(self) -> Any:
+            tag = {"io.modelcontextprotocol/subscriptionId": "sub-1"}
+            yield mcp_listen._frame(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "notifications/subscriptions/acknowledged",
+                    "params": {"notifications": {"toolsListChanged": True}, "_meta": tag},
+                }
+            ).encode("utf-8")
+            assert second_handled.wait(timeout=5.0), "second request was blocked by subscription"
+            yield b": keepalive\n\n"
+            yield mcp_listen._frame(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "notifications/tools/list_changed",
+                    "params": {"_meta": tag},
+                }
+            ).encode("utf-8")
+            yield mcp_listen._frame(
+                {"jsonrpc": "2.0", "id": "sub-1", "result": {"_meta": tag}}
+            ).encode("utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if body.get("method") == "subscriptions/listen":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                stream=_LiveListenStream(),
+            )
+        assert body["id"] == "req-2" and body["method"] == "tools/list"
+        second_handled.set()
+        return httpx.Response(
+            200,
+            json={"jsonrpc": "2.0", "id": "req-2", "result": {"tools": [{"name": "loom_search"}]}},
+        )
+
+    stdin_q = _QueueInput()
+    out = _StreamOut()
+    transport = httpx.MockTransport(handler)
+    result_code: list[int] = []
+
+    def _run() -> None:
+        result_code.append(
+            _lite_stdio.bridge_stdio(
+                "http://127.0.0.1:7777",
+                stdin_lines=_lite_stdio.StdinLines(stdin_q),
+                rpc_out=out,
+                client_factory=lambda **kw: httpx.Client(transport=transport, **kw),
+            )
+        )
+
+    worker = threading.Thread(target=_run, daemon=True)
+    worker.start()
+    stdin_q.push((json.dumps(_listen_request("sub-1")) + "\n").encode("utf-8"))
+    assert ack_written.wait(timeout=5.0), "subscription ack never arrived"
+
+    # Send a second request while the subscription stream is still open and waiting.
+    second_req = {
+        "jsonrpc": "2.0",
+        "id": "req-2",
+        "method": "tools/list",
+        "params": {
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+            }
+        },
+    }
+    stdin_q.push((json.dumps(second_req) + "\n").encode("utf-8"))
+    assert second_written.wait(timeout=5.0), "second request reply never arrived"
+
+    # Close stdin; subscription finishes emitting list_changed + final result cleanly.
+    stdin_q.push(b"")
+    worker.join(timeout=5.0)
+    assert not worker.is_alive() and result_code == [0]
+
+    with frames_lock:
+        frames = list(all_frames)
+    assert len(frames) == 4
+    assert frames[0]["method"] == "notifications/subscriptions/acknowledged"
+    assert frames[1]["id"] == "req-2"
+    assert frames[2]["method"] == "notifications/tools/list_changed"
+    assert frames[3]["id"] == "sub-1" and "result" in frames[3]
+
+
+def test_bridge_closes_active_subscription_on_eof_and_forwards_json_errors() -> None:
+    """An open subscription stream is closed on EOF without hanging, and JSON refusals
+    from `subscriptions/listen` (e.g. HTTP 400) are forwarded as JSON-RPC error frames."""
+    stream_closed = threading.Event()
+
+    class _NeverEndingStream(httpx.SyncByteStream):
+        def __iter__(self) -> Any:
+            yield (
+                b'data: {"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged",'
+                b'"params":{"notifications":{"toolsListChanged":true}}}\n\n'
+            )
+            stream_closed.wait(timeout=10.0)
+
+        def close(self) -> None:
+            stream_closed.set()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if body.get("id") == "bad-sub":
+            return httpx.Response(
+                400,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": "bad-sub",
+                    "error": {"code": -32602, "message": "notifications must be an object"},
+                },
+            )
+        return httpx.Response(
+            200, headers={"Content-Type": "text/event-stream"}, stream=_NeverEndingStream()
+        )
+
+    bad_req = {
+        "jsonrpc": "2.0",
+        "id": "bad-sub",
+        "method": "subscriptions/listen",
+        "params": {
+            "notifications": "not-an-object",
+            "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"},
+        },
+    }
+    started = time.monotonic()
+    code, replies = _run_bridge(
+        [json.dumps(_listen_request("open-sub")), json.dumps(bad_req)], handler
+    )
+    elapsed = time.monotonic() - started
+    assert code == 0 and elapsed < 2.0
+    assert stream_closed.is_set()
+    assert any(r.get("method") == "notifications/subscriptions/acknowledged" for r in replies)
+    assert any(r.get("id") == "bad-sub" and r["error"]["code"] == -32602 for r in replies)
 
 
 # ---------------------------------------------------------------------------
@@ -601,6 +858,10 @@ def test_lite_dockerfile_and_release_wiring() -> None:
 
     assert 'VOLUME ["/home/loom/.loom/lite"]' in lite_df
     assert "LOOM_CHDB_PATH=/home/loom/.loom/lite" in lite_df
+    assert "COPY --from=local-models --chown=loom:loom /models /models" in lite_df
+    assert lite_df.index("useradd") < lite_df.index(
+        "COPY --from=local-models --chown=loom:loom /models /models"
+    )
     assert "USER loom" in lite_df
     assert 'ENTRYPOINT ["clickhouse-loom-lite"]' in lite_df
     assert 'CMD ["--stdio"]' in lite_df

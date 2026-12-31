@@ -56,10 +56,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ARG LOOM_BUILD_COMMIT=""
 COPY LICENSE NOTICE THIRD_PARTY_NOTICES /usr/share/doc/loom-lite/
 COPY --from=py-builder /opt/venv /opt/venv
-COPY --from=local-models /models /models
 
 RUN groupadd -r -g 999 loom && useradd -r -u 999 -g loom -m -d /home/loom loom \
     && install -d -o loom -g loom -m 0700 /home/loom/.loom /home/loom/.loom/lite
+COPY --from=local-models --chown=loom:loom /models /models
 USER loom
 WORKDIR /home/loom
 

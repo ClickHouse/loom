@@ -1171,6 +1171,23 @@ def _remove(scratch: tempfile.TemporaryDirectory[str]) -> None:
         print(f"! could not remove {scratch.name}: {e}", file=sys.stderr)
 
 
+def _hand_off_running(
+    data: Path, known: str, changed: bool, settings: Any, stdio: StdioSession | None
+) -> int:
+    """Report or proxy to an already-running Loom Lite serving `data`."""
+    if stdio is not None:
+        print(
+            f"Loom Lite on {data} is already running at {known}; proxying MCP over stdio.",
+            file=sys.stderr,
+            flush=True,
+        )
+        _restart_hint(changed)
+        return _proxy_stdio(known, settings, stdio)
+    print(f"Loom Lite on {data} is already running at {known}")
+    _restart_hint(changed)
+    return 0
+
+
 def _start(args: argparse.Namespace) -> int:
     stdio = _STDIO
     settings = _settings(args)
@@ -1194,17 +1211,7 @@ def _start(args: argparse.Namespace) -> int:
         return 0 if _stdio_closed() else 130
     if lock is None:
         if known:
-            if stdio is not None:
-                print(
-                    f"Loom Lite on {data} is already running at {known}; proxying MCP over stdio.",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                _restart_hint(changed)
-                return _proxy_stdio(known, settings, stdio)
-            print(f"Loom Lite on {data} is already running at {known}")
-            _restart_hint(changed)
-            return 0
+            return _hand_off_running(data, known, changed, settings, stdio)
         print(f"✗ another loom lite holds {data} and does not serve it", file=sys.stderr)
         _restart_hint(changed)
         return 1
@@ -1216,16 +1223,7 @@ def _start(args: argparse.Namespace) -> int:
                 # Release the directory lock before proxying so another command can inspect it.
                 os.close(lock)
                 lock = None
-                print(
-                    f"Loom Lite on {data} is already running at {known}; proxying MCP over stdio.",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                _restart_hint(changed)
-                return _proxy_stdio(known, settings, stdio)
-            print(f"Loom Lite on {data} is already running at {known}")
-            _restart_hint(changed)
-            return 0
+            return _hand_off_running(data, known, changed, settings, stdio)
         if port and _running(f"http://127.0.0.1:{port}") is not None:
             print(
                 f"✗ port {port} is held by another Loom, not Loom Lite on {data}: pass --port",
@@ -1383,6 +1381,47 @@ def _wait_until_serving(
     return None
 
 
+def _stdio_child_io(stdio: StdioSession | None) -> dict[str, Any]:
+    """Subprocess stdio redirection when `--stdio` reserves stdout for JSON-RPC."""
+    if stdio is None:
+        return {}
+    child_io: dict[str, Any] = {"stdout": sys.stderr, "stderr": sys.stderr}
+    if not _WINDOWS:
+        child_io["stdin"] = subprocess.DEVNULL
+    return child_io
+
+
+def _bridge_supervised_stdio(
+    url: str,
+    settings: Any,
+    stdio: StdioSession,
+    server: subprocess.Popen[bytes],
+    extractor: _Extractor | None,
+    data: Path,
+    service_stop: Path | None,
+) -> int:
+    """Bridge stdio JSON-RPC frames to the supervised local Lite server."""
+    print(f"Loom Lite stdio ready ({url}/mcp?{STDIO_MCP_QUERY})", file=sys.stderr, flush=True)
+
+    def _tick() -> int | None:
+        _check_signalled()
+        if _WINDOWS and (
+            (data / "lite.stop").is_file() or (service_stop and service_stop.is_file())
+        ):
+            raise KeyboardInterrupt
+        if extractor is not None:
+            extractor.keep_up()
+        return server.returncode if server.poll() is not None else None
+
+    return bridge_stdio(
+        url,
+        stdin_lines=stdio.stdin_lines,
+        rpc_out=stdio.rpc_out,
+        tick=_tick,
+        token=_stdio_token(settings),
+    )
+
+
 def _supervise(
     args: argparse.Namespace,
     settings: Any,
@@ -1409,12 +1448,7 @@ def _supervise(
         stop_on_stdin_close = bool(getattr(args, "stop_on_stdin_close", False)) and stdio is None
         if _WINDOWS and service_stop is not None:
             serve[:0] = ["--service-dir", str(service_stop.parent)]
-        child_io: dict[str, Any] = {}
-        if stdio is not None:
-            child_io["stdout"] = sys.stderr
-            child_io["stderr"] = sys.stderr
-            if not _WINDOWS:
-                child_io["stdin"] = subprocess.DEVNULL
+        child_io = _stdio_child_io(stdio)
         picks = _PORT_PICKS
         while True:
             port = named or _server_port(extractor)
@@ -1445,13 +1479,7 @@ def _supervise(
         wrote = True
         if ready is not None:
             write_private(ready, json.dumps({**known, "path": str(data)}))
-        if stdio is not None:
-            print(
-                f"Loom Lite stdio ready ({url}/mcp?{STDIO_MCP_QUERY})",
-                file=sys.stderr,
-                flush=True,
-            )
-        else:
+        if stdio is None:
             _banner(settings, url, body, ephemeral=getattr(args, "ephemeral", False))
         if args.open:
             import webbrowser
@@ -1460,37 +1488,24 @@ def _supervise(
             # it is closed, and the supervisor looks for a stop request meanwhile.
             threading.Thread(target=webbrowser.open, args=(f"{url}/",), daemon=True).start()
         if stdio is not None:
-
-            def _tick() -> int | None:
-                _check_signalled()
-                if _WINDOWS and (
-                    (data / "lite.stop").is_file() or (service_stop and service_stop.is_file())
-                ):
-                    raise KeyboardInterrupt
-                if extractor is not None:
-                    extractor.keep_up()
-                if server.poll() is not None:
-                    return server.returncode
-                return None
-
-            return bridge_stdio(
-                url,
-                stdin_lines=stdio.stdin_lines,
-                rpc_out=stdio.rpc_out,
-                tick=_tick,
-                token=_stdio_token(settings),
+            return _bridge_supervised_stdio(
+                url, settings, stdio, server, extractor, data, service_stop
             )
         return _until_exit(server, extractor, data, service_stop, stop_on_stdin_close)
     finally:
         try:
             _stop([server, extractor.proc if extractor else None])
         finally:
-            if wrote:
-                running.unlink(missing_ok=True)
-                _forget(ready)
-            if _WINDOWS:
-                (data / "lite.pid").unlink(missing_ok=True)
-                (data / "lite.stop").unlink(missing_ok=True)
+            _cleanup_runtime_files(running, ready, data, wrote)
+
+
+def _cleanup_runtime_files(running: Path, ready: Path | None, data: Path, wrote: bool) -> None:
+    if wrote:
+        running.unlink(missing_ok=True)
+        _forget(ready)
+    if _WINDOWS:
+        (data / "lite.pid").unlink(missing_ok=True)
+        (data / "lite.stop").unlink(missing_ok=True)
 
 
 def _until_exit(
