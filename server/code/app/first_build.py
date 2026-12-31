@@ -282,7 +282,9 @@ async def handle_code_first_build(input: Any) -> Any:
         qa_ok = True  # not asked: the answer of a subject no build names
     elif source is not None and cfg is not None and (sub.sha or sub.pr_number):
         with code_span("first_build.qa"):
-            naming, after, qa_ok = await _tracker_reads(source, org, tracker_ns, cfg.repo, sub)
+            naming, after, qa_ok = await _tracker_reads(
+                source, org, tracker_ns, cfg.remote_repo, sub
+            )
     named, own = fb.split_named(naming, sub.sha, sub.tracker_pr)
     candidates = fb.candidates_of(after)
     contained, nearest = fb.nearest_namespace(sub.branches, siblings, ns)

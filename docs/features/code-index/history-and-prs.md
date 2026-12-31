@@ -1741,7 +1741,10 @@ differing paths are read (`definitions_complete` says when more differ).
 ## First build
 
 `code.first_build` takes a commit `sha` or a merged PR's `pr_number` and answers which CI
-build first carried it. The linked tracker must list the indexed repository in `repos`.
+build first carried it. The linked tracker must list the repository used for PR history
+in `repos`. For a GitHub entry whose remote names a different repository, the remote
+decides. A binding on Loom's store uses the spelling of its item addresses. An external
+tracker keeps the exact repository spelling.
 A standard namespace reads `version_history`. A restricted namespace reads
 `version_history_private` and must also list the repository in `audience.containers`.
 Both read only runs whose [`repo` column](../tracker/record-contract.md) names the

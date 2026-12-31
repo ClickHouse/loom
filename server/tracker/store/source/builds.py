@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.settings import settings
+from server.tracker.domain import store_loom
 from server.tracker.domain.errors import NotProvided, TrackerUnavailable
 from server.tracker.store.source.base import SourceBase
 
@@ -15,10 +16,11 @@ from server.tracker.store.source.base import SourceBase
 class BuildReads(SourceBase):
     """The build-history view's readers."""
 
-    async def _builds_table(self, repo: str) -> str:
-        """The view decides visibility. The repository identifies runs within it."""
+    async def _build_scope(self, repo: str) -> tuple[str, str]:
+        """The visible build view and the repository as the bound store spells it."""
         await self._admit()
         cfg = self._cfg()
+        repo = store_loom.spelled(cfg.store_spec, repo)
         if not repo or repo not in cfg.repos:
             raise TrackerUnavailable("the tracker does not cover the code repository")
         table = "version_history_private" if cfg.restricted else "version_history"
@@ -27,7 +29,7 @@ class BuildReads(SourceBase):
         report = self._report()
         if report is None or not report.provides(table) or not report.has_column(table, "repo"):
             raise NotProvided([f"{table}.repo"])
-        return table
+        return table, repo
 
     @staticmethod
     def _builds_budget() -> int:
@@ -47,7 +49,7 @@ class BuildReads(SourceBase):
         pr = int(pr_number or 0)
         if not sha and not pr:
             return []
-        table = await self._builds_table(repo)
+        table, repo = await self._build_scope(repo)
         # an abbreviated sha is matched by prefix; a full one by equality
         clauses: list[str] = []
         if sha:
@@ -80,7 +82,7 @@ class BuildReads(SourceBase):
         `since`, earliest first, each with its first run's facts and its
         run count (≤ 64 bases). `parent_commits_sha[1]` is the base branch
         head of the synthetic merge; one range read on the view's sort key."""
-        table = await self._builds_table(repo)
+        table, repo = await self._build_scope(repo)
         until = since + timedelta(hours=max(1, int(hours)))
         sql = f"""
             SELECT parent_commits_sha[1] AS base_sha,

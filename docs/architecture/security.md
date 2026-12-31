@@ -2133,7 +2133,7 @@ another until it refreshes. The memo's version (`search_memo.MEMO_VERSION`) and 
 answer cache's policy (`answers_entry._ANSWER_POLICY`) are in their keys and change with
 these rules, so a row or an entry an earlier build stored is not served.
 
-`code.first_build` takes the repository from the code namespace. The linked tracker
+`code.first_build` takes the repository of the code namespace's PR history. The linked tracker
 must list it in `repos` and, for private builds, in the audience's containers. A PR
 number or commit can occur in several repositories. Both build reads filter by
 repository before counting or limiting runs and include it in the cache key. A source

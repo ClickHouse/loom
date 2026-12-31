@@ -175,7 +175,7 @@ def test_verdict_names_every_case() -> None:
 class _Cfg:
     def __init__(self, namespace: str, branch: str) -> None:
         self.org, self.namespace, self.git_branch = ORG, namespace, branch
-        self.git_dir, self.repo = "/mirror.git", REPO
+        self.git_dir, self.remote_repo = "/mirror.git", REPO
         self.git_remote = "https://github.com/ClickHouse/ClickHouse.git"
 
 
@@ -771,7 +771,14 @@ async def test_a_namespace_no_entry_indexes_reads_no_mirror(wired, monkeypatch, 
     from tests.unit.code_fixtures import repo_config
 
     _, git, src, _ = wired
-    scalar = repo_config(org=ORG, namespace=NS, git_dir="/mirror.git", git_branch="master")
+    scalar = repo_config(
+        org=ORG,
+        namespace=NS,
+        git_dir="/mirror.git",
+        git_branch="master",
+        repo="acme/upstream",
+        git_remote="https://github.com/acme/fork.git",
+    )
     monkeypatch.setattr(repos, "configured_repos", lambda: [scalar])
     monkeypatch.setattr(settings, "code_org", ORG)
     monkeypatch.setattr(settings, "code_namespace", NS)
@@ -781,7 +788,8 @@ async def test_a_namespace_no_entry_indexes_reads_no_mirror(wired, monkeypatch, 
     assert out.causes[-1] == "no_git_mirror: the namespace has no repository entry"
     out = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=MERGE))
     assert out.mirror_known and git.calls
-    assert ("naming", (scalar.repo, MERGE, 118706)) in src.calls
+    assert ("naming", ("acme/fork", MERGE, 118706)) in src.calls
+    assert ("after", ("acme/fork", T0, 72)) in src.calls
 
 
 @pytest.mark.asyncio

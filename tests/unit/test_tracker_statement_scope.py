@@ -99,6 +99,18 @@ async def test_every_item_statement_binds_the_repositories(monkeypatch, ns) -> N
             assert s.params["scope_repos"] == [REPO], reader
 
 
+async def test_external_build_history_keeps_the_source_spelling(monkeypatch) -> None:
+    repo = "Acme/Widgets"
+    configure(monkeypatch, {PUB: {"repos": [repo]}})
+    reports.mark_for_tests(SOURCE, rc.diff(SOURCE, "loom", _full_schema()))
+    gate = RecordingGate(RESTRICTED)
+    monkeypatch.setattr(base, "_gate", gate)
+    source = TrackerSource(ORG, PUB)
+    await source.builds_naming(ORG, PUB, "abc1234", repo=repo)
+    await source.builds_after(ORG, PUB, T0, repo=repo)
+    assert [s.params["repo"] for s in gate.statements] == [repo, repo]
+
+
 @pytest.mark.parametrize("reader", ["builds_naming", "builds_after"])
 @pytest.mark.parametrize("repos", [[], ["acme/other"]])
 async def test_build_history_requires_the_code_repository_in_the_tracker(
