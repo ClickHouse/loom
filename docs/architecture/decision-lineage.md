@@ -1207,8 +1207,8 @@ restores as any deleted one.
 ## A decision's version and digests
 
 `server/memory/app/decision_targets.py` is the one read of a decision key's state
-(`key_states`). It is the system's view, read over the whole namespace, and is never
-served as it is.
+(`key_states`). It is the system's view, read over the whole namespace unless a caller's
+read scope is given, and is never served as it is.
 
 | Field          | Meaning                                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1237,6 +1237,14 @@ A caller is served a decision's text (`reader_view`) only when it holds the view
 the namespace, a decision row at the key lies in its read scope, and the identity that
 wrote the record served lies in that scope too: a key's one active record may be another
 identity's than the row the reader holds, and no older text is served in its place.
+
+How a decision left and which decision superseded it, as a document's Rests on list and a
+write's `decisions` warnings word them, come from the same state read over the rows the
+caller reads (`reader_states`): in a namespace where it holds the viewer role, the rows of
+its read scope that its label scope admits, under the request's per-item limits. Another
+user's or session's row at the key, or a row the caller's labels leave out, changes
+neither the departure nor the successor, nor whether the successor's key is read. A scope
+that does not resolve, or a namespace without the grant, reads no state.
 
 Two reads find what changed in a namespace at the cost of its change rate, whatever number
 of its keys a caller follows:

@@ -367,9 +367,36 @@ async def test_a_refused_read_scope_reads_nothing(
         return True
 
     assert await dt.reader_view("o", [(NS, D)]) == {(NS, D): dt.ReaderView(False)}
+    assert await dt.reader_states("o", [(NS, D)]) == {}
     found = await dt.resolve_refs("o", [(NS, D)], home_ns=NS, may_read_ns=reads, bare=[(NS, D)])
     assert found == {(NS, D): dt.Resolution("unknown")}
     assert await dt.namespace_hints("o", [D], home_ns=NS, may_read_ns=reads) == {D: ()}
+
+
+async def test_reader_states_read_the_callers_rows_where_it_holds_the_grant(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A's own row at D was withdrawn while B's stands: for A the key left. A namespace A
+    may not read is not read at all, so no statement there depends on its rows."""
+    monkeypatch.setattr(dt, "request_scope", lambda: OWN_A)
+    gone = {"tombstoned_at": T0 + timedelta(minutes=10)}
+    store.versions[NS] = [
+        ver(D, "mA", 0, user="A"),
+        ver(D, "mA", 10, user="A", **gone),
+        ver(D, "mB", 0, user="B"),
+    ]
+    store.versions["other"] = [ver(D, "m1", 0), ver(D, "m1", 10, **gone)]
+    asked: list[tuple[str, ReadFilters]] = []
+    read_keys = store.read_keys
+
+    async def counted(org: str, namespace: str, keys: list[str], *, scope: ReadFilters) -> Any:
+        asked.append((namespace, scope))
+        return await read_keys(org, namespace, keys, scope=scope)
+
+    monkeypatch.setattr(upstream, "read_keys", counted)
+    found = await dt.reader_states("o", [(NS, D), ("other", D), (NS, "fact/x"), (NS, D)])
+    assert set(found) == {(NS, D)} and asked == [(NS, OWN_A)]
+    assert (found[(NS, D)].live, found[(NS, D)].departure) == (False, "retired")
 
 
 async def test_resolve_refs_codes(store: Store) -> None:

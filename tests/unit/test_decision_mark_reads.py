@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -34,8 +34,12 @@ from server.knowledge.domain.marks import Mark, PartChange
 from server.knowledge.store.document_links import LinkRow
 from server.memory.app import decision_targets
 from server.memory.app.decision_targets import KeyState, ReaderView
+from server.memory.store.records import ScopedRow
 from server.observability import degradations
 from tests.unit._served_marks import decision_change, stored_decision_mark
+from tests.unit.test_decision_targets import D2, D3, OWN_A, PAYLOAD, T0, D, Store, history, ver
+from tests.unit.test_decision_targets import NS as TEAM
+from tests.unit.test_decision_targets import store as store  # the fixture
 
 DOC_NS = "team-arch"
 KEPT_AT = datetime(2026, 12, 10, 8, 0)
@@ -461,6 +465,55 @@ async def test_page_decisions_reads_views_and_the_successors_of_departed_keys(
     assert page.read and set(page.views) == {split_address(addr(c)) for c in "abc2"}
     assert page.states[split_address(addr("8"))].successor_key == "decision:" + "2" * 16
     assert await decision_mark_reads.page_decisions("acme", []) is decision_mark_reads.NO_DECISIONS
+
+
+async def test_a_departure_reads_the_same_whatever_rows_outside_the_readers_scope_hold(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """How a decision its reader reads left comes from the rows of the reader's read scope.
+    Reader A's own rows at two keys were withdrawn: one key a not_live warning names, one an
+    edge a confirm kept. Another user's rows at those keys (one superseded later by a
+    decision of theirs, one still standing) change neither entry.
+
+    A defect this fails on: the departure read over the whole namespace, so A is told of
+    a supersession it cannot read, or a kept decision reads current."""
+    monkeypatch.setattr(decision_targets, "request_scope", lambda: OWN_A)
+    gone, kept = join_address(TEAM, D), join_address(TEAM, D2)
+    withdrawn = {"user": "A", "tombstoned_at": T0 + timedelta(minutes=10)}
+    store.versions[TEAM] = [
+        ver(D, "mA", 0, user="A"),
+        ver(D, "mA", 10, **withdrawn),
+        ver(D2, "mA2", 0, user="A"),
+        ver(D2, "mA2", 10, **withdrawn),
+    ]
+    store.rows[TEAM] = {D: [ScopedRow("A", "-", "human:a", 2, False)]}
+    store.rows[TEAM][D2] = [ScopedRow("A", "-", "human:a", 2, False)]
+    store.history[TEAM] = {D: history(PAYLOAD, user="A"), D2: history(PAYLOAD, user="A")}
+    read = RestsOnRead([edge(kept, "deleted")], [gone, kept], [warn("not_live", gone, "retired")])
+
+    async def answer() -> list[tuple[str, str, str, str]]:
+        page = await decision_mark_reads.page_decisions(
+            "acme",
+            [],
+            [split_address(a) for a in read.entries(DOC_NS)],
+            departed=read.departed(None, DOC_NS),
+        )
+        out = rests_on_out(read, None, page, doc_namespace=DOC_NS, hints={})
+        return [(e.state, e.changed_kind, e.successor_scenario, e.message) for e in out]
+
+    own_rows_alone = await answer()
+    assert [e[:2] for e in own_rows_alone] == [("not_linked", "retired"), ("kept", "retired")]
+    store.versions[TEAM] += [
+        ver(D, "mB", 0, user="B"),
+        ver(D, "mB", 20, user="B", status="superseded", superseded_by="mS"),
+        ver(D3, "mS", 20, user="B"),
+        ver(D2, "mB2", 0, user="B"),
+    ]
+    store.ids = {"mS": D3}
+    store.rows[TEAM][D].append(ScopedRow("B", "-", "human:b", 3, False))
+    store.rows[TEAM][D2].append(ScopedRow("B", "-", "human:b", 1, True))
+    store.rows[TEAM][D3] = [ScopedRow("B", "-", "human:b", 3, True)]
+    assert await answer() == own_rows_alone
 
 
 async def test_a_failed_hint_read_leaves_the_generic_hint(monkeypatch: pytest.MonkeyPatch) -> None:

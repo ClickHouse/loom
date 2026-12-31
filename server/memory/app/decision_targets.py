@@ -4,7 +4,8 @@ each decision.
 `key_states` is the one read of a key's state (live, how it left, its successor, its
 digests, its version ordinal, a fingerprint of the versions read): the system's view,
 never served as is. `reader_view` answers what the current caller may read of each
-decision, `resolve_refs` how a write links each reference for its writer, and
+decision, `reader_states` the state of each over the rows that caller reads,
+`resolve_refs` how a write links each reference for its writer, and
 `namespace_hints` where else a bare key holds a live decision the caller reads.
 `changed_since` and `lapsed_since` read the decision keys of a namespace that changed or
 lapsed since a cursor. The knowledge plane reaches the memory store's decision state only
@@ -64,7 +65,8 @@ _HINT_KEYS_AT_ONCE: Final = 4  # not a setting: the keys a hint checks concurren
 
 @dataclass(frozen=True, slots=True)
 class KeyState:
-    """One decision key as the system reads it (no reader scope): never served as is."""
+    """One decision key as read over the rows of a scope (`key_states`, the whole namespace
+    by default): never served as is."""
 
     key: str
     exists: bool  # the history holds a version of the key (False: erased or never written)
@@ -305,6 +307,30 @@ async def reader_view(
     ):
         found.update(part)
     return {r: found.get(r, _UNREADABLE) for r in wanted}
+
+
+async def reader_states(org: str, refs: Iterable[Ref]) -> dict[Ref, KeyState]:
+    """The state of each decision of `refs` over the rows the current caller reads, as
+    `reader_view` reads them: in a namespace it holds VIEWER on (`row_in_scope`), the rows
+    of the request's read scope that its label scope admits (`key_states`). How a decision
+    left and its successor are then those of the caller's rows, whatever rows outside its
+    scope hold the key. A scope that does not resolve, or a namespace without the grant,
+    reads nothing. The namespaces concurrently."""
+    reader = _caller_scope(None)
+    if reader is None:
+        return {}
+
+    async def states(ns: str, keys: list[str]) -> dict[Ref, KeyState]:
+        if not await row_in_scope(org, ns, Role.VIEWER):
+            return {}
+        return {(ns, k): s for k, s in (await key_states(org, ns, keys, scope=reader)).items()}
+
+    found: dict[Ref, KeyState] = {}
+    for part in await gather_or_cancel(
+        *(states(ns, keys) for ns, keys in _by_namespace(dict.fromkeys(refs)).items())
+    ):
+        found.update(part)
+    return found
 
 
 async def _namespace_view(

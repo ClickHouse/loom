@@ -834,7 +834,8 @@ deduplicated). The documents' edges are read and served beside both rounds
 parse record's `decisions` pairs and warnings in round one's statement (`section_index`
 with `links`), and its `rests_on` edges in the statement that reads its other edges. Its
 decision read in round two waits for those edges, and reads, beside the decisions'
-views, the state of the keys that left (`decision_targets.key_states`); beside it, round
+views, the state of the keys that left over the rows the reader reads
+(`decision_targets.reader_states`); beside it, round
 two reads the namespaces the first five unknown bare keys of the parse record may be
 named in (`decision_mark_reads.namespace_hints`). Two kinds of entry read past round
 two: a key that left superseded reads its successor's key and then the successor's view,
