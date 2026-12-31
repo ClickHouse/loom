@@ -6591,9 +6591,9 @@ the named versions alone when it was written again during the hold, since the re
 cannot judge a version the step never read; a version written after the release's read
 goes with a whole document. Their vector copies go at the leg's index rebuild, which keeps
 the row waiting until they are gone, as for every other runner. Meanwhile the receipt
-counts the document in `held_skipped` and `waiting_on_holds` for a caller who reads the
-holds of its namespace, a shadow's document under its target, where the org may hold no
-labelled row or the request has no caller
+counts the document in `held_skipped` and `waiting_on_holds`, a shadow's document under
+its target, only for a request with no caller: such a document exists only in an org that
+may hold a labelled row, where a caller with a principal is answered neither
 ([legal holds](legal-holds.md#counts-and-labels)). The memory index of each
 namespace that lost a row, and the document index of each that lost a document or version
 with vector copies, are built again at their next audit; the document index's rebuild is

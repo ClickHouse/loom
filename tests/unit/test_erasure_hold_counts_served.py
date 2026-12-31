@@ -285,14 +285,16 @@ def _request_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(handlers, "_run_recorded", run)
 
 
+@pytest.mark.parametrize("caller", [ORG_ADMIN, NS_ADMIN], ids=["org-admin", "ns-admin"])
 @pytest.mark.parametrize(("scope_type", "scope_value"), ANSWERED, ids=ANSWERED_IDS)
 async def test_the_status_and_the_request_are_the_same_with_and_without_a_hidden_held_document(
     answers: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
+    caller: AuthInfo,
     scope_type: str,
     scope_value: str,
 ) -> None:
-    """Fails when `erasure.status` or `erasure.request`, answered to an org admin in an org
+    """Fails when `erasure.status` or `erasure.request`, answered to an admin in an org
     that may hold a labelled row, counts or names a held document the admin is not served,
     or answers without saying the counts are withheld."""
 
@@ -301,12 +303,14 @@ async def test_the_status_and_the_request_are_the_same_with_and_without_a_hidden
 
     monkeypatch.setattr(erasure_ledger, "fetch_request_status", fetch)
     _request_stubs(monkeypatch)
-    auth_context.set_current_auth(ORG_ADMIN)
+    auth_context.set_current_auth(caller)
+    # A user's erasure names no namespace a namespace admin administers: no hold field.
+    answered = caller is ORG_ADMIN or scope_type != "user_id"
     plain = await _status(answers, hidden=False)
     hidden = await _status(answers, hidden=True)
     assert hidden.model_dump(mode="json") == plain.model_dump(mode="json")
     body = hidden.model_dump(mode="json")
-    assert body["hold_counts_withheld"] is True
+    assert body.get("hold_counts_withheld") is (True if answered else None)
     assert "held_skipped" not in body and "waiting_on_holds" not in body
 
     request = ErasureRequestInput(
@@ -317,7 +321,7 @@ async def test_the_status_and_the_request_are_the_same_with_and_without_a_hidden
     answers["hidden"] = True
     hidden_request = (await handlers.handle_erasure_request(request)).model_dump(mode="json")
     assert hidden_request == plain_request
-    assert hidden_request["hold_counts_withheld"] is True
+    assert hidden_request.get("hold_counts_withheld") is (True if answered else None)
     assert "held_skipped" not in hidden_request
     assert "hold_counts" not in answers["asked"]
 

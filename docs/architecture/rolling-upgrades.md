@@ -30319,18 +30319,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1159. **An erasure's hold counts go to a caller with a principal only in an org that may
       hold no labelled row** (no migration, no setting, no stored form; wire field
       `hold_counts_withheld` on `erasure.request`, `erasure.status` and each
-      `erasure.list` row; `hold_waits.counts_withheld`). In an org that may hold a
+      `erasure.list` row; `hold_waits.hold_counts_withheld`). In an org that may hold a
       labelled row, or whose label state cannot be read
       (`label_scope.may_hold_labelled_rows`), N answers a caller with a principal no
       `held_skipped` and no `waiting_on_holds`, with `hold_counts_withheld: true`, and
-      reads no wait row for them; N-1 answers both, counting held documents of every
-      namespace the erasure reached, shadow documents the caller cannot read included.
-      Requests with no caller (auth off), and every request in any other org, read the
-      same on both. Both builds keep and record the same held documents. N-1's
-      dashboard, given N's withheld answer, shows a completed erasure's "Left behind" as
-      "Nothing" and no hold badge; N's dashboard says "held documents not counted". An
-      older `loom erasure status` prints no "Left behind" line for it; N's prints that
-      the held documents are not counted. SDK clients of N-1 read the fields as absent.
+      reads no wait row for them. There N-1 answers a person erasure's counts, and a
+      namespace, namespace-list or user erasure's holds named with `documents` 0
+      (`counts_withheld`), each over every namespace the erasure reached, shadow
+      documents the caller cannot read included. Requests with no caller (auth off), and
+      every request in an org that may hold no labelled row, read the same on both. Both
+      builds keep and record the same held documents. N-1's dashboard, given N's
+      withheld answer, shows a completed erasure's "Left behind" as "Nothing" and no hold
+      badge; N's says "any held documents not counted". An older `loom erasure status`
+      prints no "Left behind" line for it; N's prints that any held documents are not
+      counted. SDK clients of N-1 read the fields as absent.
       A rollback needs no step. `tests/unit/test_erasure_hold_counts_served.py` checks
       N's side; the mixed-version gate does not check this rule.
 

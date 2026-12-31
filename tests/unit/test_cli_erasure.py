@@ -1535,8 +1535,8 @@ def test_a_user_erasures_status_says_what_the_person_wrote_is_not_erased(
         # The counts are withheld: what the holds keep is not counted, never nothing.
         (
             {"waiting_on_holds": None, "hold_counts_withheld": True},
-            "Left behind: nothing outside legal holds · held documents not counted: labels"
-            " may hide some from you",
+            "Left behind: nothing outside legal holds · any held documents not counted:"
+            " labels may hide some from you",
         ),
         (
             {"waiting_on_holds": None, "hold_counts_withheld": True, "status": "failed"},

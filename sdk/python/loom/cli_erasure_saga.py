@@ -201,7 +201,7 @@ def _waits(row: Mapping[str, Any]) -> str | None:
             return None
         return (
             f"Left behind: {nothing} outside legal holds{readable}{_DOT}"
-            "held documents not counted: labels may hide some from you"
+            "any held documents not counted: labels may hide some from you"
         )
     if not waiting:
         done = waiting is not None and row.get("status") == "completed"

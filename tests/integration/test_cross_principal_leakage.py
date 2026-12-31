@@ -20072,12 +20072,13 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """A document of namespace C stored in C's derived shadow, labelled with namespace L,
-    is kept by C's hold from an erasure of L. No token names the shadow: an org admin and
-    an admin of C and L read C's hold on `erasure.status`, without the count, which the
-    erasure's waiting rows keep under C, and C's hold names the erasure among those
-    waiting on it (the positive control); an admin of L alone reads none of the hold
-    fields, nor a hold that confirms C's."""
-    from tests.integration.test_erasure_legal_holds import _shadow_document
+    is kept by C's hold from an erasure of L, and the erasure's waiting rows keep it under
+    C. The org now holds a label set, so `erasure.status` answers no caller with a token
+    the hold counts or the holds that keep them (`hold_counts_withheld`): an org admin, an
+    admin of C and L and an admin of L alone each read `holds_partial` and the flag, and
+    no `held_skipped` or `waiting_on_holds` that would confirm C's hold. C's hold names the
+    erasure among those waiting on it (the positive control)."""
+    from tests.integration.test_erasure_legal_holds import _shadow_document, _shadow_set
     from tests.integration.test_label_lapse_reads import _skip_under_postgres
 
     _skip_under_postgres(control_plane_url)
@@ -20085,7 +20086,7 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
     tag = uuid.uuid4().hex[:6]
     c, label = f"c-{tag}", f"l-{tag}"
     uri = f"doc://labelled-{tag}.md"
-    fields = ('"held_skipped"', '"waiting_on_holds"', '"holds_partial"')
+    fields = ('"held_skipped"', '"waiting_on_holds"')
 
     def person(name: str, namespaces: list[str], roles: list[str]) -> str:
         return mint_test_token(
@@ -20107,6 +20108,8 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
         assert r.status_code == 200, f"{op}: {r.text[:500]}"
         return r.json()
 
+    # The shadow's label set before the first call, which reads the org's label state.
+    _shadow_set(ch_client, org, c, f"{label}#0")
     boss = person("boss", ["*"], ["org_admin", "admin", "writer"])
     ok(boss, "knowledge.add", namespace=c, source_uri=uri, content="Plan text.")
     _shadow_document(ch_client, org, c, uri, f"{label}#0")
@@ -20130,19 +20133,16 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
     assert out["status"] == "completed", out
     erasure = out["erasure_id"]
 
-    # The shadow's document waits under C, as the erasure's waiting rows keep it. Each
-    # answer names C's hold and withholds the count (`counts_withheld`): it takes the
-    # shadow's documents of every label set.
+    # The shadow's document waits under C, as the erasure's waiting rows keep it. No
+    # answer counts it or names the hold that keeps it (`hold_counts_withheld`): in an
+    # org that may hold a labelled row, they take documents its reader may not be served.
     assert erasure_counts.held_documents(ch_client, org, erasure) == (1, {(c, "H-1"): 1})
-    waits = {"hold_id": "H-1", "namespace": c, "documents": 0, "turns": 0}
     for token in (boss, person("ada", [c, label], ["admin", "writer"])):
         status = ok(token, "erasure.status", erasure_id=erasure)
         assert status["counts_withheld"] is True, status
-        assert (
-            status.get("held_skipped"),
-            status["waiting_on_holds"],
-            status["holds_partial"],
-        ) == (None, [waits], False), status
+        assert status["hold_counts_withheld"] is True, status
+        assert status["holds_partial"] is False, status
+        assert not {"held_skipped", "waiting_on_holds"} & set(status), status
         hold = ok(token, "knowledge.legal_hold.get", namespace=c, hold_id="H-1")["hold"]
         assert [(w["erasure_id"], w["documents"]) for w in hold["waiting_erasures"]] == [
             (erasure, 1)
@@ -20157,6 +20157,7 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
         )
     assert r.status_code == 200 and r.json()["found"] is True, r.text[:300]
     assert not any(f in r.text for f in fields), r.text[:500]
+    assert (r.json()["holds_partial"], r.json()["hold_counts_withheld"]) == (False, True)
 
 
 def test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summary(
