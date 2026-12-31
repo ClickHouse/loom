@@ -31554,7 +31554,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `delivered_at` set until the tier covers the commit. A client that must not act
       before that first run checks `commit_coverage.waiting_on` once every replica runs N.
       After a rollback, N-1 delivers each watch N held for a first run. N refuses a repair at
-      a commit other than the entry's `git_head`. N-1 runs it, so run repairs from N.
+      a commit other than the entry's `git_head`, and its `loom code reconcile --heal` heals
+      at that commit. N-1 runs the repair and heals at the branch tip, so run both from N.
       N runs an inferred tier in a directory beside the entry's checkout only when that
       directory is missing or empty, is marked for the tier, or, for a tier but `jvm`, holds
       `refs/loom/scip-head`. N-1's fetches leave that ref too, so N keeps the checkouts N-1

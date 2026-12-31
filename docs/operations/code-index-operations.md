@@ -1259,7 +1259,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   for each C/C++ entry whose `git_head` moved since its last run. It reads the parser
   tier's chunks only, under the served embedding label. It waits while a commit, a
   backfill or a shipment is partly written.
-  A backfill that stopped keeps it waiting until a later run ends.
+  A backfill that stopped keeps it waiting until a later run ends. While the worker still
+  has commits to walk, its reconciliation and its re-chunk can write files at the branch
+  tip, so a run can link rows of two commits. The pass runs again after each of those
+  commits, but a link it wrote before stays.
 - **Checkout housekeeping.** The full C/C++ pass (under the entry lock) and the
   Python, TypeScript and Go passes repack their entry's checkout with
   `git gc --no-prune` every `LOOM_CODE_MIRROR_GC_INTERVAL_H`, under the same rules as
@@ -2850,13 +2853,23 @@ row records no base namespace and has no such sibling embeds every chunk.
 
 ## Repairs
 
+Every repair you run on the live label reads the commit the index is at, its `git_head`.
+Files of another commit beside the index's own would answer for a commit they are not of,
+and `code_crossref` would link the two. While a full run of the live label or a commit on
+top of the `git_head` is partly indexed, a repair exits 2 and writes nothing, because the
+work that resumes would skip the files it wrote. An entry with no `git_head` yet is read at
+the branch tip.
+
 `loom code reconcile --namespace NS` lists indexed paths whose chunks predate their last
-change at the branch head; `--heal` re-ingests them without moving the watermark, then
-re-resolves the dependents of what it healed the way a commit does. It records each batch of
-`LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths in the `dependents_owed` row before it heals them,
-as a reconciliation does, so a run stopped between a heal and that step, or whose step
-fails, leaves them for the next `--heal` or reconciliation, which runs the step even with
-nothing stale. It exits 1 when that step fails. Paths past the step's cap wait in
+change at the `git_head`; `--heal` re-ingests them there without moving the watermark, then
+re-resolves the dependents of what it healed the way a commit does. A file that changed
+after the `git_head` is not stale: it waits for the worker to walk its commit. A clone that
+does not hold the `git_head` commit, such as one cloned again after the branch was
+rewritten, measures nothing and exits 2: fetch it, or run a full backfill. The heal records
+each batch of `LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths in the `dependents_owed` row before
+it heals them, as a reconciliation does, so a run stopped between a heal and that step, or
+whose step fails, leaves them for the next `--heal` or reconciliation, which runs the step
+even with nothing stale. It exits 1 when that step fails. Paths past the step's cap wait in
 `dependents_pending` for the drain of the worker's next passes, up to
 `LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` paths a pass.
 
@@ -2888,10 +2901,9 @@ docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" -
 ```
 
 `--paths-file` is repair mode: it re-ingests only the listed paths and leaves the
-watermark alone. Every repair of the live label runs at the `git_head`: one that would read
-another commit, such as a branch tip the worker has not indexed yet, exits 2 and names the
-`--commit` to pass. So does one while a full run or a commit is partly indexed. Files whose
-content is unchanged keep their chunks and embeddings; symbols, facets and edges are
+watermark alone. Without `--commit` it reads the branch tip: while the worker has not
+indexed that yet, the run exits 2 and names the `--commit` to pass. Files whose content is
+unchanged keep their chunks and embeddings; symbols, facets and edges are
 re-derived. Add `--edges-second-pass` when many files gained symbols at once.
 
 **After the doc rows (migration 234).** `code_chunks.doc_lines` is the 1-indexed rows of a

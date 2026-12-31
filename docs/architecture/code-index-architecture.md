@@ -1941,9 +1941,10 @@ The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
 `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) ingests up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS`
 missing and stale paths through `ingest_file`; only new content is embedded. The queued
 dependents are not its to drain: each pass's drain leg takes them before the walk. By hand,
-`loom code reconcile --heal` heals the stale paths alone and re-resolves the dependents of
-what it healed the same way. The `loom.code.entries_with_stale_files` gauge counts the
-entries whose last check left more stale paths than one check ingests.
+`loom code reconcile --heal` heals the stale paths alone, at the entry's `git_head`, and
+re-resolves the dependents of what it healed the same way. The
+`loom.code.entries_with_stale_files` gauge counts the entries whose last check left more
+stale paths than one check ingests.
 
 The missing paths are the paths at head inside the entry's scope that have no `code_files`
 row, such as a widened prefix list or a file the commit walk never reached. They take the

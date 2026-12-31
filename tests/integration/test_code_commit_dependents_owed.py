@@ -277,17 +277,17 @@ async def test_a_failed_settle_followed_by_a_revert_releases_the_callers_edge(en
 
 
 async def _heal(repo: Any, cfg: Any, work: Path) -> int:
-    """`loom code reconcile --heal` on the clone as it is: the stale paths at the branch tip."""
-    import argparse
-    import dataclasses
-
-    from server.cli.code_maintenance import _heal_stale
+    """A heal of the stale paths at the branch tip, ahead of the `git_head`: the worker's
+    reconcile runs one there, and so did an older build's `loom code reconcile --heal`."""
+    from server.cli.code_maintenance import _heal_owing
+    from server.code.app.index.dependents import read_owed_record
+    from server.code.app.index.reconcile import find_stale_paths
     from server.embedding.embedder import get_embedder
 
-    branch = _git(work, "rev-parse", "--abbrev-ref", "HEAD")
-    args = argparse.Namespace(no_fetch=True, limit=0, max_commits=1000, show=0)
-    at_tip = dataclasses.replace(cfg, git_branch=branch)
-    return await _heal_stale(repo, at_tip, args, get_embedder())
+    tip = _git(work, "rev-parse", "HEAD")
+    found = await find_stale_paths(repo, cfg.git_dir, cfg.org, cfg.namespace, tip)
+    owed, revision = await read_owed_record(repo, cfg.org, cfg.namespace)
+    return await _heal_owing(repo, cfg, tip, found.stale, owed, get_embedder(), revision=revision)
 
 
 async def test_a_heal_runs_an_earlier_record_before_it_writes_the_same_path(env) -> None:

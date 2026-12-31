@@ -1255,15 +1255,15 @@ not rows refreshed.
 
 First step: the `code_ingest` worker's reconcile line for the entry, which gives the paths
 it healed, backfilled, refused and left missing, and its log for a failing heal.
-`loom code reconcile --namespace NS` lists an entry's stale paths and `--heal` re-ingests
-them ([repairs](code-index-operations.md#repairs)). When the paths healed, backfilled and
-refused reach `LOOM_CODE_RECONCILE_HEAL_PER_PASS` and the entry still falls behind, raise
-that setting. When they stop short of it, and the `code_ingest` row in `loom.worker_status`
-for the pass that ran the reconcile has a `heal@` cut for the entry in the `resume` of its
-`detail`, the pass ran out of time first: `LOOM_CODE_INGEST_MAX_PASS_SECONDS` and
-`LOOM_CODE_INGEST_PASS_BUDGET_FRACTION` give it more. While commits wait, so does a larger
-`LOOM_CODE_INGEST_WALK_BUDGET_SHARE`, the share of the pass the commit phase leaves to the
-steps after it, the reconcile among them.
+`loom code reconcile --namespace NS` lists an entry's stale paths at the commit its index is
+at and `--heal` re-ingests them there ([repairs](code-index-operations.md#repairs)). When
+the paths healed, backfilled and refused reach `LOOM_CODE_RECONCILE_HEAL_PER_PASS` and the
+entry still falls behind, raise that setting. When they stop short of it, and the
+`code_ingest` row in `loom.worker_status` for the pass that ran the reconcile has a `heal@`
+cut for the entry in the `resume` of its `detail`, the pass ran out of time first:
+`LOOM_CODE_INGEST_MAX_PASS_SECONDS` and `LOOM_CODE_INGEST_PASS_BUDGET_FRACTION` give it
+more. While commits wait, so does a larger `LOOM_CODE_INGEST_WALK_BUDGET_SHARE`, the share
+of the pass the commit phase leaves to the steps after it, the reconcile among them.
 
 ## LoomVectorIndexBudget
 

@@ -656,7 +656,8 @@ def _add_reconcile_parser(csub: Any) -> None:
     p_rec = csub.add_parser(
         "reconcile",
         help="Content-based staleness check: paths whose chunks predate their last "
-        "change at the branch head; --heal re-ingests them (watermark untouched).",
+        "change at the commit the index is at; --heal re-ingests them there (watermark "
+        "untouched).",
     )
     p_rec.add_argument("--org", default=None, help="default: LOOM_CODE_ORG")
     p_rec.add_argument("--namespace", default=None, help="default: LOOM_CODE_NAMESPACE")
@@ -672,7 +673,7 @@ def _add_reconcile_parser(csub: Any) -> None:
     p_rec.add_argument(
         "--no-fetch",
         action="store_true",
-        help="check the clone's current tip without fetching upstream",
+        help="read the clone as it is, without fetching upstream",
     )
     p_rec.add_argument("--show", type=int, default=20, help="stale paths to print")
     p_rec.set_defaults(func=_cmd_reconcile)

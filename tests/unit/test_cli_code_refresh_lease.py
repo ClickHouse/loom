@@ -281,9 +281,10 @@ def _reconcile_harness(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, stale: list[str], owed: dict[str, Any]
 ) -> list[str]:
     """`loom code reconcile --heal` on stubbed stores: the record of owed dependents is
-    `owed`, and each connect, take of the lease, fetch, read of the head and of the record,
-    and heal is seen in order. The head is `e…` before the lease is held and `f…` once it
-    is, as when the holder the run waited for indexed a newer commit."""
+    `owed`, and each connect, take of the lease, fetch, read of the tip, of the state and of
+    the record, and heal is seen in order. The tip and the index's `git_head` are `e…` before
+    the lease is held and `f…` once it is, as when the holder the run waited for indexed a
+    newer commit."""
     seen: list[str] = []
     lease = _held_lease(monkeypatch, seen)
     cfg = repo_config(org="acme", namespace="code-x", git_dir=str(tmp_path))
@@ -297,6 +298,10 @@ def _reconcile_harness(
     async def head(*_a: Any) -> str:
         seen.append(f"head:{lease['held']}")
         return "f" * 40 if lease["held"] else "e" * 40
+
+    async def all_state(*_a: Any) -> dict[str, dict[str, str]]:
+        seen.append(f"state:{lease['held']}")
+        return {"git_head": {"value": ("f" if lease["held"] else "e") * 40}}
 
     async def found(*_a: Any, **_k: Any) -> reconcile.ReconcileResult:
         return reconcile.ReconcileResult(head="f" * 40, paths_total=9, stale=list(stale))
@@ -312,7 +317,8 @@ def _reconcile_harness(
     monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda _a: cfg)
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())
     monkeypatch.setattr(code_maintenance, "connect_declared", connect)
-    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: object())
+    repo = SimpleNamespace(all_state=all_state)
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
     monkeypatch.setattr(gitrepo, "fetch", fetch)
     monkeypatch.setattr(gitrepo, "head_sha", head)
     monkeypatch.setattr(reconcile, "find_stale_paths", found)
@@ -345,6 +351,7 @@ def test_a_heal_resolves_the_head_and_writes_under_the_entrys_refresh_lease(
         f"take {_NAME} as loom code reconcile --heal",
         "fetch:True",
         "head:True",
+        "state:True",
         "read_owed:True",
         "heal ['a.py'] @f:True",
     ]
@@ -360,11 +367,12 @@ def test_a_heal_with_nothing_stale_or_owed_writes_nothing_and_a_read_takes_no_le
         f"take {_NAME} as loom code reconcile --heal",
         "fetch:True",
         "head:True",
+        "state:True",
         "read_owed:True",
     ]
     seen.clear()
     assert _reconcile(heal=False) == 0
-    assert seen == ["connect", "fetch:False", "head:False"]
+    assert seen == ["connect", "fetch:False", "head:False", "state:False"]
 
 
 def test_a_heal_runs_what_an_earlier_heal_owes_under_the_lease(
@@ -377,6 +385,7 @@ def test_a_heal_runs_what_an_earlier_heal_owes_under_the_lease(
         f"take {_NAME} as loom code reconcile --heal",
         "fetch:True",
         "head:True",
+        "state:True",
         "read_owed:True",
         "heal [] @f:True",
     ]

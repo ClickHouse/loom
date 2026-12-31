@@ -55516,7 +55516,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "check the clone's current tip without fetching upstream",
+           "help": "read the clone as it is, without fetching upstream",
            "metavar": null
           },
           {
@@ -58385,7 +58385,7 @@
         },
         {
          "dest": "reconcile",
-         "help": "Content-based staleness check: paths whose chunks predate their last change at the branch head; --heal re-ingests them (watermark untouched).",
+         "help": "Content-based staleness check: paths whose chunks predate their last change at the commit the index is at; --heal re-ingests them there (watermark untouched).",
          "metavar": "reconcile"
         },
         {
