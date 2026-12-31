@@ -271,8 +271,9 @@ async def test_backlinks_reads_the_six_inverse_sources(
     # newer version of the same key, so the reads take the latest version only.
     edge_sql = [sql for sql, _ in ch.calls if "loom.operator_edges" in sql]
     assert len(edge_sql) == 2 and all("loom.operator_edges FINAL" in sql for sql in edge_sql)
+    # The evidence count is one read, which judges each link by its latest row.
     [ev_sql] = [sql for sql, _ in ch.calls if "loom.memory_belief_sources" in sql]
-    assert "argMax(tombstoned_at IS NOT NULL, stamp) AS deleted" in ev_sql
+    assert "LIMIT 1 BY" in ev_sql
 
 
 @needs_clickhouse

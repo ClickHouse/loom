@@ -6823,11 +6823,12 @@ class MemoryAskSettings(BaseModel):
     memory_ask_exclude_unverified_external: Annotated[bool, LIVE] = True
 
     # Serve the earlier synthesized answer to the same question and shape, with no LLM call,
-    # when the synthesis window is byte-identical (same keys, same content_sha256 per key);
-    # otherwise synthesize and store. An ask whose prompt holds its run's working-memory
-    # blocks or the request's recent turns neither reuses nor stores one, nor does an ask
-    # that shows source passages or one for an audience that narrows the read, and an ask
-    # that read a raw session turn stores none. A per-request precedents field overrides.
+    # when the synthesis window is byte-identical (same keys, same content_sha256 per key,
+    # and for a superseded row the same replacing row and day); otherwise synthesize and
+    # store. An ask whose prompt holds its run's working-memory blocks or the request's
+    # recent turns neither reuses nor stores one, nor does an ask that shows source passages
+    # or one for an audience that narrows the read, and an ask that read a raw session turn
+    # stores none. A per-request precedents field overrides.
     memory_ask_precedents: Annotated[bool, LIVE] = False
     # Hours a stored precedent stays servable; 0 = no age bound, the evidence alone decides.
     memory_ask_precedents_max_age_hours: Annotated[int, LIVE] = 0
@@ -12758,14 +12759,14 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # namespace, a list that misses both caches (the holder read, then the aggregate)
     # measured p99 230 ms from one merged part, 410 ms with five recheck parts beside it
     # and 640 ms across six unmerged parts on 16 threads; 300, 540 and 830 ms on 8. On 4
-    # threads six unmerged parts take 1,550 ms, past the budget. "held_labels": a list
-    # whose request holds its store figures back, which includes every list whose held_now
-    # count reads the labels of the documents at every listed source's held addresses
-    # (`held_items.held_counts`), under `knowledge_source_held_max_rows_to_read`. On
-    # clickhouse-local with 8 threads that count measured 180-310 ms at 1 million
-    # documents, 310-840 ms at 10 million when it answers and 400-540 ms when the rows
-    # budget refuses it; at the 5 million-row default, interpolated between the measured
-    # counts, about 1.2 s, beside the list's own 300 ms.
+    # threads six unmerged parts take 1,550 ms, past the budget. "held_labels": a namespace
+    # admin's list whose request holds its store figures back, which includes every list
+    # whose held_now count reads the labels of the documents at every listed source's held
+    # addresses (`held_items.held_counts`), under `knowledge_source_held_max_rows_to_read`;
+    # no other caller's list sends the count. On clickhouse-local with 8 threads that count
+    # measured 180-310 ms at 1 million documents, 310-840 ms at 10 million when it answers
+    # and 400-540 ms when the rows budget refuses it; at the 5 million-row default,
+    # interpolated between the measured counts, about 1.2 s, beside the list's own 300 ms.
     "knowledge.source.list": {"unresolved": 1500, "held_labels": 1500},
     # "assigned": a source assigned to a worker subject, whose copies the request retires
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in

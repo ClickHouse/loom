@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -98,9 +98,9 @@ class World:
     # What changes the memories after a read of label columns: the first after the first
     # read, and so on.
     after_label_read: list[Callable[[], None]] = field(default_factory=list)
-    # memory_key -> its folded score and the memory it was folded for, and the keys each
-    # read of the scores asked for
-    folded: dict[str, tuple[int, str]] = field(default_factory=dict)
+    # memory_key -> its folded score, the memory it was folded for and the name that memory
+    # is stored in, and the keys each read of the scores asked for
+    folded: dict[str, tuple[int, str, str]] = field(default_factory=dict)
     folded_reads: list[list[str]] = field(default_factory=list)
     outcomes: list[str] = field(default_factory=list)
     # The repository the refs belong to.
@@ -345,19 +345,24 @@ class World:
         self.served_reads.append(ids)
         return {i: self.served[i] for i in ids if i in self.served}
 
-    async def fetch_reinforcement(
-        self, ch: Any, *, org: str, namespaces: list[str], memory_keys: list[str]
+    async def fetch_folds(
+        self, ch: Any, *, org: str, keys: Iterable[FoldKey]
     ) -> dict[FoldKey, Folded]:
-        if not namespaces or not memory_keys:
-            return {}  # no name or no key reads nothing, as the real read
-        self.folded_reads.append(memory_keys)
+        """`folded` names, by key, the one memory folded under each identity and the name it
+        was folded under; the row is keyed by that memory's writer, as its head names it (the
+        agent `a` and the user `-` with no head). A memory asked takes the score only when
+        its whole key, name, agent, user, key and id, is the row's."""
+        asked = list(keys)
+        if not asked:
+            return {}
+        self.folded_reads.append([key for _ns, _agent, _user, key, _mid in asked])
+        writers = {(m.namespace, m.memory_id): (m.agent, m.user_id) for m in self.heads.values()}
+        rows: dict[FoldKey, int] = {}
+        for key, (score, memory_id, name) in self.folded.items():
+            agent, user = writers.get((name, memory_id), ("a", "-"))
+            rows[(name, agent, user, key, memory_id)] = score
         clock = datetime(2026, 12, 9)
-        return {
-            (ns, "a", "-", k): Folded(score, clock, memory_id)
-            for ns in namespaces
-            for k, (score, memory_id) in self.folded.items()
-            if k in memory_keys
-        }
+        return {own: Folded(rows[own], clock) for own in asked if own in rows}
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
         self.embedded.append(list(texts))
@@ -399,7 +404,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     # The plan's judgement of what it located reads the heads as the sync does (`label_heads`).
     monkeypatch.setattr(instructions, "label_heads_by_identity_keys", w.label_heads)
     monkeypatch.setattr(plan_module, "served_days_of", w.served_days_of)
-    monkeypatch.setattr(plan_module, "fetch_reinforcement", w.fetch_reinforcement)
+    monkeypatch.setattr(plan_module, "fetch_folds", w.fetch_folds)
     monkeypatch.setattr(plan_module, "get_client", lambda: None)
     monkeypatch.setattr(plan_module, "marked_memories", w.marked_memories)
     monkeypatch.setattr(plan_module, "no_semantic_embedder", lambda: w.fake_embedder)

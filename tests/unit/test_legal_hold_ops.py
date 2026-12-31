@@ -5,6 +5,7 @@ hash of a change that lets something run, release, the erasure mark and get's pa
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -16,6 +17,7 @@ import pytest
 
 from server.auth import machines, reach
 from server.code.domain.index.repo_documents import address, repo_id
+from server.core import label_scope, leases, request_work
 from server.core.ch import sequential_reads_active
 from server.core.cursors import encode_bound_key
 from server.core.errors import (
@@ -30,6 +32,7 @@ from server.core.errors import (
     error_class,
 )
 from server.core.field_classes import MASKED, Declaration, OrgClasses
+from server.core.label_scope import LabelScope
 from server.erasure.domain.scopes import HOLD_WAITS_MIGRATION
 from server.identity.api.models import NamespaceRegisterInput
 from server.knowledge.api.models_legal_holds import (
@@ -41,7 +44,9 @@ from server.knowledge.api.models_legal_holds import (
     KnowledgeLegalHoldUpdateInput,
     WouldRun,
 )
-from server.knowledge.app import field_masking, legal_holds
+from server.knowledge.app import document_state, field_masking, legal_holds
+from server.knowledge.app import sources as sources_app
+from server.knowledge.domain import source_links
 from server.knowledge.domain.legal_holds import (
     HOLD_TARGETS_MIGRATION,
     LEGAL_HOLDS_MIGRATION,
@@ -50,6 +55,7 @@ from server.knowledge.domain.legal_holds import (
     target_key,
     would_run_sha256,
 )
+from server.knowledge.store import documents as documents_repo
 from server.observability import degradations
 from server.observability.event_args import bounded_error
 from server.settings import settings
@@ -1799,7 +1805,7 @@ def links(monkeypatch: pytest.MonkeyPatch, corpus: HoldsWorld) -> list[list[str]
     known = {DRIVE_LINK: "docs://contract.pdf", PERMALINK: THREAD}
     calls: list[list[str]] = []
 
-    async def resolve(org: str, ns: str, values: list[str]) -> dict[str, str | None]:
+    async def resolve(org: str, ns: str, values: list[str], **_: Any) -> dict[str, str | None]:
         assert (org, ns) == (ORG, NS)
         calls.append(list(values))
         return {v: known.get(v) for v in values}
@@ -1861,3 +1867,617 @@ def test_get_if_removed_takes_a_link_to_a_target(
     # A target the hold names as given is never resolved.
     _get(if_removed=[_doc("docs://contract.pdf")])
     assert links == [[DRIVE_LINK]]
+
+
+# ---- a document the caller's labels hide ----
+
+# A removal entry of another namespace, which a scope that does not hold it leaves out once
+# it lapsed (`label_scope.removals_admit`).
+LAPSED = "elsewhere#0:dropped"
+TEAM = "T0123ABCD"
+DOCUMENT_ADDRESSES_IN = sources_app.document_addresses_in  # before a world fakes it
+
+
+@dataclasses.dataclass(frozen=True)
+class _Named:
+    """A document target as an admin types it, every address it may name a document by
+    (`source_links.document_addresses` in `TEAM`), the one a copy the admin's labels hide
+    is stored at in one world, and the one a copy they read is stored at in both."""
+
+    value: str
+    hidden: str
+    readable: str | None = None
+
+    @property
+    def forms(self) -> list[str]:
+        return source_links.document_addresses(self.value, slack_team_ids=[TEAM])
+
+
+# A plain address; a Drive link whose typed form holds the copy hidden and whose other form
+# holds one the admin reads; a Slack reply's link whose thread holds the copy hidden and
+# whose channel-day holds one the admin reads.
+_TYPED = _Named("docs://payroll.pdf", hidden="docs://payroll.pdf")
+_DRIVE = _Named(
+    "https://drive.google.com/file/d/9PaYrOlL/view",
+    hidden="https://drive.google.com/file/d/9PaYrOlL/view",
+    readable="https://drive.google.com/file/d/9PaYrOlL/edit",
+)
+_REPLY = "https://acme.slack.com/archives/C0123ABCD/p1701234599000200?thread_ts=1701234567.123456"
+_THREAD = _Named(
+    _REPLY,
+    hidden="slack://T0123ABCD/C0123ABCD/1701234567.123456",
+    readable="slack://T0123ABCD/C0123ABCD/day/2023-11-29",
+)
+_NAMED = pytest.mark.parametrize(
+    "named", [_TYPED, _DRIVE, _THREAD], ids=["typed", "other_form", "thread"]
+)
+
+
+def _hidden_heads(monkeypatch: pytest.MonkeyPatch, w: HoldsWorld, *, hiding: bool) -> None:
+    """The reads hold ops take, each noted as a statement: the document heads and their
+    label rows from `w`'s documents, read by the real address resolution; `TEAM` as the
+    namespace's one Slack workspace; the sources' controls and states, none held, and no
+    deferred removal or mirror. With `hiding`, every request's label scope of `NS` leaves
+    out a row that carries `LAPSED`."""
+    from server.knowledge.app import source_governance as governance
+
+    def nothing(name: str, empty: Any) -> Any:
+        async def read(*_: Any, **__: Any) -> Any:
+            w.statements.append(name)
+            return type(empty)()
+
+        return read
+
+    for module, name, empty in (
+        (governance.mirrors_store, "mirrors_of", {}),
+        (governance.holds_store, "deferred_at", []),
+        (governance.gov_store, "deferred_rule_removals", {}),
+        (governance.gov_store, "read_states_across", {}),
+        (governance.store_controls, "read_controls_across", {}),
+    ):
+        monkeypatch.setattr(module, name, nothing(name, empty))
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={NS: (LAPSED,)} if hiding else {})
+
+    async def labelled(org: str) -> bool:  # an org whose rows a label can hide from a reader
+        return hiding
+
+    async def heads(org: str, ns: str, keys: Any) -> dict[str, Any]:
+        w.statements.append("head_facts")
+        docs = w.docs.get((ORG, ns), {})
+        return {
+            k: document_state.HeadFacts(1, d.deleted, None, "-", "", 1, {}, tuple(d.tags))
+            for k in sorted(keys)
+            if (d := docs.get(k)) is not None
+        }
+
+    async def newest(org: str, ns: str, uris: list[str], *_: Any, **__: Any) -> Any:
+        w.statements.append("label_rows")
+        docs = w.docs.get((ORG, ns), {})
+        return {
+            u: {
+                "source_uri": u,
+                "version": 1,
+                "superseded_at": None,
+                "reach_removed": d.reach_removed,
+            }
+            for u in uris
+            if (d := docs.get(u)) is not None
+        }
+
+    async def teams(org: str, ns: str) -> tuple[str, ...]:
+        w.statements.append("slack_team_ids")
+        return (TEAM,)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(label_scope, "_labels_possible", labelled)
+    monkeypatch.setattr(document_state, "head_facts", heads)
+    monkeypatch.setattr(documents_repo, "_newest", newest)
+    monkeypatch.setattr(sources_app, "document_addresses_in", DOCUMENT_ADDRESSES_IN)
+    monkeypatch.setattr(sources_app, "slack_team_ids", teams)
+    monkeypatch.setattr(legal_holds, "naive_utc_now_ms", lambda: PLACED)
+
+
+def _told(w: HoldsWorld, call: Callable[[], Any]) -> tuple[Any, ...]:
+    """What a hold op tells its caller, from the holds `w` holds now: its answer, or its
+    refusal's status and detail; whether it held its store figures back; the statements it
+    sent; and the targets it wrote. The holds are as they were before, after."""
+    rows, sent = list(w.rows), len(w.statements)
+
+    async def bound() -> tuple[Any, ...]:
+        with request_work.bind(request_work.RequestWork()):
+            try:
+                told: tuple[Any, ...] = ((await call()).model_dump(mode="json"),)
+            except LoomServerError as e:
+                told = (e.status_code, e.to_detail())
+            return (*told, request_work.store_parts_withheld())
+
+    try:
+        return (
+            *asyncio.run(bound()),
+            w.statements[sent:],
+            [r["targets"] for r in w.rows[len(rows) :]],
+        )
+    finally:
+        w.rows[:] = rows
+
+
+def _in_both(
+    w: HoldsWorld, named: _Named, calls: Callable[[], list[Callable[[], Any]]]
+) -> list[tuple[Any, ...]]:
+    """What each of `calls` tells its caller (`_told`) with nothing stored at
+    `named.hidden`, checked to be what it tells with a copy there the caller's labels
+    hide; a copy the caller reads at `named.readable` in both."""
+    if named.readable:
+        w.doc(named.readable, "c", title="Readable")
+    empty = [_told(w, call) for call in calls()]
+    w.doc(named.hidden, "a", title="Hidden", reach_removed=[LAPSED])
+    assert [_told(w, call) for call in calls()] == empty
+    return empty
+
+
+def _change(hold_id: str, **kw: Any) -> Callable[[], Any]:
+    body = KnowledgeLegalHoldUpdateInput(org=ORG, namespace=NS, hold_id=hold_id, **kw)
+    return lambda: legal_holds.handle_knowledge_legal_hold_update(body)
+
+
+def _confirmed(hold_id: str, **kw: Any) -> Callable[[], Any]:
+    """An update (or with no `kw`, the release) of `hold_id` sent with the confirm and the
+    hash its dry run answers: a caller whose counts are withheld confirms every removal."""
+
+    async def call() -> Any:
+        if not kw:
+            body = KnowledgeLegalHoldReleaseInput(org=ORG, namespace=NS, hold_id=hold_id)
+            dry = await legal_holds.handle_knowledge_legal_hold_release(
+                body.model_copy(update={"dry_run": True})
+            )
+            sent = {"confirm": hold_id, "preview_sha256": dry.would_run.preview_sha256}
+            return await legal_holds.handle_knowledge_legal_hold_release(
+                body.model_copy(update=sent)
+            )
+        dry = await _change(hold_id, **kw, dry_run=True)()
+        sent = {"confirm": hold_id, "preview_sha256": dry.would_run.preview_sha256}
+        return await _change(hold_id, **kw, **sent)()
+
+    return call
+
+
+def _get_of(hold_id: str, **kw: Any) -> Callable[[], Any]:
+    body = KnowledgeLegalHoldGetInput(org=ORG, namespace=NS, hold_id=hold_id, **kw)
+    return lambda: legal_holds.handle_knowledge_legal_hold_get(body)
+
+
+def _hold_calls(value: str) -> Callable[[], list[Callable[[], Any]]]:
+    """A placement of `value`, dry and written; an update that adds it to H-7, dry and
+    written; one that removes it from H-8, which names it, and from H-9, which names only
+    its other forms, dry and written; and the release of H-8."""
+
+    def place_doc(dry_run: bool) -> Callable[[], Any]:
+        body = KnowledgeLegalHoldPlaceInput(
+            org=ORG, namespace=NS, reason="Matter 2026-14", targets=[_doc(value)], dry_run=dry_run
+        )
+        return lambda: legal_holds.handle_knowledge_legal_hold_place(body)
+
+    return lambda: [
+        place_doc(True),
+        place_doc(False),
+        _change("H-7", add_targets=[_doc(value)], dry_run=True),
+        _change("H-7", add_targets=[_doc(value)]),
+        _change("H-8", remove_targets=[_doc(value)], dry_run=True),
+        _confirmed("H-8", remove_targets=[_doc(value)]),
+        _change("H-9", remove_targets=[_doc(value)], dry_run=True),
+        _confirmed("H-9", remove_targets=[_doc(value)]),
+        _confirmed("H-8"),
+    ]
+
+
+def _seeded(w: HoldsWorld, named: _Named) -> None:
+    """H-7 over source b; H-8 over source b and every form of `named`, as an admin whose
+    labels hide a row of the namespace places it; H-9 over source b and those forms but
+    the value as typed."""
+    w.seed(7, ("source", "b"))
+    w.seed(8, ("source", "b"), *(("document", a) for a in named.forms))
+    w.seed(9, ("source", "b"), *(("document", a) for a in named.forms[1:]))
+
+
+@_NAMED
+def test_a_copy_the_caller_s_labels_hide_is_held_and_answers_as_an_empty_address(
+    corpus: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch, named: _Named
+) -> None:
+    """Fails when, to an admin whose labels hide a row of the namespace, a document target
+    is held otherwise than as every address it may name a document by, so a copy stored
+    at one of them that the admin's labels hide (a removal entry the admin does not hold)
+    is not held; or when a placement, an update or a release of it answers otherwise than
+    with nothing stored at that address: a refusal in one and not the other, another
+    stored target, title, coverage or conflicts, other statements, or store figures held
+    back in one and not the other."""
+    _hidden_heads(monkeypatch, corpus, hiding=True)
+    _seeded(corpus, named)
+    told = _in_both(corpus, named, _hold_calls(named.value))
+    assert named.forms[0] == named.value and named.hidden in named.forms
+    assert named.readable is None or named.readable in named.forms
+    *added, dry_removal, removal, dry_other, other, released = told
+    for answer, withheld, _sent, _written in added:
+        held = {
+            t["value"]: t["title"] for t in answer["hold"]["targets"] if t["kind"] == "document"
+        }
+        assert (list(held), withheld, answer["hold"]["counts_withheld"]) == (
+            named.forms,
+            True,
+            True,
+        )
+        assert held[named.hidden] is None  # its title is an empty address's
+        if named.readable:
+            assert held[named.readable] == "Readable"
+    forms = [("document", a, "") for a in named.forms]
+    assert [written for *_, written in added] == [
+        [],
+        [forms],
+        [],
+        [[("source", "b", "id-b"), *forms]],
+    ]
+    # The value as typed is that target alone; another value is each of its forms.
+    rest = forms[1:]
+    for answer, withheld, _sent, _written in (dry_removal, removal):
+        assert [t["value"] for t in answer["hold"]["targets"]] == ["b", *named.forms[1:]]
+        assert withheld
+    assert (dry_removal[-1], removal[-1]) == ([], [[("source", "b", "id-b"), *rest]])
+    if not rest:  # H-9 names no document
+        for refused in (dry_other, other):
+            assert (refused[0], refused[1]["reason"], refused[-1]) == (422, "unknown_target", [])
+    else:
+        for answer, withheld, _sent, _written in (dry_other, other):
+            assert ([t["value"] for t in answer["hold"]["targets"]], withheld) == (["b"], True)
+        assert (dry_other[-1], other[-1]) == ([], [[("source", "b", "id-b")]])
+    answer, withheld, _sent, written = released
+    assert (answer["released"], answer["hold"]["state"], withheld, len(written)) == (
+        True,
+        "released",
+        True,
+        1,
+    )
+
+
+@_NAMED
+def test_get_and_list_read_a_hidden_copy_s_link_and_conflicts_as_an_empty_address(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch, named: _Named
+) -> None:
+    """Fails when, to an admin whose labels hide a row of the namespace, get's `if_removed`
+    naming a document target resolves otherwise than with nothing stored at the address a
+    copy the admin's labels hide is stored at (another set of targets let go, a refusal in
+    one and not the other), or when get's or list's `conflicts`, statements or held-back
+    store figures depend on that copy. Get's page of documents is stubbed: here it only
+    records the targets `if_removed` lets go."""
+    _hidden_heads(monkeypatch, corpus, hiding=True)
+    _seeded(corpus, named)
+    gone: list[Any] = []
+
+    async def documents_page(*_: Any, **kw: Any) -> list[Any]:
+        gone.append(kw["gone"])
+        return []
+
+    monkeypatch.setattr(legal_holds.store, "documents_page", documents_page)
+
+    def calls() -> list[Callable[[], Any]]:
+        body = KnowledgeLegalHoldListInput(org=ORG, namespace=NS)
+        return [
+            _get_of("H-8"),
+            _get_of("H-8", if_removed=[_doc(named.value)]),
+            _get_of("H-9", if_removed=[_doc(named.value)]),
+            _get_of("H-8", if_removed=[_doc("docs://elsewhere.pdf")]),
+            lambda: _listed(body),
+        ]
+
+    async def _listed(body: KnowledgeLegalHoldListInput) -> Any:
+        return await legal_holds.handle_knowledge_legal_hold_list(body)
+
+    def conflicts(told: tuple[Any, ...]) -> tuple[Any, ...]:
+        answer, *rest = told
+        if not isinstance(answer, dict):
+            return told
+        holds = answer["holds"] if "holds" in answer else [answer["hold"]]
+        return ([h["conflicts"] for h in holds], *rest)
+
+    def both() -> list[tuple[Any, ...]]:
+        empty = [conflicts(_told(corpus, call)) for call in calls()]
+        sent, gone[:] = list(gone), []
+        corpus.doc(named.hidden, "a", title="Hidden", reach_removed=[LAPSED])
+        assert [conflicts(_told(corpus, call)) for call in calls()] == empty
+        assert gone == sent
+        return empty
+
+    if named.readable:
+        corpus.doc(named.readable, "c", title="Readable")
+    told = both()
+    # H-8 names the value: that target alone. H-9 does not: each of its forms H-9 names.
+    keys = [[target_key(Target("document", named.value))]]
+    if rest := named.forms[1:]:
+        keys.append(sorted(target_key(Target("document", a)) for a in rest))
+    assert gone == keys
+    plain, removing, other, refused, listed = told
+    assert (refused[0], refused[1]["reason"]) == (422, "unknown_target")
+    assert all(withheld for _, withheld, *_ in (plain, removing, listed))
+    if rest:
+        assert other[1]  # its store figures held back
+    else:  # H-9 names no document
+        assert (other[0], other[1]["reason"]) == (422, "unknown_target")
+
+
+@pytest.mark.parametrize("op", ["place", "update", "release"])
+def test_a_label_scope_that_cannot_load_refuses_before_any_write(
+    corpus: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when a placement, an update or a release whose label scope cannot be read
+    writes a hold, or fails otherwise with a copy stored at its document target than
+    without one."""
+    _hidden_heads(monkeypatch, corpus, hiding=True)
+    _seeded(corpus, _TYPED)
+
+    async def unreadable(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        raise RuntimeError("the grants could not be read")
+
+    monkeypatch.setattr(label_scope, "_loader", unreadable)
+    value = _TYPED.value
+
+    def fails() -> tuple[str, str, int]:
+        rows = len(corpus.rows)
+        with pytest.raises(RuntimeError) as e:
+            if op == "place":
+                place(_doc(value))
+            elif op == "update":
+                update("H-7", add_targets=[_doc(value)])
+            else:
+                release("H-8")
+        return (type(e.value).__name__, str(e.value), len(corpus.rows) - rows)
+
+    empty = fails()
+    corpus.doc(_TYPED.hidden, "a", title="Hidden", reach_removed=[LAPSED])
+    assert fails() == empty == ("RuntimeError", "the grants could not be read", 0)
+
+
+def test_a_whole_reader_is_refused_an_empty_address_and_holds_a_link_as_its_address(
+    corpus: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an admin whose labels hide no row of the namespace may place a hold on an
+    address that holds nothing, which is a mistyped one, is not told what a document target
+    it reads covers, or has a link held as more than the one address it resolves to."""
+    _hidden_heads(monkeypatch, corpus, hiding=False)
+    with pytest.raises(BadConfigError) as e:
+        place(_doc(_TYPED.value), dry_run=True)
+    assert e.value.extra["reason"] == "unknown_document"
+    corpus.doc(_TYPED.hidden, "a", title="Payroll", reach_removed=[LAPSED])
+    out = place(_doc(_TYPED.value), dry_run=True)
+    assert [(t.value, t.title) for t in out.hold.targets] == [(_TYPED.value, "Payroll")]
+    assert [c.documents for c in out.hold.coverage] == [1]
+    corpus.doc(_THREAD.hidden, "a", title="Thread", reach_removed=[LAPSED])
+    corpus.doc(_THREAD.readable, "c", title="Readable")
+    out = place(_doc(_THREAD.value), dry_run=True)
+    assert [(t.value, t.title) for t in out.hold.targets] == [(_THREAD.hidden, "Thread")]
+
+
+# A top-level message in the reply's channel and day, stored in that channel-day alone.
+_MESSAGE = _Named(
+    "https://acme.slack.com/archives/C0123ABCD/p1701234600000300",
+    hidden="slack://T0123ABCD/C0123ABCD/1701234600.000300",
+    readable=_THREAD.readable,
+)
+
+
+def _hold_after(
+    w: HoldsWorld, monkeypatch: pytest.MonkeyPatch, *, hiding: bool, **change: Any
+) -> tuple[Any, ...]:
+    """The targets H-8 answers, and those its write stores, after an update of it by an
+    admin whose labels hide a row of the namespace (`hiding`) or none, confirmed with its
+    dry run's hash; or the update's refusal, as its status and reason."""
+    _hidden_heads(monkeypatch, w, hiding=hiding)
+    answer, *told = _told(w, _confirmed("H-8", **change))
+    if not isinstance(answer, dict):
+        return answer, told[0]["reason"]
+    return [(t["kind"], t["value"]) for t in answer["hold"]["targets"]], told[-1]
+
+
+def test_removing_a_named_link_keeps_the_forms_another_link_needs(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when removing a document target the hold names as given takes the other
+    forms of its value too, for an admin whose labels hide a row of the namespace: the
+    channel-day a second link of the hold is stored in stops being held, or the update
+    answers otherwise than to an admin whose labels hide no row."""
+    both = list(dict.fromkeys(_THREAD.forms + _MESSAGE.forms))  # the channel-day once
+    corpus.seed(8, ("source", "b"), *(("document", a) for a in both))
+    narrowed = _hold_after(corpus, monkeypatch, hiding=True, remove_targets=[_doc(_REPLY)])
+    whole = _hold_after(corpus, monkeypatch, hiding=False, remove_targets=[_doc(_REPLY)])
+    assert narrowed == whole
+    targets, [written] = narrowed
+    kept = [("document", a) for a in both[1:]]
+    assert targets == [("source", "b"), *kept]
+    assert written == [("source", "b", "id-b"), *((k, v, "") for k, v in kept)]
+
+
+def test_removing_a_named_link_text_removes_that_target_alone(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, for an admin whose labels hide a row of the namespace, removing the
+    link's text from a hold of that link's forms removes its other forms too (or refuses
+    the removal as emptying the hold), or answers otherwise than to an admin whose labels
+    hide no row."""
+    corpus.seed(8, *(("document", a) for a in _THREAD.forms))
+    narrowed = _hold_after(corpus, monkeypatch, hiding=True, remove_targets=[_doc(_REPLY)])
+    assert narrowed == _hold_after(corpus, monkeypatch, hiding=False, remove_targets=[_doc(_REPLY)])
+    assert narrowed[0] == [("document", a) for a in _THREAD.forms[1:]]
+
+
+def test_removing_a_link_the_hold_does_not_name_keeps_the_forms_its_other_targets_give(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, for an admin whose labels hide a row of the namespace, removing a link
+    whose text the hold does not name, or naming it in get's `if_removed`, lets go a form
+    another document target's forms also give (the channel-day the second link is stored
+    in), or keeps one of its own forms that no other target gives."""
+    seeded = list(dict.fromkeys(_THREAD.forms[1:] + _MESSAGE.forms))  # the channel-day once
+    corpus.seed(8, ("source", "b"), *(("document", a) for a in seeded))
+    targets, [written] = _hold_after(
+        corpus, monkeypatch, hiding=True, remove_targets=[_doc(_REPLY)]
+    )
+    own = set(_THREAD.forms) - set(_MESSAGE.forms)  # the bare link and the thread
+    kept = [("document", a) for a in seeded if a not in own]
+    assert targets == [("source", "b"), *kept]
+    assert written == [("source", "b", "id-b"), *((k, v, "") for k, v in kept)]
+    assert _THREAD.readable in _MESSAGE.forms  # the channel-day both links name
+    corpus.doc(_THREAD.hidden, "a", title="Thread")
+    corpus.doc(_THREAD.readable, "c", title="Readable")
+    answer, *_ = _told(corpus, _get_of("H-8", if_removed=[_doc(_REPLY)]))
+    assert [d["source_uri"] for d in answer["documents"]] == [_THREAD.hidden]
+
+
+# A second spelling of the reply's link: every form of it but the text is one of `_REPLY`'s.
+_AGAIN = _REPLY + "&cid=C0123ABCD"
+
+
+def test_a_removal_whose_every_form_on_the_hold_a_kept_target_gives_is_refused(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, for an admin whose labels hide a row of the namespace, removing (or
+    naming in get's `if_removed`) a second spelling of a link the hold names lets go a
+    form the named link still gives, or is not refused as no target of the hold, with
+    nothing written."""
+    assert _Named(_AGAIN, hidden="").forms[1:] == _THREAD.forms[1:]
+    corpus.seed(8, ("source", "b"), *(("document", a) for a in _THREAD.forms))
+    _hidden_heads(monkeypatch, corpus, hiding=True)
+    for call in (
+        _change("H-8", remove_targets=[_doc(_AGAIN)], dry_run=True),
+        _change("H-8", remove_targets=[_doc(_AGAIN)]),
+        _get_of("H-8", if_removed=[_doc(_AGAIN)]),
+    ):
+        status, detail, *_, written = _told(corpus, call)
+        assert (status, detail["reason"], written) == (422, "unknown_target", [])
+
+
+def test_a_narrowed_removal_of_values_the_hold_names_reads_no_form(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, for an admin whose labels hide a row of the namespace, a removal or a
+    get `if_removed` whose every document value the hold names reads the namespace's Slack
+    workspaces to take forms, or when one naming another link reads them more than once:
+    an update confirmed with its dry run's hash takes no second pass under the lease while
+    the hold is unchanged."""
+    corpus.seed(8, ("source", "b"), *(("document", a) for a in _THREAD.forms))
+    _hidden_heads(monkeypatch, corpus, hiding=True)
+    remove = [_doc(_REPLY)]
+
+    def reads() -> list[int]:
+        dry, *_, dry_sent, _ = _told(corpus, _change("H-8", remove_targets=remove, dry_run=True))
+        sent = {"confirm": "H-8", "preview_sha256": dry["would_run"]["preview_sha256"]}
+        wet, *_, wet_sent, _ = _told(corpus, _change("H-8", remove_targets=remove, **sent))
+        assert wet["changed"]  # applied under the lease, not refused before it
+        *_, got_sent, _ = _told(corpus, _get_of("H-8", if_removed=remove))
+        return [s.count("slack_team_ids") for s in (dry_sent, wet_sent, got_sent)]
+
+    assert reads() == [0, 0, 0]
+    corpus.seed(8, ("source", "b"), *(("document", a) for a in _THREAD.forms[1:]), version=2)
+    assert reads() == [1, 1, 1]
+
+
+def test_adding_a_value_the_hold_names_holds_its_other_forms(
+    corpus: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, for an admin whose labels hide a row of the namespace, adding a link
+    the hold names leaves the forms of it the hold lacks unheld, before the lease or
+    after an update that removed the link between the two passes."""
+    corpus.seed(8, ("source", "b"), ("document", _REPLY), ("document", _THREAD.hidden))
+    targets, [written] = _hold_after(corpus, monkeypatch, hiding=True, add_targets=[_doc(_REPLY)])
+    assert targets == [
+        ("source", "b"),
+        ("document", _REPLY),
+        ("document", _THREAD.hidden),
+        *(("document", a) for a in _THREAD.forms if a not in (_REPLY, _THREAD.hidden)),
+    ]
+    real_lease = corpus.cluster_lease
+
+    def removed_meanwhile(name: str, **kw: Any) -> Any:
+        corpus.seed(8, ("source", "b"), ("document", _THREAD.hidden), version=2)
+        return real_lease(name, **kw)
+
+    monkeypatch.setattr(leases, "cluster_lease", removed_meanwhile)
+    targets, written = _hold_after(corpus, monkeypatch, hiding=True, add_targets=[_doc(_REPLY)])
+    assert sorted(targets) == sorted([("source", "b"), *(("document", a) for a in _THREAD.forms)])
+
+
+def test_a_whole_reader_s_removal_of_a_link_named_before_its_lease_removes_that_target_alone(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an admin whose labels hide no row removes a link the hold does not name,
+    resolved to the thread the hold names, and another admin adds that link between the
+    update's two passes, yet the update lets the thread go while the link stays listed:
+    no order of the two updates gives that hold."""
+    corpus.doc(_THREAD.hidden, "a", title="Thread")
+    corpus.seed(8, ("source", "b"), ("document", _THREAD.hidden))
+    # A narrowed admin's update adds the link: each of its forms the hold lacks.
+    added = [("document", a) for a in _THREAD.forms if a != _THREAD.hidden]
+    real_lease = corpus.cluster_lease
+
+    def added_meanwhile(name: str, **kw: Any) -> Any:
+        corpus.seed(8, ("source", "b"), ("document", _THREAD.hidden), *added, version=2)
+        return real_lease(name, **kw)
+
+    monkeypatch.setattr(leases, "cluster_lease", added_meanwhile)
+    targets, [_meanwhile, written] = _hold_after(
+        corpus, monkeypatch, hiding=False, remove_targets=[_doc(_REPLY)]
+    )
+    kept = [("source", "b"), ("document", _THREAD.hidden), *added[1:]]
+    assert added[0] == ("document", _REPLY)
+    assert targets == kept
+    assert written == [(k, v, "id-b" if k == "source" else "") for k, v in kept]
+
+
+def test_a_confirmed_removal_whose_forms_changed_before_its_lease_is_stale(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an admin whose labels hide a row of the namespace removes a link the
+    hold does not name, confirmed with the hash of a dry run taken before another admin
+    added a link of the same channel-day, and the update is applied under the lease,
+    letting go the channel-day that link also gives, where it answers `preview_stale`
+    and writes nothing."""
+    _hidden_heads(monkeypatch, corpus, hiding=True)
+    remove = [_doc(_REPLY)]
+    # H-8 over source b and every form of the reply's link but its text; the lease first
+    # stores it again with `_MESSAGE`'s forms added, as the other admin's update does.
+    corpus.seed(8, ("source", "b"), *(("document", a) for a in _THREAD.forms[1:]))
+    both = list(dict.fromkeys(_THREAD.forms[1:] + _MESSAGE.forms))  # the channel-day once
+    real_lease = corpus.cluster_lease
+
+    def added_meanwhile(name: str, **kw: Any) -> Any:
+        corpus.seed(8, ("source", "b"), *(("document", a) for a in both), version=2)
+        return real_lease(name, **kw)
+
+    monkeypatch.setattr(leases, "cluster_lease", added_meanwhile)
+    preview = update("H-8", remove_targets=remove, dry_run=True).would_run.preview_sha256
+    with pytest.raises(PreconditionFailedError) as e:
+        update("H-8", remove_targets=remove, confirm="H-8", preview_sha256=preview)
+    assert e.value.extra["reason"] == "preview_stale"
+    assert corpus.writes == []
+
+
+_DRIVE_LINKS = [f"https://drive.google.com/file/d/F{n:04d}/view" for n in range(251)]
+
+
+def test_a_narrowed_admin_s_links_count_each_form_against_the_target_limit(
+    corpus: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, for an admin whose labels hide a row of the namespace, a placement or
+    an update whose links are held as more than 500 targets once their forms are added is
+    not refused with `target_limit`, or one that reaches 500 exactly is."""
+    _hidden_heads(monkeypatch, corpus, hiding=True)
+    corpus.seed(7, ("source", "b"))
+    links = [_doc(v) for v in _DRIVE_LINKS]
+    assert len(place(*links[:250], dry_run=True).hold.targets) == 500  # /view and /edit
+    with pytest.raises(BadConfigError) as e:
+        place(*links)
+    assert e.value.extra["reason"] == "target_limit"
+    assert len(update(add_targets=links[:249], dry_run=True).hold.targets) == 499
+    for dry_run in (True, False):  # a dry run takes no second pass under the lease
+        with pytest.raises(BadConfigError) as e:
+            update(add_targets=links[:250], dry_run=dry_run)
+        assert e.value.extra["reason"] == "target_limit"
+    assert corpus.writes == []

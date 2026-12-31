@@ -2072,11 +2072,15 @@ revocations are in force first, each in journal order:
   a new request after a ClickHouse restore. Without the Postgres authority a speaker
   erasure finds the decisions that quote the person again from the preview record its saga
   erases by, since the restore took back the items its saga recorded, and its residue
-  census follows, as does every erasure's, counted as the erasure's own census counts it
-  and bounded at the second the erasure was recorded in: what the person wrote after
-  asking is theirs. Under the Postgres authority one store was restored, and a census
-  would count the person's later writes in the other. The evidence records (a checkpoint,
-  a pack's manifest, a receipt, a restore) change nothing and are never made again;
+  census follows, as does every erasure's, counted as the erasure's own census counts it:
+  the counts that census bounds in time stop at the second the erasure was recorded in
+  ([the residue census](../features/memory/retention-and-erasure.md#the-residue-census)),
+  and every other table is counted for whatever the scope holds. An erasure the restored
+  ledger shows completed before the restore point, its census included, is not counted:
+  its deletes are in the restored store, and what its scope stored after it is not the
+  erasure's. Under the Postgres authority one store was restored, and a census would count
+  the person's later writes in the other. The evidence records (a checkpoint, a pack's
+  manifest, a receipt, a restore) change nothing and are never made again;
 - `memory.redact` redacts the version again, and `memory.clear` tombstones the scope's rows
   whose version was stamped by the time the clear recorded, to the microsecond, so a row
   written later in the same second stays; it weighs each lock at that second: a row a lock
