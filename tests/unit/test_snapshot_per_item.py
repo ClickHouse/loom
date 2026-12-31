@@ -6,7 +6,9 @@ serves a row a collection's bulk limit refuses, or miscounts what it leaves out;
 that a JavaScript client's rounding of the version breaks, or that survives an edit; a
 restore that trusts a payload's entries without a stored version or a seal, verifies a
 version in a namespace its caller does not administer, writes a row only another person
-reads, or stores a sealed row's items after the label that carries them.
+reads, stores a decision's or another kind's row in the derived shadow, counts one it
+leaves out by where a version its caller is not served lies, or stores a sealed row's
+items after the label that carries them.
 """
 
 from __future__ import annotations
@@ -428,9 +430,9 @@ def test_a_deployment_with_no_sealing_root_seals_nothing(monkeypatch: pytest.Mon
 
 
 class _World:
-    """What a restore's plan reads: the stored versions, the caller's admin reach, the item
-    sets of the shadows, and the caller's per-item reads, which label every row they
-    settle with `items`."""
+    """What a restore's plan reads: the stored versions, the caller's admin reach and label
+    scope of `team`, the item sets of the shadows, and the caller's per-item reads, which
+    label every row they settle with `items`."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.stored: dict[tuple[str, int], HistoryTarget] = {}
@@ -439,6 +441,19 @@ class _World:
         self.settled: list[tuple[str, ...]] = []
         # The label the caller's reads give a write of content into the target.
         self.read = LabelSet((), (), "person", "person")
+        # The sets of the shadow the caller reads, and the removals of `team` it does not hold.
+        self.readable: tuple[int, ...] = (PLAIN_SET, ITEM_SET, KEPT_SET)
+        self.unheld: tuple[str, ...] = ()
+
+        async def scope(org: str, targets: Any) -> LabelScope:
+            every = frozenset({PLAIN_SET, ITEM_SET, KEPT_SET})
+            return LabelScope(
+                targets=("team",),
+                unheld={"team": self.unheld},
+                shadows={SHADOW: self.readable},
+                loaded={SHADOW: every},
+                kept={SHADOW: frozenset({KEPT_SET})},
+            )
 
         async def find(org: str, spans: Any, *, ch: Any) -> list[HistoryTarget]:
             return [
@@ -467,6 +482,7 @@ class _World:
 
         monkeypatch.setattr(store, "find_history_targets", find)
         monkeypatch.setattr(authz, "row_reach", reach)
+        monkeypatch.setattr(label_scope, "scope", scope)
         monkeypatch.setattr(labels, "items_of_sets", carried)
         monkeypatch.setattr(labels, "item_set_for", AsyncMock(return_value=9))
         monkeypatch.setattr(labels, "restore_reads", reads)
@@ -696,6 +712,80 @@ async def test_a_kinds_row_its_label_stores_apart_is_skipped_and_the_rest_restor
         actor=ME,
     )
     assert [r["namespace"] for r in rows] == ["dest", naming.shadow_of("dest")]
+
+
+def _forged_on(world: _World, where: str) -> _SnapshotLabelledRow:
+    """A payload row retyped a decision on the memory id, version and text of a stored
+    version: one of the shadow (`apart`), or one of `team` that carries a removal entry
+    and no other (`removal`), which is stored in the namespace."""
+    row = _payload("forged", memory_type="decision")
+    if where == "apart":
+        world.store_version(row, SHADOW, input_namespaces=("hr#1",), label_set_id=PLAIN_SET)
+    else:
+        world.store_version(row, "team", reach_removed=("hr#2:everyone",))
+    return row
+
+
+@pytest.mark.parametrize("where", ["apart", "removal"])
+async def test_a_kinds_row_on_a_version_the_caller_is_not_served_counts_alike_wherever_it_lies(
+    world: _World, where: str
+) -> None:
+    """Fails when the count of the kinds' rows a restore left out depends on where a
+    stored version the caller is not served lies: a forged decision row matched to such a
+    version is left out and counted `skipped_kind_row_apart` whether the version is stored
+    in the derived shadow or in the namespace, hidden by a removal entry alone, and
+    nothing of it is written."""
+    world.readable, world.unheld = (), ("hr#2:everyone",)
+    planned, counts = await world.plan(_forged_on(world, where))
+    assert planned == [] and world.settled == []
+    assert counts.nonzero() == {"skipped_kind_row_apart": 1}
+    rows = snapshot_rows.restore_rows(
+        planned, org="o", target_namespace="dest", rebind_agent=None, version_base=1, actor=ME
+    )
+    assert rows == []
+
+
+@pytest.mark.parametrize(("where", "restored"), [("apart", False), ("removal", True)])
+async def test_a_kinds_row_on_a_version_the_caller_is_served_is_judged_by_where_it_lies(
+    world: _World, where: str, restored: bool
+) -> None:
+    """Fails when a decision row matched to a stored version the caller is served is not
+    judged by that version's label: left out and counted when the label stores it in the
+    shadow, restored into the target when the caller holds the removal entry that is its
+    label's only part."""
+    planned, counts = await world.plan(_forged_on(world, where))
+    assert [r.memory.memory_key for r in planned] == (["forged"] if restored else [])
+    assert counts.nonzero() == ({} if restored else {"skipped_kind_row_apart": 1})
+    rows = snapshot_rows.restore_rows(
+        planned, org="o", target_namespace="dest", rebind_agent=None, version_base=1, actor=ME
+    )
+    assert [r["namespace"] for r in rows] == (["dest"] if restored else [])
+
+
+@pytest.mark.parametrize(
+    ("memory_type", "tags", "restored"),
+    [
+        ("decision", (), False),
+        ("experiment", (), False),
+        ("semantic", ("decision",), False),
+        ("semantic", (), True),
+    ],
+)
+async def test_a_kinds_row_the_restore_keeps_for_its_caller_is_judged_by_the_tags_it_is_stored_with(
+    world: _World, memory_type: str, tags: tuple[str, ...], restored: bool
+) -> None:
+    """Fails when a kind's or a decision's row Loom cannot verify, kept for its caller and
+    so stored in the shadow under the payload's tags and the restore's tag, is written,
+    or when a kept row of no kind is not: a kept row is judged by the tags it is stored
+    with (`RestoredRow.tags`)."""
+    kept = _payload("kept", entries=(MINE_KEPT,), memory_type=memory_type, tags=tags)
+    planned, counts = await world.plan(kept)
+    if not restored:
+        assert planned == [] and counts.nonzero() == {"skipped_kind_row_apart": 1}
+        return
+    (row,) = planned
+    assert row.label.stored_apart and row.tags == (snapshot_rows.restored_tag("s1"),)
+    assert counts.nonzero() == {"written_as_content": 1, "kept": 1}
 
 
 async def test_a_sealed_rows_item_set_is_stored_before_its_label(

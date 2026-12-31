@@ -518,7 +518,7 @@ describe("RepairsPanel", () => {
     await userEvent.upload(screen.getByLabelText("Snapshot file"), file);
     const status = await screen.findByRole("status");
     expect(status).toHaveTextContent(
-      "2 decisions, requirements, hypotheses or experiments were not written: a label would store each apart from " +
+      "2 decisions, requirements, hypotheses or experiments were not written: a label could store each apart from " +
         "the namespace, away from its typed record. They are among the file's rows of those types or tagged " +
         "decision; save the text under a type of no kind and without the decision tag to keep it.",
     );

@@ -929,7 +929,8 @@ class MemorySetInput(
     # source's type. An in-process copy of a stored row, the copies, a memory.consolidate
     # summary and namespace.restore set none. A copy is judged by its own label
     # (`labels.label_for_copy`), and a namespace.restore, which writes no MemorySetInput,
-    # leaves such a row out by the label its plan gives it (`labels.kind_row_apart`).
+    # leaves such a row out by the label its plan gives it (`labels.kind_row_apart`), or
+    # when its caller is not served the stored version it matches.
     _kind_row: bool = PrivateAttr(default=False)
     # Not on the wire: the stored label of the row a rename writes again under another key
     # (memory.move's source's), which `_label` is built over: the row is held to its width

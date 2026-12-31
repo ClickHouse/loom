@@ -312,8 +312,9 @@ export async function snapshotNamespace(
  *  content, `kept` and `labelled` those of them it kept in the restorer's own scope or
  *  labelled, `skipped_foreign_person` those it did not write because only another
  *  person reads them, and `skipped_kind_row_apart` the decision's or other kind's rows it
- *  did not write because their label would store them apart from the namespace. A server
- *  a release behind sends none of these. */
+ *  did not write because their label would store them apart from the namespace or the
+ *  restorer is not served the stored version they match. A server a release behind sends
+ *  no `skipped_kind_row_apart`. */
 export interface RestoreCounts {
   memories: number;
   erased_skipped: number;

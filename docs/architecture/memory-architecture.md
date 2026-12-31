@@ -3348,8 +3348,8 @@ kind's row whose own label is stored apart is refused the same way, naming the l
 namespaces (`labels.label_for_copy`), judged by the source row the caller is served and the
 copy's label before the destination is read; a copy rule's run reports the row `refused`
 with `kind_row_apart`. A `namespace.restore` leaves out each kind's row of its payload whose
-planned label stores it apart, counted in `skipped_kind_row_apart` (`labels.kind_row_apart`),
-and restores the rest. A disclosure's preview and confirm refuse such a row they would store
+planned label stores it apart, or that matches a stored version the caller is not served,
+counted in `skipped_kind_row_apart` (`labels.kind_row_apart`), and restores the rest. A disclosure's preview and confirm refuse such a row they would store
 apart, a kept row's copy and a labelled row rewritten in place alike
 (`disclosure.kind_disclosure_refusal`), and so does a request for a kept row's publication.
 Which applies turns on whether the caller reads the row: a write it makes to publish a row

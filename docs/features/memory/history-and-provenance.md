@@ -1728,7 +1728,8 @@ them `kept` (kept for the caller) and `labelled` (labelled by what the caller re
 so the Memories list can show them. A decision's, requirement's, hypothesis's or
 experiment's row, or one tagged a decision, whose label from any of the three would store
 it apart from the namespace is not written, since its typed record is stored in the
-namespace; `skipped_kind_row_apart` counts those. Save such a row's text with `memory.set`
+namespace, and nor is such a row that matches a stored version the caller does not read,
+wherever that version is stored; `skipped_kind_row_apart` counts those. Save such a row's text with `memory.set`
 under a type of no kind and without the `decision` tag. A restore answers 503 when a
 grant, the sealing root or the caller's reads cannot be read, and writes nothing.
 

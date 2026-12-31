@@ -193,7 +193,7 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
       }
       const erased = r.counts.erased_skipped ? `, ${r.counts.erased_skipped} skipped as erased` : "";
       // `memories` is the file's count; the erased ones in it, those kept for another
-      // person and the kinds' rows a label stores apart were not written.
+      // person and the kinds' rows a label could store apart were not written.
       const written = r.counts.memories - r.counts.erased_skipped - foreign - apart;
       toast(`Restored ${written} memories${erased}`, "ok");
     });
@@ -420,7 +420,7 @@ function restoredText(counts: RestoreCounts): string {
       ? "decision, requirement, hypothesis or experiment was"
       : "decisions, requirements, hypotheses or experiments were";
     parts.push(
-      `${fmtInt(apart)} ${kinds} not written: a label would store ${one ? "it" : "each"} apart from the namespace, ` +
+      `${fmtInt(apart)} ${kinds} not written: a label could store ${one ? "it" : "each"} apart from the namespace, ` +
         `away from its typed record. ${one ? "It is" : "They are"} among the file's rows of those types or tagged ` +
         "decision; save the text under a type of no kind and without the decision tag to keep it.",
     );
