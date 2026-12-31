@@ -28,7 +28,9 @@ from server.cli import hygiene
 from server.core.schema import prechecks
 from server.core.schema.migrate import _unnumbered
 from server.erasure.app import saga_steps
+from server.erasure.domain.held_scope import DocFilter
 from server.erasure.store import census, stamped, steps_graph, steps_held, steps_memory
+from server.erasure.store import mutations as erasure_mutations
 from server.knowledge.domain import label_heads
 from server.knowledge.store import document_label_heads, restore
 from tests.unit import clickhouse_local
@@ -377,6 +379,47 @@ def test_re_verify_deletes_the_heads_a_saga_completed_without_their_step_left(
     assert f"deleted {found}; left 0" in out
 
 
+@_LOCAL
+def test_the_paged_delete_goes_on_past_a_page_a_legal_hold_keeps_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the paged delete of the label heads a namespace erasure left stops at a
+    page whose rows a legal hold keeps, which its delete leaves: past the rows that stay
+    (`doc://d`, written since), one key a page, the hold keeps the document whose head
+    comes first in key order, and the delete takes the two heads after it. The recount
+    finds the held one left."""
+    monkeypatch.setattr(steps_memory, "LABEL_HEADS_KEPT_MAX", 0)
+    monkeypatch.setattr(steps_memory, "LABEL_HEADS_LEFT_PAGE", 1)
+    held: dict[str, Any] = {}
+
+    async def beside(_org: str, _st: str, _scope: Any, run: Any, **_: Any) -> int:
+        kept = DocFilter(mode="exclude", doc_keys=((held["address"],),), namespaces=("team",))
+        with erasure_mutations.doc_filter_scope(kept):
+            return int(await run())
+
+    monkeypatch.setattr(saga_steps, "beside_holds", beside)
+    older = {"id": ERASURE, "org": "acme", "steps_completed": ["documents.tombstone"]}
+
+    async def scenario() -> tuple[int, list[dict[str, Any]]]:
+        ch = _client(tmp_path)
+        await _write(ch, _WRITERS)
+        await _merged(ch)
+        await steps_memory.delete_documents_by_namespace("acme", ["team"], ch=ch)
+        await _write(ch, (("doc://d", 11, "u1"),))
+        first = await ch.query_one(
+            "SELECT source_uri, cityHash64(namespace, source_uri) AS address FROM"
+            f" {HEADS} WHERE source_uri != 'doc://d'"
+            " ORDER BY cityHash64(namespace, source_uri, version) LIMIT 1"
+        )
+        held.update(first)
+        left = await hygiene._label_heads_left(ch, older, "namespace", ["team"], resume=True)
+        return left, await ch.query_all(_STORED)
+
+    left, heads = asyncio.run(scenario())
+    assert (left, [h["source_uri"] for h in heads]) == (1, [held["source_uri"], "doc://d"])
+    assert "deleted 2; left 1" in capsys.readouterr().out
+
+
 _SINCE = datetime(2026, 1, 2, 3, 4, 5)
 _AFTER, _BEFORE = "'2026-01-02 04:00:00'", "'2026-01-02 02:00:00'"
 _RELEASE_USER = "00000000-0000-0000-0000-0000000004e2"
@@ -415,9 +458,12 @@ def test_re_verify_deletes_the_heads_a_release_left_after_its_ledger_row_expired
     `doc://b` in `team`, deleting the user's rows and leaving their heads, and a
     namespace erasure's `doc://x` and `doc://v` in `other`, whose `doc://v` was written
     again since. The check counts the heads whose rows are gone and, with `--resume`,
-    deletes them, keeping another writer's head at `doc://a` (merges held off),
-    `doc://v`'s new head, and the heads of a wait released before the time (`doc://z`)
-    and of one still waiting (`doc://w`)."""
+    deletes them, merges held off. It keeps another writer's heads at the user's
+    addresses: at `doc://a` and at `doc://b`'s version 7, which the user wrote too, by
+    their rows, and at `doc://b`'s version 5, whose row is gone, by the user's filter;
+    the head of `doc://x` in a third namespace, whose row stays, by the namespace's
+    filter; `doc://v`'s new head; and the heads of a wait released before the time
+    (`doc://z`) and of one still waiting (`doc://w`)."""
     monkeypatch.setattr(saga_steps, "beside_holds", _beside)
 
     async def gauges(**_: Any) -> dict[str, int]:
@@ -438,14 +484,26 @@ def test_re_verify_deletes_the_heads_a_release_left_after_its_ledger_row_expired
         ch.create(
             clickhouse_local.ddl("erasure_requests"), clickhouse_local.ddl("erasure_hold_waits")
         )
+        for table in (HEADS, "loom.documents"):
+            await ch.execute(
+                f"ALTER TABLE {table} MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1"
+            )
+        await _write(ch, (*_WRITERS, ("doc://b", 7, "u2")))
+        # Another writer's head at a user's address whose row is gone.
         await ch.execute(
-            f"ALTER TABLE {HEADS} MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1"
+            f"INSERT INTO {HEADS} (org, namespace, source_uri, version, user_id)"
+            " VALUES ('acme', 'team', 'doc://b', 5, 'u2')"
         )
-        await _write(ch, _WRITERS)
-        for uri, version in (("doc://x", 7), ("doc://v", 7), ("doc://z", 7), ("doc://w", 7)):
+        for ns, uri in (
+            ("other", "doc://x"),
+            ("other", "doc://v"),
+            ("other", "doc://z"),
+            ("other", "doc://w"),
+            ("third", "doc://x"),
+        ):
             await ch.execute(
                 "INSERT INTO loom.documents (org, namespace, source_uri, version, user_id)"
-                f" VALUES ('acme', 'other', '{uri}', {version}, 'u3')"
+                f" VALUES ('acme', '{ns}', '{uri}', 7, 'u3')"
             )
         for uri in ("doc://a", "doc://b"):
             await _wait(ch, _RELEASE_USER, "team", uri, "user_id", user_id="u1")
@@ -477,13 +535,66 @@ def test_re_verify_deletes_the_heads_a_release_left_after_its_ledger_row_expired
             ("other", "doc://w", 7, "u3"),
             ("other", "doc://z", 7, "u3"),
             ("team", "doc://a", 7, "u2"),
+            ("team", "doc://b", 5, "u2"),
+            ("team", "doc://b", 7, "u2"),
             ("team", "doc://c", 7, "u2"),
+            ("third", "doc://x", 7, "u3"),
         )
     ]
     out = capsys.readouterr().out
     assert f"{_RELEASE_NS} acme/other: label heads a release left: 2\n" in out
     assert f"{_RELEASE_USER} acme/team (a user's): label heads a release left: 2\n" in out
     assert out.count("label heads a release left: deleted 2; left 0") == 2
+
+
+@_LOCAL
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_hold_placed_since_a_release_keeps_the_heads_of_its_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the delete of the label heads a release left takes a head of a document
+    a legal hold now covers, under the erasure's own hold filter: a namespace erasure's
+    release of `doc://k` and `doc://x` deleted their rows, `doc://k` was written again
+    and a hold placed on it since. The check counts both old heads, deletes `doc://x`'s,
+    keeps `doc://k`'s beside the hold and counts it left; the new head stays."""
+
+    async def gauges(**_: Any) -> dict[str, int]:
+        return {"orphan_entity_vectors": 0, "orphan_graph_namespaces": 0}
+
+    monkeypatch.setattr("server.erasure.store.health.integrity_counts", gauges)
+    args = argparse.Namespace(
+        purge=False, completed_since=_SINCE, skip_external=False, org="acme", id=None,
+        orphan_graph=False, resume=True,
+    )  # fmt: skip
+
+    async def scenario() -> tuple[int, list[dict[str, Any]]]:
+        ch = _client(tmp_path)
+        tables = ("erasure_requests", "erasure_hold_waits", "legal_holds", "knowledge_mirrors")
+        ch.create(*(clickhouse_local.ddl(t) for t in (*tables, "chunk_terms", "blob_uploads")))
+        for uri in ("doc://k", "doc://x"):
+            await ch.execute(
+                "INSERT INTO loom.documents (org, namespace, source_uri, version, user_id)"
+                f" VALUES ('acme', 'other', '{uri}', 7, 'u3')"
+            )
+            await _wait(ch, _RELEASE_NS, "other", uri, "namespace")
+        await ch.execute("DELETE FROM loom.documents WHERE namespace = 'other'")
+        await ch.execute(
+            "INSERT INTO loom.documents (org, namespace, source_uri, version, user_id)"
+            " VALUES ('acme', 'other', 'doc://k', 8, 'u3')"
+        )
+        await ch.execute(
+            "INSERT INTO loom.legal_holds (org, namespace, hold_no, state, reason, targets,"
+            " placed_by, placed_at, version) VALUES ('acme', 'other', 3, 'active', 'M',"
+            " [('document', 'doc://k', '')], 'human:ana@acme.com', '2026-12-03 09:30:00', 1)"
+        )
+        left = await hygiene._re_verify_run(ch, args)
+        return left, await ch.query_all(
+            f"SELECT source_uri, version FROM {HEADS} ORDER BY source_uri, version"
+        )
+
+    left, heads = asyncio.run(scenario())
+    assert (left, heads) == (1, _held(("doc://k", 7), ("doc://k", 8)))
+    assert "acme/other: label heads a release left: deleted 1; left 1" in capsys.readouterr().out
 
 
 @_LOCAL
@@ -683,7 +794,8 @@ def test_no_update_in_place_of_the_documents_rewrites_a_column_a_head_copies_but
                 columns, whole = _assigned(full)
                 assert whole and columns, full
                 rewritten |= columns & copied
-        rewritten |= columns & copied
+        else:
+            rewritten |= columns & copied
     assert rewritten == set(_REWRITTEN_IN_PLACE)
 
 
@@ -762,21 +874,25 @@ def test_the_fill_copies_each_row_once_then_marks_the_table(
     view uncopied, copies a row the table holds at its version or a later one, or ends
     without the marker the copy migration reads: rows of two months, one copied already,
     and `doc://a`'s later version in the later month, copied with another org's
-    namespace of the same name and an older `doc://a` in one statement or, with the
-    first namespace past the batch bound, a month at a time. A second run copies
+    namespace of the same name and another namespace of the same org in one statement
+    or, with the first namespace past the batch bound, a month at a time. Each of those
+    holds a `doc://b` below the version the first holds at that address, which a batch's
+    address hash without the org or the namespace would leave out. A second run copies
     nothing."""
     if limit is not None:
         monkeypatch.setattr(document_label_heads, "FILL_BATCH_ROWS", limit)
     months = (
-        ("acme", "doc://a", 7, "2026-01-05"),
-        ("acme", "doc://b", 7, "2026-01-06"),
-        ("acme", "doc://a", 9, "2026-02-05"),
-        ("acme", "doc://c", 7, "2026-02-06"),
-        ("other", "doc://a", 5, "2026-01-05"),
+        ("acme", "team", "doc://a", 7, "2026-01-05"),
+        ("acme", "team", "doc://b", 7, "2026-01-06"),
+        ("acme", "team", "doc://a", 9, "2026-02-05"),
+        ("acme", "team", "doc://c", 7, "2026-02-06"),
+        ("acme", "team2", "doc://b", 5, "2026-01-06"),
+        ("other", "team", "doc://a", 5, "2026-01-05"),
+        ("other", "team", "doc://b", 5, "2026-01-06"),
     )
     held = (
-        f"SELECT org, source_uri, version FROM {HEADS} WHERE org != ''"
-        " ORDER BY org, source_uri, version"
+        f"SELECT org, namespace, source_uri, version FROM {HEADS} WHERE org != ''"
+        " ORDER BY org, namespace, source_uri, version"
     )
     said: list[str] = []
 
@@ -785,13 +901,17 @@ def test_the_fill_copies_each_row_once_then_marks_the_table(
         await ch.execute(
             f"ALTER TABLE {HEADS} MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1"
         )
-        for org, uri, version, day in months:
+        for org, ns, uri, version, day in months:
             await ch.execute(
                 "INSERT INTO loom.documents (org, namespace, source_uri, version, ingested_at)"
-                f" VALUES ('{org}', 'team', '{uri}', {version}, toDateTime('{day} 00:00:00'))"
+                f" VALUES ('{org}', '{ns}', '{uri}', {version}, toDateTime('{day} 00:00:00'))"
             )
-        # The view's rows of all but `doc://b`'s lost: as the rows stored before it.
-        await ch.execute(f"DELETE FROM {HEADS} WHERE source_uri != 'doc://b'")
+        # The view's rows of all but acme's `doc://b` in `team` lost: as the rows stored
+        # before it.
+        await ch.execute(
+            f"DELETE FROM {HEADS} WHERE NOT (org = 'acme' AND namespace = 'team'"
+            " AND source_uri = 'doc://b')"
+        )
         await document_label_heads.fill(ch, progress=said.append)
         first = await ch.query_all(held)
         await document_label_heads.fill(ch, progress=said.append)
@@ -804,15 +924,17 @@ def test_the_fill_copies_each_row_once_then_marks_the_table(
 
     first, second, marked = asyncio.run(scenario())
     # One statement writes one block, in which the engine keeps `doc://a`'s version 9 alone.
-    older = (("acme", "doc://a", 7),) if batches > 1 else ()
+    older = (("acme", "team", "doc://a", 7),) if batches > 1 else ()
     every = [
-        {"org": o, "source_uri": u, "version": v}
-        for o, u, v in (
+        {"org": o, "namespace": ns, "source_uri": u, "version": v}
+        for o, ns, u, v in (
             *older,
-            ("acme", "doc://a", 9),
-            ("acme", "doc://b", 7),
-            ("acme", "doc://c", 7),
-            ("other", "doc://a", 5),
+            ("acme", "team", "doc://a", 9),
+            ("acme", "team", "doc://b", 7),
+            ("acme", "team", "doc://c", 7),
+            ("acme", "team2", "doc://b", 5),
+            ("other", "team", "doc://a", 5),
+            ("other", "team", "doc://b", 5),
         )
     ]
     assert (first, second) == (every, every)

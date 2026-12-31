@@ -30027,12 +30027,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `loom.erasure_hold_waits` that finished since that time, which are kept 90 days
       after the release whether or not the saga's ledger row still is, and deletes the
       head rows of the saga's scope, or at the released addresses (a user's alone for a
-      user's erasure), whose document holds no row at that version, beside the documents
-      a legal hold keeps; without `--resume` it counts them. An address with no row there keeps none of its held
-      values for a reader whose labels hide rows of the namespace, which fails closed.
-      N-1 reads nothing of the table. A rollback leaves the table and its view in place;
-      the view keeps writing rows, N-1 deletes none, and once N serves again the same
-      command finds each erasure N-1 completed or released meanwhile.
+      user's erasure), whose document holds no row at that version, beside the documents a
+      legal hold keeps; without `--resume` it counts them. An address with no row there
+      keeps none of its held values for a reader whose labels hide rows of the namespace,
+      which fails closed. N-1 reads nothing of the table. A rollback leaves the table and
+      its view in place; the view keeps writing rows, N-1 deletes none, and once N serves
+      again the same command finds each erasure N-1 completed or released meanwhile.
       `tests/unit/test_document_label_heads.py`, `tests/unit/test_held_rows_label_aware.py`
       and `tests/unit/test_knowledge_restore_local_ch.py` check N's side; the mixed-version
       gate does not check this rule.

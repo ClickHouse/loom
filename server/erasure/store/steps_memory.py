@@ -2737,9 +2737,11 @@ async def delete_label_heads_left(
     """Delete the scope's label head rows `label_heads_left` counts. One delete binds the
     keys of the scope's rows that stay (`_heads_kept`), usually few, and holds none of the
     rows it deletes; past `LABEL_HEADS_KEPT_MAX` of them, the keys of the rows left are
-    read and deleted a page at a time. Every statement is a decision, its reads
-    sequentially consistent. A document written between a read and its delete loses its
-    head until its next write, which keeps its held values out. The rows deleted."""
+    read in key order and deleted a page at a time, each page after the last key of the
+    one before, so a page whose rows a legal hold keeps, which its delete leaves, does
+    not stop the pages after it. Every statement is a decision, its reads sequentially
+    consistent. A document written between a read and its delete loses its head until
+    its next write, which keeps its held values out. The rows deleted."""
     client = ch or _default_client()
     where, params = _heads_scope(scope_type, scope)
     scoped = {"org": org, **params}
@@ -2760,26 +2762,29 @@ async def delete_label_heads_left(
                 params={**params, **bound},
                 ch=client,
             )
-        deleted = 0
+        deleted, past = 0, ""
+        paged: dict[str, Any] = {**scoped, "n": LABEL_HEADS_LEFT_PAGE}
         while True:
             page = await client.query_all(
                 f"SELECT DISTINCT {_HEAD_KEY} AS k FROM {LABEL_HEADS_TABLE} "
-                f"WHERE org = {{org:String}} AND {where} AND NOT {_heads_kept(where)} "
-                "LIMIT {n:UInt32}",
-                params={**scoped, "n": LABEL_HEADS_LEFT_PAGE},
+                f"WHERE org = {{org:String}} AND {where} AND NOT {_heads_kept(where)}"
+                f"{past} ORDER BY k LIMIT {{n:UInt32}}",
+                params=paged,
             )
             if not page:
                 return deleted
-            n = await delete_scoped(
+            keys = [int(r["k"]) for r in page]
+            deleted += await delete_scoped(
                 LABEL_HEADS_TABLE,
                 org=org,
                 scope_where=f"{where} AND {_HEAD_KEY} IN {{keys:Array(UInt64)}}",
-                params={**params, "keys": sorted(int(r["k"]) for r in page)},
+                params={**params, "keys": keys},
                 ch=client,
             )
-            deleted += n
-            if not n or len(page) < LABEL_HEADS_LEFT_PAGE:
+            if len(page) < LABEL_HEADS_LEFT_PAGE:
                 return deleted
+            past = f" AND {_HEAD_KEY} > {{after:UInt64}}"
+            paged["after"] = keys[-1]
 
 
 def _heads_at(user_id: str | None) -> str:
@@ -2789,11 +2794,17 @@ def _heads_at(user_id: str | None) -> str:
     )
 
 
-# A label head row at `{uris}` whose document holds no row at that version.
-_HEAD_GONE: Final = (
-    "(source_uri, version) NOT IN (SELECT source_uri, version FROM loom.documents "
-    "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)})"
-)
+def _head_gone(user_id: str | None) -> str:
+    """A label head row at `{uris}` whose document holds no row at that version, of the
+    user's alone for `user_id`: another writer's row at the same version keeps the
+    other writer's head, not the user's."""
+    return (
+        "(source_uri, version) NOT IN (SELECT source_uri, version FROM loom.documents "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND source_uri IN {uris:Array(String)}"
+        + (" AND user_id = {uid:String}" if user_id else "")
+        + ")"
+    )
 
 
 async def label_heads_left_at(
@@ -2818,7 +2829,7 @@ async def label_heads_left_at(
         with sequential_reads(), decision_reads():
             row = await client.query_one(
                 f"SELECT count() AS n FROM {LABEL_HEADS_TABLE} WHERE org = {{org:String}} "
-                f"AND {_heads_at(user_id)} AND {_HEAD_GONE}",
+                f"AND {_heads_at(user_id)} AND {_head_gone(user_id)}",
                 params=params,
             )
         n += int((row or {}).get("n") or 0)
@@ -2847,7 +2858,7 @@ async def delete_label_heads_left_at(
             rows = await client.query_all(
                 "SELECT DISTINCT cityHash64(source_uri, version) AS k "
                 f"FROM {LABEL_HEADS_TABLE} WHERE org = {{org:String}} "
-                f"AND {_heads_at(user_id)} AND {_HEAD_GONE}",
+                f"AND {_heads_at(user_id)} AND {_head_gone(user_id)}",
                 params={"org": org, **params},
             )
             for keys in chunks(sorted(int(r["k"]) for r in rows)):

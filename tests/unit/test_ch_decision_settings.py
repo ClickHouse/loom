@@ -442,6 +442,49 @@ class _SettingsRecorder:
         yield body()
 
 
+@asynccontextmanager
+async def _first_read_answers(
+    client: _SettingsRecorder, rows: list[dict[str, Any]]
+) -> AsyncIterator[None]:
+    """`client`, whose first `query_all` answers `rows` and every later one none, so a
+    funnel that reads keys or places first sends the statements they lead to."""
+    answers = [rows]
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        await _SettingsRecorder.query_all(client, sql, params, settings)
+        return answers.pop() if answers else []
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        yield
+
+
+async def _label_heads_released_deleted(client: _SettingsRecorder) -> None:
+    """The delete of the label heads a release left, whose read finds one key left: the
+    delete's own count and statement follow it."""
+    async with _first_read_answers(client, [{"k": 1}]):
+        await steps_memory.delete_label_heads_left_at(
+            "acme",
+            "docs",
+            ["kb://acme/notes.md"],
+            ch=client,  # type: ignore[arg-type]
+        )
+
+
+async def _label_heads_fill(client: _SettingsRecorder) -> None:
+    """The fill, whose read of the places finds a small namespace and one past the batch
+    bound: one copy of the small namespace, one of the large one's month, the marker."""
+    large = document_label_heads.FILL_BATCH_ROWS + 1
+    places = [
+        {"org": "acme", "namespace": "docs", "month": 202601, "n": 1},
+        {"org": "acme", "namespace": "wiki", "month": 202601, "n": large},
+    ]
+    async with _first_read_answers(client, places):
+        await document_label_heads.fill(client, progress=lambda _: None)  # type: ignore[arg-type]
+
+
 async def _access_sets_count(client: _SettingsRecorder) -> None:
     """A turn's count of a mirror's access sets, whose read answers its one row: an
     aggregate with no GROUP BY, here one that calls for no write."""
@@ -4513,17 +4556,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         user_id="alice",
         ch=c,  # type: ignore[arg-type]
     ),
-    "label heads a release left, deleted": lambda c: steps_memory.delete_label_heads_left_at(
-        "acme",
-        "docs",
-        ["kb://acme/notes.md"],
-        ch=c,  # type: ignore[arg-type]
-    ),
+    "label heads a release left, deleted": _label_heads_released_deleted,
     # The fill copies what the heads do not hold yet, and its marker records the copy done.
-    "label heads a fill copies": lambda c: document_label_heads.fill(
-        c,  # type: ignore[arg-type]
-        progress=lambda _: None,
-    ),
+    "label heads a fill copies": _label_heads_fill,
     # A write that does not land puts these back; a move copies these where it goes.
     "held rows a write replaces": lambda c: held_items.stored_rows(
         "acme",

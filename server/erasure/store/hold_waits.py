@@ -1,8 +1,9 @@
 """Statements of `loom.erasure_hold_waits`: the documents an erasure skipped because a legal
 hold covered them, `waiting` until the release leg runs the erasure's steps for them, then
-`done`, and deleted by whole key 90 days after they finished. Every statement filters on
-the `(org, namespace)` prefix or a bound erasure id, but the scans of every org's rows
-that page by the key (`waiting_versions`, `released_since`), and binds its values."""
+`done`, and deleted by whole key 90 days after they finished. Every statement but the
+scans of every org's rows that page by the key (`waiting_versions`, `released_since`)
+filters on the `(org, namespace)` prefix or a bound erasure id, and every one binds its
+values."""
 
 from __future__ import annotations
 
