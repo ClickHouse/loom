@@ -404,8 +404,8 @@ async def _refuse_unread(org: str, namespaces: list[str], again: str) -> None:
     refusal ends with `again`, the resend that finds it. The org admin opens one only
     through a grant of its own, and an erasure it could not read the receipt of would
     answer no receipt. A check that could not be read answers 503 with `reason:
-    "removal_unfinished"`, whose words the dashboard shows as they are, so they name no
-    wire field. With auth off nothing is hidden."""
+    "removal_unfinished"`, whose words the dashboard shows as they are, so they name no wire
+    field. With auth off nothing is hidden."""
     auth = current_auth()
     if auth is None:
         return
