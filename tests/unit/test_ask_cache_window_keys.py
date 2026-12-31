@@ -1230,8 +1230,7 @@ async def test_a_cache_row_lists_the_row_that_replaced_a_superseded_hit(
 ) -> None:
     """An ask that includes superseded rows ranks one, and its line names the row that
     replaced it by key. The cache row lists that key beside the keys of the window's two
-    rows. Fails when a superseded hit is listed under its own key alone: `_quoted_keys`
-    without `named_successor`."""
+    rows. Fails when a superseded hit is listed under its own key alone."""
     prec_env.hits = _beside_a_replaced_row()
     out = await _ask(include_superseded=True, precedents=False)
     await settle()
@@ -1293,26 +1292,38 @@ def _a_replaced_row_past_the_window(env: Any, monkeypatch: pytest.MonkeyPatch) -
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_rows_beside_the_search")
 async def test_a_precedent_lists_the_row_that_replaced_a_superseded_hit_past_its_window(
-    prec_env: Any, monkeypatch: pytest.MonkeyPatch
+    prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A superseded row ranked past the window is one of the rows the prompt's one line
     stands for. The precedent lists it under its own key and under the key of the row
     that replaced it, both under `named` with the namespace the superseded row is stored
-    in, as it lists the memories such a row quotes. Fails when a row outside the window
-    is listed without the row that replaced it."""
+    in, as it lists the memories such a row quotes, and the cache row lists the same
+    keys. Fails when a row outside the window is listed without the row that replaced
+    it."""
     _a_replaced_row_past_the_window(prec_env, monkeypatch)
     degradations.begin()
     out = await _ask(include_superseded=True)
+    await settle()
     assert out.source == "synthesized"
     assert degradations.current() == [], "no read of the ask fell back"
     [(_system, user)] = prec_env.llm.calls
     assert "keys: m3, m4." in user and "painted the hallway teal" not in user
+    [row] = cache.rows.values()
+    assert row["window_keys"] == ["m1", "m2", "m3", "m4", "m7"]
     [stored] = prec_env.inserts
     assert _listed(stored) == (
         ["ns"] * 5,
         ["m1", "m2", "m3", "m4", "m7"],
         [H1, H2, NAMED, NAMED, NAMED],
     )
+
+
+def test_the_row_that_replaced_a_hit_past_the_window_is_listed_under_the_hits_namespace() -> None:
+    """A superseded row the window leaves out is stored in the namespace `b`, and the ask
+    reads `ns`: its key and the key of the row that replaced it are both listed under
+    `b`. Fails when the row that replaced it is listed under the request's namespace."""
+    row = _stored_in(_replaced("m3", "painted the hallway teal", "m7"), "b")
+    assert synthesis._listed_outside([row], "ns") == [("b", "m3"), ("b", "m7")]
 
 
 # Each delete that selects a precedent by a key it lists, for the key `m7` in `ns`.
