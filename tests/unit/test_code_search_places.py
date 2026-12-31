@@ -824,7 +824,7 @@ def test_a_clipped_match_keeps_its_indentation_inside_a_branch() -> None:
     [
         ("", "'/static/logo.png'"),
         ("", '"rules.py"'),
-        ("I changed the download folder. ", "'a.csv'"),
+        ("I changed the download folder. ", "'config.json'"),
     ],
 )
 def test_a_quoted_path_can_supply_an_input_to_a_method(setup: str, literal: str) -> None:
@@ -842,6 +842,19 @@ def test_a_quoted_path_can_supply_an_input_to_a_method(setup: str, literal: str)
 @pytest.mark.parametrize(
     "query",
     [
+        "What does Bucket.apply_quota('a.csv') return if the file is missing?",
+        "My test calls Bucket.apply_quota('a.csv'). What does it return when the quota is empty?",
+    ],
+)
+def test_an_input_without_file_intent_keeps_the_method_body(query: str) -> None:
+    rows = _quota_places("def apply_quota(self, path):\n    return bool(path)\n")
+    rows[0]["symbol"] = "rate::Bucket::apply_quota"
+    assert _served({"query": query}, rows)["results"][0]["body"] == rows[0]["body"]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
         "Where does Bucket.apply_quota('notes.txt') read its quota?",
         "Which file handles Bucket.apply_quota('/dir/a.txt')?",
         "Which functions call Bucket.apply_quota('notes.txt')?",
@@ -854,6 +867,12 @@ def test_a_quoted_path_can_supply_an_input_to_a_method(setup: str, literal: str)
         "Which directory contains the config passed into Bucket.apply_quota('config.json')?",
         "What is the location of the config passed to Bucket.apply_quota('config.json')?",
         "List the folders for Bucket.apply_quota('config.json'). What does it return?",
+        "What is the filename of the module that implements Bucket.apply_quota('config.json')?",
+        "What is the pathname of the module implementing Bucket.apply_quota('config.json')?",
+        "Which module contains the implementation of Bucket.apply_quota('config.json')?",
+        "How do I get the filename of the module for Bucket.apply_quota('config.json')?",
+        "apply_quota = Cache.load('config.json'). What does it return if there is no quota?",
+        "I set apply_quota=False. What does Cache.load('config.json') return for this request?",
     ],
 )
 def test_a_file_request_keeps_ordinary_places_even_with_a_literal_argument(query: str) -> None:
