@@ -121,8 +121,11 @@ UNRESOLVED = frozenset(
 # Helpers that render the condition for another table than their caller's read, each with
 # the reads that call it: the search legs' condition over the table their caller hands them
 # (`table`), their names alone over the embeddings, which a read of the chunks takes too,
-# and a decision filter's origin over the names a read of the memory rows reads, the widest
-# of their tables', which a read of their vectors takes too.
+# a decision filter's origin over the names a read of the memory rows reads, the widest of
+# their tables', which a read of their vectors takes too, and the review queue's condition
+# over its derived shadow's history, rendered for `loom.memory_versions`, which its page
+# statement reads inside the records' condition (`review_queue._counted`), built into
+# module constants the census does not follow.
 PASSED: dict[str, tuple[str, ...]] = {
     "server.memory.domain.decision_filters:origin_sql": (
         "server.memory.app.retrieval.pool:_recency_backfill",
@@ -149,6 +152,9 @@ PASSED: dict[str, tuple[str, ...]] = {
         "server.memory.app.search.sql:named_key_sql",
         "server.memory.store.past_time_search:vector_leg",
         "server.memory.store.query_spellings:spelling_rows",
+    ),
+    "server.memory.store.review_queue:_history_names": (
+        "server.memory.store.review_queue:queue_keys",
     ),
 }
 

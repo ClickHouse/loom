@@ -322,7 +322,9 @@ def test_mine_holds_the_decisions_the_caller_confirmed() -> None:
         "o", NS, f, aliases=(), caller="human:ana@acme.com", after=None, limit=20
     )
     assert params["caller"] == "human:ana@acme.com"
-    sql = store.queue_keys_sql(f, _NAMES, _KEY_NAMES, after=False, params=params)
+    sql = store.queue_keys_sql(
+        f, _NAMES, _KEY_NAMES, history_names=_NAMES, after=False, params=params
+    )
     g = sql[sql.index("g AS (") :]
     assert "max(caller_item) OR max((row_namespace, mid) IN (" in g
     assert "actor = {caller:String}" in g
@@ -336,7 +338,9 @@ def test_mine_holds_the_decisions_the_caller_confirmed() -> None:
     assert "namespace = {ns:String}" not in g
     nobody = store.queue_keys_params("o", NS, f, aliases=(), caller="", after=None, limit=20)
     assert "caller" not in nobody
-    sql = store.queue_keys_sql(f, _NAMES, _KEY_NAMES, after=False, params=nobody)
+    sql = store.queue_keys_sql(
+        f, _NAMES, _KEY_NAMES, history_names=_NAMES, after=False, params=nobody
+    )
     assert "decision_reviews" not in sql
 
 
@@ -402,7 +406,7 @@ def test_each_kind_holds_only_the_keys_of_its_window() -> None:
     who left, a version stated again or one the list does not admit is windowed, or when
     the decision rows are read by a key that is no prefix of the table's sort key."""
     f = store.QueueFilters(origins=("meeting",), since=NOW, kinds=REVIEW_KINDS)
-    sql = store.queue_keys_sql(f, _NAMES, _KEY_NAMES, after=False, params={})
+    sql = store.queue_keys_sql(f, _NAMES, _KEY_NAMES, history_names=_NAMES, after=False, params={})
     x = sql[sql.index("x AS (") : sql.index("xe AS (")]
     revision, returned, lead, owner, unadmitted = x.split("UNION ALL")
     assert "said_at >= {since:DateTime64(3, 'UTC')}" in revision
@@ -423,7 +427,9 @@ def test_the_decision_row_kinds_read_under_the_label_condition_alone_by_row() ->
     request reads; or when it names no row, so `xk` pairs it with every row of its
     identity, as it pairs a kind read elsewhere."""
     f = store.QueueFilters(origins=("meeting",), since=None, kinds=REVIEW_KINDS)
-    sql = store.queue_keys_sql(f, _NAMES, _KEY_NAMES, after=False, params={}, owner_tags=["t"])
+    sql = store.queue_keys_sql(
+        f, _NAMES, _KEY_NAMES, history_names=_NAMES, after=False, params={}, owner_tags=["t"]
+    )
     x = sql[sql.index("x AS (") : sql.index("xe AS (")]
     revision, returned, lead, owner, unadmitted = x.split("UNION ALL")
     for arm in (returned, owner, unadmitted):
@@ -442,7 +448,9 @@ def test_an_owner_who_left_is_listed_by_the_status_its_count_reads() -> None:
     owner left would be counted and never listed."""
     f = store.QueueFilters(origins=("meeting",), since=None, kinds=("owner_inactive",))
     params: dict[str, Any] = {}
-    sql = store.queue_keys_sql(f, _NAMES, _KEY_NAMES, after=False, params=params, owner_tags=["t"])
+    sql = store.queue_keys_sql(
+        f, _NAMES, _KEY_NAMES, history_names=_NAMES, after=False, params=params, owner_tags=["t"]
+    )
     owner = sql[sql.index("x AS (") : sql.index("xe AS (")]
     xm = sql[sql.index("xm AS (") : sql.index("xk AS (")]
     assert "status = 'active'" in owner and "status = 'active'" in xm
@@ -453,7 +461,7 @@ def test_the_other_kinds_are_read_once_into_an_array() -> None:
     """Fails when `x`, which three CTEs name, is a WITH subquery ClickHouse would run at
     each of them, rather than a scalar it computes once."""
     f = store.QueueFilters(origins=("meeting",), since=None, kinds=REVIEW_KINDS)
-    sql = store.queue_keys_sql(f, _NAMES, _KEY_NAMES, after=False, params={})
+    sql = store.queue_keys_sql(f, _NAMES, _KEY_NAMES, history_names=_NAMES, after=False, params={})
     x = sql[sql.index("x AS (") : sql.index("xe AS (")]
     assert "arrayJoin((" in x and "SELECT groupArray((agent, user_id" in x
     assert sql.count("FROM loom.decision_proposals FINAL") == 1
@@ -463,7 +471,7 @@ def test_a_key_filter_fills_the_arms_and_leaves_no_marker() -> None:
     f = store.QueueFilters(
         origins=("meeting",), since=None, kinds=REVIEW_KINDS, memory_key="decision:1"
     )
-    sql = store.queue_keys_sql(f, _NAMES, _KEY_NAMES, after=False, params={})
+    sql = store.queue_keys_sql(f, _NAMES, _KEY_NAMES, history_names=_NAMES, after=False, params={})
     assert "/*" not in sql
     x = sql[sql.index("x AS (") : sql.index("xe AS (")]
     assert x.count("memory_key = {memory_key:String}") == 5

@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -244,6 +244,62 @@ class RecordingCH:
         for target in ("server.core.ch", *also):
             monkeypatch.setattr(f"{target}.get_client", lambda: self)
         return self
+
+
+# Whether the request held its store figures back at each statement of the read
+# `holds_figures` runs: each `HoldSeeingCH` and `pg_statement` stand-in notes it here.
+HELD_AT_STATEMENTS: list[bool] = []
+
+
+@dataclass
+class HoldSeeingCH(RecordingCH):
+    """A `RecordingCH` that notes at each read, in `seen` (`HELD_AT_STATEMENTS` unless given
+    a list of its own), whether the request bound then holds its store figures back
+    (`request_work.store_parts_withheld`): a read that decides its hold only after a
+    statement leaves a False before the hold."""
+
+    seen: list[bool] = field(default_factory=lambda: HELD_AT_STATEMENTS)
+
+    def _read(
+        self,
+        kind: str,
+        sql: str,
+        params: dict[str, Any] | None,
+        external_data: ExternalData | None = None,
+        settings: dict[str, Any] | None = None,
+    ) -> Rows:
+        from server.core import request_work
+
+        self.seen.append(request_work.store_parts_withheld())
+        return super()._read(kind, sql, params, external_data, settings)
+
+
+async def holds_figures(read: Callable[[Any], Awaitable[Any]], ch: Any = None) -> bool:
+    """Whether a request bag holds its store figures back once `read` ran in it, passed `ch`
+    or a `HoldSeeingCH` that answers no row. A read that holds them back did so before its
+    first statement, ClickHouse's or a `pg_statement` stand-in's, or this fails."""
+    from server.core import request_work
+
+    HELD_AT_STATEMENTS.clear()
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        await read(ch or HoldSeeingCH(strict=False))
+    held = work.store_parts_withheld
+    assert not held or all(HELD_AT_STATEMENTS), "a statement ran before the read held them back"
+    return held
+
+
+def pg_statement(answer: Callable[[], Any]) -> Callable[..., Awaitable[Any]]:
+    """A stand-in for a Postgres read that answers `answer()` and notes in
+    `HELD_AT_STATEMENTS` whether the request held its store figures back when it ran."""
+
+    async def run(*_: Any, **__: Any) -> Any:
+        from server.core import request_work
+
+        HELD_AT_STATEMENTS.append(request_work.store_parts_withheld())
+        return answer()
+
+    return run
 
 
 class ConversationsCH:
