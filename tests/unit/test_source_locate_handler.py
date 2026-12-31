@@ -38,7 +38,7 @@ import pytest
 from clickhouse_connect.driver.exceptions import OperationalError
 from pydantic import ValidationError
 
-from server.core import request_ids, request_work
+from server.core import label_scope, request_ids, request_work
 from server.core.ch import current_query_tag, decision_reads_var, set_query_tag
 from server.core.ch_params import FIELD_BYTES, rendered_width
 from server.core.errors import BackendUnavailableError, NotFoundError
@@ -252,6 +252,8 @@ class Stores:
     tags: list[str] = field(default_factory=list)  # each read's query tag
     undecided: set[str] = field(default_factory=set)  # reads sent outside decision reads
     asked: dict[str, set[str]] = field(default_factory=dict)  # read: addresses
+    # read: whether the request held its store figures back as each call of it began
+    held: dict[str, list[bool]] = field(default_factory=dict)
     streamed: int = 0
     cut: Exception | None = None  # what the mirror stream raises on a row it cut or garbled
 
@@ -269,6 +271,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
         if not decision_reads_var.get():
             s.undecided.add(name)
         s.asked.setdefault(name, set()).update(addresses)
+        s.held.setdefault(name, []).append(request_work.store_parts_withheld())
         if s.fail == name:
             raise s.failure(name)
 
@@ -321,7 +324,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
         read("heads", uris)
         return {u: h for (ns, u), h in s.heads.items() if ns == namespace and u in uris}
 
-    async def label_hidden(org: str, namespace: str, uris: Any) -> set[str]:
+    async def label_hidden(org: str, namespace: str, uris: Any, **_: Any) -> set[str]:
         if uris:  # with no address the store reads nothing
             read("label", uris)
         return {u for ns, u in s.hidden if ns == namespace and u in uris}
@@ -594,6 +597,26 @@ def test_a_document_the_label_condition_hides_is_not_located(stores: Stores) -> 
         by_address,
         narrowed,
     ]
+
+
+def test_the_home_namespace_reads_come_after_the_hold(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the home namespace's link read or head read runs before the request
+    holds its store figures back: both take every row at an address whatever label columns
+    it carries, and the heads are judged by the label condition after them, so under a
+    scope whose condition reads a label column the hold comes first
+    (`documents.judged_scope`)."""
+
+    async def scope_of(org: str, names: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=tuple(names), unheld={NS: ("legal#0:r",)})
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    stores.by_link = [("notion:a", LINK)]
+    stores.heads = {(NS, "notion:a"): head(link=LINK, tags=("source:wiki",))}
+    [entry] = locate(LINK)
+    assert states(entry) == [("indexed", "wiki", "notion:a", "")]
+    assert (stores.held["by_link"], stores.held["heads"]) == ([True], [True])
 
 
 def test_a_namespace_admin_is_told_only_the_source_of_an_item_not_admitted(

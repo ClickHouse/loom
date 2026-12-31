@@ -94,6 +94,7 @@ from server.core import (
     per_item_scope,
     pg,
     public_grants,
+    unconfirmed,
 )
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
@@ -201,6 +202,7 @@ from server.knowledge.app import (
 from server.knowledge.app import document_removals as removals_app
 from server.knowledge.app import legal_holds as legal_holds_app
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app import writes as knowledge_writes
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
@@ -3110,6 +3112,20 @@ async def _reader_check(client: _SettingsRecorder) -> None:
     assert got is not None and len(client.sent) == 2, client.sent
 
 
+async def _text_write_settle(
+    client: _SettingsRecorder, listing: unconfirmed.Listing | None
+) -> None:
+    """A failed text write's settle, on the deployment `listing` names (None: one server),
+    which reads whether the write's row landed: on every replica the cluster lists on a
+    self-hosted replicated one (`live_versions_on_replicas`)."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(knowledge_writes, "get_client", lambda: client)
+        patch.setattr(unconfirmed, "_listing", listing)
+        await knowledge_writes._RowSent(attempts=ch.WriteAttempts(started=1)).unlanded(
+            "acme", "team", [("docs/a.md", 5)], RuntimeError(), 0.0
+        )
+
+
 async def _source_cover(client: _SettingsRecorder) -> None:
     """A connected turn's covering decisions, each of which may retire a person's only
     readable copy (`source_covering.Cover`): the org's sources that may hold the tenant,
@@ -5345,6 +5361,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "connected source cover": _source_cover,
+    # The read of a failed text write's row at its version, which decides whether its
+    # chunks are dropped: on one server, and on every replica of a replicated cluster.
+    "text write settle": lambda c: _text_write_settle(c, None),
+    "text write settle on every replica": lambda c: _text_write_settle(
+        c, unconfirmed.Listing("loom", False, {})
+    ),
     # The marked and held rows a viewer's compute read leaves out.
     "viewer's compute read": _viewer_compute,
 }

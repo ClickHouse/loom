@@ -87,8 +87,9 @@ Commands fall into three kinds:
     run given none would resolve another server, the `--name` when the entry is not `loom`,
     and the `--toolset` a `loom install` run was given. It ends in `--token '<token>'` unless
     a run given no `--token` resolves the token the printing run used, which is never
-    printed. It always ends so where a fix of the doctor replaces a token the server refused,
-    and in the line of `loom up` for a stack in single-user mode, which has no token. An
+    printed. It always ends so where a fix of the doctor replaces a token the server refused.
+    The line of `loom up` for a stack in single-user mode, which has no token, ends so only
+    when a token is saved, since that run would store it. An
     address that holds a `user:password@` part, a query or a fragment is printed as
     `--server-url '<server-url>'`. `loom install` refuses each of the two placeholders
     (exit 2) before it writes anything: write the token and the address in their place.
@@ -384,8 +385,9 @@ loom init --agent triage-bot --server-url https://loom.example.com   # self-sign
 supported client it finds. For `cursor`, `copilot`, `gemini` and `opencode` named with
 `--client` it also installs Loom's [code hook](../guides/code-hook-in-other-clients.md)
 unless `--no-hook`. Without `--client` it asks on a terminal, otherwise prints the command
-that adds the hook, and `--hook` installs it without asking. See
-[MCP clients](../features/integrations/mcp-clients.md).
+that adds the hook, and `--hook` installs it without asking. It needs no token for a server
+on this machine that runs without sign-in. See
+[MCP clients](../features/integrations/mcp-clients.md#install-without-a-token).
 `loom init` saves the token to `~/.loom/token` and the server, org and namespace
 to `~/.loom/config.json`, the file the client commands and the plugin hooks read.
 
@@ -792,7 +794,7 @@ python scripts/codegen/docs_reference.py
 | `loom skill save` | save a folder as a namespace's next draft | `<dir>`, `--namespace`, `--from-memory`, `--name`, `--description`, `--expected-revision`, `--note`, `--source-repo`, `--source-path`, `--source-commit`, `--source-class`, `--evidence`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
 | `loom skill delete` | delete a revision or a whole skill | `<skill>`, `--revision`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
 | `loom skill diff` | compare two revisions, or a revision and a folder | `<skill>`, `<dir>`, `--from`, `--to`, `--org`, `--json`, `--server`, `--profile` |
-| `loom skill publish` | publish a revision to the namespace | `<skill>`, `--revision`, `--sha256`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
+| `loom skill publish` | publish a revision to the namespace | `<skill>`, `--revision`, `--sha256`, `--note`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
 | `loom skill reject` | reject the open draft, with the reason | `<skill>`, `--revision`, `--note`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
 | `loom skill archive` | stop a skill being served | `<skill>`, `--note`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
 | `loom skill pull` | write a published skill to a folder | `<skill>`, `--to`, `--revision`, `--unreviewed`, `--raw`, `--force`, `--org`, `--json`, `--server`, `--profile` |

@@ -1263,7 +1263,12 @@ class ClickHouseSettings(BaseModel):
     # A ClickHouse of more than one replica sets it to the cluster that holds
     # `loom.chunk_vectors`: under a name the server does not know the gate checks only the
     # server each read reaches, and a cluster with a replica that does not answer leaves
-    # every graph cold.
+    # every graph cold. A failed knowledge write waits for its unanswered sends on every
+    # replica of this cluster, and on self-hosted ReplicatedMergeTree reads whether its
+    # document landed on each of them. On a replicated or Shared ClickHouse the write keeps
+    # its chunks, with a warning, when this is '' or a name the server does not know, a
+    # cluster of more than one shard, or on ReplicatedMergeTree one that lists fewer
+    # replicas than Loom's tables have (`default` on ClickHouse Cloud lists every replica).
     ch_cluster: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]*$")] = "default"
     # Connect over HTTPS. Unset infers TLS from the port (8443 on, anything else off).
     ch_secure: bool | None = None
@@ -4903,8 +4908,11 @@ class KnowledgeSettings(BaseModel):
     )
     # A page of a mirrored Drive source's permission feed in a content namespace gives each
     # corpus the source reads (each shared drive item's, and the account's own for its other
-    # items) an even share of this many changes, at least 1, and reads it up to the request
-    # that passes the share: at most the share and one request's 1,000 from each corpus.
+    # items) an even share of this many changes, at least 1. Each request asks for one more
+    # than the share, at most 1,000, so a corpus gives at most twice its share and one more.
+    # A drain whose first page's own list reads do not fit its time halves the feed's page
+    # size, down to one change for each corpus, and one that applies pages with none cut
+    # doubles it back toward this.
     knowledge_source_feed_changes_per_page: Annotated[int, LIVE] = Field(default=1000, ge=10)
     # Most seconds a source assigned to a worker with mirrored access may trust a copy's
     # access list after the worker read it. A larger permission_lag_bound_s is refused,
@@ -7258,8 +7266,8 @@ class MemorySearchSettings(BaseModel):
     # Smallest window share verbatim chunks keep when the pool has them.
     # 0.0 = off.
     memory_search_chunk_min_share: Annotated[float, LIVE] = 0.0
-    # Which cosine the abstain gate reads: "first" = the fused rank-1 row,
-    # "window" = the best cosine among returned rows.
+    # The abstain gate reads the first cosine in fused order ("first") or the highest
+    # cosine ("window"). With no cosine, both use the first row's score.
     memory_search_abstain_top_sim_scope: Annotated[str, LIVE] = "first"
     # Vector rows a namespace holds past which a bm25_hybrid search that reads it whole
     # takes its fact rows codes first, where that table's fact reads are codes first; 0 = off.

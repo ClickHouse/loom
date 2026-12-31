@@ -13054,6 +13054,7 @@ class CrossRepoBlock(TypedDict, total=False):
     epistemic: NotRequired[Literal["lower_bound"]]
     causes: Required[list[str]]
     keys: NotRequired[int]
+    unread_members: NotRequired[list[str]]
     note: NotRequired[str]
 
 
@@ -52156,6 +52157,7 @@ class SkillDecideOutput(TypedDict, total=False):
     published_revision: NotRequired[int]
     operations: NotRequired[list["SkillOperation"]]
     self_published: NotRequired[bool]
+    restored: NotRequired[bool]
     dry_run: NotRequired[bool]
 
 
@@ -52369,6 +52371,7 @@ class SkillEvidenceEntry(TypedDict, total=False):
     namespace: Required[str]
     id: Required[str]
     available: Required[bool]
+    state: NotRequired[str]
 
 
 class SkillHistoryEntry(TypedDict, total=False):
@@ -52378,6 +52381,8 @@ class SkillHistoryEntry(TypedDict, total=False):
     actor: NotRequired[str]
     at: Required[str]  # date-time as ISO-8601 text
     note: NotRequired[str]
+    restored: NotRequired[bool]
+    replaced_revision: NotRequired[int]
 
 
 class SkillApproval(TypedDict, total=False):
@@ -52452,7 +52457,7 @@ class SkillRow(TypedDict, total=False):
 
 
 class SkillReviewInput(TypedDict, total=False):
-    "Approve another person's draft or publish your draft after an administrator approved it."
+    "Approve another person's draft or earlier published revision, or publish it after"
 
     org: Required[str]
     namespace: Required[str]
@@ -52460,10 +52465,11 @@ class SkillReviewInput(TypedDict, total=False):
     revision: Required[int]
     approved_sha256: Required[str]
     action: Required[Literal["approve", "publish"]]
+    note: NotRequired[str]
 
 
 class SkillReviewBody(TypedDict, total=False):
-    "Approve another person's draft or publish your draft after an administrator approved it."
+    "Approve another person's draft or earlier published revision, or publish it after"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -52471,12 +52477,14 @@ class SkillReviewBody(TypedDict, total=False):
     revision: Required[int]
     approved_sha256: Required[str]
     action: Required[Literal["approve", "publish"]]
+    note: NotRequired[str]
 
 
 class SkillReviewOutput(TypedDict, total=False):
     revision: Required[int]
     admin_approved: Required[bool]
     published: Required[bool]
+    restored: NotRequired[bool]
 
 
 class SkillSaveInput(TypedDict, total=False):
@@ -52579,6 +52587,8 @@ class SkillUsage(TypedDict, total=False):
     published_at: NotRequired[Optional[str]]
     fetches: NotRequired[list["SkillFetches"]]
     stale: NotRequired[list[str]]
+    published_evidence_changed_count: NotRequired[int]
+    published_evidence_changed_positions: NotRequired[list[int]]
     statement: NotRequired[str]
     subjects: NotRequired[list["SkillFetchSubject"]]
 

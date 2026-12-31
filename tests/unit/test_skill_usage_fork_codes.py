@@ -181,8 +181,9 @@ async def test_forking_again_after_a_level_save_records_the_new_hash(store: Skil
     await _save(store, V3, 3)
 
     assert await _stale() == []
-    # The row read is the second fork's: revision 3, written at `seq` 5.
-    assert store.origins_asked[-1] == [(NAME, 5)]
+    # The lineage row is the second fork's (`seq` 5), and the served revision's own save
+    # row (`seq` 7) is read beside it for published evidence.
+    assert store.origins_asked[-1] == [(NAME, 5), (NAME, 7)]
 
 
 async def test_archived_original_marks_the_fork_gone(store: Skills) -> None:
@@ -347,11 +348,12 @@ async def test_a_namespace_without_an_import_reads_no_lineage_and_no_original(
     answer = await _report()
 
     assert [s["stale"] for s in answer["skills"]] == [[]]
-    # The one row a writer's report asks for is the open draft's, for its evidence.
-    assert store.origins_asked == [[("own-notes", 3)]] and store.last_asked == []
-    # A reader below writer is told of no draft: its report asks for no row.
+    # The rows a writer's report asks for are the served revision's (for published
+    # evidence) and the open draft's (for draft evidence); no original is read.
+    assert store.origins_asked == [[("own-notes", 1), ("own-notes", 3)]] and store.last_asked == []
+    # A reader below writer is told of no draft: only the served revision's row is asked.
     assert [s["stale"] for s in (await _report(VIEWER))["skills"]] == [[]]
-    assert len(store.origins_asked) == 1 and store.last_asked == []
+    assert store.origins_asked[-1] == [("own-notes", 1)] and store.last_asked == []
 
 
 async def test_an_original_read_without_its_deciding_rows_is_gone_never_an_older_revision(
