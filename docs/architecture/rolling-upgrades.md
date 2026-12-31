@@ -33338,6 +33338,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_receipt_counts.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1266. **A legal hold op's audit row records its counts whole, and each reader is served
+      the counts its labels allow** (no migration, no setting, no wire field; a stored
+      form: the counts of the `knowledge.legal_hold.place`, `update` and `release` audit
+      subjects, and the subject key `counts_withheld` an answer adds;
+      `legal_holds.audit_counts_shown`, `legal_holds.audit_subject`,
+      `failure_reason.caller_audit_subject`). N writes a placement's `documents` and a
+      change's `would_run.documents` and `would_run.erasures` over every document they
+      cover, whoever sent the op, and counts as private work what the op's answer did not
+      count so. N-1 writes them null in an org that may hold a labelled row, or whose
+      label state cannot be read, and the answer's counts elsewhere, null where the answer
+      withheld them. N's `audit.list` and
+      `erasure.export` serve `documents` and `would_run.documents` to a reader whose label
+      scope keeps every row of the row's namespace and of its shadow,
+      `would_run.erasures` to such a reader only in an org that may hold no labelled row,
+      and every count to a request with no caller; any other reader reads each such count
+      null beside `counts_withheld: true`, and `audit.list` answers the row with
+      `row_hash` `''`. Rows N-1 or an older build wrote are cut the same way, and a count
+      stored null reads null. N writes a snapshot's audit tail without the counts for
+      every caller. While both builds serve, N-1 serves every hold row as stored: a row N
+      wrote in an org that may hold a labelled row goes with its counts to every reader of
+      its namespace that N-1 serves, and N-1 writes them into a snapshot's audit tail.
+      After a rollback N-1 serves N's rows so too. For a caller whose counts the answer
+      withholds, N sends the coverage, deferred and waiting-erasure statements of the
+      row's record that N-1 does not send, and for a whole reader's change in an org that
+      may hold a labelled row one waiting-erasure statement more, all as private work,
+      which counts in no request figure. A rollback needs no step.
+      `tests/unit/test_hold_counts_served.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
