@@ -8,7 +8,7 @@ the total that hold a priced measure carry an estimate, and the answer says so."
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime
+from datetime import date
 from typing import Any
 
 import pytest
@@ -51,19 +51,12 @@ def _row(**dims: Any) -> dict[str, Any]:
 
 
 class _Reads:
-    """The store's reads, each recorded: the ledger rows, storage, CPU and its first day,
-    and the org's ledger retention, none set unless a test sets `retention`, and raising
-    `retention_error` when a test sets it. `counted_from` is the compute statement's first
-    day, or "no statement" when none ran."""
+    """The store's reads, each recorded: the ledger rows, storage, CPU and its first day."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> None:
         self.calls: list[tuple[str, Any]] = []
         self.rows = rows
-        self.retention: tuple[int, datetime | None] = (0, None)
         self.logged_from: date | None = date(2026, 3, 10)
-        self.counted_from: date | None | str = "no statement"
-        self.retention_error: Exception | None = None
-        monkeypatch.setattr(h.registration, "ledger_retention", self.ledger_retention)
         monkeypatch.setattr(h, "get_client", lambda: object())
         monkeypatch.setattr(cost_store, "summary_rows", self.summary_rows)
         monkeypatch.setattr(cost_store, "ask_cache_totals", self.cache_totals)
@@ -91,12 +84,10 @@ class _Reads:
         dims: list[str],
         of_rows: list[dict[str, Any]],
         org_admin: bool,
-        counted_from: date | None,
         **_: Any,
     ) -> Any:
         self.calls.append(("compute", list(dims)))
         self.org_admin = org_admin
-        self.counted_from = counted_from
         assert of_rows == self.rows  # the summary's own rows bound the read
         # A call in every row, counted once in the total.
         return [{**{d: r.get(d) for d in dims}, "compute_cpu_s": 6.0} for r in of_rows], 6.0
@@ -104,12 +95,6 @@ class _Reads:
     async def compute_from(self, from_date: date, to_date: date, **_: Any) -> date | None:
         self.calls.append(("compute_from", (from_date, to_date)))
         return self.logged_from
-
-    async def ledger_retention(self, org: str, **_: Any) -> tuple[int, datetime | None]:
-        self.calls.append(("retention", org))
-        if self.retention_error is not None:
-            raise self.retention_error
-        return self.retention
 
     async def index(self, org: str, namespace: str | None, scope: Any) -> dict[str, int]:
         self.calls.append(("index", namespace))
@@ -278,68 +263,23 @@ def test_only_an_org_admin_reads_the_compute_of_marked_and_held_calls(
     assert reads.org_admin is admin_read
 
 
-@pytest.mark.parametrize(
-    ("org_admin", "retention", "logged_from", "counted_from", "compute_from"),
-    [
-        pytest.param(False, (0, None), date(2026, 3, 10), None, date(2026, 3, 10), id="kept"),
-        pytest.param(
-            False, (5, None), date(2026, 3, 10), date(2026, 3, 27), date(2026, 3, 27), id="5-days"
-        ),
-        pytest.param(
-            False,
-            (0, datetime(2026, 3, 20, 8)),
-            date(2026, 3, 10),
-            date(2026, 3, 22),
-            date(2026, 3, 22),
-            id="lengthened",
-        ),
-        # The first day kept is past the window: no statement runs.
-        pytest.param(
-            False, (1, None), date(2026, 3, 10), "no statement", date(2026, 3, 31), id="1-day"
-        ),
-        pytest.param(False, (5, None), None, date(2026, 3, 27), None, id="log-holds-none"),
-        pytest.param(True, (5, None), date(2026, 3, 10), None, date(2026, 3, 10), id="org-admin"),
-    ],
-)
-def test_a_viewers_compute_starts_where_the_orgs_ledger_retention_allows(
-    monkeypatch: pytest.MonkeyPatch,
-    org_admin: bool,
-    retention: tuple[int, datetime | None],
-    logged_from: date | None,
-    counted_from: date | None | str,
-    compute_from: date | None,
+@pytest.mark.parametrize("logged_from", [date(2026, 3, 10), None], ids=["logged", "none"])
+@pytest.mark.parametrize("org_admin", [False, True], ids=["viewer", "org-admin"])
+def test_compute_from_is_the_query_logs_first_day_for_every_caller(
+    monkeypatch: pytest.MonkeyPatch, org_admin: bool, logged_from: date | None
 ) -> None:
-    """For a caller who is not an org admin, compute counts no statement before the first
-    day the org's ledger retention still covers (here on the 30th of March), and
-    `compute_from` names the later of that day and the query log's first: a held call
-    whose row retention dropped would otherwise count again under a call sent with its
-    id. When that day is past the window no statement runs and the total is 0. An org
-    admin's read does not read the retention."""
+    """`compute_from` is the first day of the window the query log holds on every replica,
+    or none, whoever reads: nothing of the org's namespaces moves it, so it tells a viewer
+    nothing of a namespace it cannot read."""
     monkeypatch.setattr(h, "_org_admin", lambda org: org_admin)
-    monkeypatch.setattr(h, "naive_utc_now", lambda: datetime(2026, 3, 30, 12))
     reads = _Reads(monkeypatch, [_row()])
-    reads.retention, reads.logged_from = retention, logged_from
+    reads.logged_from = logged_from
     out, _ = _summary([], measures=["compute"])
-    assert (reads.counted_from, out.compute_from) == (counted_from, compute_from)
-    assert out.total_compute_cpu_s == (0.0 if counted_from == "no statement" else 6.0)
-    assert (("retention", "acme") in reads.calls) is not org_admin
-
-
-def test_a_viewers_compute_fails_when_the_orgs_ledger_retention_cannot_be_read(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A viewer's compute counts no day the org's ledger retention may have dropped, so a
-    retention read that fails fails the summary, and no compute statement runs: counting
-    from the query log's first day would count a held call whose row retention dropped. A
-    fallback that reads the failure as no retention fails this."""
-    monkeypatch.setattr(h, "_org_admin", lambda org: False)
-    reads = _Reads(monkeypatch, [_row()])
-    reads.retention_error = ConnectionError("the retention read failed")
-    with pytest.raises(ConnectionError, match="the retention read failed"):
-        _summary([], measures=["compute"])
-    assert ("retention", "acme") in reads.calls
-    assert [c for c in reads.calls if c[0] == "compute"] == []
-    assert reads.counted_from == "no statement"
+    assert (out.compute_from, out.total_compute_cpu_s) == (logged_from, 6.0)
+    assert sorted(c[0] for c in reads.calls if c[0].startswith("compute")) == [
+        "compute",
+        "compute_from",
+    ]
 
 
 # One statement's response summary, as `ch.query_all` folds it into the request's bag.

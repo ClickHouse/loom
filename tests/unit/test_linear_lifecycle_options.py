@@ -15,6 +15,8 @@ from typing import Any
 
 import pytest
 
+from server.auth import reach
+from server.core import request_work
 from server.core.errors import BadConfigError
 from server.core.hashing import sha256_text
 from server.knowledge.api.models_sources import (
@@ -365,6 +367,128 @@ def test_the_audit_row_of_a_source_every_reader_reads_names_each_team_item_as_an
     out, subject = _update_row(_update(add_items=[{"type": "team", "id": sec}]))
     assert out.added == [{"type": "team", "id": sec}]
     assert (subject["added"], subject["removed"]) == (out.added, [])
+
+
+def _narrowed_row(
+    body: KnowledgeSourceUpdateInput, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, bool, dict[str, Any], Any]:
+    """An update narrowed to an audience that reads the namespace: its answer, whether it
+    marked its request, its audit row's subject and the source's entry on a list for the
+    same audience."""
+
+    async def read_by(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({NS})
+
+    # The gate asks whether the audience reads the namespace.
+    monkeypatch.setattr(reach, "_namespaces", read_by)
+    audience = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
+
+    async def run() -> tuple[Any, bool, dict[str, Any], Any]:
+        with request_work.bind(request_work.RequestWork()), reach.bound(audience):
+            out = await app.handle_knowledge_source_update(body)
+            marked = request_work.mirror_marked()
+            subject = app.source_update_audit_subject(body, out.model_dump())
+            listed = await app.handle_knowledge_source_list(
+                KnowledgeSourceListInput(org=ORG, namespace=NS)
+            )
+        return out, marked, subject, next(s for s in listed.sources if s.name == "tracker")
+
+    return asyncio.run(run())
+
+
+def test_an_update_narrowed_to_an_audience_answers_no_team_item_of_a_source_with_member_access(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An update of a tracker source with member access, narrowed to an audience, answers
+    no team item in `items`, `added` or `removed`, as a list answers that audience none,
+    and its audit row names none. It is stored as sent and marks no request. Its project
+    item is answered and named whole. An update that is not narrowed answers each team
+    item."""
+    eng = tracker.team(1, "ENG")
+    ops = tracker.team(2, "OPS", visibility="private")
+    sec = tracker.team(3, "SEC", visibility="private")
+    held = [{"type": "team", "id": eng}, {"type": "team", "key": "OPS", "include": ["issues"]}]
+    asyncio.run(app.handle_knowledge_source_add(_add(MEMBERS, *held)))
+
+    added = _update(add_items=[{"type": "team", "id": sec}])
+    out, marked, subject, listed = _narrowed_row(added, monkeypatch)
+    assert (out.items, out.added, out.removed) == ([], [], [])
+    assert out.items == listed.items and marked is False
+    assert subject == {
+        "org": ORG,
+        "namespace": NS,
+        "name": "tracker",
+        "added": [],
+        "removed": [],
+        "include": None,
+        "mine_decisions": None,
+    }
+    assert not any(team in out.model_dump_json() for team in (eng, ops, sec))
+    assert [i["id"] for i in _stored(world).items] == [eng, ops, sec]
+
+    removed = _update(remove_items=[{"type": "team", "id": ops}])
+    out, _, subject, _ = _narrowed_row(removed, monkeypatch)
+    assert (out.items, out.added, out.removed) == ([], [], [])
+    assert (subject["added"], subject["removed"]) == ([], [])
+    assert [i["id"] for i in _stored(world).items] == [eng, sec]
+
+    out, _, _, listed = _narrowed_row(_update(rate_budget={"declared_rps": 0.5}), monkeypatch)
+    assert out.items == listed.items == []
+
+    sent_again = _update(add_items=[{"type": "team", "id": eng}])
+    out, _, _, _ = _narrowed_row(sent_again, monkeypatch)
+    assert (out.items, out.added, out.removed) == ([], [], [])
+    assert _stored(world).items == [{"type": "team", "id": eng}, {"type": "team", "id": sec}]
+
+    replaced = {"type": "team", "id": eng, "include": ["issues"]}
+    out, _, subject, _ = _narrowed_row(_update(add_items=[replaced]), monkeypatch)
+    assert (out.items, out.added, out.removed) == ([], [], [])
+    assert (subject["added"], subject["removed"]) == ([], [])
+    assert _stored(world).items == [{"type": "team", "id": sec}, replaced]
+
+    async def _probe(*a: Any, **kw: Any) -> source_probes.Probe:
+        return source_probes.Probe(documents=1)  # the project is there
+
+    monkeypatch.setattr(source_probes, "probe", _probe)
+    project = {"type": "project", "id": "0b6f1a52-3c1e-4a57-9d1b-5f2a9e7c4d10"}
+    left = [{"type": "team", "id": eng}, {"type": "team", "id": sec}]
+    swapped = _update(add_items=[project], remove_items=left)
+    out, _, subject, listed = _narrowed_row(swapped, monkeypatch)
+    assert (out.items, out.added, out.removed) == ([project], [project], [])
+    assert listed.items == [project]
+    assert (subject["added"], subject["removed"]) == ([project], [])
+    assert _stored(world).items == [project]
+
+    again = {"type": "team", "id": eng}
+    back = _update(add_items=[again], remove_items=[project])
+    out, _, subject, _ = _narrowed_row(back, monkeypatch)
+    assert (out.items, out.added, out.removed) == ([], [], [project])
+    assert (subject["added"], subject["removed"]) == ([], [project])
+    assert _stored(world).items == [again]
+
+    out = asyncio.run(app.handle_knowledge_source_update(_update(add_items=[replaced])))
+    assert out.added == out.items == [replaced]
+    assert out.removed == [again]
+
+
+@pytest.mark.parametrize("options", [{}, NAMESPACE], ids=["no_option", "attested"])
+def test_an_update_narrowed_to_an_audience_answers_the_team_items_no_turn_has_listed_of_a_source_every_reader_reads(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch, options: dict[str, Any]
+) -> None:
+    """An update narrowed to an audience answers whole the team items no turn has listed
+    of a tracker source the whole namespace reads, with or without the attested option,
+    as a list answers them to that audience."""
+    eng, ops, sec = (tracker.team(n, key) for n, key in enumerate(("ENG", "OPS", "SEC"), 1))
+    held = [{"type": "team", "id": eng}, {"type": "team", "key": "OPS", "include": ["issues"]}]
+    asyncio.run(app.handle_knowledge_source_add(_add(options, *held)))
+    added = _update(add_items=[{"type": "team", "id": sec}])
+    out, _, _, listed = _narrowed_row(added, monkeypatch)
+    assert out.added == [{"type": "team", "id": sec}]
+    assert [i["id"] for i in out.items] == [eng, ops, sec]
+    assert out.items == listed.items
+    removed = _update(remove_items=[{"type": "team", "id": ops}])
+    out, _, _, _ = _narrowed_row(removed, monkeypatch)
+    assert out.removed == [{"type": "team", "id": ops, "include": ["issues"]}]
 
 
 def test_a_source_of_projects_takes_no_lifecycle_option(

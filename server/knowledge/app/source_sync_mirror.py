@@ -659,7 +659,7 @@ async def _rewrite_lists(
             return
     await document_effects.after_publish_many(
         [
-            WriteContext.stored(r, route=_ROUTE, actor=str(r["actor"]), prior=d)
+            WriteContext.stored(r, route=_ROUTE, actor=str(r["actor"]), prior=d, answers=False)
             for r, d in zip(rows, docs, strict=True)
         ]
     )

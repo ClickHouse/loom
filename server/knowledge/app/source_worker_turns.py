@@ -3286,7 +3286,9 @@ async def keeps_chunks(
             except PublicationPending:  # committed; the worker publishes it
                 return True
         await document_effects.after_publish(
-            WriteContext.stored(row, route=route, actor=SYNC_WORKER_ACTOR, prior=live)
+            WriteContext.stored(
+                row, route=route, actor=SYNC_WORKER_ACTOR, prior=live, answers=False
+            )
         )
     return True
 

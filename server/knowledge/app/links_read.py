@@ -603,13 +603,17 @@ async def derived_from(org: str, docs: Sequence[Key]) -> dict[Key, list[DerivedF
     """Each of `docs`' sources on the wire as a read of its marks serves them: a source an
     open part names in the part's state, which only a part has for a source back to the
     text used. One edges read, then the sources and the open marks of the pages with
-    edges."""
+    edges, those the reader may read (`document_marks.open_reads`): a derived shadow's
+    open mark another document left there names that document's part state and
+    revisions."""
     derived = await page_links(org, docs)
     served, held = await asyncio.gather(
-        serve(org, derived), document_marks.open_of_documents(org, list(derived.declared))
+        serve(org, derived), document_marks.open_reads(org, list(derived.declared))
     )
     return {
-        k: derived_from_out(served.sources(k, marks.open_source_parts(held.get(k, ()))))
+        k: derived_from_out(
+            served.sources(k, marks.open_source_parts(r.mark for r in held.get(k, ())))
+        )
         for k in docs
     }
 

@@ -4457,7 +4457,7 @@
         "publish": {
          "prog": "loom skill publish",
          "usage": null,
-         "description": "Publish a revision of a namespace's skill: every reader of the namespace\nis served it. An administrator of the namespace, signed in as a person, who saved no\npart of the revision may; where the namespace does not require independent review, one\nwho saved part of it may too, and the publish is recorded as theirs.\n\n  loom skill publish team/deploy-notes --revision 3 --sha256 <content_sha256>\n  loom skill publish team/deploy-notes --revision 3 --sha256 <content_sha256> --apply\n\n--sha256 is the content_sha256 of the revision as you read it (loom skill diff prints\nit). The command sends the two flags as given and fills neither from a read: the server\npublishes only a revision that still holds the files you saw.\n\nWithout --apply nothing is published: the server judges the publish without making it\n(skill.decide with dry_run), and the command prints the revision, its hash and author,\nits state now and after, and the command that publishes it, or the server's refusal.\nDuring a rolling upgrade a server of an older build makes the publish instead; the\ncommand then says so and exits 2.\n\nWhat the server did not apply or could not read is printed on standard error, also\nafter a plan printed with --json, which holds neither; with --apply --json it is in the\nanswer's ignored_args and degraded.\n\nExit 0 when the plan was printed or the revision was published, 1 when there is no such\nrevision or the plan shows the publish would be refused, 2 when the skill is not named\n<namespace>/<name> or the server does not serve skill.decide or does not judge a decision\nwithout making it.\n",
+         "description": "Publish a revision of a namespace's skill: every reader of the namespace\nis served it. An administrator of the namespace, signed in as a person, who saved no\npart of the revision may; where the namespace does not require independent review, one\nwho saved part of it may too, and the publish is recorded as theirs.\n\n  loom skill publish team/deploy-notes --revision 3 --sha256 <content_sha256>\n  loom skill publish team/deploy-notes --revision 3 --sha256 <content_sha256> --apply\n  loom skill publish team/deploy-notes --revision 1 --sha256 <sha> --note \"Bad deploy step\" --apply\n\n--sha256 is the content_sha256 of the revision as you read it (loom skill diff prints\nit). The command sends the flags as given and fills none from a read: the server\npublishes only a revision that still holds the files you saw.\n\nTo restore an earlier published revision (superseded, or an earlier withdrawn revision\nof an archived skill), pass its --revision, its --sha256 and --note explaining why it\nis restored. The revision served before becomes superseded, and sessions started after\nthe restore load revision N.\n\nWithout --apply nothing is published: the server judges the publish without making it\n(skill.decide with dry_run), and the command prints the revision, its hash and author,\nits state now and after, and the command that publishes it, or the server's refusal.\nDuring a rolling upgrade a server of an older build makes the publish instead; the\ncommand then says so and exits 2.\n\nWhat the server did not apply or could not read is printed on standard error, also\nafter a plan printed with --json, which holds neither; with --apply --json it is in the\nanswer's ignored_args and degraded.\n\nExit 0 when the plan was printed or the revision was published, 1 when there is no such\nrevision or the plan shows the publish would be refused, 2 when the skill is not named\n<namespace>/<name> or the server does not serve skill.decide or does not judge a decision\nwithout making it.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -4478,6 +4478,7 @@
             "help",
             "revision",
             "sha256",
+            "note",
             "apply",
             "org",
             "json",
@@ -4546,6 +4547,21 @@
            "required": true,
            "help": "the content_sha256 of the revision you read",
            "metavar": "H"
+          },
+          {
+           "option_strings": [
+            "--note"
+           ],
+           "dest": "note",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "why an earlier published revision is restored (required to restore)",
+           "metavar": "TEXT"
           },
           {
            "option_strings": [
@@ -30132,7 +30148,7 @@
     "repo-group": {
      "prog": "loom repo-group",
      "usage": null,
-     "description": "`loom repo-group`: list, set and delete the repository groups of an org.\n\n  loom repo-group list\n  loom repo-group list --namespace code-orders --json\n  loom repo-group set platform --member code-orders --member code-web --description \"Checkout\"\n  loom repo-group set platform --add code-billing --remove code-web\n  loom repo-group delete platform\n\nA repository group is a named set of 2 to 16 code namespaces of one org. A maintainer\n(admin) of every member, old and new, sets or deletes it; the server names each member\nyou do not maintain.\n\n`list` prints one line for each group with a member you read: its name, how many of its\nmembers you read out of those you can see or count, whether you maintain it, and its\ndescription. With `--namespace`, only the groups holding that namespace.\n\n`set` with `--member` replaces the members, in the order given, and the description:\nwithout `--description` the group has none. `--add` and `--remove`, together or apart,\nchange the members of the group as you read it, keep its description unless\n`--description` gives one, and send the version read, or `--if-version` when given. An\nadded member goes last. When the group changed since the version read, the command says\nso and exits 1: run it again. `--add` on a name no group has creates the group. A member\nno longer indexed is not in the list, so such an edit drops it and prints it as removed.\n\n`delete` asks before it deletes when it runs in a terminal, and needs `--yes` when it\ndoes not. It prints the command that sets the group again.\n\n`--json` prints the server's answer, and for a `set` that changes nothing, which sends\nnothing, the group as read. Without it, what the answer printed says the server did not\napply or could not read is printed on standard error, after the text.\n\nExit 0 when the command did what it printed, also when no member changed. Exit 1 when\nthe server refuses, when the group changed meanwhile and when a delete is not\nconfirmed. Exit 2 with no stored session and no `--org`, for `--member` with `--add` or\n`--remove`, and for a delete with no terminal and no `--yes`.\n",
+     "description": "`loom repo-group`: list, set and delete the repository groups of an org.\n\n  loom repo-group list\n  loom repo-group list --namespace code-orders --json\n  loom repo-group set platform --member code-orders --member code-web --description \"Checkout\"\n  loom repo-group set platform --add code-billing --remove code-web\n  loom repo-group delete platform\n\nA repository group is a named set of 2 to 64 code namespaces of one org. A maintainer\n(admin) of every member, old and new, sets or deletes it; the server names each member\nyou do not maintain.\n\n`list` prints one line for each group with a member you read: its name, how many of its\nmembers you read out of those you can see or count, whether you maintain it, and its\ndescription. With `--namespace`, only the groups holding that namespace.\n\n`set` with `--member` replaces the members, in the order given, and the description:\nwithout `--description` the group has none. `--add` and `--remove`, together or apart,\nchange the members of the group as you read it, keep its description unless\n`--description` gives one, and send the version read, or `--if-version` when given. An\nadded member goes last. When the group changed since the version read, the command says\nso and exits 1: run it again. `--add` on a name no group has creates the group. A member\nno longer indexed is not in the list, so such an edit drops it and prints it as removed.\n\n`delete` asks before it deletes when it runs in a terminal, and needs `--yes` when it\ndoes not. It prints the command that sets the group again.\n\n`--json` prints the server's answer, and for a `set` that changes nothing, which sends\nnothing, the group as read. Without it, what the answer printed says the server did not\napply or could not read is printed on standard error, after the text.\n\nExit 0 when the command did what it printed, also when no member changed. Exit 1 when\nthe server refuses, when the group changed meanwhile and when a delete is not\nconfirmed. Exit 2 with no stored session and no `--org`, for `--member` with `--add` or\n`--remove`, and for a delete with no terminal and no `--yes`.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -82891,7 +82907,7 @@
     "content": {
      "prog": "loom content",
      "usage": null,
-     "description": null,
+     "description": "Operate the content shards of a deployment under the Postgres authority.",
      "epilog": null,
      "formatter_class": "argparse:HelpFormatter",
      "add_help": true,
@@ -82947,7 +82963,7 @@
         "restore": {
          "prog": "loom content restore",
          "usage": null,
-         "description": null,
+         "description": "Restore content shard --shard from its backup and the batch logs written since: whole into a new shard, or with --org that org's namespaces in place while the shard's other orgs keep serving. Each namespace is left out of reads and named in coverage until it is back. A run started again goes on from its last finished step. On a shard a whole shard's restore replaced, a run removes only what its database still holds. Dry run by default: prints the namespaces and the backup, or what the replaced shard's database still holds.",
          "epilog": null,
          "formatter_class": "argparse:HelpFormatter",
          "add_help": true,
@@ -83162,7 +83178,7 @@
         "move": {
          "prog": "loom content move",
          "usage": null,
-         "description": null,
+         "description": "Move content namespace --namespace, or the range --buckets of its writer buckets, to shard --to while it serves: its rows copied to the target, its writers stopped for the last copy and its checks, its reads and writes pointed at the target, and the source copy dropped once a backup of the target taken after that holds it. A run started again goes on from its last finished step; one that ends before the drop says what it waits for. Dry run by default: prints the buckets, the source and target shards and the step a run goes on after.",
          "epilog": null,
          "formatter_class": "argparse:HelpFormatter",
          "add_help": true,
@@ -83184,6 +83200,7 @@
            "dests": [
             "help",
             "namespace",
+            "buckets",
             "to",
             "backup",
             "dry_run",
@@ -83234,6 +83251,21 @@
           },
           {
            "option_strings": [
+            "--buckets"
+           ],
+           "dest": "buckets",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the writer buckets to move, at the start or the end of one shard's range: a split, which spreads the namespace over one more shard (default: every bucket of a namespace on one shard)",
+           "metavar": "FIRST-LAST"
+          },
+          {
+           "option_strings": [
             "--to"
            ],
            "dest": "to",
@@ -83244,7 +83276,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": "the target shard (default: the one a new namespace of the org goes to, of the others)",
+           "help": "the target shard (default: the one a new namespace of the org goes to, of those that hold none of the namespace)",
            "metavar": null
           },
           {
@@ -83294,10 +83326,129 @@
           }
          ]
         },
+        "buckets": {
+         "prog": "loom content buckets",
+         "usage": null,
+         "description": "Change content namespace --namespace's writer-bucket count to --count: every writer lease of the namespace handed over on request, then the new count written, each shard keeping the same document keys. One shard takes 1 to 16 buckets; a namespace spread over shards a multiple of their count, at most 64 on any one. Dry run by default: prints the shard entries the new count gives.",
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "dry_run": true,
+          "apply_gated": true,
+          "func": "server.cli.content:_cmd_buckets"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace",
+            "count",
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the namespace to change",
+           "metavar": "ORG/NAMESPACE"
+          },
+          {
+           "option_strings": [
+            "--count"
+           ],
+           "dest": "count",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:int",
+           "required": true,
+           "help": "the new writer-bucket count",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreFalseAction",
+           "default": true,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "hand over every writer lease of the namespace and write its new bucket count (default: dry run)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": true,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "report what --apply would write, write nothing (the default)",
+           "metavar": null
+          }
+         ]
+        },
         "shard": {
          "prog": "loom content shard",
          "usage": null,
-         "description": null,
+         "description": "Register content shards.",
          "epilog": null,
          "formatter_class": "argparse:HelpFormatter",
          "add_help": true,
@@ -83353,7 +83504,7 @@
             "add": {
              "prog": "loom content shard add",
              "usage": null,
-             "description": null,
+             "description": "Register content shard --database of warehouse --warehouse: pooled, or with --dedicated the shard of one org, which takes that org's new namespaces and no other org's. A warehouse not registered is registered first with --writer and --search. The shard's tables are made on the warehouse's writer service before it is registered. A run started again goes on where it stopped. Dry run by default: prints what it would register.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -83382,6 +83533,7 @@
                 "writer",
                 "search",
                 "cloud_service",
+                "shard",
                 "dry_run",
                 "dry_run"
                ]
@@ -83535,6 +83687,21 @@
               },
               {
                "option_strings": [
+                "--shard"
+               ],
+               "dest": "shard",
+               "action": "_StoreAction",
+               "default": 0,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "register a shard another cell registered, under the id it gave it: an org moves between two cells only over shards both hold under one id",
+               "metavar": null
+              },
+              {
+               "option_strings": [
                 "--apply"
                ],
                "dest": "dry_run",
@@ -83582,7 +83749,7 @@
         "status": {
          "prog": "loom content status",
          "usage": null,
-         "description": null,
+         "description": "Print each shard's load, the orgs past a tenth of a shard's chunks, the namespaces past a shard's chunks, the full sets, the shards placement leaves out as stale and the shards that did not answer. A load is as placement reads it: stored bytes against the shard's target, bytes written and search CPU of its newest metered hour. An org is listed while it holds chunks on pooled shards: it takes dedicated shards. A namespace is listed when it holds more chunks on one shard than a shard holds: it spreads over shards by a split (loom content move --buckets). A set is the pooled shards or an org's dedicated ones, and is full when no shard placement draws from is under its target. Placement leaves a shard out as stale for totals more than an hour behind the newest in its set. The chunks of a shard that did not answer are not counted.",
          "epilog": null,
          "formatter_class": "argparse:HelpFormatter",
          "add_help": true,
@@ -83628,6 +83795,7 @@
        "aliases_of": {
         "restore": "loom content restore",
         "move": "loom content move",
+        "buckets": "loom content buckets",
         "shard": "loom content shard",
         "status": "loom content status"
        },
@@ -83639,8 +83807,13 @@
         },
         {
          "dest": "move",
-         "help": "Move content namespace --namespace to shard --to while it serves: its rows copied to the target, its writers stopped for the last copy and its checks, its reads and writes pointed at the target, and the source copy dropped once a backup of the target taken after that holds it. A run started again goes on from its last finished step; one that ends before the drop says what it waits for. Dry run by default: prints the source and target shards and the step a run goes on after.",
+         "help": "Move content namespace --namespace, or the range --buckets of its writer buckets, to shard --to while it serves: its rows copied to the target, its writers stopped for the last copy and its checks, its reads and writes pointed at the target, and the source copy dropped once a backup of the target taken after that holds it. A run started again goes on from its last finished step; one that ends before the drop says what it waits for. Dry run by default: prints the buckets, the source and target shards and the step a run goes on after.",
          "metavar": "move"
+        },
+        {
+         "dest": "buckets",
+         "help": "Change content namespace --namespace's writer-bucket count to --count: every writer lease of the namespace handed over on request, then the new count written, each shard keeping the same document keys. One shard takes 1 to 16 buckets; a namespace spread over shards a multiple of their count, at most 64 on any one. Dry run by default: prints the shard entries the new count gives.",
+         "metavar": "buckets"
         },
         {
          "dest": "shard",
@@ -83649,7 +83822,7 @@
         },
         {
          "dest": "status",
-         "help": "Print each content shard's load as placement reads it (stored bytes against its target, bytes written and search CPU of its newest metered hour), each org whose chunks pass a tenth of a shard's while it holds chunks on pooled shards, which takes dedicated shards, the pooled shards or an org's dedicated ones when no shard of the set that placement draws from is under its target, the shards that placement leaves out for totals more than an hour behind, and the shards that did not answer, whose chunks are not counted.",
+         "help": "Print each shard's load, the orgs past a tenth of a shard's chunks, the namespaces past a shard's chunks, the full sets, the shards placement leaves out as stale and the shards that did not answer. A load is as placement reads it: stored bytes against the shard's target, bytes written and search CPU of its newest metered hour. An org is listed while it holds chunks on pooled shards: it takes dedicated shards. A namespace is listed when it holds more chunks on one shard than a shard holds: it spreads over shards by a split (loom content move --buckets). A set is the pooled shards or an org's dedicated ones, and is full when no shard placement draws from is under its target. Placement leaves a shard out as stale for totals more than an hour behind the newest in its set. The chunks of a shard that did not answer are not counted.",
          "metavar": "status"
         }
        ]
@@ -90893,7 +91066,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "JWT to embed in the client config. Defaults to LOOM_API_KEY, then ~/.loom/token. Use `loom mint-token` to generate one.",
+       "help": "JWT to embed in the client config. Defaults to LOOM_API_KEY, then ~/.loom/token. Use `loom mint-token` to generate one. Not needed for a server on this machine that runs without sign-in.",
        "metavar": null
       },
       {
@@ -93238,7 +93411,7 @@
     },
     {
      "dest": "integrity-repair",
-     "help": "Read the row-level integrity gauges (dim-0 rows holding a vector, tombstoned_at/status drift, active rows past valid_to) and, with --apply, re-emit the dim-0 rows with their true dimension so search can return them again. Drift and valid_to are listed, not repaired.",
+     "help": "Read the row-level integrity gauges (dim-0 rows holding a vector, tombstoned_at/status drift, active rows past valid_to) and, with --apply, re-emit the dim-0 rows with their true dimension so search can return them again. Drift, valid_to and the links that end at a deleted or expired memory are listed, not repaired.",
      "metavar": "integrity-repair"
     },
     {

@@ -1,18 +1,18 @@
 """A read of memory at keys or ids prunes by the namespace names alone and applies the
 label condition after the merge (`reads._get_by_key`, `_row_by_id`, `_keys_locate`,
 `_newest_by_ids_sql`, `live_heads`), so the rows and bytes it reads grow with a row at the
-key that the caller is not served: another label set's version of the key in the derived
-shadow. Those figures reach the caller in the `ch` and `pg` parts of `Server-Timing` and
-the request's ledger row. So a request whose label scope can leave such a row out holds
-its store figures back (`request_work.withhold_store_parts`), decided by the scope and
-never by what the read found. A read under the plain filter or a shadow's own name holds
-them back in an org that may hold a labelled row: a table sorts by namespace name, so once
-the parts merge, a granule at the edge of a namespace's rows can hold rows of a derived
-shadow sorted beside it, which a read at any key there reads too. A read of a key's or an
-id's heads whatever its caller reads (a write's head read, its own-writer read, the pair
-read under both names, a Postgres record write's head) holds them back in an org that may
-hold a labelled row, and an id's org-wide holder lookup and the reach checks of the
-holders it finds run apart from the request: uncounted, on copies of its memos, noting
+key that the caller is not served, in a granule the read keeps: another label set's version
+of the key in the derived shadow. Those figures reach the caller in the `ch` and `pg` parts
+of `Server-Timing` and the request's ledger row. So a request whose label scope can leave
+such a row out holds its store figures back (`request_work.withhold_store_parts`), decided
+by the scope and never by what the read found. A read under the plain filter or a shadow's
+own name holds them back in an org that may hold a labelled row: a table sorts by namespace
+name, so once the parts merge, a granule at the edge of a namespace's rows can hold rows of
+a derived shadow sorted beside it, which a read at any key there reads too. A read of a
+key's or an id's heads whatever its caller reads (a write's head read, its own-writer read,
+the pair read under both names, a Postgres record write's head) holds them back in an org
+that may hold a labelled row, and an id's org-wide holder lookup and the reach checks of
+the holders it finds run apart from the request: uncounted, on copies of its memos, noting
 nothing on it.
 
 A defect these fail on: a read at keys or ids under a scope that reads a label set of the
@@ -449,13 +449,18 @@ async def test_outside_a_request_the_reads_run_as_before(
     assert await WRITE_READS["live_heads_of_key"](ch) == []
 
 
-def _insert(namespace: str, label_set: int, value: str, version: int) -> str:
-    entries = "['team']" if label_set else "[]"
+def _insert(*rows: tuple[str, int, str, int]) -> str:
+    """One insert, so one part, of the versions at the key, each (namespace, label set,
+    value, version)."""
+    entries = f"['{NS}']"
+    values = ", ".join(
+        f"('{ORG}', '{namespace}', 'a', '-', '-', 'k', '{MID}', '{value}', {version}, "
+        f"{label_set}, {entries if label_set else '[]'}, 'active')"
+        for namespace, label_set, value, version in rows
+    )
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        "memory_id, value, version, label_set_id, input_namespaces, status) VALUES "
-        f"('{ORG}', '{namespace}', 'a', '-', '-', 'k', '{MID}', '{value}', {version}, "
-        f"{label_set}, {entries}, 'active')"
+        f"memory_id, value, version, label_set_id, input_namespaces, status) VALUES {values}"
     )
 
 
@@ -477,17 +482,20 @@ async def test_a_hidden_version_at_the_key_grows_the_rows_a_point_read_reads(
 ) -> None:
     """Why the figures are held back: the point read's statement, run on clickhouse-local
     over the production table, serves the namespace's row alike with and without the
-    shadow's version of another label set at the key, each insert a part of its own, and
-    reads one more row with that version there."""
+    shadow's version of another label set at the key, and reads one more row with that
+    version there. The version is written in the namespace row's part, whose granule the
+    read keeps; in a part of its own, the reserved-namespace index rules out the namespace's
+    term and the label-set index the shadow's set, and the read skips it."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     scope_of(READS_A_SET)
     ch = RecordingCH(strict=False)
     await READS["get_by_key"](ch)
     (call,) = ch.calls
-    served = _insert(NS, 0, "shared", 1)
-    hidden = _insert(SHADOW, 2, "hidden " + "h" * 4000, 2)
+    served = (NS, 0, "shared", 1)
+    hidden = (SHADOW, 2, "hidden " + "h" * 4000, 2)
     read = {}
-    for case, rows in {"alone": [served], "beside a hidden version": [served, hidden]}.items():
+    cases = {"alone": [_insert(served)], "beside a hidden version": [_insert(served, hidden)]}
+    for case, rows in cases.items():
         with tempfile.TemporaryDirectory() as path:
             setup = [ddl("memory"), *_OTHER_KEYS, *rows]
             read[case] = rows_read(call.sql, call.params, path=Path(path), setup=setup)
