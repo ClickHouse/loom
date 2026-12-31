@@ -1354,14 +1354,8 @@ def _labelled_subject(
     does not read, so no such copy withholds its row from the caller. With no such copy
     the subject is as given, and the row takes the labels the request noted
     (`audit_label.stored_subject`)."""
-    if not labels:
-        return subject
-    field = [dict(label) for label in labels]
     org, namespace = str(stored["org"]), str(stored["namespace"])
-    for label in audit_label.noted_labels(org, namespace, subject):
-        if label not in field:
-            field.append(label)
-    return {**subject, audit_label.FIELD: field}
+    return audit_label.with_labels(org, namespace, subject, labels)
 
 
 def run_audit_subject(input: MemoryCopyRuleRunInput, response: dict[str, Any]) -> dict[str, Any]:

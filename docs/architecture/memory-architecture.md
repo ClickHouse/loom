@@ -71,14 +71,16 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    retype the row; the response names `retyped_from`.
 2. **Fetch the live row** (`_set_fetch_existing`), beside it the pinned row that holds the
    key and scope under any agent or session (`conflict_candidates.pinned_key_holders`),
-   and the namespace's write configuration. A write whose label names a namespace
-   (`_write_label`) continues its key in the target's derived shadow, where its row lands
-   (`_stored_in`): the live row is read there, and a pin or a conditional write holds the
-   key lock there, a conditional write the target's key lock too. Its label set and
-   removal entries are stored right before the row (`_store_label_state`), and its version
-   row, search document and chunks land in the shadow with the label's columns. The write
-   configuration, the conflict check and every policy are the target's, and nothing the
-   write does flags, retires or projects into the target's rows
+   among the target's rows and, for a labelled row, those of its own label set in the
+   shadow, one of each name and each judged, read again once the label the row stores
+   names another set, and the namespace's write configuration. A write whose label names a
+   namespace (`_write_label`) continues its key in the target's derived shadow, where its
+   row lands (`_stored_in`): the live row is read there, and a pin or a conditional write
+   holds the key lock there, a conditional write the target's key lock too. Its label set
+   and removal entries are stored right before the row (`_store_label_state`), and its
+   version row, search document and chunks land in the shadow with the label's columns.
+   The write configuration, the conflict check and every policy are the target's, and
+   nothing the write does flags, retires or projects into the target's rows
    ([labels](labels.md#storing-a-labelled-write)).
 3. **Guard the existing row** (`_guard_existing_row`). A byte-identical value is a
    restatement: the new version carries `reinforcement_count + 1`. A changed value meets

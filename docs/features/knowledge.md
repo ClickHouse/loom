@@ -683,7 +683,12 @@ operation.
   target no namespace the admin reads holds, by relation, scheme and container: in the
   dashboard, a source's details → Coverage → **Unresolved references**;
   `loom knowledge source list --unresolved` ([unresolved references](#unresolved-references),
-  [the link check](../architecture/links.md#coverage-unresolved-references)).
+  [the link check](../architecture/links.md#coverage-unresolved-references)). On a request
+  not narrowed to an audience, the list checks the caller's admin grant on the namespace
+  first, whatever the namespace holds. A grant that cannot be verified shows the caller
+  none of what only a namespace admin is shown, as to any reader, and the request counts
+  as the server's failure in its ledger row, as `live.source.list` counts it. A narrowed
+  request reads no admin grant, is shown no admin field and is not counted so.
 - `knowledge.source.consolidate` ([reference](../reference/operations/knowledge.md#knowledgesourceconsolidate)):
   in the dashboard, Health → Sources → Duplicates → **Consolidate…**, for an org admin;
   `loom call knowledge.source.consolidate`, a dry run, then the same call with

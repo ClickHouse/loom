@@ -23,7 +23,14 @@ from typing import Any
 
 import pytest
 
-from server.core import content_directory, content_load, content_placement, grant_cache, naming
+from server.core import (
+    ch_errors,
+    content_directory,
+    content_load,
+    content_placement,
+    grant_cache,
+    naming,
+)
 from server.core.cell import ORG_MAX_BYTES
 from server.core.content_directory import (
     KIND,
@@ -871,13 +878,39 @@ def test_a_single_service_warehouse_serves_both_roles_from_its_one_endpoint() ->
         assert content_directory.search_route(shard, one) == route
 
 
+def _refused_for_its_endpoint(e: BackendUnavailableError) -> None:
+    """The error of a service that does not answer (a request answers 503), whose cause
+    tells a step that waits for one (`ch_errors.shard_cause`) that this one will not answer
+    later either."""
+    assert e.status_code == 503
+    cause = ch_errors.shard_cause(e)
+    assert isinstance(cause, ShardRefused)
+    assert "'no-port'" in str(cause)
+    assert not ch_errors.no_answer(cause)
+
+
 @pytest.mark.parametrize("route", [content_directory.writer_route, content_directory.search_route])
 def test_a_service_with_no_host_port_endpoint_refuses_its_statements(
     route: Callable[[Shard, Warehouse], tuple[str, int, str]],
 ) -> None:
     with pytest.raises(BackendUnavailableError, match="host:port") as e:
         route(_shard(1), Warehouse("w1", "no-port", "no-port"))
-    assert e.value.status_code == 503
+    _refused_for_its_endpoint(e.value)
+
+
+async def test_a_client_of_a_service_with_no_host_port_endpoint_refuses_as_its_routes_do(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def get_warehouse(name: str) -> Warehouse:
+        return Warehouse(name, "no-port", "no-port")
+
+    monkeypatch.setattr(content_directory, "get_warehouse", get_warehouse)
+    with pytest.raises(BackendUnavailableError, match="host:port") as e:
+        await content_directory.warehouse_client("w1")
+    _refused_for_its_endpoint(e.value)
+    with pytest.raises(BackendUnavailableError, match="host:port") as e:
+        await content_directory.endpoint_client("no-port")
+    _refused_for_its_endpoint(e.value)
 
 
 class _Endpoint:

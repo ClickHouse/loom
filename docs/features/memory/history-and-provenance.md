@@ -354,8 +354,9 @@ its redaction marker, with no text or hash. The anonymized revision's `redaction
 is `expired:anonymize`, followed by `|<expire_reason>` when its write gave one; an
 earlier revision it redacts names `expired:anonymize` alone: the expiry reason may be
 text copied from outside Loom, and only the anonymized revision names the class it was
-written under. A revision whose text matches a deletion is listed with
-`withheld: "refused"` and no text.
+written under. A `memory.redact` of the anonymized revision leaves that reason as stored
+([scrubbing history](#scrubbing-history-memoryredact)). A revision whose text matches a
+deletion is listed with `withheld: "refused"` and no text.
 
 The first page of a decision key's whole history (no `cursor`, `since` or `until`) also
 lists the decision's versions by said time, each with its sources, in `decision_versions`,
@@ -1246,6 +1247,25 @@ copied, and every profile version a model built from the memory. It stamps `reda
 and `redaction_reason`, and keeps the rows and their audit entries. Use it for a secret or
 personal detail that leaked into an earlier version.
 
+The reason it stamps is the call's `reason` and `redacted_by`, joined by `|`. Where the
+call names a version an expiry anonymized, that version is scrubbed like any other and
+keeps the reason the expiry stamped, which starts with the expiry's marker,
+`expired:anonymize`: its `redaction_reason` stays as stored, the `|<expire_reason>` its
+write gave included, and its `redacted_at` takes the call's time. A later copy of that
+version (a delete's tombstone, for one) and a profile version built from the memory whose
+reason starts with the marker are scrubbed with it the same way, at each call that reaches
+them. The call's own `reason` and `redacted_by` are not written on such a version: the
+call's audit row names the memory, the version and `redacted_by` as sent and keeps the
+length of the `reason`; where the deployment keeps a governance journal, the call's record
+in it names the token's actor, the memory and the version; and under the Postgres memory
+authority the `loom.memory_redactions` row of the version the call names holds both for
+the journal's horizon after the call. `memory.history` and `run.reliance` answer an
+earlier version the expiry's version redacts with the `redacted_at` of the key's newest
+version whose reason starts with the marker, so with the call's time once that version is
+scrubbed; `memory.get`, `memory.bulk_get` and `memory.list` at another time answer each
+version with its own `redacted_at`. A `reason` that starts with `expired:anonymize` is
+refused: the marker is the expiry's alone.
+
 | Where                                                                 | What happens                                                                                                                                                                                                                                            |
 | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared, and a set-aside note (its `set-aside-note:` tag) is dropped while every other tag stays.                                           |
@@ -1478,14 +1498,20 @@ version it was written over, and the rollback's audit row names who rolled back
 - While the caller's label scope hides rows it may read, a rollback answers 503
   `label_state_unavailable` and plans and writes nothing, a dry run as an applied one,
   since it would delete a key whose version at `as_of` is one of those rows where a whole
-  read sets it back. The scope hides such rows while the removals, the shadow's label
-  sets, a grant that decides what the caller reads or an item's access check could not be
-  read, or a check of them could not verify: send the rollback again. It hides them too
-  while the organization holds more removal entries than `label_removals_max`, the shadow
-  more label sets than one read loads (50,000), or the shadow's label sets that carry
-  items and whose entries the caller holds number more than 1,000 or hold more than 20,000
-  item rows. The rollback is then refused again until the organization holds fewer; only
-  `label_removals_max` is a setting an operator can raise.
+  read sets it back, and write a key whose live row is one of them back to its version at
+  `as_of` even when the caller does not read that version, so that `memory.history` would
+  later list that row ending with no delete. The scope hides such rows while the removals,
+  the shadow's label sets, a grant that decides what the caller reads or an item's access
+  check could not be read, or a check of them could not verify: send the rollback again.
+  It hides them too while the organization holds more removal entries than
+  `label_removals_max`, the shadow more label sets than one read loads (50,000), or the
+  shadow's label sets that carry items and whose entries the caller holds number more than
+  1,000 or hold more than 20,000 item rows. The rollback is then refused again until the
+  organization holds fewer removal entries, or the shadow fewer such label sets or item
+  rows, and the message names the bound; only `label_removals_max` is a setting an
+  operator can raise. The refusal is decided from the label state alone, before any memory
+  row is read: rows the caller does not read move it only by the label sets they add to a
+  bound's count.
 - In the shadow, and in the namespace when the caller's reads of it leave rows out, the
   call writes a key, to delete or to set back, only over the live row it read: a live row
   written since, whatever its label, is left and counts under `skipped_already_gone`;

@@ -285,19 +285,14 @@ async def declaring_namespaces(
 # edge id as text), the order a reverse read takes them in.
 Declaring = tuple[str, str, str]
 _DECLARING = ("namespace", "source_uri", "edge_id")
-# A FINAL read of the reverse table in key order stops near its LIMIT only on one thread
-# and in blocks of one granule of that table (index_granularity 1024): by default its merge
-# emits blocks of max_block_size rows, about 65,000, and its threads read their ranges
-# ahead, so each read on from a cursor would read every row of its target past it. Only a
-# read of one target key takes it: a read of several reads every row of each past the
-# cursor however it runs, so it keeps its threads.
-_REVERSE_IN_ORDER = " SETTINGS max_threads = 1, max_block_size = 1024"
 
 
 def _in_order(keys: Sized) -> str:
-    """The settings of a reverse read of `keys`, its target keys: `_REVERSE_IN_ORDER` for
-    one, none for several."""
-    return _REVERSE_IN_ORDER if len(keys) == 1 else ""
+    """The settings of a reverse read of `keys`, its target keys: `REVERSE_IN_ORDER` for
+    one, none for several. A read of several here limits each key apart (`reverse_keys`)
+    or sorts their rows by document (`resting_pages`), so it reads every row of each past
+    its cursor however it runs."""
+    return rules.REVERSE_IN_ORDER if len(keys) == 1 else ""
 
 
 async def reverse_keys(
@@ -318,7 +313,7 @@ async def reverse_keys(
     and where the next read starts, so it moves past them, and `edges_at` reads which of
     them are the target's live edges. Two addresses with one target key take the same
     keys. A read of one target key reads the keys it takes and up to three granules of
-    each part around them (`_REVERSE_IN_ORDER`), so a target's reads on read its keys
+    each part around them (`REVERSE_IN_ORDER`), so a target's reads on read its keys
     once, plus up to three granules of each part per read; a read of several reads
     through each one's keys, as LIMIT BY skips none."""
     named: dict[tuple[str, int], list[tuple[str, str]]] = {}
@@ -468,7 +463,7 @@ async def resting_pages(
     those that sort after it, compared column by column so the primary index reads only
     the range past it: a prefix read of the reverse table, decided on its newest
     versions, as `resting_term` reads one key. A read of one key reads the rows it takes
-    and up to three granules of each part around them (`_REVERSE_IN_ORDER`), so its reads
+    and up to three granules of each part around them (`REVERSE_IN_ORDER`), so its reads
     on from a cursor read its rows once, plus up to three granules of each part per read;
     a read of several keys reads and sorts every row of each past the cursor."""
     if not keys:

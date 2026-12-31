@@ -134,7 +134,15 @@ from typing import Any, Final, Literal, NamedTuple
 
 from server.auth import agents, authz, machines
 from server.auth.context import caller_in, current_auth
-from server.core import ch_params, instances, leases, naming, request_work, source_context
+from server.core import (
+    audit_label,
+    ch_params,
+    instances,
+    leases,
+    naming,
+    request_work,
+    source_context,
+)
 from server.core.background import create_deferred_task
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.datetimes import iso_utc_ms, parse_iso_aware, utc_now
@@ -4096,9 +4104,11 @@ async def write_copy(
     refused (`over_budget`, a required suite) leaves none. A stored copy counts its
     declaration (`labels.count_stored`; a mirror's count is private work, which the
     mirror's scope drops) and leaves one audit row with its label's fields, the implicit
-    declaration's included, and its address only by its hash. A required suite's refusal
-    is recorded in the turn's record, then raised; ModelCallDeferred and
-    ModelEndpointInsecure (an embedding call not sent for its endpoint) go on.
+    declaration's included, its address only by its hash, and the copy's label
+    (`audit_label.subject_field`), so a copy that carries a removal entry is listed only to
+    a reader it is served to. A required suite's refusal is recorded in the turn's record,
+    then raised; ModelCallDeferred and ModelEndpointInsecure (an embedding call not sent
+    for its endpoint) go on.
 
     `quoting`: the namespace address of the copy's document and the keep-out entries that
     erased it whole, which let its own text through: a copy about to be written quotes the
@@ -4221,6 +4231,9 @@ async def write_copy(
             "source_id": src.source_id,
             "address_sha256": removal_audit.address_sha256(copy.uri),
             **write_labels.audit_fields(label),
+            # The stored copy's label, which decides who is served this row: no note of
+            # the copy's write reaches a row that names it by its address's hash.
+            **audit_label.subject_field(request._label_columns, namespace=copy.home),
         },
     )
     return "stored"

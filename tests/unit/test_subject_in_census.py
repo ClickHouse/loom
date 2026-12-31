@@ -496,9 +496,9 @@ def test_an_operators_rate_limit_actor_is_spelled_in_the_org_it_acts_in(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when an operator's draws in acme are not `platform:<subject>` (a `*` token's
-    would key acme's service account of the same name) or differ from the upload route's for
-    the same caller. In its own org the operator draws under its own subject, a member draws
-    its own, and a delegation token draws its bot's."""
+    would key acme's service account of the same name) or the upload route draws another
+    bucket than the op gate for the same caller. In its own org the operator draws under its
+    own subject, a member draws its own, and a delegation token draws its bot's at both."""
     from server.core import ratelimit
     from server.knowledge.app import upload_routes
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -517,14 +517,15 @@ def test_an_operators_rate_limit_actor_is_spelled_in_the_org_it_acts_in(
             org=org, namespace="team", named_namespace="team", register_namespace="team"
         )
 
-    monkeypatch.setattr(ratelimit, "get_limiter", Recorder)
-    for auth, org in (
+    callers = (
         (_token(Role.PLATFORM_ADMIN, org="*", service_account=True, subject="sa:ops"), ORG),
         (OPERATOR, ORG),
         (OPERATOR, OPS),
         (_token(Role.WRITER, org=ORG), ORG),
         (_token(Role.WRITER, org=ORG, act="sa:bot"), ORG),
-    ):
+    )
+    monkeypatch.setattr(ratelimit, "get_limiter", Recorder)
+    for auth, org in callers:
         gates.rate_limit(OPERATIONS_BY_NAME["memory.set"], auth, target(org), "")
     assert drawn == [
         (ORG, "platform:sa:ops"),
@@ -533,11 +534,14 @@ def test_an_operators_rate_limit_actor_is_spelled_in_the_org_it_acts_in(
         (ORG, "kim@example.com"),
         (ORG, "sa:bot"),
     ]
+    at_gate = drawn.copy()
+    drawn.clear()
     monkeypatch.setattr(
         ratelimit, "admit_route", lambda *_a, org, actor, **_k: drawn.append((org, actor))
     )
-    upload_routes._admit(OPERATOR, ORG, "team")
-    assert drawn[-1] == (OPS, AWAY)
+    for auth, org in callers:
+        upload_routes._admit(auth, org, "team")
+    assert drawn == at_gate
 
 
 def test_an_operators_report_cursor_reads_back_for_it_alone() -> None:
@@ -844,11 +848,6 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
     "server/assistant/app/routes.py::_write": (
         1,
         "the ledger's subject column: the token's credential, beside `impersonated_by`",
-    ),
-    "server/assistant/app/routes.py::_opened": (
-        1,
-        "the rate-limit bucket's actor, in the token's own org alone: the route answers in "
-        "`auth.org` and refuses a `*` token (`runtime.refuse_org_wide`)",
     ),
     "server/assistant/app/runtime.py::answer_token": (
         2,

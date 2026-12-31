@@ -34,6 +34,7 @@ from server.core.errors import AuthInsufficientError
 from server.core.listed_names import quoted_name, quoted_names, shown_name
 from server.core.read_envelope import Applied
 from server.core.request_ids import bind_request
+from server.identity.domain.read_scope import token_read_narrowed
 from server.memory.domain.prompt_fence import UNTRUSTED_NOTE
 from server.observability import invocation
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -437,9 +438,14 @@ async def _profile_section(
     sections it serves are recorded as the run's reads (`_recorded_render`). The profile
     then ends with the left-out line, named for ``toolset`` and ``schema_profile``, and the
     line naming the caller's own inlined sections that carry per-item entries
-    (`_own_sections_line`)."""
+    (`_own_sections_line`). No op gate resolves this render's scope, so a token that reads
+    below the whole namespace holds the request's store figures back here, before its
+    first statement, as `gates.read_scope` does for an op: the granules its read takes
+    hold other users' profile rows."""
     if not (defaults and defaults["namespace"]) or profile_withheld(auth):
         return ""
+    if token_read_narrowed(auth):
+        request_work.withhold_store_parts()
     try:
         from server.identity.app.namespace_classification import is_restricted
         from server.identity.app.per_item_facts import request_facts
