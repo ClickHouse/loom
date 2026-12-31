@@ -9581,7 +9581,8 @@ CREATE TABLE IF NOT EXISTS loom.worker_status
     `resume_cursor` String DEFAULT '',
     `partial_failures` UInt32 DEFAULT 0,
     `detail` String DEFAULT '',
-    `version` UInt64
+    `version` UInt64,
+    `next_wait_s` Float32 DEFAULT if((status = 'cancelled') AND (trigger != 'rerun'), 0, interval_s)
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (worker, instance_label, pass_started)

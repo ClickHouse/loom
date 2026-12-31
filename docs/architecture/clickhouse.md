@@ -4846,9 +4846,10 @@ Private work inside a request (`diagnostics.private_work`), which counts in none
 request's work, sends no request id or call tag: its `log_comment` is empty, or the first word of the
 tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure, source-name
 and grouped `idp_group` reads of `cost.summary`, a derived shadow's document heads read by
-address, the read that fills one of the process caches below, the access reads below
-that take in other principals' rows, and the lookup of the namespaces that hold an id an
-op is addressed by, with each holder's reach check:
+address, the replaces edges and their declaring namespaces read inside a request
+(`link_targets.replacing`), the read that fills one of the process caches below, the access
+reads below that take in other principals' rows, and the lookup of the namespaces that hold
+an id an op is addressed by, with each holder's reach check:
 `reads.live_heads` with no namespace, `id_namespace._holders_verdicts`, and
 `past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`; for a
 links read's pages and the reads that find its starting items, `knowledge.links.read`,

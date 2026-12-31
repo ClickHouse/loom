@@ -1132,9 +1132,10 @@ _WORKERS: tuple[_Worker, ...] = (
     ),
     # Recounts the term counts of each content namespace marked after a retried or lost
     # count write, from the postings of its live versions (Postgres authority: content
-    # shards). Its first pass runs at start; a pass runs up to its own setting, which leaves
-    # room for the settle wait after the reads (at most 600 s). A pass that runs out of
-    # time in a namespace's first walk is followed by the next after the behind interval.
+    # shards). Its first pass runs at start when a namespace is marked; a pass runs up to
+    # its own setting, which leaves room for the settle wait after the reads (at most
+    # 600 s). A pass that runs out of time in a namespace's first walk is followed by the
+    # next after the behind interval.
     _Worker(
         "content_recount",
         "server.knowledge.workers.content_recount",
@@ -1232,15 +1233,14 @@ _WORKERS: tuple[_Worker, ...] = (
         sharded=True,
     ),
     # Raises the probes of each content slice whose sampled recall@10 fell below the floor
-    # (Postgres authority: content shards), once a day and at start; it writes only those
-    # marks, which its next pass computes again from the recall counts.
+    # (Postgres authority: content shards), once a day; it writes only those marks, which
+    # its next pass computes again from the recall counts.
     _Worker(
         "content_recall",
         "server.knowledge.workers.content_recall",
         None,
         86400,
         runs_under="postgres",
-        first_pass_due="first_pass_due",
     ),
     # Applies due source changes and removes documents past their source's retention,
     # taking only the sources the deployment-wide reads give work, then runs what a

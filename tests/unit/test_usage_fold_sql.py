@@ -226,7 +226,7 @@ async def _supervised_fold(kept: KeptCH, cfg: Any = None) -> Any:
     try:
         result = await usage_fold.run_pass(ch=kept, cfg=cfg)
         supervisor._record_status_row(
-            "usage_fold", started=started, success=True, partial=ctx, state=state
+            "usage_fold", started=started, success=True, partial=ctx, state=state, next_wait=60.0
         )
         await status_store.flush()
         return result
