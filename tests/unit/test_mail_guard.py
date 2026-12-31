@@ -397,14 +397,16 @@ def test_a_mail_column_a_later_build_wrote_answers_a_retry() -> None:
 
 def test_a_refusal_names_the_refused_mailboxes_among_the_addresses_a_call_sent() -> None:
     """Fails when `require_none_refused`, given the addresses a call sent, names a refused
-    mailbox outside them, or with none of them refused answers anything but `reason`
+    mailbox outside them, answers the `reason` or the message of any but the first refused
+    mailbox among them, or with none of them refused answers anything but `reason`
     `mailboxes` and the text that names no mailbox; given none it names every refused
     mailbox, and a config with no refused mailbox passes each way. `sent_addresses` reads
     them from a call's `mailboxes` and attestations, a withdrawal included, as the guard
     keys them."""
     config = _config(A, B)
+    wide = {"evidence": _evidence("shared", "wider").as_json(), "mapped": True}
     user = {"evidence": _evidence("user").as_json(), "mapped": True}
-    verdicts = mail_guard.decide_all(config, {A: user, B: user}, NO_PERSON)
+    verdicts = mail_guard.decide_all(config, {A: wide, B: user}, NO_PERSON)
 
     def refused(sent: frozenset[str] | None) -> ValidationError:
         with pytest.raises(ValidationError) as e:
@@ -413,9 +415,15 @@ def test_a_refusal_names_the_refused_mailboxes_among_the_addresses_a_call_sent()
 
     both = refused(None)
     assert [m["address"] for m in both.extra["mailboxes"]] == [A, B]
-    one = refused(frozenset({A}))
-    assert one.extra == {"reason": "personal_mailbox", "mailboxes": both.extra["mailboxes"][:1]}
-    assert one.message == rules.refusal_text(verdicts[A], A)
+    first = refused(frozenset({A}))
+    assert first.extra == {
+        "reason": "credential_too_wide",
+        "mailboxes": both.extra["mailboxes"][:1],
+    }
+    assert first.message == rules.refusal_text(verdicts[A], A)
+    one = refused(frozenset({B}))
+    assert one.extra == {"reason": "personal_mailbox", "mailboxes": both.extra["mailboxes"][1:]}
+    assert one.message == rules.refusal_text(verdicts[B], B) and A not in one.message
     none = refused(frozenset())
     assert (none.message, none.extra) == (mail_guard.UNSENT_REFUSED, {"reason": "mailboxes"})
     shared = {"evidence": _evidence("shared").as_json(), "mapped": True}
@@ -428,6 +436,20 @@ def test_a_refusal_names_the_refused_mailboxes_among_the_addresses_a_call_sent()
     assert mail_guard.sent_addresses(fields) == frozenset({A, B})
     assert mail_guard.sent_addresses({"mailbox_attestations": []}) == frozenset()
     assert mail_guard.sent_addresses({"sender_exclusions": ["@example.org"]}) == frozenset()
+
+
+def test_a_card_context_built_without_the_administrator_verdict_is_a_readers() -> None:
+    """Fails when a mail change of a card context built without the administrator verdict
+    names a mailbox its call did not send."""
+    config = _config(A, B)
+    user = {"evidence": _evidence("user").as_json(), "mapped": True}
+    verdicts = mail_guard.decide_all(config, {A: user, B: user}, NO_PERSON)
+    ctx = catalog_admin.CardContext(
+        None, None, mail=mail_guard.MailContext(None, config, {}, verdicts)
+    )
+    with pytest.raises(ValidationError) as e:
+        catalog_admin._mail_changes(ctx, {"sender_exclusions": ["@example.org"]})
+    assert (e.value.message, e.value.extra) == (mail_guard.UNSENT_REFUSED, {"reason": "mailboxes"})
 
 
 # ---- the person stores ----
@@ -1089,7 +1111,7 @@ async def test_a_refused_mail_change_narrowed_to_an_audience_names_the_mailboxes
     did not send: it names the refused mailboxes among those the call sent, in `mailboxes`
     or in an attestation, and with none of them refused answers `reason` `mailboxes` and
     the text that names no mailbox. The caller alone is answered every refused mailbox,
-    and no refusal writes a card row."""
+    and no refusal writes a card row or a journal record."""
     source = mail_world.sources["team-chat"]
     audience = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
 
@@ -1098,7 +1120,7 @@ async def test_a_refused_mail_change_narrowed_to_an_audience_names_the_mailboxes
         with pytest.raises(ValidationError) as e:
             with nullcontext() if alone else reach.bound(audience):
                 await catalog_admin.update_card(source, update(**sent))
-        assert mail_world.written() == []
+        assert (mail_world.written(), mail_world.order) == ([], [])  # type: ignore[attr-defined]
         return e.value
 
     def unsent(e: ValidationError) -> bool:
@@ -1123,8 +1145,8 @@ async def test_a_refused_mail_change_narrowed_to_an_audience_names_the_mailboxes
     # Two user mailboxes: an attestation names its own, and a withdrawal of all names none.
     _store_mail(mail_world, _config(A, B), **{A: _evidence("user"), B: _evidence("user")})
     with _person_admin():
-        e = await refused(mailbox_attestations=[_attest(A)])
-        assert [m["address"] for m in e.extra["mailboxes"]] == [A]
+        e = await refused(mailbox_attestations=[_attest(B)])
+        assert [m["address"] for m in e.extra["mailboxes"]] == [B] and A not in e.message
         assert unsent(await refused(mailbox_attestations=[]))
 
     # A source admitted on the acknowledgement, which the call takes back.

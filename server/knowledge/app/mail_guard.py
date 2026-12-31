@@ -281,8 +281,9 @@ def require_none_refused(
     mailbox's, the message its text, and `mailboxes` each refused one's address, rule and
     text, never whose address matched. A pending mailbox is accepted. Given the addresses
     a call sent (`sent`, of a change narrowed to an audience), it names the refused
-    mailboxes among them, and with none of them refused answers `reason` `mailboxes` and
-    a message that names no mailbox."""
+    mailboxes among them, with the `reason` and the message of the first of them, and with
+    none of them refused answers `reason` `mailboxes` and a message that names no
+    mailbox."""
     refused = [(a, verdicts[a]) for a in config.mailboxes if verdicts[a].state == "refused"]
     if not refused:
         return

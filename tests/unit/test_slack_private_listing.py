@@ -35,6 +35,7 @@ from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.listing_visibility import NAME_ONLY_FIELDS
 from server.observability import degradations, events
 from server.transport import arg_check
+from tests.unit.slack_fake import TOKEN
 from tests.unit.test_knowledge_source_slack import _refusal, _stored, _update, _World
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
@@ -609,7 +610,9 @@ def test_a_refusal_of_an_update_narrowed_to_an_audience_names_each_channel_by_th
     assert bound == alone | {"channels": [{"id": CONFIRMED}]}
 
 
-def test_an_unreadable_channel_of_an_update_narrowed_to_an_audience_is_named_by_its_id() -> None:
+async def test_an_unreadable_channel_of_an_update_narrowed_to_an_audience_is_named_by_its_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Fails when `require_channels_readable`, for an update narrowed to an audience,
     names an unreadable channel by more than its id and status, in `channels` or in the
     message, or when an add, whose probe reads with the credential its own call sends,
@@ -621,16 +624,16 @@ def test_an_unreadable_channel_of_an_update_narrowed_to_an_audience_is_named_by_
         bot_name="loom",
     )
     audience = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
+    monkeypatch.setattr(source_probes, "probe", AsyncMock(return_value=found))
 
-    def refused(**kw: Any) -> dict[str, Any]:
-        with pytest.raises(LoomServerError) as e, reach.bound(audience):
-            slack_sources.require_channels_readable(found, [ARCHIVED], **kw)
-        return e.value.to_detail()
-
-    add = refused()
+    with pytest.raises(LoomServerError) as added, reach.bound(audience):
+        await slack_sources.probe_for_add([{"type": "channel", "id": ARCHIVED}], 30, TOKEN)
+    add = added.value.to_detail()
     assert add["channels"] == [{"id": ARCHIVED, "name": "secret-old", "reason": "archived"}]
     assert "#secret-old: archived" in add["message"]
-    update = refused(for_update=True)
+    with pytest.raises(LoomServerError) as updated, reach.bound(audience):
+        slack_sources.require_channels_readable(found, [ARCHIVED], for_update=True)
+    update = updated.value.to_detail()
     assert update["channels"] == [{"id": ARCHIVED, "reason": "archived"}]
     assert f"listed: {ARCHIVED}: archived" in update["message"]
     assert "secret-old" not in json.dumps(update)
