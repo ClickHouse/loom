@@ -289,11 +289,9 @@ Pinned facts, read as for the `primer`.
 
 The list holds the pins with no label in those 30 days, in key order. Then, while the tokens of the pins left are more than `pinned_budget_tokens`, it holds the least used of them first, until the rest fit. It is cut at `limit`. A namespace with no pinned fact answers an empty list and asks nothing about its labels.
 
-### Usage credits in the store figures and in a pass
+#### Usage credits and the store figures
 
-The harm read and the read of whether usage is labelled find the rows of the credited ids in `loom.memory`, and so also read the rows of an id that the caller is not served. So in an org that may hold a labelled row, and always under a label scope whose condition reads a label column, a call that asks for `flagged`, or whose `unpin` section reads whether usage is labelled, carries no `ch` part in `Server-Timing`, and its ledger row carries no statement figures ([reading labelled rows](labels.md#reading-labelled-rows)). The statements sent do not depend on such a row: one harm read, at most one read of whether usage is labelled, and one read of the pins' labels for each slice of their rows.
-
-A [pass](#the-scheduled-pass) has no caller and reads under the plain filter of the namespace. It reads every live row of the namespace, one that carries a removal included, and no row of its shadow. A credit recorded under the shadow therefore counts for nothing in a pass. `run.get` and `run.list` serve a pass row's counts to every viewer of the namespace, and only the people a label admits read a kept version, so no count a pass stores moves with a kept version's credits.
+The harm read, the served-days read and the read of whether usage is labelled find the rows of the ids they hold in `loom.memory`, and so also read the rows of an id that the caller is not served. So in an org that may hold a labelled row, and always under a label scope whose condition reads a label column, a call that asks for `flagged` or `pin`, or whose `unpin` section reads whether usage is labelled, carries no `ch` part in `Server-Timing`, and its ledger row carries no statement figures ([reading labelled rows](labels.md#reading-labelled-rows)). The statements sent do not depend on such a row: one harm read, one served-days read, at most one read of whether usage is labelled, and one read of the pins' labels for each slice of their rows.
 
 ### `stewardship`
 
@@ -1157,6 +1155,7 @@ On the dashboard, the Proposals tab's selection bar offers "Get opinions…", a 
 - A count is cut at 20 for a list section: a pass says that a section has findings, and `curator.status` lists them.
 - A pass takes no read barrier. Under the [Postgres memory authority](storage-authority.md) it leaves out of its counts a fact revised within the projection's lag, whose ClickHouse row is not yet the authority's head, while `curator.status` waits for ClickHouse at the barrier and lists the fact.
 - A pass reads with no caller, so its `stale` count includes a link into any repository of the org, where `curator.status` lists only those its caller may read.
+- A pass reads under the plain filter of the namespace: every live row of the namespace, one that carries a removal included, and no row of its shadow. A harm report, `used` label or served day recorded under the shadow therefore counts for nothing in a pass. `run.get` and `run.list` serve a pass row's counts to every viewer of the namespace, and only the people a label admits read a kept version, so no count a pass stores moves with a kept version's credits.
 - Cadence is one setting for the deployment. No namespace has a schedule of its own, and no operation starts a pass on demand. Opinions on chosen proposals can be asked for with `curator.opinions_request` ([filing a request](#filing-a-request)).
 - Pass rows follow the run ledger's retention.
 - A stored finding count is the number its op answers at default inputs: a worklist kind's count is cut where the op's is, and a day whose pass ran on a build without the table has no row.

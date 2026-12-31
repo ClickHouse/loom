@@ -1237,7 +1237,7 @@ served day of a row the request's labels hide, such as another person's kept ver
 neither lists an id, counts toward the read's bound nor decides whether the namespace labels
 usage. A kept version's harm reports count for its own person, who reads it, summed with the
 shared row's on the id. A scheduled pass, which reads under the target's plain filter, counts
-no credit or served day of the shadow. The reads of `loom.memory` among these hold the
+no credit or served day of the shadow. The harm, served-day and usage-label reads hold the
 request's store figures back by their scope, as the reads at ids below do.
 A retraction reads the namespace's labels under both names and cancels each under the name
 it was recorded under. A `bodies="source"`

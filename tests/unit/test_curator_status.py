@@ -6527,7 +6527,7 @@ async def test_the_decision_rows_of_people_carry_every_reopen() -> None:
 
 def _over_the_tables(monkeypatch: pytest.MonkeyPatch, ch: LocalCH) -> None:
     """The handler's reads over `ch`: the curator's statements, the status read of the
-    harmed ids and the revision read, with no knowledge report and no stale link."""
+    harmed ids and the revision read, with no knowledge report."""
     monkeypatch.setattr(store, "_default_client", lambda: ch)
     monkeypatch.setattr(run, "get_client", lambda: ch)
     _gates(monkeypatch)
@@ -6638,8 +6638,10 @@ async def test_the_scan_cap_counts_only_the_harm_reports_the_caller_is_served(
 
 # The rows behind a harm report and a `used` label, and the credits: on a person's kept
 # version of fact 1, on a row of the namespace that carries a removal, on a row whose
-# newest version alone carries one, under the target's name for a row only the shadow
-# holds, which counts for no row of the shadow, and on an id with no row.
+# newest version alone carries one, and on an id with no row; and a `used` label under the
+# target's name for a row only the shadow holds, which counts for no row of the shadow.
+# `test_curator_usage_rows.py` reads the kept version under another set and by its person,
+# the unheld removal, and a harm report under the target's name.
 _CREDITS = {
     "kept": (
         _fact(1, "pin", pinned=True),
@@ -6658,11 +6660,7 @@ _CREDITS = {
         _event(1, "used", 2, 3),
         _event(1, "harm", 3, 3),
     ),
-    "misnamed": (
-        _fact(1, "pin", ns=_SHADOW, label=_READ_SET),
-        _event(1, "used", 2, 3),
-        _event(1, "harm", 3, 3),
-    ),
+    "misnamed": (_fact(1, "pin", ns=_SHADOW, label=_READ_SET), _event(1, "used", 2, 3)),
     "rowless": (_event(1, "used", 2, 3), _event(1, "harm", 3, 3)),
 }
 
@@ -6671,13 +6669,10 @@ _CREDITS = {
 @pytest.mark.parametrize(
     ("rows", "scope", "counted"),
     [
-        ("kept", _READS_SET, True),
-        ("kept", _OTHER_SET, False),
         ("kept", _NO_SHADOW, False),
         ("kept", _UNREAD, False),
         ("kept", None, False),
         ("removed", _READS_SET, True),
-        ("removed", _HIDES_REMOVAL, False),
         ("removed", _UNREAD, False),
         ("revised", _READS_SET, True),
         ("revised", _HIDES_REMOVAL, False),
@@ -6685,13 +6680,10 @@ _CREDITS = {
         ("rowless", _READS_SET, False),
     ],
     ids=[
-        "kept version, admits the set",
-        "kept version, another set",
         "kept version, no shadow set",
         "kept version, labels unread",
         "kept version, no caller",
         "removal, held",
-        "removal, unheld",
         "removal, labels unread",
         "removal on the newest version, held",
         "removal on the newest version, unheld",
