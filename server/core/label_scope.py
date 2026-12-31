@@ -2756,8 +2756,9 @@ _DOCUMENT_PART = (
 _DRAFT = (
     "an agent's held edit of a document, read through the document it is held over; each "
     "version holds the label its author's write computed in the head columns "
-    "(`HEAD_COLUMNS`), with their names and types, which its publish stores on the "
-    "document and the label upkeep counts; no read condition or erasure step reads them"
+    "(`HEAD_COLUMNS`), with their names and types, which its reads judge it by beside the "
+    "document's (`drafts.label_served`), its publish stores on the document, the label "
+    "upkeep counts and an erasure of a label namespace reaches (`steps_labels.reached_drafts`)"
 )
 _SOURCE_STATE = (
     "a source's sync state (listings, statistics, members, presenters, uploads, pushes), "

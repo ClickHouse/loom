@@ -191,7 +191,8 @@ async def purpose_lines(
     (`CodeDocMeta.purpose_from` is `model`), and `UNPROVEN_CLASS` for every other row: a
     purpose quoted from the repository, and one whose row records no origin. An address
     whose newest row the label condition leaves out (`documents.label_hidden`) reads as
-    not drafted yet, none of its drafts read, as `knowledge.get` answers it. Reads without
+    not drafted yet, none of its drafts read, as `knowledge.get` answers it, and a draft
+    the caller is not served by its label (`drafts.label_served`) as none. Reads without
     text, at most PURPOSE_LINES_MAX addresses, each seeing the caller's own writes: a tree
     writes its index page in the call that drafted its last modules. The heads read takes
     every row at an address whatever label columns it carries, so the request holds its
@@ -215,6 +216,8 @@ async def purpose_lines(
             continue
         head = heads.get(r.source_uri)
         live = Live(True, int(head.get("revision") or 0)) if head is not None else Live(False, 0)
+        if not drafts.label_served(r, live, scope):
+            continue  # a draft its label hides reads as none
         if drafts.effective_state(r, live) == "open" and (meta := _draft_meta(r)) is not None:
             own = r.actor == requester and meta.purpose_from == "model"
             lines[r.source_uri] = _purpose_line(meta, r.source_class if own else UNPROVEN_CLASS)

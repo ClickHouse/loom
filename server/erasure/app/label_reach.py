@@ -8,21 +8,23 @@ since a step runs with no token (a resumed saga runs in the recovery worker): th
 stored in the request row's `detail`, which every checkpoint carries and Postgres's ledger
 row keeps for a replay after a restore (`replay.PG_STEPS`). The step erases the rows the
 plan admits with every version, a thread losing its title alone, the Postgres heads first,
-then the ClickHouse rows, then the documents: one whose latest version it admits through
-the document steps, which take every version, and one whose latest version stays, or that
-its page finds written again, by the versions read alone, with their vector copies, the
-rows of the revisions only they hold and the originals only they name. In a derived shadow
-then go the reached episodes whose label no version left carries, each with its open row
-and every version. A document a hold covers stays, with a `WAIT_SCOPE` wait row naming the
-versions the step would take, which the release leg takes once no hold keeps it
-(`release_reached`); a derived shadow's documents are held by its target's holds, and so
-are the episodes at a held address, which the step neither takes nor counts. It counts the
-rows its plan leaves into `detail` as `label_outside`, less what the release takes, which
-the receipt answers as `derived_outside_scope`. A rerun recomputes the same rows, so it
-erases nothing twice. A row an earlier erasure left outside its requester's plan is
-reached again by a later erasure of the name, since every earlier incarnation is. The
-reads that decide what the step erases and counts are decision statements
-(`ch.decision_reads`).
+then the ClickHouse rows, then each document draft with such a version whole, then the
+documents: one whose latest version it admits through the document steps, which take
+every version, and one whose latest version stays, or that its page finds written again,
+by the versions read alone, with their vector copies, the rows of the revisions only they
+hold and the originals only they name. In a derived shadow then go the reached episodes
+whose label no version left carries, each with its open row and every version. A document
+a hold covers stays, with a `WAIT_SCOPE` wait row naming the versions the step would take,
+which the release leg takes once no hold keeps it (`release_reached`); a derived shadow's
+documents are held by its target's holds. The episodes and the drafts at a held address
+stay, neither taken nor counted: the release takes the episodes, and a later erasure of
+the name the drafts, which no reader is served meanwhile, since the entry of the erased
+incarnation they carry lapsed for every reader. It counts the rows its plan leaves into
+`detail` as `label_outside`, less what the release takes, which the receipt answers as
+`derived_outside_scope`. A rerun recomputes the same rows, so it erases nothing twice. A
+row an earlier erasure left outside its requester's plan is reached again by a later
+erasure of the name, since every earlier incarnation is. The reads that decide what the
+step erases and counts are decision statements (`ch.decision_reads`).
 """
 
 from __future__ import annotations
@@ -166,13 +168,14 @@ async def _erase(
     *,
     reference: str,
 ) -> tuple[int, dict[str, tuple[int, ...]]]:
-    """The rows of `n` `r` reaches that `admitted` admits (None: every one), the documents
-    with an admitted version, and in a derived shadow then the reached episodes no version
-    left carries the label of (`_erase_episodes`). The Postgres heads go first: their
-    delete waits out every publisher that may still land a copy, which the ClickHouse
-    deletes after it then find. A held document's wait row carries `reference`. The rows,
-    documents and document versions erased, a held document not one of them, and the
-    versions each held document's wait row names."""
+    """The rows of `n` `r` reaches that `admitted` admits (None: every one), the document
+    drafts with such a version (`_erase_drafts`), the documents with an admitted version,
+    and in a derived shadow then the reached episodes no version left carries the label of
+    (`_erase_episodes`). The Postgres heads go first: their delete waits out every
+    publisher that may still land a copy, which the ClickHouse deletes after it then find.
+    A held document's wait row carries `reference`. The rows, drafts, documents and
+    document versions erased, a held document not one of them, and the versions each held
+    document's wait row names."""
     rows = 0
     if pg.enabled():
         reach = pg_steps.LabelReach(
@@ -180,6 +183,7 @@ async def _erase(
         )
         rows += await pg_steps.delete_pg_reached(org, n, reach)
     rows += await steps_labels.erase_reached(org, n, r.label_set_ids, r.entries, admitted)
+    drafted = await _erase_drafts(org, n, r, admitted)
     if rows:
         # The memory index and the memory chunk index still hold vector copies of the rows
         # (a memory's family takes its chunks): each built again at its audit.
@@ -189,7 +193,26 @@ async def _erase(
     taken, waiting = await _erase_documents(org, erasure_id, n, docs, reference=reference)
     if is_shadow(n):  # a target's episodes carry no label
         await _erase_episodes(org, n, r, admitted)
-    return rows + taken, waiting
+    return rows + drafted + taken, waiting
+
+
+async def _erase_drafts(
+    org: str, n: str, r: labels.Reached, admitted: Sequence[int] | None
+) -> int:
+    """The document drafts of `n` with a version `r` reaches that `admitted` admits, each
+    whole (`steps_labels.delete_drafts`): a draft's next version keeps the removals of the
+    version it builds on (`drafts.drafted_label`), as its text keeps what that version
+    drew on, and its publish would store the erased incarnation's removal on a document.
+    One at an address a hold covers stays,
+    uncounted, as a held document keeps its drafts: the removal it carries names an
+    incarnation no reader holds, so no read serves it, and a later erasure of the name
+    reaches it once no hold covers it. The drafts' rows erased."""
+    found = await steps_labels.reached_drafts(org, n, r.label_set_ids, r.entries, admitted)
+    if not found:
+        return 0
+    held = await legal_holds.held_documents(org, n, sorted(found))
+    ids = [i for uri, of_uri in found.items() if uri not in held for i in of_uri]
+    return await steps_labels.delete_drafts(org, n, ids) if ids else 0
 
 
 async def _erase_episodes(
