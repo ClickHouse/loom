@@ -2,10 +2,10 @@
 
 A read that leaves out items its caller may not be told of reads on past them until it
 holds `limit` items or the listing ends (`filled`): a short page that says more follow
-would count the items left out, and a cursor cut at one would name it. The callers serve
-only the items beside rows the caller reads (`memory.export_evidence`, the link lists of
-`memory.backlinks` and `memory.provenance`), or leave out the documents removed for
-privacy (`knowledge.list` with `deleted_only`).
+would count the items left out, and a cursor cut at one would name it. Its users are the
+reads that serve only the items beside rows the caller reads (`memory.export_evidence`,
+the link lists of `memory.backlinks` and `memory.provenance`), and `knowledge.list` with
+`deleted_only`, which leaves out the documents removed for privacy.
 """
 
 from __future__ import annotations

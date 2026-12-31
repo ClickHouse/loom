@@ -19,6 +19,7 @@ import logging
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
+from itertools import batched
 from typing import Any, NamedTuple
 
 from server.auth.authz import row_in_scope
@@ -108,10 +109,10 @@ async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
             )
 
     async def served(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        # A read past such documents can name more addresses than one records read takes.
-        uris = list(dict.fromkeys(r["source_uri"] for r in rows))
-        for start in range(0, len(uris), document_removals.MAX_ADDRESSES):
-            part = uris[start : start + document_removals.MAX_ADDRESSES]
+        # A read past documents removed for privacy can name more addresses than one
+        # records read takes.
+        uris = dict.fromkeys(r["source_uri"] for r in rows)
+        for part in batched(uris, document_removals.MAX_ADDRESSES):
             records.update(await document_removals.removed_records_of(org, ns, part))
         # Deleted for good for privacy: that very document's record, never a deferred one.
         return [

@@ -93,6 +93,8 @@ class _World:
         self.readable: set[str] = set()  # the other namespaces the caller reads
         self.page_calls: list[dict[str, Any]] = []
         self.retirement_reads = 0
+        # whether the request held its store figures back at each page and records read
+        self.held: list[bool] = []
 
         async def readable(org: str, ns: str, more: Any) -> list[str]:
             return [ns]
@@ -102,6 +104,7 @@ class _World:
 
         async def list_deleted(org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
             self.page_calls.append(kw)
+            self.held.append(request_work.store_parts_withheld())
             # the page's order: deletion, address, then the name, each descending
             rows = sorted(self.rows, key=_place, reverse=True)
             if kw["before"] is not None:
@@ -117,6 +120,7 @@ class _World:
             }
 
         async def records_of(org: str, ns: str, uris: Any) -> Any:
+            self.held.append(request_work.store_parts_withheld())
             # the real read refuses more addresses than this
             assert len(set(uris)) <= document_removals.MAX_ADDRESSES
             return {u: self.records[u] for u in uris if u in self.records}
@@ -375,14 +379,30 @@ async def test_a_read_past_a_row_removed_for_privacy_reads_its_records_in_parts(
 ) -> None:
     """Fails when a read past a document removed for privacy names more addresses in one
     records read than that read takes (`document_removals.MAX_ADDRESSES`): a page of 500
-    that one such document leaves short reads on 1,002 rows, and the records read refuses
-    them, a 500 that only that hidden document brings."""
+    that one such document leaves short asks for 1,002 rows and gets 1,001, and the
+    records read refuses them, a 500 that only that hidden document brings."""
     world.rows = [doc("hidden.md")]
     world.rows += [doc(f"{i:04}.md", at=AT - timedelta(seconds=i + 1)) for i in range(1501)]
     _hidden(world, "hidden.md")
     page = await world.page(limit=500)
     assert [r["source_uri"] for r in page.rows] == [f"{i:04}.md" for i in range(500)]
     assert _opened(page.next_cursor)[1:] == ["0499.md", 0]
+
+
+async def test_a_row_removed_for_privacy_in_a_later_part_of_the_records_read_is_left_out(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the records of a read are kept from one of its parts alone: with parts
+    of two addresses, the read of `g`, `a`, `b` and `h` takes `g`'s records in its first
+    part and `h`'s in its second, and either document, both removed for privacy, would be
+    listed if its part were lost."""
+    monkeypatch.setattr(document_removals, "MAX_ADDRESSES", 2)
+    uris = ["g.md", "a.md", "b.md", "h.md", "d.md"]
+    world.rows = [doc(u, at=AT - timedelta(minutes=i)) for i, u in enumerate(uris)]
+    _hidden(world, "g.md", "h.md")
+    page = await world.page(limit=3)
+    assert [r["source_uri"] for r in page.rows] == ["a.md", "b.md", "d.md"]
+    assert page.next_cursor is None
 
 
 async def test_a_trimmed_reply_that_ends_between_the_two_rows_of_one_delete_continues_with_the_second(
@@ -406,15 +426,17 @@ async def test_a_trimmed_reply_that_ends_between_the_two_rows_of_one_delete_cont
 
 @pytest.mark.parametrize("hidden", [True, False], ids=["a row hidden", "none hidden"])
 async def test_a_page_holds_its_store_figures_back(world: _World, hidden: bool) -> None:
-    """Fails when a page answers with its store figures: the statements and bytes of the
-    reads past documents removed for privacy would tell them from none in `Server-Timing`
-    and the ledger row, so every page holds them back, whether one was left out or not."""
+    """Fails when a page reads with its store figures, at its first read or any after: the
+    statements and bytes of the reads past documents removed for privacy would tell a page
+    that read past such documents from one that read none, in `Server-Timing` and the
+    ledger row, so every page holds them back before it reads, whether one was left out or
+    not."""
     world.rows = [doc("a.md"), doc("b.md", at=AT - timedelta(minutes=1))]
     if hidden:
         _hidden(world, "a.md")
     with request_work.bind(request_work.RequestWork()):
         await world.page(limit=1)
-        assert request_work.store_parts_withheld()
+    assert world.held and all(world.held)
 
 
 async def test_a_cursor_tells_the_two_rows_apart_and_the_other_build_refuses_it(
