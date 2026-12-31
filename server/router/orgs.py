@@ -627,13 +627,14 @@ async def delete(
             action, detail = "org_delete_receipt", {"org": name}
         elif after is not None:
             # A scheduled deletion starts, once due or at an `immediate`, and keeps the
-            # first call's facts and receipt.
+            # first call's facts and receipt. An `immediate` is audited with its reason,
+            # due or not.
             await conn.execute(
                 "UPDATE loom_router.org_directory SET state = 'deleting', deleting_at = now(), "
                 "version = version + 1, updated_at = now() WHERE org = $1",
                 name,
             )
-            if row["past"]:
+            if row["past"] and not immediate:
                 action, detail = "org_deleting", {"org": name}
             else:
                 action, detail = "org_delete", {"org": name, "immediate": True, "reason": reason}

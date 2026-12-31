@@ -593,6 +593,7 @@ async def test_with_no_router_one_call_suspends_the_org_and_schedules_its_deleti
     moved = await local_orgs.delete("acme", "worker:org_delete", grace_s=0, due=True)
     assert moved["state"] == "deleting" and moved["deleting_at"]
     assert moved["delete_requested_by"] == "admin"
+    assert (deleting.actions[-1], deleting.audited[-1]) == ("deleting", {})
 
 
 async def test_with_no_router_an_immediate_delete_moves_an_active_org_to_deleting(
@@ -605,6 +606,28 @@ async def test_with_no_router_an_immediate_delete_moves_an_active_org_to_deletin
     deleting.row.update(state="suspended", delete_after=local_orgs._now() + timedelta(days=9))
     row = await local_orgs.delete("acme", "admin", grace_s=86400, immediate=True, reason="y")
     assert row["state"] == "deleting"
+
+
+async def test_with_no_router_an_immediate_start_past_delete_after_records_its_reason(
+    deleting: _Table,
+) -> None:
+    """A platform admin's immediate start of an org whose `delete_after` has passed is
+    audited as its own start, with the reason it typed; the first call's requester, reason
+    and receipt stay."""
+    await local_orgs.delete(
+        "acme", "admin", grace_s=86400, reason="moving off", receipt_sha256="ab" * 32
+    )
+    deleting.row["delete_after"] = local_orgs._now() - timedelta(seconds=1)
+    row = await local_orgs.delete(
+        "acme", "ops", grace_s=86400, immediate=True, reason="legal request"
+    )
+    assert row["state"] == "deleting" and row["deleting_at"]
+    assert (deleting.actions[-1], deleting.audited[-1]) == (
+        "delete",
+        {"immediate": True, "reason": "legal request"},
+    )
+    assert (row["delete_requested_by"], row["delete_reason"]) == ("admin", "moving off")
+    assert row["delete_receipt_sha256"] == "ab" * 32
 
 
 async def test_with_no_router_a_delete_naming_another_version_writes_nothing(
