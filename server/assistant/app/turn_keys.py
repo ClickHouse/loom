@@ -30,6 +30,7 @@ from server.core import idempotency, leases, request_tail, request_work, shielde
 from server.core.ch import query_step_tag
 from server.core.error_summary import error_summary
 from server.core.errors import AnswerAlreadyStartedError, ValidationError
+from server.core.principals import subject_in
 from server.identity.domain.read_scope import pinned_user
 from server.observability import metrics
 from server.observability.ledger import acting_party
@@ -87,6 +88,7 @@ async def claim(auth: AuthInfo, org: str, *, turn_key: str | None, run_id: str) 
         json.dumps([acting_party(auth), turn_key]),
         org=auth.org,
         subject=auth.subject,
+        named=subject_in(auth, org),
         operation=ASSISTANT_OP,
         pinned_user=pinned_user(auth),
         acting_parties={},  # the client key above holds the acting party

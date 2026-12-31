@@ -100,6 +100,7 @@ def _in_progress(org: str, client_key: str, send: Any) -> Any:
                 client_key,
                 org=org,
                 subject="test-suite",
+                named="test-suite",
                 operation="memory.set",
                 pinned_user="",
                 acting_parties={},
