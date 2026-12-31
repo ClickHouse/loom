@@ -17,8 +17,9 @@ from server.memory.api.models_search import (
     MemorySearchOutput,
     _MemorySearchHit,
 )
-from server.memory.app import code_grounding
-from server.memory.app.ask import pool
+from server.memory.app import ask_literal_evidence, code_grounding, pending_evidence
+from server.memory.app.ask import cascade, completion, identifiers, pool
+from server.memory.app.search import evidence
 from server.settings import settings
 from tests.unit.test_memory_code_staleness import _link
 
@@ -390,6 +391,265 @@ async def test_the_cut_skips_a_pool_whose_measured_rows_are_the_kept_minimum(
     assert run.cut == []
     assert _keys(run.synth_pool) == [first.memory_key, "m1", "m2", "m3", last.memory_key]
     assert _keys(run.ranked) == ["m1", "m2", "m3"]
+
+
+# ---- the knee and the tier router beside the rows the ask's own legs add ----
+
+
+@pytest.fixture
+def no_code_index(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No code index is bound: the grounding hands the pool back as it stands."""
+
+    async def unchanged(query: str, search_input: Any, hits: list[Any], config: Any) -> list[Any]:
+        return hits
+
+    monkeypatch.setattr(code_grounding, "apply_code_grounding", unchanged)
+
+
+def _named(keys: list[str], memories: list[Any]) -> list[Any]:
+    """The rows `keys` as identifier injection builds them for an identifier the question
+    names: a fact, or a passage for a key that starts `chunk:`."""
+    rows = [
+        {"memory_key": key, "content_excerpt": f"{key} cites #12345", "memory_type": "semantic"}
+        for key in keys
+    ]
+    return identifiers._injected_hits(rows, memories)
+
+
+def _chased(memories: list[Any]) -> list[Any]:
+    """One row the identifier chase reached, at the place the chase gives its rows."""
+    rows = _named(["chased1"], memories)
+    for row in rows:
+        row.rank_score = row.similarity = 0.9
+    return rows
+
+
+def _record(memories: list[Any]) -> list[Any]:
+    """One typed record as the record leg serves it: its similarity is its lexical rank
+    score."""
+    return [
+        _MemorySearchHit(
+            memory_key="record:plans:1",
+            memory_type="record",
+            content_excerpt="plans: the reader retries twice",
+            distance=0.1,
+            similarity=0.9,
+            rank_score=0.9,
+            source="record",
+        )
+    ]
+
+
+def _date_span(memories: list[Any]) -> list[Any]:
+    span = {"interval_days": 12, "from_date": "2026-01-01", "to_date": "2026-01-13"}
+    return [evidence._temporal_diff_evidence_hit(span, memories, namespace="ns")]
+
+
+def _count(memories: list[Any]) -> list[Any]:
+    counted = {"op": "count", "count": 3, "items": [], "source_class": ""}
+    return [evidence._derived_evidence_hit(counted, memories, namespace="ns")]
+
+
+def _waiting_turn(memories: list[Any]) -> list[Any]:
+    turn = pending_evidence.PendingTurn(
+        queue_id="q1", session_id="s1", index=0, role="user", content="it retries", score=1.0
+    )
+    return pending_evidence.pending_hits([turn], namespace="ns")
+
+
+def _completed(memories: list[Any]) -> list[Any]:
+    rows = [
+        {"memory_key": f"facet{i}", "content_excerpt": f"facet {i}", "memory_type": "semantic"}
+        for i in range(1, 5)
+    ]
+    return completion._completion_hits(rows, memories, "facet completion")
+
+
+def _count_turns(memories: list[Any]) -> list[Any]:
+    turns = [
+        {"content": f"retry {i}", "observed_at": f"2026-01-0{i} 10:0{i}:00", "session_id": "s1"}
+        for i in (1, 2)
+    ]
+    return ask_literal_evidence.turn_hits(turns, memories, max_hits=5)
+
+
+# The rows a leg of the ask adds beside the memories its searches ranked, each built by
+# the leg's own constructor: the builder, whether its rows stand before the memories,
+# and the scale of the memories' cosines (a waiting turn stands at 0.5, over halved ones).
+_LEG_ROWS: dict[str, tuple[Any, bool, float]] = {
+    "date_span": (_date_span, True, 1.0),
+    "count": (_count, True, 1.0),
+    "named_fact": (lambda memories: _named(["named1"], memories), True, 1.0),
+    "three_named_facts": (
+        lambda memories: _named(["named1", "named2", "named3"], memories),
+        True,
+        1.0,
+    ),
+    "named_passage": (lambda memories: _named(["chunk:s1:1"], memories), True, 1.0),
+    "chased": (_chased, True, 1.0),
+    "record": (_record, True, 1.0),
+    "waiting_turn": (_waiting_turn, True, 0.5),
+    "completed": (_completed, False, 1.0),
+    "count_turns": (_count_turns, False, 1.0),
+}
+
+
+@pytest.mark.parametrize("kind", list(_LEG_ROWS))
+async def test_the_cut_measures_only_the_rows_a_search_scored_by_cosine(
+    no_code_index: None, kind: str
+) -> None:
+    """Twelve memories a search scored by cosine are cut at a floor of 0.75 beside the
+    rows one leg of the ask adds: a date span, a count over derived facts, one or three
+    facts or a passage read by an identifier, a row the identifier chase reached, a typed
+    record or a turn of a waiting batch before them, or four completion rows or two turns
+    read for a count after them. The cut keeps `m1` to `m7`, the memories within three
+    quarters of the best memory's cosine, cuts `m8` to `m12` and counts seven rows kept
+    and five cut. Each row of the leg stays where it stood, in the pool and among the
+    ranked rows. Fails when the cut measures a row whose `source` is no plane a search
+    scores by cosine, or a row a leg of the ask read by an identifier, a key or its
+    words."""
+    build, first, scale = _LEG_ROWS[kind]
+    memories = [_memory(f"m{i}", cosine * scale) for i, cosine in enumerate(_COSINES, 1)]
+    added = build(memories)
+    before, after = (added, []) if first else ([], added)
+    run = _asked([*before, *memories, *after])
+    await pool._ground_and_cut(run, window_rel_floor=0.75)
+    assert (run.gate_mode, run.gate_kept, run.gate_dropped) == ("knee", 7, 5)
+    assert _keys(run.cut) == _CUT
+    kept = [*_keys(before), *_KEPT, *_keys(after)]
+    assert (_keys(run.synth_pool), _keys(run.ranked)) == (kept, kept)
+
+
+async def test_a_memory_far_below_the_best_measured_row_is_cut_beside_an_unmeasured_row(
+    no_code_index: None,
+) -> None:
+    """Four memories at cosines 0.10, 0.50, 0.48 and 0.46 stand before one fact the ask
+    read by an identifier. At a floor of 0.75 and the default kept minimum of 3 the cut
+    holds the memories against the best of them, 0.50: it cuts the first and keeps the
+    other three, which meet the kept minimum, and the fact keeps its place uncounted.
+    Fails when the row read by an identifier is the best row the memories are held
+    against, or counts toward the kept minimum."""
+    memories = [
+        _memory(key, cosine)
+        for key, cosine in (("m1", 0.10), ("m2", 0.50), ("m3", 0.48), ("m4", 0.46))
+    ]
+    (named,) = _named(["named1"], memories)
+    run = _asked([*memories, named])
+    await pool._ground_and_cut(run, window_rel_floor=0.75)
+    assert (run.gate_mode, run.gate_kept, run.gate_dropped) == ("knee", 3, 1)
+    assert _keys(run.cut) == ["m1"]
+    assert _keys(run.synth_pool) == ["m2", "m3", "m4", "named1"]
+
+
+def _governed_definition(similarity: float) -> _MemorySearchHit:
+    """A governed definition as the term leg serves it, scored at `similarity`."""
+    return _MemorySearchHit(
+        memory_key="definition/colour",
+        memory_type="definition",
+        content_excerpt="colour: the paint of the reader's case",
+        distance=1.0 - similarity,
+        similarity=similarity,
+        governed=True,
+    )
+
+
+def _routed(rows: list[Any], *, cheap: str | None, mid: str | None) -> tuple[str, str]:
+    """The tier and the reason the router gives the settled window `rows` of a question
+    that names no identifier, over a retrieval of medium risk at a confidence of 0.7."""
+    run = _asked(rows)
+    run.memories = list(rows)
+    run.query_text = "what colour is it"
+    run.retrieval = SimpleNamespace(
+        retrieval_confidence=0.7, retrieval_risk="medium", route_agreement=0.9
+    )
+    tier, reason, _client, _stage = cascade._route_tier(
+        run,
+        llm="strong",
+        llm_cheap=cheap,
+        llm_mid=mid,
+        hedge_ident="",
+        budget_ratio=0.0,
+        route_prior="",
+        route_prior_max_cheap=0.0,
+        mid_routes="uncertain",
+    )
+    return tier, reason
+
+
+# The row that leads a window, by the leg that builds it; `none` is a window of
+# memories alone.
+_LEADING_ROWS: dict[str, Any] = {
+    "note": lambda memories: [_code_row("code:staleness", 1.0)],
+    "date_span": _date_span,
+    "named_fact": lambda memories: _named(["named1"], memories),
+    "scored_definition": lambda memories: [_governed_definition(0.85)],
+    "waiting_turn": _waiting_turn,
+    "definition": lambda memories: [_governed_definition(0.0)],
+    "none": lambda memories: [],
+}
+
+
+@pytest.mark.parametrize(
+    "leading", ["note", "date_span", "named_fact", "scored_definition", "none"]
+)
+def test_the_router_reads_the_first_measured_row_of_the_window_as_its_top_hit(
+    leading: str,
+) -> None:
+    """A settled window holds two memories at cosines 0.60 and 0.50, alone or behind a
+    row the router does not measure: the note of the code index, a date span or a fact
+    read by an identifier at similarity 1.0, or a governed definition at 0.85. Its top
+    similarity is the first memory's 0.60, under the 0.70 an easy question needs: with a
+    cheap client the ask keeps the strong tier as `weak_top_hit`, and with a mid client
+    and no cheap one the mid tier takes it. Fails when the router reads the similarity
+    of the window's first row, whatever leg built it."""
+    memories = [_memory("m1", 0.60), _memory("m2", 0.50)]
+    window = [*_LEADING_ROWS[leading](memories), *memories]
+    assert _routed(window, cheap="cheap", mid=None) == ("strong", "weak_top_hit")
+    assert _routed(window, cheap=None, mid="mid") == ("mid", "weak_top_hit:mid")
+
+
+@pytest.mark.parametrize("leading", ["waiting_turn", "definition", "none"])
+def test_the_router_reads_past_a_leading_row_it_does_not_measure(leading: str) -> None:
+    """A settled window holds two memories at cosines 0.80 and 0.75, alone or behind a
+    row the router does not measure: a turn of a waiting batch at similarity 0.5 or a
+    governed definition at 0.0. Its top similarity is the first memory's 0.80: with a
+    cheap client the ask is an easy question for the cheap tier, and with a mid client
+    and no cheap one it stays on the strong tier, which says no cheap tier exists. Fails
+    when the router reads the similarity of the window's first row, whatever leg built
+    it."""
+    memories = [_memory("m1", 0.80), _memory("m2", 0.75)]
+    window = [*_LEADING_ROWS[leading](memories), *memories]
+    assert _routed(window, cheap="cheap", mid=None) == ("cheap", "easy_question")
+    assert _routed(window, cheap=None, mid="mid") == ("strong", "easy_question:no_cheap_tier")
+
+
+def test_a_window_with_no_measured_row_keeps_the_strong_tier() -> None:
+    """A settled window holds a date span and a row of the code index and no memory: no
+    row of it is measured, so its top similarity is 0.0 and the ask keeps the strong
+    tier as `weak_top_hit`. Fails when a row at a constant similarity is the router's
+    top hit."""
+    window = [*_date_span([]), _code_row("code:code-a:src/a.cpp:1", 1.0)]
+    assert _routed(window, cheap="cheap", mid=None) == ("strong", "weak_top_hit")
+
+
+def test_a_row_a_search_placed_by_tier_is_not_measured() -> None:
+    """A row a search placed by its recent tier, at similarity 0.0 with the tier's name
+    in its score components, leads two memories at cosines 0.80 and 0.75. The ask
+    measures the two memories alone, as the search's own gates do (`_has_cosine`), so
+    the router's top similarity is 0.80, an easy question for the cheap tier. Fails
+    when the ask tells the rows it measures by their `source` alone."""
+    placed = _MemorySearchHit(
+        memory_key="recent1",
+        memory_type="semantic",
+        content_excerpt="the newest note of the run",
+        distance=1.0,
+        similarity=0.0,
+        rank_score=0.0,
+        score_components={"recent_first": 1.0},
+    )
+    memories = [_memory("m1", 0.80), _memory("m2", 0.75)]
+    assert _keys(pool._measured_rows([placed, *memories])) == ["m1", "m2"]
+    assert _routed([placed, *memories], cheap="cheap", mid=None) == ("cheap", "easy_question")
 
 
 # ---- loss-analysis follow-ups in memory.ask ---------------------------------

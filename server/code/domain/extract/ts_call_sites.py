@@ -1,16 +1,18 @@
-"""Evidence against a repo-wide TypeScript or JavaScript call guess.
+"""File-local evidence for TypeScript and JavaScript calls.
 
 A bare callback has a lexical binding. A built-in method has a receiver. In
 either case an unrelated declaration can be unique in the repository. Check
 the syntax of each recorded site before retaining such an edge or a miss that
-would ask for that name again when a new definition appears.
+would ask for that name again when a new definition appears. A computed
+method can have a local symbol key that no name lookup would find.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
-from server.code.domain.extract.treesitter import ParsedFile, node_text
+from server.code.domain.extract.treesitter import ParsedFile, Symbol, node_text
 
 if TYPE_CHECKING:
     from server.code.domain.extract.edges_treesitter import CallMiss, Edge
@@ -185,6 +187,17 @@ class ScriptCalls:
         if nodes is None:
             return False
         for n in nodes:
+            if key == b"Symbol" and n.type == "string_fragment":
+                # Assignment through globalThis['Symbol'] can replace the constructor.
+                access = n.parent.parent
+                if (
+                    access.type == "subscript_expression"
+                    and access.parent.type in {
+                        "assignment_expression", "augmented_assignment_expression",
+                    }
+                    and access.parent.child_by_field_name("left") == access
+                ):
+                    return False
             if n.type == "property_identifier" and n.parent.type == "member_expression":
                 # A write through an alias such as globalThis.Object also shadows Object.
                 outer = n.parent.parent
@@ -320,6 +333,150 @@ class ScriptCalls:
             and self.local_or_builtin(node)
         )
 
+    def symbol_calls(self, pf: ParsedFile) -> list[Edge]:
+        """A module const initialized by Symbol() gives a computed method its identity."""
+        if (
+            self._root is None or b"Symbol" not in self._source
+            or b"this" not in self._source or b"[" not in self._source
+            or not self._ambient("Symbol")
+        ):
+            return []
+        from server.code.domain.anchor import unnumbered
+
+        # Distinct methods can share a spelling and even a line. The index
+        # numbers repeated ids. Neither occurrence can stand in for the other.
+        symbols: dict[str, Symbol | None] = {}
+        for symbol in pf.symbols:
+            if symbol.kind in {"function", "class"} and symbol.has_body:
+                key = unnumbered(symbol.qualified_name)
+                symbols[key] = symbol if key not in symbols else None
+        calls: list[Edge] = []
+        # Each key takes a bounded spelling search. A large generated table
+        # cannot turn a file's edge pass into a scan for every constant.
+        for i, name in enumerate(_symbol_keys(self._root, self._source)):
+            if i >= 64:
+                break
+            uses = self._occurrences(self._source[name.start_byte:name.end_byte])
+            if uses:
+                calls.extend(_key_calls(pf, name, uses, symbols))
+        return calls
+
+
+def _symbol_keys(root: Any, source: bytes) -> Iterator[Any]:
+    for statement in root.named_children:
+        if statement.type != "lexical_declaration":
+            continue
+        kind = statement.child_by_field_name("kind")
+        if kind is None or kind.type != "const":
+            continue
+        for decl in statement.named_children:
+            name, value = decl.child_by_field_name("name"), decl.child_by_field_name("value")
+            if (
+                name is None or name.type != "identifier"
+                or value is None or value.type != "call_expression"
+            ):
+                continue
+            fn = value.child_by_field_name("function")
+            if fn is not None and fn.type == "identifier" and node_text(fn, source) == "Symbol":
+                yield name
+
+
+def _instance_method(
+    node: Any, symbols: dict[str, Symbol | None], pf: ParsedFile,
+) -> Symbol | None:
+    from server.code.domain.extract.lang_python import module_scope
+    from server.code.domain.extract.lang_typescript import _with_decorators
+    from server.code.domain.extract.lang_typescript_nodes import _key_text
+
+    if (
+        node.type != "method_definition" or node.parent.type != "class_body"
+        or any(c.type in {"static", "get", "set"} for c in node.children)
+    ):
+        return None
+    cls = node.parent.parent
+    outer = cls.parent
+    if outer.type == "export_statement":
+        outer = outer.parent
+    if (
+        cls.type not in {"class_declaration", "abstract_class_declaration"}
+        or outer.type != "program"
+    ):
+        return None
+    owner_name = _key_text(cls.child_by_field_name("name"), pf.source)
+    owner = symbols.get(f"{module_scope(pf.path)}::{owner_name}")
+    if owner is None or owner.kind != "class" or owner.name != owner_name:
+        return None
+    name = _key_text(node.child_by_field_name("name"), pf.source)
+    method = symbols.get(f"{owner.qualified_name}::{name}")
+    span = _with_decorators(node)
+    if (
+        method is None or method.kind != "function" or method.name != name
+        or method.start_line != span.start_point[0] + 1 or method.end_line != span.end_point[0] + 1
+        or not owner.start_line <= method.start_line <= method.end_line <= owner.end_line
+    ):
+        return None
+    return method
+
+
+def _key_calls(
+    pf: ParsedFile, declaration: Any, uses: list[Any],
+    symbols: dict[str, Symbol | None],
+) -> list[Edge]:
+    """Require one declaration, one method and only direct calls through this key."""
+    from server.code.domain.extract.edges_treesitter import TYPED_RECEIVER_CONFIDENCE, Edge
+
+    target = None
+    calls = []
+    for use in uses:
+        if use == declaration or use.type == "string_fragment":
+            continue
+        prop = use.parent
+        if prop.type == "computed_property_name" and prop.named_children == [use]:
+            # The key is evaluated when the class is defined.
+            if target is not None or use.start_byte < declaration.parent.end_byte:
+                return []
+            target = prop.parent
+            continue
+        call = prop.parent
+        receiver = prop.child_by_field_name("object")
+        # A parameter, local binding, write or escape can change the meaning
+        # of the same spelling. Leave that key to the compiler.
+        if (
+            prop.type != "subscript_expression" or prop.child_by_field_name("index") != use
+            or receiver is None or receiver.type != "this"
+        ):
+            return []
+        # Taking a bound reference neither calls nor replaces the method.
+        if call.type == "member_expression" and call.child_by_field_name("object") == prop:
+            attr = call.child_by_field_name("property")
+            if attr is not None and node_text(attr, pf.source) == "bind":
+                continue
+        if call.type != "call_expression" or call.child_by_field_name("function") != prop:
+            return []
+        calls.append(call)
+    if target is None or (callee := _instance_method(target, symbols, pf)) is None:
+        return []
+    found = []
+    for site in calls:
+        node = site.parent
+        # An arrow closes over this. A nested function has its own receiver.
+        while node is not None and node.type not in {"class_body", "with_statement"}:
+            if node.type in _FUNCTIONS and node.type != "arrow_function":
+                break
+            node = node.parent
+        if node is None or node.parent != target.parent:
+            continue
+        caller = _instance_method(node, symbols, pf)
+        body = node.child_by_field_name("body")
+        if caller is None or body is None or site.start_byte < body.start_byte:
+            continue
+        found.append(Edge(
+            "calls", caller.id, callee.id, caller.qualified_name, callee.qualified_name,
+            pf.path, site.start_point[0] + 1, TYPED_RECEIVER_CONFIDENCE,
+            ((site.start_byte, site.end_byte),),
+        ))
+    return found
+
 
 def script_calls(
     pf: ParsedFile, edges: list[Edge], misses: list[CallMiss]
@@ -327,7 +484,7 @@ def script_calls(
     """A line can group several calls. Keep the row and sites the syntax cannot disprove."""
     from dataclasses import replace
 
-    from server.code.domain.extract.edges_treesitter import REPO_WIDE_CONFIDENCE
+    from server.code.domain.extract.edges_treesitter import REPO_WIDE_CONFIDENCE, dedupe_edges
 
     if (
         pf.lang not in {"typescript", "javascript"}
@@ -354,4 +511,5 @@ def script_calls(
         m for m in misses
         if not m.site_ranges or not all(sites.rejected(r) for r in m.site_ranges)
     ]
-    return calls, pending
+    keyed = sites.symbol_calls(pf)
+    return dedupe_edges(calls + keyed) if keyed else calls, pending

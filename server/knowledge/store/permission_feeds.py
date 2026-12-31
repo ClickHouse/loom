@@ -26,7 +26,7 @@ class FeedKey(NamedTuple):
 
 
 def _row(r: Any) -> FeedRow:
-    return FeedRow(str(r["cursor"]), r["t0"], r["drained_to"], r["gap_at"])
+    return FeedRow(str(r["cursor"]), r["t0"], r["drained_to"], r["gap_at"], int(r["page_size"]))
 
 
 async def evidence(
@@ -41,7 +41,7 @@ async def evidence(
     rows = await pg.fetch(
         "/* knowledge:permission_feeds_evidence */ "
         "SELECT w.namespace, w.source_id, f.org IS NOT NULL AS found, "
-        "f.cursor, f.t0, f.drained_to, f.gap_at "
+        "f.cursor, f.t0, f.drained_to, f.gap_at, f.page_size "
         "FROM unnest($2::text[], $3::text[]) AS w(namespace, source_id) "
         "JOIN loom.content_namespaces AS n ON n.org = $1 AND n.namespace = w.namespace "
         "LEFT JOIN loom.permission_feeds AS f "
@@ -58,7 +58,7 @@ async def evidence(
 async def read(key: FeedKey) -> FeedRow | None:
     """The row of `key`, read now; None for none."""
     row = await pg.fetchrow(
-        "SELECT cursor, t0, drained_to, gap_at FROM loom.permission_feeds "
+        "SELECT cursor, t0, drained_to, gap_at, page_size FROM loom.permission_feeds "
         "WHERE org = $1 AND namespace = $2 AND source_id = $3",
         *key,
     )
@@ -112,6 +112,16 @@ async def advance(
     return status.endswith(" 1")
 
 
+async def set_page_size(key: FeedKey, page_size: int) -> None:
+    """The changes the next drain of `key`'s feed asks for in a page (0 for the setting's)."""
+    await pg.execute_in_transaction(
+        "UPDATE loom.permission_feeds SET page_size = $4, updated_at = now() "
+        "WHERE org = $1 AND namespace = $2 AND source_id = $3",
+        *key,
+        page_size,
+    )
+
+
 async def record_gap(key: FeedKey, at: datetime) -> None:
     """A gap in `key`'s feed found at `at`: the upstream refused its cursor or reset it. The
     latest gap is kept, so a listing that started before it does not clear it."""
@@ -158,4 +168,5 @@ __all__ = [
     "mark_restored",
     "read",
     "record_gap",
+    "set_page_size",
 ]

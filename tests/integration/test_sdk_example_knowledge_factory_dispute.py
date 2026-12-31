@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._resources import past_rate_limit
 from tests.integration.test_sdk_example_knowledge_factory import OWN, TEAM, Setup, token
 from tests.knowledge_factory_example import EXPECTED, comparable, load_example
@@ -179,17 +180,17 @@ async def test_cleanup_after_dispute_leaves_nothing(
     assert (code, record["cleanup"]) == (0, "completed")
     assert [entry["namespace"] for entry in record["erasures"]] == [TEAM, OWN]
 
-    # An admin of both namespaces reads each erasure: completed, with no residue.
+    # An admin of both namespaces reads each erasure completed, without its counts; its
+    # ledger row holds a census that found nothing.
     made.keys["namespace_admin"] = token(made.org, "kf-ns-admin", [TEAM, OWN], "admin", human=True)
     for entry in record["erasures"]:
         status = await made.call(
             "namespace_admin", "erasure.status", erasure_id=entry["erasure_id"]
         )
-        assert (status["found"], status["status"], status["residue_count"]) == (
-            True,
-            "completed",
-            0,
-        ), entry["namespace"]
+        assert (status["found"], status["status"]) == (True, "completed"), entry["namespace"]
+        erasure_counts.withheld(status)
+        left = await asyncio.to_thread(erasure_counts.nothing_left, None, entry["erasure_id"])
+        assert left, entry["namespace"]
     # Nothing of the run is in either namespace: no definition, no dispute, no allowed
     # pair, no run and no other row saved for the whole namespace.
     keys = [claim["key"] for claim in case["claims"].values()]

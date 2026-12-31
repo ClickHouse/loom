@@ -607,7 +607,8 @@ def _send(
 ) -> Awaitable[ShardAnswer]:
     """`s`'s candidate statement, hedged as `kind`: a follow-up (`after`) is timed apart, as
     it reads the vector leg alone. The glossary leg's `synonyms` join its lexical leg, which
-    returns at most `room` passages the names alone found."""
+    returns at most `room` passages the names alone found. Of a namespace spread over
+    shards, it reads the documents whose buckets `s` holds."""
     sql, params, run_with = store.candidate_sql(
         org_id,
         [e.ns_id for e in s.entries],
@@ -625,6 +626,7 @@ def _send(
         synonyms=synonyms,
         room=room,
         org_lists=s.planned.org_lists,
+        owned=content_directory.owned_keys(s.entries, s.shard),
     )
 
     def run(client: ch.ContentShardClient, query_id: str) -> Awaitable[ShardAnswer]:
@@ -1161,9 +1163,9 @@ async def _held_keys(
 ) -> dict[tuple[int, bytes, int], content_seal.DocumentKey]:
     """The document keys `held_keys` rows keep, by (ns_id, doc_key, content_version), for
     each candidate of `page` whose head in `checked` holds a key whose source key was not
-    read: a version a document hold keeps once its source key is gone. One read a
-    (namespace, shard), each by the deadline: a read cut or failed opens none of its
-    versions, and says so in `lost`."""
+    read: a version a document hold keeps once its source key is gone.
+    `shard_holds.held_document_keys` runs once a (namespace, shard) with such a version, by
+    the deadline: a run cut or failed opens none of its versions, and says so in `lost`."""
     missing: dict[tuple[int, int], set[tuple[bytes, int]]] = {}
     for f in page:
         head = checked[f.key].head
@@ -1401,6 +1403,7 @@ async def search(
     principals: frozenset[bytes],
     *,
     limit: int,
+    lexical_weight: float,
     whole_org: bool = False,
     early: bool = False,
     include_hidden: bool = False,
@@ -1409,7 +1412,6 @@ async def search(
     audience: Collection[str] = (),
     labels: LabelScope | None = None,
     mirrors: Mapping[str, ReadPlan] | None = None,
-    lexical_weight: float = 1.0,
     glossary: bool | None = None,
     glossary_namespaces: Sequence[str] = (),
 ) -> ContentAnswer:
@@ -1420,10 +1422,11 @@ async def search(
     read unless a person asks over HTTP. `strict`: refuse a caller whose withhold state was
     not read (`StampsUnread`). `labels`: main's label scope of the read. `mirrors`: the
     mirror leg's plan of each mirror namespace read; a mirrored copy of one without a plan
-    is not served. `lexical_weight` scales the lexical leg's fusion weight as main's does.
-    `glossary`: run the glossary leg (None: as `content_search_glossary` says) over the
-    definitions of `glossary_namespaces`, or of the first of `namespaces`, each checked as a
-    read before anything is read (`content_glossary`)."""
+    is not served. `lexical_weight` scales the lexical leg's fusion weight as main's does;
+    it has no default, so each caller passes the weight it serves. `glossary`: run the
+    glossary leg (None: as `content_search_glossary` says) over the definitions of
+    `glossary_namespaces`, or of the first of `namespaces`, each checked as a read before
+    anything is read (`content_glossary`)."""
     if include_hidden:
         document_rules.require_person("include_hidden")
     started = time.monotonic()

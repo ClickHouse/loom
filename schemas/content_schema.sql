@@ -983,7 +983,10 @@ CREATE TABLE knowledge_held_items
     `source_class` LowCardinality(String) DEFAULT '',
     `removed` UInt8 DEFAULT 0,
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
-    `ins_time` DateTime64(3) DEFAULT now64(3)
+    `ins_time` DateTime64(3) DEFAULT now64(3),
+    `label_set_id` UInt64 DEFAULT 0,
+    `reach_removed` Array(String) DEFAULT [],
+    `label_carried` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, doc_key, match_hmac)
