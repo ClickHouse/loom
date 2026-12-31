@@ -3579,11 +3579,11 @@ A text write answers either before it stores the original's bytes, embeds or ins
 chunk, from a read of the head's version it makes before it reads the document and again
 after it; a list delete, and a single delete of a source with no live row served, answer
 it where the same two reads around a read of the document find the head, and the 409 of
-a moved head where a write committed while the delete read. A single delete answers as
-for no document over such a head under the namespace the call names that carries a
-removal its caller does not hold, a head it would not be served
-([labels](labels.md#one-current-version-per-key)), and retires nothing; a single delete
-of an older live row is refused at the commit of its tombstone and answers the same 409
+a moved head where a write committed while the delete read. A single delete reads such a
+head under the namespace the call names that carries a removal its caller does not hold,
+a head it would not be served ([labels](labels.md#one-current-version-per-key)), as none
+and runs over what ClickHouse holds below it as with no head above; a single delete of
+an older live row is refused at the commit of its tombstone and answers the same 409
 with the reason, or that of a moved head, by the same reads. The one case: a
 `knowledge.delete` at an address that holds a served document under each name
 ([labels](labels.md#one-current-version-per-key)) deletes and records the one it is

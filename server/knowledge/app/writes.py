@@ -3642,9 +3642,11 @@ async def _delete(
     apart once this answered (`_remove_hidden`), or one a writer that takes no claim
     stored since the address was read under both names, which stays; a deleted one stays
     as it is. Under Postgres a head above the row read (`_heads_above`), one ClickHouse
-    does not hold, refuses the delete when the request may be served it
-    (`_may_serve_head`), and otherwise reads as none in the same way: the chunks at the
-    address may be its own, so none is retired."""
+    does not hold, is judged only where no live row is served: it refuses the delete when
+    the request may be served it (`_may_serve_head`), and otherwise reads as none, so the
+    delete runs over what ClickHouse holds below it as with no head there. Over a served
+    live row the tombstone's commit refuses over any head above, one the request is not
+    served too (`head_refusal`, or a `conflict` when guarded)."""
     # not served: a write's prior row; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     org, uri = input.org, input.source_uri
@@ -3666,8 +3668,6 @@ async def _delete(
         if input.expected_revision is None:
             raise await head_refusal(org, namespace, uri)
         return _delete_conflict(live.current())
-    if above is not None:
-        active = 0
     if doc is None and active == 0:
         return _delete_answer(doc, deleted=False, chunks=0)
     if doc is not None and doc.superseded_at is None:
