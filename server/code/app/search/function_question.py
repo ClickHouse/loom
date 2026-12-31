@@ -18,12 +18,51 @@ _LOOKUP = re.compile(
     re.I,
 )
 _QUALIFIED_CALL = re.compile(r"(?<![\w.:])(?:\w+(?:\.|::))+(\w+)\s*\(")
+_PATH_ARGUMENT = re.compile(r"""\s*(['"])([\w./-]+\.\w+)\1\s*\)""")
+_LOCATION = re.compile(
+    r"\b(?:director(?:y|ies)|locations?|folders?|(?:file|path)names?|modules?)\b", re.I
+)
 _TEST_CONTEXT = re.compile(r"\b(?:test|testing)\b", re.I)
 _TEST_REQUEST = re.compile(
     r"\b(?:write|writing|list|show|find|locate|add|create|update|provide|generate)\s+"
     r"(?:\w+\s+){0,3}tests?\b",
     re.I,
 )
+
+
+def excerpt_question(query: str) -> str | None:
+    """Keep a literal path from supplying an owner when selecting source after ranking."""
+    call = _QUALIFIED_CALL.search(query)
+    if (
+        not call
+        or not (argument := _PATH_ARGUMENT.match(query, call.end()))
+        or not query_names_file(argument[2])
+    ):
+        return query
+    # Another target need not appear among the results. An option assignment
+    # in the question can still describe the conditions of this call.
+    outside = query[: call.start()] + " " + query[argument.end() :]
+    rest = query[: argument.start(2)] + query[argument.end(2) :]
+    question = re.sub(r"\b\w+\s*=(?!=)", "", rest)
+    owner, _ = spelled_names(call[0], 1)
+    if (
+        not owner
+        or len(owner[0]) < 2
+        or owner[0][-1] != call[1]
+        or called_names(outside)
+        or spelled_names(question, 2)[0] != owner
+        or _LOOKUP.search(outside)
+        or any(
+            _LOCATION.search(part)
+            for part in re.split(r"(?<=[.?!])\s+", outside)
+            if "?" in part or re.search(r"\b(?:list|show|give|name|identify|tell)\b", part, re.I)
+        )
+        or _asks_for_its_callers(outside)
+        or not asks_for_implementation(rest)
+        or not asks_about_behavior(question)
+    ):
+        return None
+    return question
 
 
 def _asks_for_its_callers(text: str) -> bool:

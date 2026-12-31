@@ -58,6 +58,29 @@ class _Queue(ChunkRepo):
         return [dict(row) for row in self.chunks]
 
 
+async def test_a_quoted_path_argument_cannot_change_the_go_cursor_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_fusion_signals", True)
+    queue = _Queue()
+    wrapper = _WRAPPER.replace("Writer()", "Writer(path string)")
+    monkeypatch.setattr(queue, "chunks", (_row("Writer", wrapper, 1), *queue.chunks[1:]))
+    result = await search(
+        cast(Any, queue),
+        "acme",
+        "code-q",
+        query='What does Queue.Writer("config.json") return when the queue has no writer?',
+        top_k=5,
+        bodies="auto",
+        embedding_model="q",
+        embedder=Embedder(),
+        rerank_endpoint="none",
+    )
+    assert [u.unit_id for u in result.units] == ["Writer", "Open", "Stop", "Close", "Reset"]
+    assert result.pool[5].unit_id == "lookup"
+    assert "forwarded" not in result.score_explanation
+
+
 @pytest.mark.parametrize("first, later", [("auto", "auto"), ("auto", "none"), ("none", "auto")])
 async def test_the_helper_uses_a_second_slot_from_its_own_file(
     monkeypatch: pytest.MonkeyPatch,

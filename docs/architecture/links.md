@@ -1744,6 +1744,21 @@ number at most 5 + ⌊(R − 15,000)/10,000⌋; each reads the rows of the keys 
 in whole granules of each part, every version and ended edge included. The heads and
 titles of the documents the caller may know of count as the caller's own work.
 
+Rows the reader may not read decide how far past the answer's last row these reads go,
+since a read takes a fixed number of keys or rows. So each read's checks hold what they
+note (`link_targets.notes_held`) and give it back only for the rows up to the last one the
+answer stands on: of the pages of the live edges a read returns, those up to the one that
+proves `derived_into_more`, by address, or every one of a document with none, and of the
+resting documents, those up to the 1,000th counted, or every one while fewer are. A
+document reads on only while it holds at most 100 such pages, and the resting read only
+while it counts fewer than 1,000, so the last row is found in the last read and every
+earlier read gives back every row. The rows up to there are the same with or without the
+rows the reader may not read, so a row it may not read leaves no recorded check,
+`namespace.platform_access` row or audience cut, and a key whose edge is gone names no
+page, so it leaves none either. What is given back includes the audience's cut of a page
+read before the one that proves more, which could take a place in the answer. A check that
+could not be verified still marks the answer the server's, as every check does.
+
 ### Resolution and visibility
 
 The other end of each row resolves at read, so an item stored after the link that names
