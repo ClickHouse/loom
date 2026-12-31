@@ -4286,10 +4286,10 @@ runs, and the documents' under one that names no table, since a document names n
 It lists each helper that renders for another table than its caller's read with each read
 that calls it, so a new caller is checked, and a function that renders a condition another
 function's statement runs, or judges rows another read fetched (`admits`), with the table
-it renders for. It does not see any other such function, nor a
-helper called as a method (`self._x()`), which its call graph does not resolve. An answer
-that could not be verified, a check that fails and a process with no check installed admit
-nothing, and an unverified answer marks the reply the server's. A request loads at most
+it renders for. It does not see any other such function, nor a helper called as a method
+(`self._x()`), which its call graph does not resolve. An answer that could not be
+verified, a check that fails and a process with no check installed admit nothing, and an
+unverified answer marks the reply the server's. A request loads at most
 `LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows for the rows it serves, and checks only
 the items it loaded: in order, a set it has not loaded
 counts its `item_count` once its load succeeds and one it loaded counts nothing, and a set
@@ -6247,11 +6247,12 @@ with its writer, which a listed row (`Selected.writer`) and a head (`Head.writer
 one the caller wrote under a set it reads on its own rows alone (`LabelScope.own_only`, or
 a set that carries items under per-item `own`) is titled and named, and another writer's
 row of that set is counted or left untitled, as a row the caller does not read; no version
-an open publication request lets in is titled or named. A listed row of a shadow whose
-label sets were not read whole is judged by its entries, as the cited items' condition
-judges it. A document's title, a listed row's, a cited item's or a
-declared write's, is answered as a read of the document answers it, so each value it holds
-under a [field class](sharing.md#field-classes) hidden from the request reads `masked`. A
+an open publication request lets in is titled or named. A listed row, in a declassify's
+dry run too, or a declared write's, of a shadow whose label sets were not read whole is
+judged by its entries, as the cited items' condition judges it. A document's title, a
+listed row's, a cited item's or a declared write's, is answered as a read of the document
+answers it, so each value it holds under a [field class](sharing.md#field-classes) hidden
+from the request reads `masked`. A
 document whose address a read leaves out (a copy of an assigned source whose connection
 nobody verified within the bound, or a native source's document while its withhold
 applies: `copy_freshness`) is listed, in a dry run too, as a row the caller does not read,

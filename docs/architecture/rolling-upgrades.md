@@ -30398,16 +30398,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       re-run writes the entry again over that row. On N a `rows` or `removal_lapsed` page
       of `governance.labelled_list` titles a listed memory row the caller wrote under such
       a set, a `rows` page names a cited memory it wrote there, and a `declared_complete`
-      page titles a declared write's memory it wrote there (`declassify.heads` and
-      `declassify.write_heads` read each head's writer), where N-1 leaves the title out and
-      counts the cited memory in `derived_from_unreadable`. N also titles a listed row of a
-      capped shadow that the row's entries admit, which N-1 leaves untitled. Another
+      page, or an `external_content` page of one writer's day, titles a declared write's
+      memory it wrote there (`declassify.heads` and `declassify.write_heads` read each
+      head's writer), where N-1 leaves the title out and counts the cited memory in
+      `derived_from_unreadable`. N also judges a listed row or a declared write's head of
+      a capped shadow, or of one past `SHADOW_IDS_BOUND_MAX` sets, by its entries: those
+      pages and a declassify's dry run title such a row whose entries the caller holds,
+      which N-1 leaves untitled, and which N-1's dry run counts in `unreadable`. Another
       writer's row of such a set is hidden on both builds, and a paged list whose pages
       land on both builds can title a row on one page and not on another. Neither build
-      stores a decision's row under such a set (`move._renamed` marks the row a
-      `memory.move` writes a kind's, and a kind's row stored apart is refused), so the
-      review queue, which reads the decision rows with no own-row term, leaves out no row
-      of the caller's on either. Each build stores what it decides, and neither serves a
+      stores a decision's row under such a set (a `memory.move` marks the row it writes a
+      kind's, `move._renamed`, and a kind's row stored apart is refused), so the review
+      queue, which reads the decision rows with no own-row term, leaves out no row of the
+      caller's on either. Each build stores what it decides, and neither serves a
       row its caller may not read, so a rollback needs no step.
       `tests/unit/test_memory_import.py`, `tests/unit/test_labelled_list.py` and
       `tests/unit/test_labelled_row_rewrites.py` check N's side; the mixed-version gate
