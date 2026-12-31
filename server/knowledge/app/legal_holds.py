@@ -41,6 +41,7 @@ from server.core.errors import (
     GrantBusyError,
     HoldsUnreadableError,
     LegalHoldError,
+    LoomServerError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
@@ -83,6 +84,7 @@ from server.knowledge.domain.legal_holds import (
     MAX_ACTIVE_HOLDS,
     MAX_TARGETS,
     TARGET_KINDS,
+    AuditCounts,
     HeldSet,
     Hold,
     HoldsUnreadable,
@@ -151,10 +153,23 @@ _CONFIRM = (
 # Whether this request's update changes the hold's matter: the transport builds the audit
 # subject from the answer, which carries the new matter alone.
 _reason_changed: ContextVar[bool] = ContextVar("loom_hold_reason_changed", default=False)
-# Whether this request's audit row may record the hold's counts: every reader of the
-# namespace lists the row, so only in an org that holds no row some reader is not served
-# (`label_scope.may_hold_labelled_rows`). Unset, it records none.
-_counts_recorded: ContextVar[bool] = ContextVar("loom_hold_counts_recorded", default=False)
+
+
+@dataclass(frozen=True, slots=True)
+class _Recorded:
+    """The counts a hold op's audit row records, over every document they cover, whoever
+    sent the op: the row is the record of what a placement covered (`documents`) and of
+    what a change let run (the deferred records, `documents`, and the erasures whose
+    waiting documents it lets finish, `erasures`). Each reader is served the counts
+    `audit_counts_shown` allows."""
+
+    documents: int
+    erasures: int = 0
+
+
+# What this request's audit row records (`_Recorded`). Unset, the row records each count
+# as null.
+_recorded: ContextVar[_Recorded | None] = ContextVar("loom_hold_recorded", default=None)
 
 
 async def place_ready() -> bool:
@@ -692,6 +707,9 @@ class _Counted:
     scope: LabelScope
     whole: frozenset[str]
     waits: LabelScope | None
+    # Whether the org may hold a labelled row (`label_scope.may_hold_labelled_rows`): one
+    # that may not keeps no row in a derived shadow, so `waits` leaves no row out there.
+    labelled: bool = True
 
     def admits(self, namespaces: Iterable[str]) -> Callable[[Mapping[str, Any]], bool] | None:
         """The label condition of a head of `namespaces` that names a document, None
@@ -700,31 +718,34 @@ class _Counted:
         return None if self.whole.issuperset(namespaces) else _admits(self.scope)
 
 
-async def _counted(org: str, namespaces: Iterable[str]) -> _Counted:
+async def _counted(org: str, namespaces: Iterable[str], *, labelled: bool = True) -> _Counted:
     """`_Counted` of `namespaces` under the request's label scope, decided by the label
     state alone, before any count is read."""
     names = sorted(set(namespaces))
     scope = await label_scope.scope(org, names)
     whole = frozenset(n for n in names if label_scope.keeps_every_row(scope, n))
-    return _Counted(scope, whole, None if auth_context.current_auth() is None else scope)
+    waits = None if auth_context.current_auth() is None else scope
+    return _Counted(scope, whole, waits, labelled)
 
 
-async def _held_back(org: str) -> None:
+async def _held_back(org: str) -> bool:
     """Before a hold op's first statement: where the org may hold a labelled row
     (`label_scope.may_hold_labelled_rows`), hold the request's store figures back
     (`request_work.withhold_store_parts`), since its reads take every row of the namespace
-    whatever the caller reads, and record no count in its audit row (`_counts_recorded`)."""
+    whatever the caller reads. Clears what an earlier op of the request recorded
+    (`_recorded`). Returns whether the org may hold a labelled row."""
+    _recorded.set(None)
     labelled = await label_scope.may_hold_labelled_rows(org)
     if labelled:
         request_work.withhold_store_parts()
-    _counts_recorded.set(not labelled)
+    return labelled
 
 
 async def _counting(org: str, namespaces: Iterable[str]) -> _Counted:
     """`_held_back`, then `_counted` of `namespaces`: the start of a hold op that names
     its namespace."""
-    await _held_back(org)
-    return await _counted(org, namespaces)
+    labelled = await _held_back(org)
+    return await _counted(org, namespaces, labelled=labelled)
 
 
 async def coverage(
@@ -1231,23 +1252,25 @@ async def handle_knowledge_legal_hold_place(
         if len(await _active_or_503(org, ns)) >= MAX_ACTIVE_HOLDS:
             raise BadConfigError(_HOLD_LIMIT, reason="hold_limit")
         draft = _draft(org, ns, 0, input.reason, targets)
+        await _record_coverage(draft, counted)
+        out = await _answered(draft, counted, written=False)
+        _record_answered(out)
         return KnowledgeLegalHoldPlaceOutput(
-            hold=await _answered(draft, counted, written=False),
-            placed=False,
-            warnings=await rolling_warnings(draft),
+            hold=out, placed=False, warnings=await rolling_warnings(draft)
         )
     async with _holds_lease(org, ns):
         if len(await _active_or_503(org, ns)) >= MAX_ACTIVE_HOLDS:
             raise BadConfigError(_HOLD_LIMIT, reason="hold_limit")
         hold = _draft(org, ns, await store.last_number(org, ns) + 1, input.reason, targets)
+        await _record_coverage(hold, counted)  # a count that fails writes no hold
         async with _directory_row(org, ns):
             await _refuse_table_ttl(org, ns)  # a namespace retention set since the first check
             await _refuse_key_step(org, ns)
             await store.write(hold_row(hold))
+    out = await _answered(hold, counted, written=True)
+    _record_answered(out)
     return KnowledgeLegalHoldPlaceOutput(
-        hold=await _answered(hold, counted, written=True),
-        placed=True,
-        warnings=await rolling_warnings(hold),
+        hold=out, placed=True, warnings=await rolling_warnings(hold)
     )
 
 
@@ -1289,6 +1312,28 @@ async def _answered_stored(hold: Hold, counted: _Counted) -> HoldOut:
     )
     await _fill_conflicts(hold.org, [(hold, out)])
     return out
+
+
+async def _record_coverage(hold: Hold, counted: _Counted) -> None:
+    """Set what a placement's audit row records it covers (`_Recorded`) where the answer
+    withholds the caller's counts: every document of its scope, counted as private work
+    (`ch.uncounted_in_request`), so the request's figures do not move with a document the
+    caller is not served. A placement counts it under its lease before it writes the
+    hold, so a count that fails refuses the placement with nothing written. A caller
+    answered the count records the answer's (`_record_answered`)."""
+    if hold.namespace in counted.whole:
+        return
+    whole = replace(counted, whole=counted.whole | {hold.namespace})
+    with ch.uncounted_in_request():
+        covered = await coverage(hold.org, hold.namespace, [hold], whole)
+    _recorded.set(_Recorded(covered[hold.hold_no].documents))
+
+
+def _record_answered(out: HoldOut) -> None:
+    """Set what a placement's audit row records it covers to the count of its answer `out`
+    where the answer counted it, which is then every document of its scope."""
+    if out.documents is not None:
+        _recorded.set(_Recorded(out.documents))
 
 
 async def _fill_conflicts(org: str, pairs: Sequence[tuple[Hold, HoldOut]]) -> None:
@@ -1527,6 +1572,46 @@ async def would_run(
     )
 
 
+async def _record_run(
+    org: str,
+    namespace: str,
+    hold: Hold,
+    removed: Sequence[Target],
+    counted: _Counted,
+    wr: WouldRun,
+) -> None:
+    """Set what the audit row of a change that removes `removed` from `hold` records it
+    lets run (`_Recorded`), `wr` being what `would_run` answered: the deferred records it
+    lets run and the erasures whose waiting documents it lets finish, over every document
+    they cover (for the erasures, the derived shadow's too), whoever the caller. Each is
+    the answer's count where the answer counted it so. Otherwise it is counted as private
+    work (`ch.uncounted_in_request`), so the request's figures do not move with a document
+    the caller is not served: both counts for a caller whose counts the answer withholds,
+    and the erasures for a caller in an org that may hold a labelled row, whose answer
+    counts a shadow's waiting document only where they are served its head
+    (`_served_waits`)."""
+    keys = [target_key(t) for t in removed]
+    if not keys:
+        _recorded.set(_Recorded(0, 0))
+        return
+    whole = namespace in counted.whole
+    documents = sum((wr.deferred_deletions or {}).values()) if whole else None
+    every_wait = counted.waits is None or not counted.labelled
+    erasures = len(wr.erasures or []) if whole and every_wait else None
+    if documents is None or erasures is None:
+        with ch.uncounted_in_request():
+            if documents is None:
+                groups = await _runnable(
+                    org, namespace, await store.would_run_counts(org, namespace, hold.hold_no, keys)
+                )
+                documents = sum(n for _, _, _, n, _ in groups)
+            if erasures is None:
+                erasures = len(
+                    await store.would_run_erasures(org, namespace, hold.hold_no, keys, scope=None)
+                )
+    _recorded.set(_Recorded(documents, erasures))
+
+
 async def _runnable(
     org: str, namespace: str, groups: Sequence[tuple[str, str, str, int, int]]
 ) -> list[tuple[str, str, str, int, int]]:
@@ -1618,6 +1703,7 @@ async def handle_knowledge_legal_hold_update(
     _reason_changed.set(change.reason != hold.reason)
     wr, digest = await would_run(org, ns, hold, change.removed, counted)
     if input.dry_run:
+        await _record_run(org, ns, hold, change.removed, counted, wr)
         draft = replace(hold, targets=change.targets, reason=change.reason)
         return KnowledgeLegalHoldUpdateOutput(
             hold=await _answered(draft, counted, written=False),
@@ -1639,6 +1725,7 @@ async def handle_knowledge_legal_hold_update(
         _reason_changed.set(change.reason != hold.reason)
         wr, digest = await would_run(org, ns, hold, change.removed, counted)
         _require_confirm(hold, wr, digest, **confirm)  # this check binds
+        await _record_run(org, ns, hold, change.removed, counted, wr)
         changed = (change.targets, change.reason) != (hold.targets, hold.reason)
         if changed:
             hold = replace(
@@ -1702,6 +1789,7 @@ async def handle_knowledge_legal_hold_release(
         return await _not_released(hold, counted, dry_run=input.dry_run)
     wr, digest = await would_run(org, ns, hold, hold.targets, counted)
     if input.dry_run:
+        await _record_run(org, ns, hold, hold.targets, counted, wr)
         return KnowledgeLegalHoldReleaseOutput(
             released=False,
             would_run=wr.model_copy(update={"preview_sha256": digest}),
@@ -1720,6 +1808,7 @@ async def handle_knowledge_legal_hold_release(
             return await _not_released(hold, counted, dry_run=False)
         wr, digest = await would_run(org, ns, hold, hold.targets, counted)
         _require_confirm(hold, wr, digest, **confirm)  # this check binds
+        await _record_run(org, ns, hold, hold.targets, counted, wr)
         done = _released(hold)
         await store.write(hold_row(done))
     return KnowledgeLegalHoldReleaseOutput(
@@ -1735,6 +1824,7 @@ async def _not_released(
     `field_classes_unavailable` where they cannot be read."""
     if not dry_run:
         await record([hold_row(hold)])
+    _recorded.set(_Recorded(0, 0))  # nothing runs
     return KnowledgeLegalHoldReleaseOutput(
         released=False, would_run=WouldRun(), hold=await _answered_stored(hold, counted)
     )
@@ -2028,24 +2118,21 @@ def _kinds(targets: Sequence[Any]) -> dict[str, int]:
     return {k: kinds.count(k) for k in TARGET_KINDS}
 
 
-def _would_run_counts(response: Mapping[str, Any]) -> dict[str, int | None]:
-    """What the change let run, as its answer counted it; None for each count where the
-    row may not record them (`_counts_recorded`) or the answer withheld them."""
-    wr = response.get("would_run") or {}
-    if not _counts_recorded.get() or wr.get("counts_withheld"):
+def _would_run_counts() -> dict[str, int | None]:
+    """What the change let run, counted whole (`_Recorded`); None where the op recorded
+    no count."""
+    done = _recorded.get()
+    if done is None:
         return {"documents": None, "erasures": None}
-    return {
-        "documents": sum((wr.get("deferred_deletions") or {}).values()),
-        "erasures": len(wr.get("erasures") or []),
-    }
+    return {"documents": done.documents, "erasures": done.erasures}
 
 
 def place_audit_subject(input: KnowledgeLegalHoldPlaceInput, response: Any) -> dict[str, Any]:
-    hold = response["hold"]
+    done = _recorded.get()
     return {
-        "hold_id": hold["hold_id"],
+        "hold_id": response["hold"]["hold_id"],
         "targets": _kinds(input.targets),
-        "documents": hold["documents"] if _counts_recorded.get() else None,
+        "documents": None if done is None else done.documents,
         "dry_run": input.dry_run,
     }
 
@@ -2056,7 +2143,7 @@ def update_audit_subject(input: KnowledgeLegalHoldUpdateInput, response: Any) ->
         "added": _kinds(input.add_targets),
         "removed": _kinds(input.remove_targets),
         "reason_changed": _reason_changed.get(),
-        "would_run": _would_run_counts(response),
+        "would_run": _would_run_counts(),
         "dry_run": input.dry_run,
     }
 
@@ -2065,9 +2152,46 @@ def release_audit_subject(input: KnowledgeLegalHoldReleaseInput, response: Any) 
     return {
         "hold_id": response["hold"]["hold_id"] or input.hold_id,
         "released": response["released"],
-        "would_run": _would_run_counts(response),
+        "would_run": _would_run_counts(),
         "dry_run": input.dry_run,
     }
+
+
+async def audit_counts_shown(
+    org: str, namespaces: Iterable[str], *, op: str
+) -> dict[str, AuditCounts]:
+    """Which counts of a hold op's audit row filed under each of `namespaces` the caller
+    is served (`failure_reason.caller_audit_subject`); a namespace left out is served
+    none. A row records its counts whole (`_Recorded`), so they go where a hold's own
+    answer would go whole: the counts over the namespace's documents to a caller whose
+    label scope keeps every row of the namespace and of its shadow
+    (`label_scope.keeps_every_row`), and the erasures count, which also counts the
+    shadow's waiting documents, to such a caller only in an org that may hold no
+    labelled row (`label_scope.may_hold_labelled_rows`): a label state cannot vouch for a
+    shadow document under a set it has not loaded or no longer stores, and the row names
+    no document to judge again. A request with no caller (auth off, a host command) has
+    no reader to hide a row from and is served every count. Decided from the label state
+    alone, never from a row; a label state that cannot be read serves no count and marks
+    the request."""
+    names = sorted(set(namespaces))
+    if not names:
+        return {}
+    if auth_context.current_auth() is None:
+        return dict.fromkeys(names, AuditCounts(documents=True, erasures=True))
+    try:
+        scope = await label_scope.scope(org, names)
+        labelled = await label_scope.may_hold_labelled_rows(org)
+    except LoomServerError as e:
+        note_answered_unverified()
+        log.warning(
+            "%s: the label scope of a legal hold's audit rows could not be read (%s); their"
+            " counts are withheld",
+            op,
+            type(e).__name__,
+        )
+        return {}
+    shown = AuditCounts(documents=True, erasures=not labelled)
+    return {n: shown for n in names if label_scope.keeps_every_row(scope, n)}
 
 
 # ============================================================
