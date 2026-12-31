@@ -597,6 +597,8 @@ def execute(
         raise LaunchError(
             "--repeats, --repeats-from and --qualified-from apply to --study corrections"
         )
+    if action == "run" and max_spend_usd is None:
+        raise LaunchError("A run needs --max-spend-usd, the controller's stop between attempts")
     docker = docker or Docker()
     if study == "corrections" and action == "run":
         conventions_path(Path(root), evaluation)
@@ -635,8 +637,6 @@ def execute(
             raise LaunchError("Run requires a fresh output path; use explicit resume or cleanup")
         if not (root / HERE / "one_shot.py").is_file():
             raise LaunchError("The inner controller entry point is missing")
-        if max_spend_usd is None:
-            raise LaunchError("A run needs --max-spend-usd, the controller's stop between attempts")
         if manifest_path:
             planned = plan(
                 root=root, evaluation=evaluation, pilot_task=pilot_task, pilot_repeats=pilot_repeats
@@ -830,8 +830,6 @@ def corrections_options(options, pilot_task, docker, disable_prompt_caching=Fals
         raise LaunchError("The corrections study runs its own pilot with --repeats 1")
     if disable_prompt_caching or (isinstance(docker, Docker) and os.environ.get(MANIFEST_ENV)):
         raise LaunchError("The corrections study isolates the prompt cache by expiry waits")
-    if options.get("max_spend_usd") is None:
-        raise LaunchError("The corrections study needs --max-spend-usd")
     repeats = options.get("repeats", SERIES_REPEATS)
     repeats_from = options.get("repeats_from", 0)
     earlier = options.get("qualified_from")

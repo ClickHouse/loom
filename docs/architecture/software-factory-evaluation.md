@@ -45,12 +45,15 @@ attempt and each judge pair, the controller stops the run when the spend so far 
 one more at the $3.60 planning figure could pass that amount. The spend so far is
 metered setup and Loom spend, reservations in flight, and each finished attempt's and
 judge pair's reported cost; one whose cost is unknown counts at the planning figure.
-The corrections study stops between attempts with its own repeat rule.
+Without `--attempt-budget-usd`, nothing stops an attempt inside it, so the last one
+can pass the amount by what it costs over $3.60. A stopped run exits with status 3
+and does not resume: `resume` refuses its unfinished live job. The corrections study
+stops between attempts with its own repeat rule.
 
 A primary run writes its totals to `spending-summary.json` in the output directory
 before any provider request, at the start of the live job and after each attempt and
-judge pair. Every user can read that file, while the study folder beside it stays the
-controller's alone, so an operator can watch the spend during the run.
+judge pair. The launching user can read that file, while the study folder beside it
+stays the controller's alone, so an operator can watch the spend during the run.
 
 ## Treatments
 

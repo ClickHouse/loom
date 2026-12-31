@@ -1198,8 +1198,6 @@ class Stops(TestCase):
             options,
             {"max_spend_usd": "300", "repeats": 1, "repeats_from": 0, "qualified_from": None},
         )
-        with self.assertRaisesRegex(launch.LaunchError, "--max-spend-usd"):
-            launch.corrections_options({}, None, None)
         with self.assertRaisesRegex(launch.LaunchError, "names --qualified-from"):
             launch.corrections_options(
                 {"max_spend_usd": "1", "repeats": 3, "repeats_from": 1}, None, None

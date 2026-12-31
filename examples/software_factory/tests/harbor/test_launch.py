@@ -274,10 +274,15 @@ class PublicLauncher(unittest.TestCase):
 
     def test_a_run_needs_a_spend_cap_and_records_it_without_other_caps(self):
         docker = FakeDocker()
-        with self.assertRaisesRegex(launch.LaunchError, "A run needs --max-spend-usd"):
-            launch.execute("run", self.output, root=self.root, docker=docker)
+        for study in ("primary", "corrections"):
+            with self.assertRaisesRegex(launch.LaunchError, "A run needs --max-spend-usd"):
+                launch.execute("run", self.output, root=self.root, docker=docker, study=study)
         self.assertEqual(docker.calls, [])
         self.assertFalse(self.output.exists())
+        with patch.object(launch, "execute", return_value=0) as execute:
+            argv = ["run", "--output", str(self.output), "--max-spend-usd", "5"]
+            self.assertEqual(launch.main(argv), 0)
+        self.assertEqual(execute.call_args.kwargs["max_spend_usd"], "5")
         self.assertEqual(
             launch.execute("run", self.output, root=self.root, docker=docker, max_spend_usd="5"),
             0,
@@ -346,7 +351,8 @@ class PublicLauncher(unittest.TestCase):
             plan = ["plan", "--disable-prompt-caching", "--attempt-budget-usd", "0.6"]
             self.assertEqual(launch.main(plan), 2)
         self.assertIn(refusal, stderr.getvalue())
-        run = ["run", "--output", str(self.output), "--attempt-budget-usd", "0.6"]
+        run = ["run", "--output", str(self.output), "--max-spend-usd", "5"]
+        run += ["--attempt-budget-usd", "0.6"]
         manifest = str(self.root / "workspaces.json")
         for extra, workspaces in ((["--disable-prompt-caching"], None), ([], manifest)):
             stderr = io.StringIO()

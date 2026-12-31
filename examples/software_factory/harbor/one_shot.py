@@ -153,11 +153,22 @@ def spending_summary(meter, output):
     }
 
 
+class SpendCapReached(RuntimeError):
+    """The run ends before an attempt or judge pair that could pass --max-spend-usd."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
 def publish_spending(path, summary):
     """Write a spending summary the operator can read during the run. It holds only
     totals; the study folder beside it stays readable by the controller alone."""
-    write(path, summary)
-    path.chmod(0o644)
+    staged = path.with_name(path.name + ".staged")
+    write(staged, summary)
+    # Readable before the rename, so a reader never sees a private summary.
+    staged.chmod(0o644)
+    staged.replace(path)
 
 
 def check_spend_cap(meter, output, cap):
@@ -177,7 +188,7 @@ def check_spend_cap(meter, output, cap):
         + unknown * PER_ATTEMPT_HIGH_USD
     )
     if spent + PER_ATTEMPT_HIGH_USD > float(cap):
-        raise PermissionError(
+        raise SpendCapReached(
             f"${spent:.2f} spent; one more attempt or judge pair could pass --max-spend-usd {cap}"
         )
 
@@ -540,14 +551,24 @@ def main():
     signal.signal(signal.SIGTERM, interrupted)
     from .corrections import CorrectionsStopped
 
+    reason = None
     try:
-        print(json.dumps(execute(args), indent=2))
+        try:
+            print(json.dumps(execute(args), indent=2))
+        # A stop in a Harbor hook arrives inside the job's exception groups.
+        except* SpendCapReached as stops:
+            stop = stops
+            while isinstance(stop, BaseExceptionGroup):
+                stop = stop.exceptions[0]
+            reason = stop.reason
     except CorrectionsStopped as error:
-        print(json.dumps({"state": "stopped", "reason": error.reason}), file=sys.stderr)
-        raise SystemExit(3) from None
+        reason = error.reason
     except (Exception, KeyboardInterrupt) as error:  # noqa: BLE001 — cleanup runs before exposing only the error type
         print(json.dumps({"state": "stopped", "error_type": type(error).__name__}), file=sys.stderr)
         raise SystemExit(1) from None
+    if reason is not None:
+        print(json.dumps({"state": "stopped", "reason": reason}), file=sys.stderr)
+        raise SystemExit(3)
 
 
 if __name__ == "__main__":

@@ -869,6 +869,9 @@ async def run(
         if workspaces and next_orders:
             workspaces[next_orders[0]].activate()
         if wait_for_cache and next_orders:
+            if spend_check:
+                # Stop before waiting out the cache for an attempt the cap refuses.
+                spend_check()
             entry = next(
                 row for row in read(output / "live-attempts.json") if row["order"] == order
             )
@@ -955,7 +958,19 @@ def main():
                     native_model=native_model(Path(launch["source_root"])),
                 )
             ) as meter:
-                run_judging(protocol, entries, meter=meter, on_update=lambda: export(protocol))
+                from .one_shot import check_spend_cap, publish_spending, spending_summary
+
+                def judged():
+                    export(protocol)
+                    publish_spending(root / "spending-summary.json", spending_summary(meter, root))
+
+                run_judging(
+                    protocol,
+                    entries,
+                    meter=meter,
+                    on_update=judged,
+                    before_pair=lambda: check_spend_cap(meter, root, launch["max_spend_usd"]),
+                )
         print(json.dumps(export(protocol), indent=2))
     else:
         print(json.dumps(asyncio.run(run(args.protocol.resolve(), args.command)), indent=2))
