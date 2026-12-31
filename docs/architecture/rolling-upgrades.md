@@ -33306,6 +33306,62 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       A rollback needs no step. `tests/unit/test_for_file_store_figures.py` checks N's
       side; the mixed-version gate does not check this rule.
 
+1265. **A namespace, namespace-list or user erasure's receipt holds no count for a caller
+      with a principal, and its audit rows are cut as such a caller reads them** (no
+      migration, no setting; `receipts.counts_withheld`, `receipts.uncounted`,
+      `receipts.audit_subject`, `failure_reason.caller_audit_subject`; the field
+      `counts_withheld` on `erasure.request`, `erasure.status` and each `erasure.list` row).
+      N answers such a receipt to a caller with a principal with `residue_count` 0,
+      `residue` `{}`, `census`, `derived_outside_scope` and `held_skipped` null, each
+      `copies_reached` record's `residue` and `rows` null, each step's `rows_affected` 0,
+      each owner notice's `documents` null, each `waiting_on_holds` entry's `documents` 0
+      with its hold named, `reversals_count` 0, a residue failure as
+      `verify.residue: ErasureResidueError` and `counts_withheld` true, a session erasure's
+      and a mirror's with `counts_withheld` true for every reader, and holds back the store
+      figures of `erasure.request`, `collection.delete`, `person.remove` and
+      `conversation.delete`. With auth off it answers the counts. N writes the
+      `erasure.completed`, `erasure.failed` and `erasure.abandoned` audit rows whole, a
+      session erasure's and a mirror's apart, and `audit.list` and `erasure.export` on N
+      serve a caller with a principal any such row without its steps' rows, census, the rows
+      and residue of `reach_extra`, residue count or residue failure counts, rows N-1 or an
+      older build wrote included; `namespace.snapshot` on N writes them without those counts
+      into its audit tail for every caller, auth off included. N cuts a receipt as it reads
+      the ledger row, so an erasure either build ran answers no count from N. While both
+      builds serve, N-1 still answers those counts to every caller without
+      `counts_withheld`, serves the stored audit rows whole, as it serves its own answers,
+      and writes them whole into a snapshot's audit tail. A dashboard N-1 served reads a
+      failed erasure N answered without counts as having left nothing; for a hold wait N
+      answered without its count it shows the badge `0 finishing`, whose tip says 0
+      documents whose holds were released are erased on the release leg's next pass, though
+      the hold is still active, and its "Left behind" row says 0 documents wait on the hold.
+      An older `loom` CLI shows such a wait as 0 documents. A rollback needs no step.
+      `tests/unit/test_erasure_receipt_counts.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1266. **A skill's evidence reads a cited memory under the caller's label scope of the
+      namespace it is cited in** (no migration, no setting, no wire field, no stored form;
+      `evidence_states.memory_states`, `id_liveness.resolve_live`,
+      `worklist.ANY_CALLER`). N reads the head of each memory `resolve_live` finds under
+      the request's label scope (`reads.heads_by_ids`), at the newest head of the id that
+      is neither rejected nor redacted. So a memory stored in the namespace's derived
+      shadow whose label set the caller reads answers its own `state` and
+      `available: true` in `skill.get`'s evidence, is judged by that state in
+      `skill.usage`'s `published_evidence_changed` and the `skill_evidence_changed`
+      worklist entries, and has its contradiction, upstream and out-of-date marks matched
+      for the entry. N-1 reads the namespace's own name alone, at the id's newest head, and
+      answers such a memory `gone`, as it answers an id whose newest key is rejected or
+      redacted while an older one lives. N shares a read of that worklist kind only among
+      one caller's calls, since its answer follows the caller's labels in each cited
+      namespace; N-1 shares it among every caller of the worklist's namespace under one
+      label scope of it. N also reads liveness without the version an open publication
+      request lets in, so a save or a publish whose evidence cites a version only such a
+      request lets its caller read is refused on N (`evidence_unreadable`,
+      `evidence_unavailable`) and passes on N-1. While both serve, a skill's evidence
+      follows the build that answered; both store the same rows, and a rollback needs no
+      step. `tests/unit/test_evidence_states_labels.py` and
+      `tests/unit/test_namespace_worklist.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 1265. **A `memory.for_file` holds the request's store figures back where a row it reads may
       be one its caller is not served** (no migration, no setting, no stored form, no wire
       field; `request_work.withhold_store_parts_under`,

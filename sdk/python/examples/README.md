@@ -333,7 +333,7 @@ loom mint-token --roles org_admin --subject <your account> --org acme --namespac
 2. `memory.set` ×4 — two facts for each of two customers, under the same keys: `user_id` is the scope. Both customer ids are new on every run.
 3. `memory.search` narrowed to each customer — only that customer's facts come back.
 4. `memory.update_by_id` — the first customer's plan is revised in place, then read back with `memory.get`.
-5. `erasure.request` with `scope_type: "user_id"` for the second customer, then `erasure.status` until the saga is `completed` with `residue_count` 0. A `user_id` scope covers every namespace in the org, which is why the id must exist only in this run.
+5. `erasure.request` with `scope_type: "user_id"` for the second customer, then `erasure.status` until the saga is `completed` with `residue_count` 0, printed as `withheld` when the answer withholds its counts from a token (`counts_withheld`). A `user_id` scope covers every namespace in the org, which is why the id must exist only in this run.
 6. `memory.search` again — the erased customer gets nothing back; the other customer's facts are still there.
 7. `memory.delete` — in a `finally`, every key of both customers, so nothing stays behind when a step fails.
 
