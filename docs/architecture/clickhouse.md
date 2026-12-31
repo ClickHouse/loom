@@ -4744,7 +4744,7 @@ grant resolution (`grants._PERSON_OF`), a reader's contact rows
 (`mail_guard.facts_for`), three other reads that check a verified email
 (`namespaces.login_emails`, `admin_users._contacts`, `aliases.held_by_loom_principal`),
 `person.remove`'s read of the links of the account it releases
-(`sso_links.forget_account`), the reads by email before a link write (`sso_links._write`),
+(`sso_links.forget_account`), the reads before a link write (`sso_links._write`),
 an org's registry snapshots
 (`registry_snapshots.OrgSnapshots`) and, under ClickHouse-only, its namespace kinds
 (`namespace_kinds`) and the read of the namespaces a caller's grants name

@@ -359,9 +359,10 @@ async def _write(
 ) -> None:
     """Write the link rows through `ch`; the grant watermark goes through the
     default client (`grant_cache.changed`), as every grant write's does. Under
-    ClickHouse-only the email's newest version and, with a journal store, its stored rows
-    are read as private work inside a request: keyed by the email, each read still takes
-    in the rest of its granule, other orgs' links. The writes stay counted."""
+    ClickHouse-only two reads before the insert are private work inside a request: the
+    email's newest version and, with a journal store, the written links' stored rows, read
+    by key. `email` leads the table's key, so each still takes in the rest of the email's
+    granule, other orgs' links. The writes stay counted."""
     from server.auth.authz import identity_write
 
     if not accounts:

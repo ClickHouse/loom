@@ -1292,21 +1292,21 @@ path, and of whose an address is, do too:
 - three other reads that check a verified email. Under ClickHouse-only each reads every
   account of the org and every org's SSO links, so the request counts none of it, the
   org's own rows included. They are the addresses an admin mail goes to
-  (`namespaces.login_emails`): the admins a `namespace.join` request mails, none of them
-  the caller, the admins a source's removal mails, or the caller's own address for an org
-  deletion's receipt. Under the Postgres authority that read is private too, since it
-  reads other admins' addresses, which the caller cannot read. Under ClickHouse-only, the
+  (`namespaces.login_emails`): the admins a `namespace.join` request mails (none of them
+  the caller), the admins a source's removal mails, or the caller's own address for an org
+  deletion's receipt. Under the Postgres authority that read is private too, since for a
+  join or a source's removal it reads other admins' addresses. Under ClickHouse-only, the
   contact rows of `admin.users` (`admin_users._contacts`); under the Postgres authority
   they read within the org, with the links by key, and stay counted. And the principal
   check's statement, whether an address names a Loom principal for `person.export`
   (`aliases.held_by_loom_principal`), which also reads the org's whole ledger on a false
   answer; its head reads stay counted under the Postgres authority;
 - under ClickHouse-only, `person.remove`'s read of the links of the account it releases
-  (`sso_links.forget_account`), which reads every org's SSO links, and the reads by email
-  before a link write (`sso_links._write`): the email's newest version and, with a
-  journal store, its stored rows, each of which takes in the rest of the email's granule,
-  other orgs' links. The writes stay counted, and so does the release under the Postgres
-  authority;
+  (`sso_links.forget_account`), which reads every org's SSO links, and the reads before a
+  link write (`sso_links._write`): the email's newest version and, with a journal store,
+  the written links' stored rows, read by key, each of which takes in the rest of the
+  email's granule, other orgs' links. The writes stay counted, and so does the release
+  under the Postgres authority;
 - the org's namespace kinds (`namespace_kinds`), which under ClickHouse-only read every
   namespace of the org, and the registry snapshots the Postgres authority keeps of an
   org's kinds and classification (`registry_snapshots.OrgSnapshots`);
