@@ -30,13 +30,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
 from server.core import label_scope
 from server.core.datetimes import naive_utc_now_ms
-from server.core.errors import LegalHoldError, LoomServerError
+from server.core.errors import LegalHoldError, LoomServerError, ValidationError
 from server.erasure.domain import stored_hold
 from server.knowledge.api.models_knowledge import (
     KnowledgeBulkAddInput,
@@ -44,10 +45,11 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeUpsertInput,
     KnowledgeUpsertOutput,
 )
-from server.knowledge.app import document_rules, mark_writes, writes
+from server.knowledge.app import code_drafts, document_rules, mark_writes, writes
 from server.knowledge.app.drafts import live_of
 from server.knowledge.app.mark_writes import WavePlan
 from server.knowledge.domain import document_review, drafts, marks
+from server.knowledge.domain.drafts import Live
 from server.knowledge.domain.marks import Mark, PartChange
 from server.knowledge.store import document_drafts, erasure_hold
 from server.knowledge.store import documents as documents_repo
@@ -65,6 +67,7 @@ from tests.unit.test_hidden_head_write_work import (
     _counted,
     _draft,
     _emptied,
+    _held_by_a_hold,
     _op_world,
     _Seam,
     _sent,
@@ -626,3 +629,97 @@ async def test_a_bulk_draft_over_a_hidden_head_deleted_before_holds_as_at_an_emp
     assert said == first
     assert not any(private for _, private in over_hidden)
     assert _counted(over_hidden) == _counted(at_empty)
+
+
+async def _code_draft(uri: str = URI) -> code_drafts.CodeDraftResult:
+    """The code drafter's own write of its text at `uri` in the target
+    (`code_drafts.write_code_draft`)."""
+    return await code_drafts.write_code_draft(
+        ORG,
+        NS,
+        uri,
+        title="Mine",
+        content=MINE,
+        tags=[],
+        metadata={},
+        change_note="",
+        source_class="derived",
+        expected_draft_sha256=None,
+    )
+
+
+def _unnamed(out: code_drafts.CodeDraftResult) -> code_drafts.CodeDraftResult:
+    """`out` without what names its draft."""
+    return replace(out, draft_id="", review_url="")
+
+
+async def _hidden_own_text(
+    seam: _Seam, names: dict[str, dict[str, DocumentRow]], switch: dict[str, bool]
+) -> DocumentRow:
+    """The code drafter's own text published at the address (a write the review lets
+    through answers no code draft, so the drafter refuses to report it), then under the
+    removal its caller does not hold: a live document holding what the drafter sends."""
+    switch["on"] = False
+    with pytest.raises(AssertionError, match="answered published"):
+        await _sent(seam, _code_draft)
+    switch["on"] = True
+    names[NS][URI] = names[NS][URI].model_copy(update={"reach_removed": [REMOVAL]})
+    return names[NS][URI]
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the removal's delete effects run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("text", ["theirs", "own"])
+async def test_the_code_drafters_write_over_a_hidden_head_removes_it_as_at_an_empty_address(
+    monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    """`code_drafts.write_code_draft` runs under its caller's label scope. Fails when it
+    holds its draft over a live document the caller is not served as over that document:
+    the draft is built on that document's revision, so it reads outdated where the code
+    drafter's state reads the address as holding nothing and every rerun writes again;
+    the document stays live under a draft no publish can land; and the text that
+    document holds (`own`) answers `unchanged`, which tells the caller what a document it
+    is not served holds. The document goes first, as private work, and the draft, its
+    answer and the counted statements are those at an empty address. No hold covers the
+    document, so `refuse_held` passes."""
+    docs, seam, names, switch = await _world(monkeypatch, _code_draft)
+    if text == "own":
+        await _hidden_own_text(seam, names, switch)
+    else:
+        names[NS][URI] = _theirs(removed=True)
+    await _sent(seam, lambda: code_drafts.refuse_held(ORG, NS, URI))
+    out, over_hidden = await _sent(seam, _code_draft)
+    head = names[NS][URI]
+    assert (out.outcome, out.base_revision) == ("draft", 0)
+    assert head.superseded_at is not None
+    mine = _mine(seam)
+    _emptied(docs, seam, names)
+    first, at_empty = await _sent(seam, _code_draft)
+    fresh = _mine(seam)
+    decoded = document_drafts.decoded(mine | {"bytes": len(mine["content"].encode())})
+    assert drafts.effective_state(decoded, Live(False, 0)) == "open"  # as the state reads it
+    assert _stored(mine) == _stored(fresh) | _recorded(head)
+    assert _unnamed(out) == _unnamed(first)
+    assert _counted(over_hidden) == _counted(at_empty)
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects would run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+async def test_the_code_drafters_write_over_a_held_hidden_head_is_refused_as_refuse_held_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the code drafter's write over a live document its caller is not served,
+    which a hold of the target covers, holds a draft or changes that document, or when
+    `refuse_held`, which runs before any text is made, answers otherwise than the write:
+    both refuse 422 `row_key_held`, the document stays live and no draft is stored."""
+    docs, seam, names, _ = await _world(monkeypatch, _code_draft)
+    theirs = names[NS][URI] = _theirs(removed=True)
+    _held_by_a_hold(monkeypatch)
+    for call in (lambda: code_drafts.refuse_held(ORG, NS, URI), _code_draft):
+        with pytest.raises(ValidationError) as refused:
+            await _sent(seam, call)
+        assert refused.value.extra["reason"] == "row_key_held"
+    assert names[NS][URI] == theirs
+    assert not seam.tables["document_drafts"]

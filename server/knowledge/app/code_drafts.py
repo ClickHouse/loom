@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal
 
-from server.core import label_scope
+from server.core import label_scope, naming
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
@@ -114,7 +114,14 @@ async def write_code_draft(
     that document's author, and its class unless the draft's or the document's is a
     copied one: the document then stores the stricter of the two
     (`writes._stored_class`). The shared limits count it on the caller (DraftLimitError
-    409), and an agent's write on a protected address is refused (423), as for any write."""
+    409), and an agent's write on a protected address is refused (423), as for any write.
+    It is written under the caller's label scope of the target, as a labelled write is
+    (`writes._write_labelled`): a document at the address the caller is not served is
+    decided over as none, so the draft is held as at an address that holds nothing and
+    answers nothing of that document, and a live one is removed under the claim before
+    the draft is written, refused 422 `row_key_held` where a hold covers it
+    (`refuse_held` raises it first)."""
+    scope = await label_scope.scope(org, [naming.target_of(namespace)])
     out = await writes.handle_knowledge_upsert(
         KnowledgeUpsertInput(
             org=org,
@@ -133,6 +140,7 @@ async def write_code_draft(
         review_route=ROUTE,
         drafted_by=drafts.CODE_DRAFT_AGENT,
         duplicate_hints=False,
+        scope=scope,
     )
     # The route never publishes (tests/unit/test_document_review_routes.py). A broken
     # `decide` is reported here, after the revision it published is live.
@@ -166,14 +174,15 @@ async def refuse_protected(org: str, namespace: str, source_uri: str) -> None:
 async def refuse_held(org: str, namespace: str, source_uri: str) -> None:
     """Raise the 422 `row_key_held` `write_code_draft` would answer the caller at
     `source_uri` before any text is made for it, as `refuse_protected` raises the 423: the
-    caller is served no document at the address, and a hold of the target covers its live
-    document there, which the draft would remove whatever its text
-    (`writes.refuse_unserved_held`). A caller whose label scope leaves out no row of the
-    namespace is served that document and reads nothing more; any other reads the address
-    and the target's holds whatever they hold."""
+    live document there is one the caller is not served, which the draft removes whatever
+    its text, and a hold of the target covers it (`writes.refuse_unserved_held`). A caller
+    whose label scope leaves out no row of the namespace is served that document and
+    reads nothing; any other reads the address's live document and the target's holds
+    whatever they hold, after the request holds its store figures back by that scope
+    (`documents.judged_scope`)."""
     scope = await documents_repo.judged_scope(org, namespace)
     if scope.leaves_out(namespace):
-        await writes.refuse_unserved_held(org, namespace, source_uri)
+        await writes.refuse_unserved_held(org, namespace, source_uri, scope)
 
 
 async def code_draft_states(
@@ -281,8 +290,9 @@ def _state(
     """The address's state from its code drafts `rows`, newest first, and its live `head`,
     under the requester's label `scope`, None at an address whose newest row it leaves
     out: that address answers as one that holds nothing, its drafts and live document
-    served to no one, as `knowledge.get` answers it, and as the write judges it. What is
-    drafted and rejected comes from the drafts the requester is served
+    served to no one, as `knowledge.get` answers it, and as the write, under the same
+    scope, decides over it (`write_code_draft`): its draft there builds on no revision.
+    What is drafted and rejected comes from the drafts the requester is served
     (`drafts.label_served`), so a draft hidden from it neither answers the call
     `unchanged` nor skips it, and from its own, served or not: its write builds on its
     own open draft and answers its own last decision, so a rerun at the inputs of either

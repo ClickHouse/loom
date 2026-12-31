@@ -911,8 +911,8 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
     `max_documents` and none started past START_CUTOFF_S but the call's first, so each
     resume moves the cursor on; then the index page once every module was considered. A
     drafts cap stops it after the last completed module. A document a person protected
-    against agents' writes is passed over, and so is one stored where a version the
-    caller does not read is held (422 `row_key_held`, `_held_address`): every rerun would
+    against agents' writes is passed over, and so is one whose live version the caller
+    does not read a hold covers (422 `row_key_held`, `_held_address`): every rerun would
     be refused the same way, and the refusal would lose the rows and the cursor of the
     call."""
     scope_key = sf.scope.key
@@ -990,9 +990,10 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
 
 
 def _held_address(e: ValidationError) -> bool:
-    """Whether the write refused a document stored where a version the caller does not
-    read is held (`writes._row_key_held`), as every rerun's write is: at an address whose
-    newest row the caller is not served, its draft would remove that row."""
+    """Whether the write, or `code_drafts.refuse_held` before any text is made, refused a
+    document whose live version the caller does not read a hold covers
+    (`writes._row_key_held`): its draft would remove that version, so every rerun is
+    refused alike."""
     return e.extra.get("reason") == "row_key_held"
 
 

@@ -3622,11 +3622,15 @@ it as a missing draft, before it decides anything and again under the claim
 (`drafts._hidden_from`), as it answers a draft at an address whose live row the reader is
 not served; a publish's `outdated_drafts` names none of it. `code.draft_targets` and
 `code.draft_doc` answer and decide by the code drafts the reader is served
-(`code_drafts.code_draft_states`): a call at the inputs of another author's draft it is not
-served, open or rejected, writes as at an address without that draft, and an address whose
-newest row, a deleted one included, the reader is not served answers as one that holds
-nothing, its live document too, as `knowledge.get` answers it and as the write judges it.
-The requester's own drafts decide too, served or not, as its write builds on its own open
+(`code_drafts.code_draft_states`): a call at the inputs of another author's draft it is
+not served, open or rejected, writes as at an address without that draft, and an address
+whose newest row, a deleted one included, the reader is not served answers as one that
+holds nothing, its live document too, as `knowledge.get` answers it and as the write,
+which runs under the reader's label scope (`code_drafts.write_code_draft`), decides over
+it: the draft builds on no revision, and the live document goes under the write's claim,
+unannounced. Where a hold covers that document the call is refused 422 `row_key_held`
+before any model is asked (`code_drafts.refuse_held`), as the write would refuse it. The
+requester's own drafts decide too, served or not, as its write builds on its own open
 draft and answers its own last decision: a rerun at their inputs answers `unchanged` or
 `skipped` and writes nothing, and an `unchanged` row names no draft the requester is not
 served. An index page states no purpose from a draft the reader is not served

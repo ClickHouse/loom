@@ -157,7 +157,7 @@ class Drafts:
     # addresses where a version the caller does not read is held: the write refuses 422,
     # and so does `refuse_held` before any text is made
     held: set[str] = field(default_factory=set)
-    # addresses where only the write refuses it, by the label it computes
+    # addresses where only the write refuses it: a hold placed after `refuse_held` read
     held_at_write: set[str] = field(default_factory=set)
 
     async def refuse_protected(self, _org: str, _ns: str, uri: str) -> None:
@@ -1265,13 +1265,13 @@ async def test_a_tree_passes_over_a_protected_module(
 async def test_a_tree_passes_over_a_document_stored_where_a_hidden_version_is_held(
     world: World, monkeypatch: pytest.MonkeyPatch, held: str, before_model: bool
 ) -> None:
-    """The write of a document stored where a version the caller does not read is held is
-    refused 422 `row_key_held` (its draft would remove that version) for one path, and so
-    at every rerun. Fails when a tree stops there: it passes the module or the index page
-    over, says so in `degraded`, and keeps its rows, and the tree reaches its index page
-    and ends. Fails too when a model is asked for a module the hold refuses before any
-    text is made (`code_drafts.refuse_held`); one only the write refuses, by the label it
-    computes, is passed over after its text is made."""
+    """The write of a document over a live version the caller does not read, which a hold
+    covers, is refused 422 `row_key_held` (its draft would remove that version) for one
+    path, and so at every rerun. Fails when a tree stops there: it passes the module or the
+    index page over, says so in `degraded`, and keeps its rows, and the tree reaches its
+    index page and ends. Fails too when a model is asked for a module the hold refuses
+    before any text is made (`code_drafts.refuse_held`); one only the write refuses, under
+    a hold placed after that check, is passed over after its text is made."""
     world.index.facts = {"svc": (PUBLIC,), **{f"svc/m{i}": (PUBLIC,) for i in range(3)}}
     world.index.groups = [f"svc/m{i}" for i in range(3)]
     if before_model:

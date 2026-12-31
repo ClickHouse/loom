@@ -940,23 +940,25 @@ async def _holds_kept(
     )
 
 
-async def refuse_unserved_held(org: str, namespace: str, source_uri: str) -> None:
-    """Raise the 422 `row_key_held` a write at `source_uri` of `namespace` answers over the
-    live document under the target's name that its request is not served and a hold of the
-    target covers, when the request is served no document at the address under either name
-    (`_labelled`): stored under either name, the write would remove that document. Decided
-    before the write's label is known, so a write its label would keep as a person's own
-    version, which removes no document, is refused here too. The address and the target's
-    holds are read as the write reads them before its claim (`source_claims.document_pair`,
-    `_target_holds`, once per request), whatever they hold."""
-    pair, held = await asyncio.gather(
-        source_claims.document_pair(org, namespace, source_uri),
-        _target_holds(org, naming.target_of(namespace)),
-    )
-    if pair.served is not None:
-        return
+async def refuse_unserved_held(
+    org: str, namespace: str, source_uri: str, scope: LabelScope
+) -> None:
+    """Raise the 422 `row_key_held` a write of `namespace`, a target, under the request's
+    label `scope` and stored in the target answers at `source_uri` when the live document
+    there is one the request is not served (`_seen`) and a hold of the target covers it
+    (`_covers`): the write removes that document under its claim, as it stores its row or
+    holds its draft (`_draft_under_claim`), and the hold refuses the removal
+    (`_head_after_removing_unserved`), whatever text the write sends. For a writer that
+    asks for no text it cannot store (`code_drafts.refuse_held`). The live document and
+    the target's holds are read whatever they hold, the holds once per request
+    (`_target_holds`)."""
     target = naming.target_of(namespace)
-    if any(doc.namespace == target and _covers(held, doc) for doc in pair.live):
+    # not served: the row a hold refusal judges; no text leaves it
+    head, held = await asyncio.gather(
+        documents_repo.get_one(org, namespace, source_uri, own_write=True),
+        _target_holds(org, target),
+    )
+    if head is not None and await _seen(head, scope) is None and _covers(held, head):
         raise _row_key_held()
 
 
