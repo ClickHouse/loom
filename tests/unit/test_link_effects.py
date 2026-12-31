@@ -992,10 +992,9 @@ def _hidden_world(store: _Store, monkeypatch: pytest.MonkeyPatch, page: tuple[st
     (`link_targets.replacing`), `page`'s head of set 9 as a shadow wave's label read finds
     it, and each of `_STORE_CALLS` noting one statement on the bound work as the client
     notes its summary (`ch_request_cost.note_result_summary`): the rows it answers, 100
-    bytes a row. A write handed no rows notes none, as the stores send none for it: an
-    insert's rows, a reconcile focus's documents. The declaring namespaces stay out of
-    `_Store.install`: a world that holds its edges elsewhere takes the `store` fixture and
-    reads the real ones."""
+    bytes a row. An insert handed no rows notes none, as the stores send none for it. The
+    declaring namespaces stay out of `_Store.install`: a world that holds its edges
+    elsewhere takes the `store` fixture and reads the real ones."""
     _no_anchoring(monkeypatch)
 
     async def declaring_namespaces(org: str, targets: Any, *, kind: str, **_: Any) -> set[str]:
@@ -1028,7 +1027,7 @@ def _hidden_world(store: _Store, monkeypatch: pytest.MonkeyPatch, page: tuple[st
 def _noting(call: Callable[..., Awaitable[Any]], name: str) -> Callable[..., Awaitable[Any]]:
     async def noted(*args: Any, **kwargs: Any) -> Any:
         out = await call(*args, **kwargs)
-        if (name == "insert" and not args[-1]) or (name == "focus" and not kwargs["documents"]):
+        if name == "insert" and not args[-1]:
             return out  # nothing to write: the store sends no statement
         rows = len(out) if isinstance(out, list | dict | set) else 0
         request_work.note_ch_summary(
@@ -1346,9 +1345,9 @@ async def test_a_writes_counted_work_is_the_same_whatever_hidden_documents_repla
     They count one statement more than the empty `replaces`, the insert of kb/new.md's own
     new edge, and leave the rest as it does. The empty `replaces` reads the edges of
     kb/new.md as the others do, which a write that sends no `replaces` skips. Fails when
-    the claim wave that closes kb/old.md's marks counts on the request: its claim waves
-    also hold the pages built from the write's documents, which the writer may not
-    read."""
+    the claim wave that closes kb/old.md's marks counts on the request: the closes share
+    claim waves with the effects on pages built from the write's documents, which can
+    include pages the writer may not read."""
     replacer = _HIDDEN[hidden]
     _hidden_world(store, monkeypatch, replacer)
     write = WriteContext(
@@ -1366,7 +1365,8 @@ async def test_a_writes_counted_work_is_the_same_whatever_hidden_documents_repla
         store.marks = {OLD: [_code_mark()]}
         runs[world] = await _in_request(replace(write, links=LinkPlan(None, names)))
         assert (store.marks[OLD] == []) == bool(names)  # closed `replaced` when named
-    assert runs["alone"] == runs["beside"]
+    assert runs["alone"].out == runs["beside"].out
+    assert runs["alone"].left == runs["beside"].left
     # the ledger figures, which `Server-Timing` renders, and the notes, beside the empty
     # `replaces`: the edge insert is one statement of 1 ms that reads no row
     named, empty = runs["alone"].left, runs["nothing"].left
