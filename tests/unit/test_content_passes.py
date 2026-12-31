@@ -341,6 +341,17 @@ def _named(calls: list[Any], name: str) -> list[Any]:
     return [c for c in calls if c[0] == name]
 
 
+@pytest.mark.parametrize("fenced", [False, True])
+async def test_the_passes_leave_out_an_org_a_move_between_cells_fences(
+    shard: _Shard, monkeypatch: pytest.MonkeyPatch, fenced: bool
+) -> None:
+    # Both cells of the move reach the shard: only the cell that serves the org masks and
+    # compacts it.
+    monkeypatch.setattr(org_registry, "fenced", lambda org: fenced and org == "acme")
+    found = await cm.placements("shard-5", 5)
+    assert [e.namespace for e in found.active] == ([] if fenced else ["team", "ops"])
+
+
 async def test_a_run_stages_once_deletes_per_table_then_drops_its_run_and_advances(
     shard: _Shard,
 ) -> None:

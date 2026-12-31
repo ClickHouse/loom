@@ -2263,6 +2263,7 @@ CREATE TABLE IF NOT EXISTS loom.content_batch_logs
 (
     `org_id` UInt64,
     `ns_id` UInt64,
+    `org` LowCardinality(String) DEFAULT '',
     `writer_bucket` UInt16,
     `head_version` UInt64,
     `kind` Enum8('batch' = 1, 'closing' = 2),

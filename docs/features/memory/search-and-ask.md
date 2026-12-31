@@ -237,8 +237,10 @@ the refused read with an empty or partial result.
 
 A search that reads the whole namespace (scope `private`, no agent, `user_id`,
 `session_id` or `session_ids`) over a namespace past `LOOM_SEARCH_SCOPE_CEILING_ROWS`
-vector rows returns 422 `SCOPE_TOO_LARGE` with `field: read_scope`; `memory.search_trace`
-does the same. Narrow it by agent, user or session, or with `read_scope` ([search cost
+vector rows returns 422 `SCOPE_TOO_LARGE` with `field: read_scope` and `ceiling`;
+`memory.search_trace` does the same. The answer carries the namespace's count in
+`vector_rows` only when the caller's labels hide no row of the namespace. Narrow it by
+agent, user or session, or with `read_scope` ([search cost
 per tenant](../../architecture/failure-and-recovery.md#search-cost-per-tenant)).
 
 `namespace_scope: "taken_up"` answers the addressed namespace as `this` does and adds a

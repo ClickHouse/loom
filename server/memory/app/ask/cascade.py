@@ -13,7 +13,7 @@ from server.core.background import create_deferred_task
 from server.core.diagnostics import codes_only
 from server.knowledge.app.source_corpus import LostCorpus
 from server.llm import endpoint_posture
-from server.memory.app.ask.pool import _AskRun, _omitted_rows
+from server.memory.app.ask.pool import _AskRun, _measured_rows, _omitted_rows
 from server.memory.app.ask.reader import _AskReader
 from server.memory.app.ask.result import _keys_cited, _keys_of
 from server.memory.app.ask.retrieval_legs import _order_window_turns
@@ -92,7 +92,8 @@ def _route_tier(
     mid_routes: str | None,
 ) -> tuple[str, str, Any, str]:
     """Pick the synthesis tier from the retrieval signals (services.
-    synth_policy). Returns (tier, reason, client, stage)."""
+    synth_policy), the top similarity being the window's first measured row's
+    (`_measured_rows`). Returns (tier, reason, client, stage)."""
     _settings = run.settings
     # Tier routing. Without a cheap client this is the single-model path,
     # labelled so the audit trail can tell it apart.
@@ -102,7 +103,11 @@ def _route_tier(
     client = llm
     stage = "ask_synthesize"
     if llm_cheap is not None or llm_mid is not None:
-        _sims = [float(getattr(m, "similarity", 0.0) or 0.0) for m in run.memories[:2]]
+        # The top hit is the window's first measured row (`_measured_rows`): a row at a
+        # constant similarity says nothing of how well the question matched, and a
+        # governed definition is served for its term whatever it scores.
+        _measured = _measured_rows(run.memories)[:2]
+        _sims = [float(getattr(m, "similarity", 0.0) or 0.0) for m in _measured]
         _top = _sims[0] if _sims else 0.0
         _second = _sims[1] if len(_sims) > 1 else 0.0
         decision = _policy.decide(

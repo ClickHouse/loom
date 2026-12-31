@@ -83533,6 +83533,7 @@
                 "writer",
                 "search",
                 "cloud_service",
+                "shard",
                 "dry_run",
                 "dry_run"
                ]
@@ -83682,6 +83683,21 @@
                "type": null,
                "required": false,
                "help": "the ClickHouse Cloud service id of the warehouse --writer registers, whose backups then hold it",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--shard"
+               ],
+               "dest": "shard",
+               "action": "_StoreAction",
+               "default": 0,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "register a shard another cell registered, under the id it gave it: an org moves between two cells only over shards both hold under one id",
                "metavar": null
               },
               {
