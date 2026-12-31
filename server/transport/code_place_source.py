@@ -563,7 +563,8 @@ def _class_method(
         or not _instance_method(lines, name)
         or not isinstance(start := head.get("start_line"), int)
         or not isinstance(end := head.get("end_line"), int)
-        or not start < method["start_line"] <= method["end_line"] <= end
+        # The first chunk of a longer definition can parse by itself.
+        or not start < method["start_line"] <= method["end_line"] == end
     ):
         return places
     signature = lines[0].strip()
@@ -573,7 +574,7 @@ def _class_method(
         or places[0]["lines"][1] != signature
         or places[1]["lines"][0] != f"{method['start_line']}: {signature}"
         or not (fields := _assigned_fields(method["body"]))
-        or method_state_target(query, symbols, fields) != 1
+        or method_state_target(query, [unnumbered(s) for s in symbols], fields) != 1
     ):
         return places
     budget = estimate_json_tokens(places)
@@ -583,14 +584,14 @@ def _class_method(
     result[1]["body"] = method["body"]
     # Keep helper matches. Take space from other outlines first and only
     # then from secondary matches, starting at the end of the page.
-    helpers = called_names(method["body"])
+    helpers = called_names(method["body"], include_type_arguments=True)
     for skeleton in (True, False):
         for i in reversed(range(2, len(result))):
             matches = result[i].get("lines")
             if (
                 not matches
                 or (rows[i].get("kind") == "class_skeleton") != skeleton
-                or bare_name(symbols[i]) in helpers
+                or bare_name(unnumbered(symbols[i])) in helpers
             ):
                 continue
             if estimate_json_tokens(result) <= budget:

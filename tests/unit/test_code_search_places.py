@@ -983,7 +983,7 @@ def _class_pair() -> list[dict[str, Any]]:
             "class Buffer:\n" + signature + "    # … body elided (indexed as its own chunk) …\n",
             symbol="cache::Buffer",
             kind="class_skeleton",
-            end_line=90,
+            end_line=28,
         ),
         _unit(
             "cache.py",
@@ -1019,6 +1019,7 @@ def test_a_method_and_its_class_can_share_a_signature_when_asked_about_state() -
         _STATE.replace("Buffer.store", "Other.store"),
         _STATE.replace("Buffer.store", "self.store"),
         _STATE.replace("size()", "Other.size()"),
+        _STATE.replace("size()", "other_missing.size()"),
         _STATE.replace("size()", "reset(42)"),
         _STATE.replace("after the call", "in isolation"),
         _STATE.replace("label", "capacity"),
@@ -1027,6 +1028,25 @@ def test_a_method_and_its_class_can_share_a_signature_when_asked_about_state() -
         "Which file has Buffer.store('conf/input.json')? What will the buffer label be?",
         "I use Buffer.store('conf/input.json'). List call sites. What will the label be?",
         "I use Buffer.store('conf/input.json'). Which tests cover the label?",
+        "I use Buffer.store('conf/input.json'). What will Message.label be?",
+        "I use Buffer.store('conf/input.json'). What will Missing.label be?",
+        "I use Buffer.store('conf/input.json'). What will Missing::label be?",
+        "I use Buffer.store('conf/input.json'). What will Missing's label be?",
+        "I use Buffer.store('conf/input.json'). What is the location of the label setter?",
+        "I use Buffer.store('conf/input.json'). What will the module name for label be?",
+        "I use Buffer.store('conf/input.json'). What is the label setter's filename?",
+        "I use Buffer.store('conf/input.json'). What will reset do to the buffer label?",
+        "I use Buffer.store('conf/input.json'). What does discard() do? What will the label be?",
+        "I use Buffer.store('conf/input.json'). What does Message.reset return for the label?",
+        "I use Buffer.store('conf/input.json'). If Buffer.reset fails, what will the label be?",
+        "List the folders for Buffer.store('conf/input.json'). What will the buffer label be?",
+        "I use Buffer.store('conf/input.json'). What is the filename of the module that sets the label?",
+        _STATE.replace("the buffer label", "Message.label"),
+        _STATE.replace("If it fails", "If Message.reset fails"),
+        _STATE.replace("the buffer label", "the other object's label"),
+        _STATE.replace("I use", "List the functions that call"),
+        _STATE.replace("I use", "Show the methods invoking"),
+        _STATE.replace("I use", "List the folders for"),
     ],
 )
 def test_an_unrelated_target_cannot_borrow_the_class_outline(query: str) -> None:
@@ -1045,6 +1065,8 @@ def test_an_unrelated_target_cannot_borrow_the_class_outline(query: str) -> None
         "range",
         "duplicate",
         "observer on page",
+        "numbered observer",
+        "short first chunk",
         "declaration",
         "incomplete",
         "nested assignment",
@@ -1064,8 +1086,11 @@ def test_uncertain_class_or_state_keeps_both_locations_unchanged(
         rows[0]["end_line"] = 23
     elif case == "duplicate":
         rows.append({**rows[1], "unit_id": "other", "symbol": "cache::Buffer::store#2"})
-    elif case == "observer on page":
-        rows.append(_unit("status.py", "def size():\n    return 0\n", symbol="s::size"))
+    elif case in {"observer on page", "numbered observer"}:
+        symbol = "s::size" if case == "observer on page" else "s::size#2"
+        rows.append(_unit("status.py", "def size():\n    return len(source)\n", symbol=symbol))
+    elif case == "short first chunk":
+        rows[0]["end_line"] = 35
     elif case == "declaration":
         rows[0]["body"] = rows[0]["body"].replace("source", "request")
     elif case == "incomplete":
@@ -1079,8 +1104,20 @@ def test_uncertain_class_or_state_keeps_both_locations_unchanged(
     else:
         rows[1]["body"] += "        self.write(12345)\n" * 20
         rows[1]["end_line"] += 20
+        rows[0]["end_line"] += 20
     ordinary = _served({"query": _STATE, "token_budget": 0}, rows)["results"]
     assert _served({"query": _STATE}, rows)["results"] == ordinary
+
+
+@pytest.mark.parametrize("writer", ["Writer", "Writer#2"])
+def test_a_generic_helper_keeps_its_class_matches(writer: str) -> None:
+    rows = _class_pair()
+    rows[1]["body"] = rows[1]["body"].replace("self.write(source)", "Writer[str](source)")
+    rows[2]["body"] = rows[2]["body"].replace("Message", "Writer")
+    rows[2]["symbol"] = f"state::{writer}"
+    ordinary = _served({"query": _STATE, "token_budget": 0}, rows)["results"]
+    places = _served({"query": _STATE}, rows)["results"]
+    assert places[2]["lines"] == ordinary[2]["lines"]
 
 
 def test_a_statement_in_a_docstring_cannot_center_the_excerpt() -> None:

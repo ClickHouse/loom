@@ -75,7 +75,14 @@ def method_state_target(query: str, symbols: list[str], fields: set[str]) -> int
     """A setup call can explain both a later observation and a field it sets."""
     setup, *requests = re.split(r"(?<=[.?!])\s+", query.strip())
     call = _QUALIFIED_CALL.search(setup)
-    if not requests or "?" in setup or not call or _LOOKUP.search(setup):
+    if (
+        not requests
+        or not re.match(r"(?:my|our|I|we)\b", setup, re.I)
+        or not call
+        or _LOOKUP.search(setup)
+        or _LOCATION.search(setup)
+        or re.search(r"\b(?:list|show|tell|give|identify)\b", setup, re.I)
+    ):
         return None
     owner, _ = spelled_names(call[0], 1)
     if not owner or len(owner[0]) < 2 or not (argument := _PATH_ARGUMENT.match(setup, call.end())):
@@ -83,6 +90,7 @@ def method_state_target(query: str, symbols: list[str], fields: set[str]) -> int
     setup = setup[: argument.start(2)] + setup[argument.end(2) :]
     if called_names(_QUALIFIED_CALL.sub(" ", setup, count=1)) or _asks_for_its_callers(setup):
         return None
+    observed = False
     asked = False
     questions = []
     for part in requests:
@@ -95,17 +103,34 @@ def method_state_target(query: str, symbols: list[str], fields: set[str]) -> int
         )
         if not question or _LOOKUP.search(question[1]) or _asks_for_its_callers(part):
             return None
-        if called_names(part[: question.start(1)]):
+        names, _ = spelled_names(part, settings.code_search_places_query_max_words + 1)
+        if any(len(parts) > 1 for parts in names) or called_names(part[: question.start(1)]):
             return None
         if called_names(question[1]):
-            if not re.fullmatch(
+            if _LOCATION.search(part) or not re.fullmatch(
                 r"what (?:will|would|does) \w+\(\) [^()]*\bafter\b[^()]*", question[1], re.I
             ):
                 return None
-        elif fields.intersection(re.findall(r"\w+", question[1])):
+            observed = True
+        else:
+            # Require the attribute as the subject. A mention in a question
+            # about another object's state does not identify this method.
+            subject = re.fullmatch(
+                r"what (?:will|would) (?:(?:the|my|its) )?(?:(\w+)(?:['’]s)? )?(\w+) be\b[^?]*\?",
+                question[1],
+                re.I,
+            )
+            if (
+                not subject
+                or subject[2] not in fields
+                or (subject[1] or "").lower()
+                not in {"", "instance", "object", owner[0][-2].lower()}
+                or _LOCATION.search(part[: question.start(1)] + subject[0][subject.end(2) :])
+            ):
+                return None
             asked = True
         questions.append(question[1])
-    if not asked or not asks_for_implementation(" ".join([setup, *requests])):
+    if not asked or not observed or not asks_for_implementation(" ".join([setup, *requests])):
         return None
     target = named_function(symbols, " ".join([setup, *questions]))
     if target is not None and bare_name(symbols[target]) == call[1]:

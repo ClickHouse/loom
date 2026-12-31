@@ -1156,8 +1156,10 @@ It normally shows up to two matching `lines` of at most 120 characters each.
   and later rejects a combination of the two, naming both arguments can put
   the default and the exception in the same excerpt. Both must fit.
 - When a Python class outline and the next result repeat a method signature,
-  MCP can show the method body once. This applies when a call with a path
-  argument precedes a question about a field the method sets. The body can
+  MCP can show the method body once. After a call with a path argument,
+  a question can ask both what a later call shows and what value a field
+  will have. If the method assigns that field and its indexed span
+  reaches the end of the class, its body can
   take the space of other outlines and secondary matches. The class keeps
   its declaration and every result keeps its location.
 - When a Python docstring leaves a branch cut off, the excerpt can instead
