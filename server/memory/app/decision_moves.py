@@ -76,7 +76,7 @@ from typing import Any, Final, Literal, NamedTuple
 from fastapi import HTTPException
 
 from server.auth.namespace_labels import LabelStateUnavailable
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, get_client, own_write_reads
 from server.core.errors import OverloadedError
@@ -220,7 +220,12 @@ MOVE_TABLES: Final[Mapping[str, tuple[MoveClass, str]]] = {
     ),
     "loom.memory_chunks": ("copied", "a long value's chunks, by insert_content_rows"),
     "loom.memory_doc_stats": ("copied", "lexical statistics, by key"),
-    "loom.memory_reinforcement": ("copied", "the reinforcement row, by key"),
+    "loom.memory_folds": ("copied", "the folded rows, by key"),
+    "loom.memory_reinforcement": (
+        "dropped",
+        "the reinforcement row an older build folds into and reads, by key; this build reads"
+        " the folded rows",
+    ),
     "loom.entity_type_rows": (
         "dropped",
         "graph rows of the namespace's entities, built again by the decision's next write;"
@@ -1350,10 +1355,16 @@ async def _purge(
     return confirmed, stale
 
 
-async def _audit_moved(org: str, to_store: str, from_store: str, moved: Mapping[str, str]) -> None:
-    """The hash-only audit row of each confirmed move (the key it was moved to -> its
-    memory id)."""
-    for memory_key, memory_id in sorted(moved.items()):
+async def _audit_moved(
+    org: str, to_store: str, from_store: str, moved: Mapping[str, MemoryRow]
+) -> None:
+    """The hash-only audit row of each confirmed move (the key it was moved to -> the
+    decision's head as the move read it). A move copies the decision's label columns, so
+    each row carries the label of that head as stored in `to_store`
+    (`decision_current.audit_version`): a narrowing moves a collection's decision into the
+    mirror with its label, and a widening moves it back, where a finished move's retry
+    (`_finish_gone`) writes nothing a note reaches."""
+    for memory_key, head in sorted(moved.items()):
         await decision_current.audit_version(
             org,
             to_store,
@@ -1361,8 +1372,9 @@ async def _audit_moved(org: str, to_store: str, from_store: str, moved: Mapping[
                 "memory_key": memory_key,
                 "action": "moved",
                 "from_namespace": from_store,
-                "memory_id": memory_id,
+                "memory_id": str(head.memory_id),
             },
+            row={**label_scope.carried(head), "namespace": to_store},
         )
 
 
@@ -1483,7 +1495,7 @@ async def _move_held(
         org,
         to_store,
         from_store,
-        {at[k]: str(todo[k].memory_id) for k in sorted(confirmed)},
+        {at[k]: todo[k] for k in sorted(confirmed)},
     )
     return out, undo + sorted(stale)
 
@@ -1579,7 +1591,7 @@ async def _finish_gone(
             org,
             to_store,
             from_store,
-            {at[k]: str(landed[k].memory_id) for k in sorted(confirmed)},
+            {at[k]: landed[k] for k in sorted(confirmed)},
         )
     return out
 

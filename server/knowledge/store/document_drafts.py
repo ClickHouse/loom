@@ -58,6 +58,12 @@ COLUMNS: tuple[str, ...] = (
     "version",
     "unserved_version",
     "beside_version",
+    # the label its author's write computed (`label_scope.HEAD_COLUMNS`) and what it holds
+    "input_namespaces",
+    "label_set_id",
+    "reach_removed",
+    "derived_from_run",
+    "label_recorded",
 )
 # Every column but the text; `bytes` is its size.
 _LIGHT = ", ".join(c for c in COLUMNS if c != "content") + ", content.size AS bytes"
@@ -202,6 +208,11 @@ def decoded(r: Mapping[str, Any]) -> DraftRow:
         bytes=int(r.get("bytes") or 0),
         unserved_version=int(r["unserved_version"]),
         beside_version=int(r["beside_version"]),
+        input_namespaces=tuple(str(e) for e in r["input_namespaces"] or ()),
+        label_set_id=int(r["label_set_id"]),
+        reach_removed=tuple(str(e) for e in r["reach_removed"] or ()),
+        derived_from_run=str(r["derived_from_run"]),
+        label_recorded=r["label_recorded"],
     )
 
 
@@ -214,6 +225,8 @@ def encoded(row: DraftRow) -> dict[str, Any]:
     out["clears"] = [tuple(p) for p in row.clears]
     out["keeps_open"] = list(row.keeps_open)
     out["anchor_commits"] = [tuple(p) for p in row.anchor_commits]
+    out["input_namespaces"] = list(row.input_namespaces)
+    out["reach_removed"] = list(row.reach_removed)
     return out
 
 

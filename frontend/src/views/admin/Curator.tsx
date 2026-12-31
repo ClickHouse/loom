@@ -32,6 +32,8 @@ import { ListState } from "../../components/ui/ListState";
 import { queueReadSignal } from "./queueReadSignal";
 import {
   cutSentence,
+  FIGURES_WITHHELD,
+  WAITING_WITHHELD,
   needNewOpinion,
   OVER_SCAN_CAP,
   QUESTIONS,
@@ -219,22 +221,20 @@ const OUTCOMES: Record<string, string> = {
   abandoned: "it never finished",
 };
 
-/** What the tab says of a pass: when it started and how it ended. */
+/** What the tab says of a pass: when it started and how it ended. `withheld`: the server
+ *  withholds its outcome with its other figures. */
 interface PassFacts {
   startedAt: string;
   status: string;
   outcome: string;
+  withheld?: boolean;
 }
 
 /** The newest pass in one line. */
 function LastPass({ pass }: { pass: PassFacts }) {
   const how = OUTCOMES[pass.outcome] ?? pass.outcome;
-  const ended =
-    pass.status === "active"
-      ? "still running"
-      : pass.status === "failed"
-        ? `failed: ${how || "no reason recorded"}`
-        : how;
+  const why = pass.withheld ? "reason withheld" : how || "no reason recorded";
+  const ended = pass.status === "active" ? "still running" : pass.status === "failed" ? `failed: ${why}` : how;
   return (
     <Line>
       Last run <ListTime time={pass.startedAt} />
@@ -361,7 +361,8 @@ function passSchedule(status: CuratorStatus) {
  *  with who can change each, its newest pass with how long it took, its model work, what it
  *  decided about its questions and its corrections, and the way to the passes on the Runs
  *  page. A pass that is still running, and a row that holds no duration, say no duration.
- *  A server that sends no state draws nothing. */
+ *  A pass whose figures the server withholds says so under its start and status. A server
+ *  that sends no state draws nothing. */
 function ScheduledPass({ status }: { status: CuratorStatus }) {
   const navigate = useStore((s) => s.navigate);
   if (!status.state) return null;
@@ -391,7 +392,17 @@ function ScheduledPass({ status }: { status: CuratorStatus }) {
           </div>
         )}
         <UnmetSetup entries={missing} />
-        {last && <LastPass pass={{ startedAt: last.started_at, status: last.status, outcome: last.outcome }} />}
+        {last && (
+          <LastPass
+            pass={{
+              startedAt: last.started_at,
+              status: last.status,
+              outcome: last.outcome,
+              withheld: last.counts_withheld,
+            }}
+          />
+        )}
+        {last?.counts_withheld && <Line>{FIGURES_WITHHELD}</Line>}
         {last?.maintenance?.matched !== undefined && (
           <Line>
             {last.maintenance.preview
@@ -549,15 +560,16 @@ function DraftsDecidedLine({ drafts }: { drafts: CuratorDrafts }) {
 
 /** For a namespace in `assist` mode with a mirrored source: the server's note on which
  *  searches count there, and how many questions of the newest pass wait for searches
- *  recorded before that rule to expire. Null in another mode, without a mirrored source and
- *  from a server that sends no note. */
-function mirroredSource(status: CuratorStatus): { note: string; waiting: number } | null {
+ *  recorded before that rule to expire, or `withheld` when the server withholds the pass's
+ *  figures. Null in another mode, without a mirrored source and from a server that sends no
+ *  note. */
+function mirroredSource(status: CuratorStatus): { note: string; waiting: number; withheld: boolean } | null {
   const note = status.mirrored_source_note;
   if (status.mode !== "assist" || !status.mirrored_source || !note) return null;
   const waiting = (status.last_pass?.questions ?? [])
     .filter((q) => q.code === "older_misses")
     .reduce((n, q) => n + q.count, 0);
-  return { note, waiting };
+  return { note, waiting, withheld: status.last_pass?.counts_withheld === true };
 }
 
 /** The count of the curator's drafted answers that wait for review, against the most
@@ -607,6 +619,7 @@ function DraftedAnswersCard({
         )}
         <DraftsDecidedLine drafts={drafts} />
         {mirrored && <Line>{mirrored.note}</Line>}
+        {mirrored?.withheld && <Line>{WAITING_WITHHELD}</Line>}
         {mirrored && mirrored.waiting > 0 && (
           <Line>
             Waiting for {fmtInt(mirrored.waiting)} {mirrored.waiting === 1 ? "question" : "questions"} recorded before

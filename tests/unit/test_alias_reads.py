@@ -97,9 +97,9 @@ async def test_a_verified_alias_names_its_person_in_the_accounts_statement() -> 
     arm = tie.sql.split("UNION ALL", 1)[1]
     assert "loom.person_aliases FINAL" in arm and "state = 'verified'" in arm
     # Matched as the rows keep them, lower-cased: at the subject's address, of the subject,
-    # or of a person the accounts are.
+    # or of a person the accounts are, both sides folded by lowerUTF8.
     assert "address = {low:String} OR person = {low:String}" in arm
-    assert "person IN (SELECT lowerUTF8(owner_email)" in arm
+    assert "lowerUTF8(person) IN (SELECT lowerUTF8(owner_email)" in arm
     # The accounts' and the subject's own, each holding at most the setting's upper bound.
     assert tie.params["low"] == "lee" and tie.params["limit"] == 9 * 50
     assert tie.sql.rstrip().endswith("LIMIT {limit:UInt32}")

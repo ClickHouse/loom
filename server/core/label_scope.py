@@ -1130,9 +1130,11 @@ SHADOW_IDS_BOUND_MAX: Final = 1_000
 class LabelScope:
     """What one request may read of one set of targets. `targets` are the namespaces the
     gate authorized, sorted, or None for an org-wide read. `unheld` maps a target to the
-    lapsed entries its rows may carry that the request does not hold; `summary_unread` says
-    the removals could not be read, so a row carrying any entry the request does not hold
-    (`allowed`) is left out. `shadows` maps a target's shadow to the label sets the request
+    lapsed entries its rows may carry that the request does not hold, and `lapsed_held` to
+    those it holds, whose rows another reader of the target may not be served, so a write
+    is judged beside none of them (`beside_write`); `summary_unread` says the removals
+    could not be read, so a row carrying any entry the request does not hold (`allowed`)
+    is left out. `shadows` maps a target's shadow to the label sets the request
     may read there, and `capped` names the shadows whose sets the loader could not read
     whole. `per_item` maps a shadow to those of its readable sets that carry items, each
     item's list having admitted the request: a read under another mode (`Rows`) leaves them
@@ -1154,7 +1156,9 @@ class LabelScope:
     `admit` (what the request holds) let the term of a shadow past `SHADOW_IDS_BOUND_MAX`
     ids, or of a capped one, apply the same rule in SQL over `loom.label_sets`; without
     `admit` (the sets are not stored in ClickHouse) a term binds the ids the scope holds,
-    and a capped shadow serves only those. `requested` maps a shadow to the open publication
+    and a capped shadow serves only those. `held` is what the request holds as the loader
+    judged it, kept on either backend: a write's pin guard judges its own label set by it
+    (`server.memory.store.conflict_candidates`). `requested` maps a shadow to the open publication
     requests naming the request that it still passes the check of (`RequestedRow`): under
     `admitted`, a read of the live heads (`REQUESTED_TABLES`) lets in the version each one
     names, and no other row of its set. `shadows_unread` says the label sets, or the grant
@@ -1169,7 +1173,10 @@ class LabelScope:
     `namespace_labels.citing`) refuses. `removals_unverified` says the removals could not
     be read (a failed read, not `label_removals_max`) or the gate check that holds a lapsed
     entry could not verify, so a row this scope hides may be one the caller reads, and a
-    citation refuses it too. `withhold` maps a shadow to the label
+    citation refuses it too. `items_judged` maps a shadow to its sets that carry items
+    whose every item the loader checked, admitted or refused: a set it lacks was checked
+    by no one (a mode that checks no item, a bound, an unverified check, a set the loader
+    did not load). `withhold` maps a shadow to the label
     sets of no items its caller reads and the request's audience does not: a search whose
     answer counts reads their rows apart (`withheld_scope`) and counts them under `label`,
     and each read that takes the scope marks its count partial for the audience until one
@@ -1194,33 +1201,35 @@ class LabelScope:
     audience cut while the scope was built, by the reason each is noted under, which each
     read that takes the scope notes for the request (`reach.note_withheld`) as its build
     did; none for a build inside `reach.noted_apart`, whose cuts stay in that block. The
-    condition reads none of `shadows_unread`, `items_unchecked`, `items_past_bound`,
-    `removals_unverified`, `withhold`, `uncounted`, `loaded`, `kept`, `left_out`,
-    `clamped`, `platform_access` and `withheld`, so `cache_key` leaves them out. `kept`
-    decides one term beside the condition,
-    `unkept_and`, which only the statements of a read of memory or of a document at a past
-    time and of the list of deleted documents (`knowledge.store.documents.list_deleted`,
-    which also binds `kept` itself for a request that reads no set of the shadow) add, and
-    nothing caches what those answer (`memory.app.past_time`, `memory.app.changes`,
-    `knowledge.app.past_time`; a list, a search and an ask at a past time take none of
-    their caches), so no cached answer depends on it.
-    `kept_person_entries` maps a shadow to the kept person entries its readable sets carry,
-    those read on the reader's own rows alone included, which those sets' ids fix: a read
-    takes the caller's own kept rows only from a shadow whose sets hold its entry, or a
-    capped one (`memory.store.sql.own_kept_read`)."""
+    condition reads none of `lapsed_held`, `shadows_unread`, `items_unchecked`,
+    `items_past_bound`, `removals_unverified`, `withhold`, `uncounted`, `loaded`, `kept`,
+    `left_out`, `clamped`, `platform_access`, `withheld`, `held` and `items_judged`, so
+    `cache_key` leaves them out. `kept` decides one term beside the condition, `unkept_and`,
+    which only the statements of a read of memory or of a document at a past time and of the
+    list of deleted documents (`knowledge.store.documents.list_deleted`, which also binds
+    `kept` itself for a request that reads no set of the shadow) add, and nothing caches
+    what those answer (`memory.app.past_time`, `memory.app.changes`,
+    `knowledge.app.past_time`; a list, a search and an ask at a past time take none of their
+    caches), so no cached answer depends on it. `kept_person_entries` maps a shadow to the
+    kept person entries its readable sets carry, those read on the reader's own rows alone
+    included, which those sets' ids fix: a read takes the caller's own kept rows only from a
+    shadow whose sets hold its entry, or a capped one (`memory.store.sql.own_kept_read`)."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    lapsed_held: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     summary_unread: bool = False
     shadows: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
     allowed: frozenset[str] = frozenset()
     capped: frozenset[str] = frozenset()
     org: str = ""
     admit: AdmitContext | None = None
+    held: AdmitContext | None = None
     shadows_unread: bool = False
     per_item: Mapping[str, frozenset[int]] = field(default_factory=dict)
     items_unchecked: bool = False
     items_past_bound: bool = False
+    items_judged: Mapping[str, frozenset[int]] = field(default_factory=dict)
     removals_unverified: bool = False
     uncounted: bool = False
     own_only: Mapping[str, frozenset[int]] = field(default_factory=dict)
@@ -1384,7 +1393,7 @@ def keeps_every_row(scope: LabelScope, target: str) -> bool:
 
 def without_shadows(scope: LabelScope) -> LabelScope:
     """`scope` over its targets' own rows: no shadow row is read."""
-    return beside_write(scope, 0)
+    return _of_set(scope, 0)
 
 
 def shadows_alone(scope: LabelScope) -> LabelScope:
@@ -1447,10 +1456,30 @@ def withheld_scope(scope: LabelScope) -> LabelScope:
 def beside_write(scope: LabelScope, label_set_id: int) -> LabelScope:
     """`scope` over the rows a write of the label set `label_set_id` (0: unlabelled) is
     judged beside: its targets' own rows and, for a labelled write, the shadow rows of its
-    own set where the request reads them. A write is never folded into, marked against or
-    refused by a row whose readers differ from its own: an unlabelled one reads no shadow
-    row, and a labelled one no row of another set, nor a row a publication request lets
-    in."""
+    own set where the request reads them, less every row that carries a lapsed removal
+    entry. A write is never folded into, marked against or refused by a row whose readers
+    differ from its own: an unlabelled one reads no shadow row, and a labelled one no row
+    of another set, nor a row a publication request lets in. Nor does either read a row
+    that carries an entry whose rule lapsed, whether the request holds it
+    (`LabelScope.lapsed_held`) or not (`unheld`): another reader of the target is not
+    served that row, but is served what the write's verdict leaves. While the removals are
+    unread, which entries lapsed is unknown, so it reads no row that carries one."""
+    own = _of_set(scope, label_set_id)
+    if own.summary_unread:
+        return replace(own, allowed=frozenset()) if own.allowed else own
+    if not own.lapsed_held:
+        return own
+    unheld = {
+        target: tuple(sorted({*own.unheld.get(target, ()), *own.lapsed_held.get(target, ())}))
+        for target in {*own.unheld, *own.lapsed_held}
+    }
+    return replace(own, unheld=unheld, lapsed_held={})
+
+
+def _of_set(scope: LabelScope, label_set_id: int) -> LabelScope:
+    """`scope` over its targets' own rows and the shadow rows of the label set
+    `label_set_id` (0: none) where the request reads them, under the removals `scope`
+    applies, and no row a publication request lets in."""
     shadows = {
         shadow: (label_set_id,)
         for shadow, ids in scope.shadows.items()
@@ -2799,8 +2828,14 @@ _CAPTURE_TURNS = (
     "and an admin, and an erasure or the chunk repair finds them by session or id"
 )
 _DOCUMENT_PART = (
-    "part of a document's stored form (bytes, parses, anchors, links, marks, drafts, held "
-    "values, tables), written with the document and read through it"
+    "part of a document's stored form (bytes, parses, anchors, links, marks, held values, "
+    "tables), written with the document and read through it"
+)
+_DRAFT = (
+    "an agent's held edit of a document, read through the document it is held over; each "
+    "version holds the label its author's write computed in the head columns "
+    "(`HEAD_COLUMNS`), with their names and types, which its publish stores on the "
+    "document and the label upkeep counts; no read condition or erasure step reads them"
 )
 _SOURCE_STATE = (
     "a source's sync state (listings, statistics, members, presenters, uploads, pushes), "
@@ -3077,6 +3112,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.knowledge_gaps",
                 "loom.memory_categories",
                 "loom.memory_doc_stats",
+                "loom.memory_folds",
                 "loom.memory_record_conflicts",
                 "loom.memory_reinforcement",
                 "loom.memory_spelling_freq",
@@ -3099,13 +3135,13 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.dataset_rows",
                 "loom.datasets",
                 "loom.document_blobs",
-                "loom.document_drafts",
                 "loom.document_open_marks",
                 "loom.document_parses",
                 "loom.knowledge_held_items",
             ),
             _DOCUMENT_PART,
         ),
+        "loom.document_drafts": _DRAFT,
         **dict.fromkeys(
             (
                 "loom.knowledge_group_members",

@@ -757,12 +757,15 @@ A fresh `bench-…` namespace is classed `bench`, so a load test does not starve
 
 ### Rate limits
 
-`server/core/ratelimit.py` keeps token buckets per (namespace, op class) and per (org, op
-class); the org tier is three times the namespace tier, except the two worker classes'
+`server/core/ratelimit.py` keeps token buckets per (org, namespace, op class) and per (org,
+op class); the org tier is three times the namespace tier, except the two worker classes'
 (`source.worker.poll` 200 / 40, `source.worker.write` 200 / 20). A subject tier per (org,
 credential, op class) takes a fraction of the org bucket (`LOOM_RATELIMIT_SUBJECT_FRACTION`,
-default 1.0, the org bucket's size). An optional per-actor tier takes a fraction of the
-namespace bucket (`LOOM_RATELIMIT_ACTOR_FRACTION`, 1.0 = off). For the two worker classes
+default 1.0, the org bucket's size). An optional per-actor tier per (org, namespace, actor,
+op class) takes a fraction of the namespace bucket (`LOOM_RATELIMIT_ACTOR_FRACTION`, 1.0 =
+off). The actor is a delegation token's bot, at an op and at a route alike, else the token's
+subject as it is in the call's org (`ratelimit.bucket_actor`), so a bot never draws a second
+budget in a namespace by coming in through a route. For the two worker classes
 (`source.worker.poll`, `source.worker.write`) a trust-domain tier per (org, trust of the
 calling agent, op class) divides the org's limit among the trust domains active in the
 last minute; it is drawn and given back with the org bucket
@@ -805,6 +808,15 @@ target org, whether or not the op names a namespace. With auth off there is no s
 and a call with no token draws nothing early: one that names a namespace draws the target
 org's bucket in the late charge, beside the namespace's where the gate checks that
 namespace and alone where it does not, and one that names none draws no bucket.
+
+The org, namespace and actor buckets are keyed on the verified token's org
+(`gates._rate_limit_org`), and on the target org only for a `*` token or a call with no
+token (above). An operator whose token is of its own org, `ops`, therefore draws `ops`'s
+buckets wherever it acts: in `acme/team` it draws the `ops` org bucket, the `(ops, team)`
+namespace bucket and its `(ops, team, platform:<subject>)` actor bucket, and spends none of
+`acme`'s budget. The `(ops, team)` bucket is also the one the members of `ops/team` draw and
+the one its work in every other org's `team` draws, so traffic in `ops/team` can refuse its
+break-glass work in `acme/team`, and the reverse.
 
 `knowledge.upload`, `knowledge.download` (as `knowledge.get`), `task.watch` (as
 `task.updates`, once per stream) and the assistant's chat route take the same two charges,

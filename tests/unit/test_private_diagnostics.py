@@ -7,8 +7,8 @@ import gc
 import inspect
 import logging
 import warnings
-from collections.abc import Coroutine
-from contextlib import nullcontext
+from collections.abc import Callable, Coroutine
+from contextlib import ExitStack, nullcontext
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -413,6 +413,156 @@ def test_private_work_that_logs_apart_inside_withheld_diagnostics_logs_nothing(
             assert request_work.mark_mirrored() and request_work.http_mirror_marked()
         with diagnostics.private_work(logs_apart=True):
             logger.warning("hidden row left")
+    assert "hidden row left" not in capsys.readouterr().out
+
+
+_WITHHELD = "a removal failed, and the rows stay"
+
+
+def _enter_private(stack: ExitStack) -> None:
+    stack.enter_context(diagnostics.private_work())
+
+
+def _enter_apart(stack: ExitStack) -> None:
+    stack.enter_context(diagnostics.private_work(logs_apart=True))
+
+
+def _mark(_stack: ExitStack) -> None:
+    assert request_work.mark_mirrored() and request_work.http_mirror_marked()
+
+
+def _apart_ended(_stack: ExitStack) -> None:
+    with diagnostics.private_work(logs_apart=True):
+        pass
+
+
+def _private_ended(_stack: ExitStack) -> None:
+    with diagnostics.private_work():
+        pass
+
+
+# Each context a `log_apart` call is made in, inside an HTTP request: the steps, in order,
+# that lead into it.
+_AROUND: dict[str, tuple[Callable[[ExitStack], None], ...]] = {
+    "an ordinary request": (),
+    "private work": (_enter_private,),
+    "a marked request": (_mark,),
+    "work that logs apart": (_enter_apart,),
+    "private work in work that logs apart": (_enter_apart, _enter_private),
+    "a request marked in work that logs apart": (_enter_apart, _mark),
+    "private work after work that logs apart": (_apart_ended, _enter_private),
+    "work that logs apart, after private work in it": (_enter_apart, _private_ended),
+}
+
+
+def _failure_logged_apart(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], around: str
+) -> str:
+    """The console output of a `log_apart` call that names an op, a row count and the error
+    text, with `_WITHHELD` as its fixed text, made while handling a `LookupError` in an HTTP
+    request whose request id is set, inside the context `around` names (`_AROUND`)."""
+    from server.core import logging_config
+    from server.core.logging_config import request_id_var
+
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])
+    monkeypatch.setattr(root, "level", root.level)
+    monkeypatch.setattr(logging_config, "_configured", False)
+    logging_config.configure_logging()
+    logger = logging.getLogger("diagnostic-test.child")
+    token = request_id_var.set("req-1")
+    try:
+        with ExitStack() as stack:
+            stack.enter_context(request_work.http_owner({}))
+            stack.enter_context(request_work.bind(request_work.RequestWork()))
+            for step in _AROUND[around]:
+                step(stack)
+            try:
+                raise LookupError("the hidden key k-secret is gone")
+            except LookupError as e:
+                diagnostics.log_apart(
+                    logger,
+                    logging.WARNING,
+                    _WITHHELD,
+                    "%s: %d row(s) stay: %s",
+                    "memory.wipe",
+                    7,
+                    e,
+                )
+    finally:
+        request_id_var.reset(token)
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "around",
+    [
+        "private work",
+        "a marked request",
+        "private work in work that logs apart",
+        "a request marked in work that logs apart",
+        "private work after work that logs apart",
+    ],
+)
+def test_a_failure_logged_apart_inside_withheld_diagnostics_logs_the_fixed_text_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], around: str
+) -> None:
+    """Fails when `log_apart`, where the diagnostics around it withhold lines (inside
+    private work, before or after private work that logs apart or nested in it, or in an
+    HTTP request a mirror leg marked, around such work or inside it), logs the op, the row
+    count, the error text or the error's type, which the empty context it logs from would
+    let through, or logs nothing at all: the operator still learns what failed, from the
+    caller's fixed text alone, with no request id."""
+    captured = _failure_logged_apart(monkeypatch, capsys, around)
+    assert "memory.wipe" not in captured and "7 row(s)" not in captured
+    assert "k-secret" not in captured and "LookupError" not in captured
+    lines = [line for line in captured.splitlines() if _WITHHELD in line]
+    assert len(lines) == 1 and "req-1" not in lines[0]
+
+
+@pytest.mark.parametrize(
+    "around",
+    [
+        "an ordinary request",
+        "work that logs apart",
+        "work that logs apart, after private work in it",
+    ],
+)
+def test_a_failure_logged_apart_where_diagnostics_allow_it_names_its_detail(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], around: str
+) -> None:
+    """Fails when `log_apart` in an unmarked request, outside private work or inside
+    private work that logs its own lines apart (which logs them in full once it ends), also
+    once private work nested in it ended, drops the op, the row count or the error text it
+    is given, logs its fixed text, logs the line twice, or logs it under the request's
+    id."""
+    captured = _failure_logged_apart(monkeypatch, capsys, around)
+    lines = [line for line in captured.splitlines() if "memory.wipe" in line]
+    assert len(lines) == 1 and "req-1" not in lines[0]
+    assert "memory.wipe: 7 row(s) stay: the hidden key k-secret is gone" in lines[0]
+    assert _WITHHELD not in captured
+
+
+def test_private_work_that_logs_apart_drops_its_lines_once_a_mark_falls_inside_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a record logged inside `private_work(logs_apart=True)`, entered in an
+    unmarked HTTP request that a mirror leg marks before the block ends, reaches the console
+    once it ends, logged before the mark or after it: the empty context it would be logged
+    from drops nothing, and the request's diagnostics now withhold it."""
+    from server.core import logging_config
+
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])
+    monkeypatch.setattr(root, "level", root.level)
+    monkeypatch.setattr(logging_config, "_configured", False)
+    logging_config.configure_logging()
+    logger = logging.getLogger("diagnostic-test.child")
+    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+        with diagnostics.private_work(logs_apart=True):
+            logger.warning("hidden row left before the mark")
+            assert request_work.mark_mirrored() and request_work.http_mirror_marked()
+            logger.warning("hidden row left after the mark")
     assert "hidden row left" not in capsys.readouterr().out
 
 

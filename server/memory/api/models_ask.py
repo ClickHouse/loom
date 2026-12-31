@@ -162,9 +162,10 @@ class MemoryAskInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # what replaced it. Off (the default): retired rows leave the pool and the stale
     # sentences that restate them are masked.
     include_superseded: bool = False
-    # Precedent reuse: serve the earlier synthesized answer to
-    # this question+shape when the synthesis window is byte-identical (same
-    # keys, same content hashes) to the one it was written from; no LLM call.
+    # Precedent reuse: serve the earlier synthesized answer to this
+    # question+shape, with no LLM call, when the synthesis window is
+    # byte-identical to the one it was written from (same keys, same content
+    # hashes, and for a superseded row the same replacing row and day).
     # None = the server setting (LOOM_MEMORY_ASK_PRECEDENTS, default off);
     # False forces a fresh synthesis (benches), True opts in for this call.
     precedents: bool | None = None

@@ -171,7 +171,7 @@ from server.knowledge.domain.chunking import (
 )
 from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
-from server.knowledge.domain.drafts import drafted_evidence
+from server.knowledge.domain.drafts import drafted_evidence, publish_label
 from server.knowledge.domain.frontmatter import Refused, merge_decisions
 from server.knowledge.domain.legal_holds import (
     EMPTY,
@@ -1864,7 +1864,10 @@ def _version_rows(
     `now`, as for a draft's publish (`published_by`), whose row names its publisher at
     that time. `now` is when the rows are stored: each chunk's `created_at`. A labelled
     write's label (`KnowledgeUpsertInput._label_columns`) is the row's in place of
-    `prior`'s, and the chunks take it from the row."""
+    `prior`'s, and the chunks take it from the row; a draft's publish (`published_by`)
+    stores the label its author's write computed as that write over `prior` would
+    (`drafts.publish_label`)."""
+    label = getattr(body, "_label_columns", {})
     metadata = json.dumps(body.metadata, sort_keys=True)
     # A publisher's name is dated by the row's `ingested_at`: a publish takes its own time.
     written_at = now if published_by or plan.written_at is None else plan.written_at
@@ -1903,7 +1906,7 @@ def _version_rows(
         author_kind=kind,
         evidence_class=plan.evidence_class,
         **(sticky or {}),
-        **getattr(body, "_label_columns", {}),
+        **(publish_label(label, prior) if published_by else label),
     )
     doc_row["unfurl_json"] = _unfurl_json(unfurled, doc_row)
     chunk_rows = knowledge_repo.build_chunk_rows(
@@ -1972,6 +1975,13 @@ def _publish_over_none(publish: DraftPublish | None, row: DocumentRow | None) ->
         and not _live_id(row)
         and row.version <= publish.unserved_version
     )
+
+
+def built_on(publish: DraftPublish, row: DocumentRow | None) -> DocumentRow | None:
+    """The row a draft's `publish` builds on as stored, of `row`, the address's row under
+    the name it lands in: `row`, or None when it decides over it as over none
+    (`_publish_over_none`)."""
+    return None if _publish_over_none(publish, row) else row
 
 
 @dataclass(frozen=True)
@@ -2311,7 +2321,9 @@ def proposal_of(
     who publishes it did not write it; None stores neither. `source_class`: the class the
     write would store over the document the draft is held over (`_stored_class`), which
     the draft row stores, so a draft of a live document's text holds no weaker class than
-    that document."""
+    that document. The draft stores the label the write computed before its claim
+    (`_label_columns`, empty for a write that computed none), which its publish stores as
+    the write would have (`drafts.drafted_label`)."""
     sources = body.derived_from
     return drafts.Proposal(
         title=body.title,
@@ -2330,6 +2342,7 @@ def proposal_of(
         ),
         author_kind="" if kind is None else provenance.declared_kind(body.author_kind, kind),
         evidence_class="" if kind is None else drafted_evidence(body.evidence_class),
+        label=getattr(body, "_label_columns", {}),
     )
 
 
@@ -2501,7 +2514,7 @@ async def _publish_under_claim(
         # not served: the version the author's write would have removed with its row
         with private_work(logs_after=True), op_named():
             found = await documents_repo.get_one(body.org, other, body.source_uri, own_write=True)
-    seen = None if _publish_over_none(publish, head) else head
+    seen = built_on(publish, head)
     await _holds_kept(body, head, seen, held=held)
     if found is None or not _live_id(found) or found.version != publish.beside_version:
         return held, _UnderClaim(seen)
@@ -7121,10 +7134,12 @@ async def _audit_batch(
     batch: KnowledgeBulkAddInput, out: KnowledgeBulkAddOutput, found: Sequence[LabelSet]
 ) -> None:
     """The one audit row of the entries of `batch` (each labelled `found`) the batch path
-    stored, published or held as a draft, as memory.bulk_set leaves for its batch: their
-    addresses and revisions, the writer rule and kind and, by address, the other label
-    fields of each entry whose label is not computed from the writer's reads alone
-    (`labels.bulk_audit_fields`). None when it stored nothing."""
+    stored, published or held as a draft, as memory.bulk_set leaves for its batch: the
+    addresses and revisions of the first `labels.AUDITED_ENTRIES` of them, the writer rule
+    and kind and, by address, the other label fields of each of those whose label is not
+    computed from the writer's reads alone (`labels.bulk_audit_fields`), and the labels
+    the request noted at the address of every one it counts (`audit_label.noted_labels`),
+    so the row is served only to a reader of each. None when it stored nothing."""
     revisions = {
         o.source_uri: o.revision for o in out.outcomes or () if o.written or o.outcome == "draft"
     }
@@ -7134,17 +7149,21 @@ async def _audit_batch(
     if not stored:
         return
     named = stored[: write_labels.AUDITED_ENTRIES]
+    subject: dict[str, Any] = {
+        "count": len(stored),
+        "source_uris": [e.source_uri for e, _ in named],
+        "revisions": [revisions[e.source_uri] for e, _ in named],
+        **write_labels.bulk_audit_fields([(e.source_uri, f) for e, f in named]),
+    }
+    # The labels noted at every address `count` counts, named or not.
+    every = {**subject, "source_uris": [e.source_uri for e, _ in stored]}
+    subject[audit_label.FIELD] = audit_label.noted_labels(batch.org, batch.namespace, every)
     await audit.emit(
         event_type=KNOWLEDGE_BULK_ADD,
         org=batch.org,
         namespace=batch.namespace,
         actor=writer_actor() or "-",
-        subject={
-            "count": len(stored),
-            "source_uris": [e.source_uri for e, _ in named],
-            "revisions": [revisions[e.source_uri] for e, _ in named],
-            **write_labels.bulk_audit_fields([(e.source_uri, f) for e, f in named]),
-        },
+        subject=subject,
     )
 
 

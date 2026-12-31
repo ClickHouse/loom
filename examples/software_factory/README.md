@@ -8,7 +8,7 @@ Run the Python E2E example with a local Docker daemon:
 ```bash
 python3 -m examples.software_factory plan
 python3 -m examples.software_factory plan --pilot-task pallets__flask-4230
-ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --pilot-task pallets__flask-4230 --output ./factory-pilot
+ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --pilot-task pallets__flask-4230 --max-spend-usd 30 --output ./factory-pilot
 ```
 
 Harbor runs its built-in Claude Code agent in a normal checkout. Claude follows
@@ -71,7 +71,7 @@ the selection frozen in the launch record.
 Run the callback-order pilot with provider prompt caching disabled:
 
 ```bash
-python3 -m examples.software_factory run --pilot-task pallets__flask-4230 --loom-schema-profile compact --disable-prompt-caching --output ./factory-uncached
+python3 -m examples.software_factory run --pilot-task pallets__flask-4230 --loom-schema-profile compact --disable-prompt-caching --max-spend-usd 30 --output ./factory-uncached
 ```
 
 For fresh provider cache starts, set `FACTORY_ANTHROPIC_WORKSPACE_MANIFEST` to the
@@ -90,7 +90,7 @@ Anthropic's cache reads and writes for each complete Claude Code session.
 Omit `--pilot-task` to run the full matrix:
 
 ```bash
-ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --output ./factory-run
+ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --max-spend-usd 200 --output ./factory-run
 ```
 
 Harbor's native trajectory supplies total tool calls, Loom tool calls and reported
@@ -109,10 +109,15 @@ The independent verifier provides the executable issue grade.
 
 The launcher automates dependencies, isolated services, indexes, historical memory and
 native Harbor jobs. Coding, control solutions, indexing, builds and grading have no
-execution deadline. `run --attempt-budget-usd` caps each coding session; [the
-architecture](../../docs/architecture/software-factory-evaluation.md) says what the cap
-stops and what stays uncapped. Harbor does not retry failed trials. Explicit resume
-preserves frozen inputs and refuses interrupted paid requests that need reconciliation:
+execution deadline. `run --attempt-budget-usd` caps each coding session, and the
+required `run --max-spend-usd` stops the run between attempts; [the
+architecture](../../docs/architecture/software-factory-evaluation.md) says what each
+cap stops and what stays uncapped. The commands here set `--max-spend-usd` to the
+plan's attempts and blind judgments at the $3.60 planning figure, rounded up to $10.
+That leaves $8.40 for setup spend in a pilot and $5.60 in the full matrix; within it,
+every attempt and judgment runs when none costs more. Harbor does not retry failed
+trials. Explicit resume preserves frozen inputs and refuses interrupted paid requests
+that need reconciliation:
 
 ```bash
 ANTHROPIC_API_KEY=... python3 -m examples.software_factory resume --output ./factory-run

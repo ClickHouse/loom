@@ -653,7 +653,7 @@ class WrittenCH(KeptCH):
 # The tables a decision move's keyed copy reads and writes (`move_store.copy_rows`).
 _MOVED_TABLES = (
     "memory_doc_stats",
-    "memory_reinforcement",
+    "memory_folds",
     "decision_rederivations",
     "memory_code_links",
     "memory_event_refs",
