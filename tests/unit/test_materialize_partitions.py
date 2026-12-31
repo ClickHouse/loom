@@ -73,7 +73,8 @@ class FakeCH:
     fetched it, or a killed one), 'r' running, 'd' done, 'f' failing. A
     mutation builds what it names when a read first lists it as done, unless
     the partition is in `deaf` (Cloud's build-nothing case); the first `stale`
-    checks of the parts after that see the parts before it."""
+    checks of the parts after that see the part from before it, under its old
+    name (an older part's copy is fetched already)."""
 
     def __init__(
         self,
@@ -95,7 +96,8 @@ class FakeCH:
         # The current name of each partition's part, and of its older part.
         self.names = {p: f"{p}_1_1_0" for p in built}
         self.older_names = {p: f"{p}_0_0_0" for p in self.older}
-        self.version = 1  # the number of the latest mutation
+        self.version = 1  # the last block number given out; a mutation takes the next
+        self.old_names: dict[str, str] = {}
         self.index_names = ["content_excerpt_cased_text", BLOOM, "memory_key_ngram"]
         self.bloom_probes: list[tuple[str, str]] = []
         self.alters: list[str] = []
@@ -198,6 +200,7 @@ class FakeCH:
         if "IN PARTITION ID '" not in command:
             return
         self.old_parts = {p: set(names) for p, names in self.built.items()}
+        self.old_names = dict(self.names)
         self.old_checks = self.stale
         self.unseen_left, self.answered_left = self.unseen, self.unseen_from
         partition = command.split("IN PARTITION ID '")[1].split("'")[0]
@@ -214,7 +217,8 @@ class FakeCH:
 
     def _parts(self, partition: str) -> list[str]:
         older = [self.older_names[partition]] if partition in self.older else []
-        return [*older, self.names[partition]]
+        stale = self.view is self.old_parts
+        return [*older, (self.old_names if stale else self.names)[partition]]
 
     def _renamed(self, part: str) -> str:
         """`part` as the latest mutation writes it."""
@@ -463,8 +467,9 @@ def test_a_part_the_plan_never_finds_counts_as_unbuilt(clock: ManualClock) -> No
 def test_a_part_found_with_the_index_is_probed_once_in_a_check() -> None:
     # The partition holds an older part with the index and a part without it, and the
     # build renames both. The check's first poll finds the renamed older part with the
-    # index, then the newer part without it, as a replica serving the parts from before
-    # the build answers, and polls again: the older part is not probed on that poll.
+    # index, then the newer part under its old name, as a replica that has not fetched the
+    # build's copy of it yet answers, and polls again: the older part is not probed on
+    # that poll.
     ch = FakeCH({"202401": set()}, older={"202401": {BLOOM}}, stale=1)
     assert mp.main([*BLOOM_ARGS, "--yes"], ch=ch) == 0
     assert len(ch.alters) == 1
