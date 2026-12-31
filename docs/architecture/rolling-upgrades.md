@@ -30660,7 +30660,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1167. **`cost.summary` joins a call's compute by the call tag the server minted for it**
+1170. **`cost.summary` joins a call's compute by the call tag the server minted for it**
       (migration 543: `call_tag` on `loom.agent_events` and
       `loom.agent_events_private`, a `UUID` that reads the zero UUID where no tag was
       written; no wire field): N mints a call tag of 128 random bits for each call and
