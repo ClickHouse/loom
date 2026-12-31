@@ -312,14 +312,13 @@ def receipt_subject(
     late: bool | None = None,
     purged: int | None = None,
     hold_ids: Sequence[int] = (),
-    decisions_kept: int | None = None,
-    copies_reached: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """The subject of every `COPIES_PURGED` row: the source, its kind, the cause and how it
     was decided, the records removed and deferred, and when no live copy was left, always;
     each of the other keys only when given, so every purge's row has one shape and an
-    unset key never reads as null. Ids, names, counts and times only. A caller with a
-    principal reads the counts null and no `hold_ids` (`receipts.uncounted`)."""
+    unset key never reads as null. Ids, names, counts and times only. Stored whole, and
+    read without its counts and holds by a reader `purge_counts_shown` does not admit
+    (`uncounted_receipt`)."""
     subject: dict[str, Any] = {
         "source": source,
         "source_id": source_id,
@@ -336,8 +335,31 @@ def receipt_subject(
         "late": late,
         "purged": purged,
         "hold_ids": [int(h) for h in hold_ids],
-        "decisions_kept": decisions_kept,
-        "copies_reached": [dict(c) for c in copies_reached],
     }
     subject.update((k, v) for k, v in optional.items() if v not in ("", None, []))
     return subject
+
+
+# The keys of a `COPIES_PURGED` subject that count the source's copies.
+RECEIPT_COUNTS: Final = ("removed", "purged", "deferred")
+
+
+def purge_counts_shown(*, principal: bool) -> bool:
+    """Whether a reader is served a source purge's counts and the holds that defer its
+    copies, in its receipt (`failure_reason.caller_audit_subject`) and in the purge's
+    queue entry (`knowledge.source.list`, `inspect`): only one with no `principal` (auth
+    off, a host command), from whom no copy is hidden. The counts take the source's copies
+    at every home, its namespace's mirror among them, which each reader reads through its
+    own access list, and a hold named says a copy was deferred; the copies are gone once
+    the purge has counted them, so no reader with a principal, a namespace admin included,
+    can be judged to read them all."""
+    return not principal
+
+
+def uncounted_receipt(subject: Mapping[str, Any]) -> dict[str, Any]:
+    """A `COPIES_PURGED` subject as a reader `purge_counts_shown` does not admit gets it: each
+    count it holds (`RECEIPT_COUNTS`) null, and no `hold_ids`. Its source, cause, mechanism
+    and times stay."""
+    cut = {k: v for k, v in subject.items() if k != "hold_ids"}
+    cut.update((k, None) for k in RECEIPT_COUNTS if k in cut)
+    return cut

@@ -29947,19 +29947,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_receipt_counts.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1147. **A source purge's receipt is cut as a caller with a principal reads it** (no
-      migration, no setting, no stored form, no wire field;
-      `failure_reason.caller_audit_subject`, `receipts.uncounted`). Both builds write the
-      `knowledge.source.copies_purged` row whole. `audit.list` and `erasure.export` on N
-      serve a caller with a principal such a row with `removed`, `purged`, `deferred` and
-      `decisions_kept` null and no `hold_ids`, rows N-1 or an older build wrote included,
-      and `namespace.snapshot` on N writes it so into its audit tail for every caller, auth
-      off included; `row_hash` is then `''`. With auth off `audit.list` and
-      `erasure.export` serve the row as stored. While both builds serve, N-1 still serves
-      the stored counts and holds to every caller and writes them into a snapshot's audit
-      tail. A dashboard N-1 served words a receipt N cut as 0 copies deleted for good; one
-      N served words a receipt N-1 served whole with its counts. A rollback needs no step.
-      `tests/unit/test_revocation_purge.py` and `tests/unit/test_source_revocation.py`
+1147. **A source purge's counts and holds go to a caller with no principal alone, in its
+      receipt and in its queue entry** (no migration, no setting, no stored form;
+      `removals.purge_counts_shown`, `removals.uncounted_receipt`,
+      `failure_reason.caller_audit_subject`; `removed`, `purged` and `deferred` of
+      `knowledge.source.list` and `knowledge.source.inspect`'s `revocation` become nullable).
+      Both builds write the `knowledge.source.copies_purged` row whole. `audit.list` and
+      `erasure.export` on N serve a caller with a principal, a namespace admin included,
+      such a row with `removed`, `purged` and `deferred` null and no `hold_ids`, rows N-1 or
+      an older build wrote included, and `audit.list` answers its `row_hash` as `''`;
+      `namespace.snapshot` on N writes it so into its audit tail for every caller, auth off
+      included. N's `knowledge.source.list` and `knowledge.source.inspect` answer such a
+      caller, and a read narrowed to an audience, each `revocation` with `removed`,
+      `purged`, `deferred` and `hold_ids` null. With auth off N serves the counts and holds
+      in each. While both builds serve, N-1 still serves the stored row whole to every
+      caller and writes it into a snapshot's audit tail, and its list and inspect still
+      give a namespace admin the counts and holds and any other reader the counts of a
+      source whose access is not mirrored. A dashboard N-1 served words a receipt N cut as 0
+      copies deleted for good and a revocation N answered without counts as purged with
+      nothing deferred, as an older `loom` CLI prints it; one N served words what N-1
+      answers with its counts. An older Rust SDK reads those counts as integers and fails
+      to decode such an answer of list or inspect; the other SDKs read the null. A rollback
+      needs no step. `tests/unit/test_revocation_purge.py`,
+      `tests/unit/test_source_revocation.py` and `tests/unit/test_knowledge_sources.py`
       check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them

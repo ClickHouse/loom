@@ -1713,26 +1713,26 @@ class KnowledgeSourceRevocation(BaseModel):
         "LOOM_ROLLING_REVOCATION_PURGE_S as it was then, ISO UTC."
     )
     done_at: str = Field(default="", description="When the purge finished, ISO UTC; '' before.")
-    removed: int = Field(
-        default=0,
-        description="Copies removed: purged and deferred, once the purge is done; 0 before, "
-        "and for a source whose copies are in a mirror to anyone but an admin of the namespace.",
+    removed: int | None = Field(
+        default=None,
+        description="Copies removed, purged and deferred, once the purge is done; 0 before. "
+        "Null to a caller with a principal and to a read narrowed to an audience: the counts "
+        "take copies a reader may not read.",
     )
-    purged: int = Field(
-        default=0,
-        description="Copies purged for good, once the purge is done; 0 before, and for a "
-        "source whose copies are in a mirror to anyone but an admin of the namespace.",
+    purged: int | None = Field(
+        default=None,
+        description="Copies purged for good, once the purge is done; 0 before; null where "
+        "`removed` is.",
     )
-    deferred: int = Field(
-        default=0,
+    deferred: int | None = Field(
+        default=None,
         description="Copies a legal hold keeps, each purged once its holds are released, "
-        "once the purge is done; 0 before, and for a source whose copies are in a mirror to "
-        "anyone but an admin of the namespace.",
+        "once the purge is done; 0 before; null where `removed` is.",
     )
     hold_ids: list[str] | None = Field(
         default=None,
-        description='The legal holds that defer copies ("H-7"), to an admin of the '
-        "namespace whose read is not narrowed to an audience; null for anyone else.",
+        description='The legal holds that defer copies ("H-7"); null where `removed` is, '
+        "since a hold named says a copy was deferred.",
     )
 
 

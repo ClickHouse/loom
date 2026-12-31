@@ -2100,16 +2100,18 @@ unfinished mutation held the leg back it can have purged some of the source's, i
 window closing hours later. One `knowledge.source.copies_purged` audit row in the registry
 namespace is the receipt: the source, the cause, the mechanism, the counts, the times
 (`learned_at`, `due_by`, whether it ran `late`) and the holds that keep the deferrals it
-counted. The row is stored whole, the compliance record, and `audit.list` and
-`erasure.export` serve a caller with a principal its counts as `null` and no `hold_ids`
-(`failure_reason.caller_audit_subject`, `receipts.uncounted`): the counts take the copies at
+counted. The row is stored whole, the compliance record. The counts take the copies at
 every home, the mirror's among them, which each reader reads through its own access list,
-and a named hold says a copy was deferred. The copies are gone by the time the row is read,
-so no such caller can be judged to read them all. With auth off the row is served as stored
-([audit log](../features/observability/audit.md#the-row)). The receipt is filed and the
-entry written `done` under the sources lease, unless a home was added since the walk ended. A pass cut anywhere is run again whole:
-`privacy_remove` writes its records before its tombstones, the next pass reads them, and a
-pass that finds the entry's receipt filed already files no second one.
+and a named hold says a copy was deferred; the copies are gone once the purge has counted
+them, so no reader with a principal, a namespace admin included, can be judged to read them
+all. So the counts and the holds go to a caller with no principal alone
+(`removals.purge_counts_shown`): `audit.list` and `erasure.export` serve any other caller
+the row with its counts `null` and no `hold_ids` (`removals.uncounted_receipt`), and with
+auth off as stored ([audit log](../features/observability/audit.md#the-row)). The receipt
+is filed and the entry written `done` under the sources lease, unless a home was added
+since the walk ended. A pass cut anywhere is run again whole: `privacy_remove` writes its
+records before its tombstones, the next pass reads them, and a pass that finds the entry's
+receipt filed already files no second one.
 
 The leg marks the pass behind, so the next one runs
 `knowledge_source_governance_behind_interval_seconds` later, only for work it can go on
@@ -2123,15 +2125,16 @@ as it stays stuck. The pass outcome counts the first three (`mode_unread`, `hold
 `knowledge.source.list` and `knowledge.source.inspect` answer the entry of a listed source
 as `sync.revocation`: its state, times and, once done, counts. It is shown to whom the rest
 of the sync block is (an assigned source's to every reader of the namespace, any other's to
-a caller shown the source's details) and to a namespace admin, whose audit log holds the
-receipt. The counts and the deferring holds go to the admin, and the counts to anyone else
-only for a source whose copies are not in a mirror. A source the list no longer shows, such
-as a connected source whose account was disconnected, has its pending entry in the list's
-`revoked_sources` (its name and `revocation`, the first 100 by name): an assigned source's
-to every reader of the namespace, any other's to a namespace admin alone, as a stopped
-source's details are shown to no one. A read narrowed to an audience is answered throughout
-as a reader who is no admin is, so it names no hold. Once such a source's purge is done it
-leaves the list, and its receipt is in the audit log. The gauge
+a caller shown the source's details) and to a namespace admin, who manages the source. Its
+counts and deferring holds follow the receipt's rule: a caller with no principal reads them,
+and every other caller, a namespace admin included, reads `removed`, `purged` and
+`deferred` as `null` and `hold_ids` as `null`, as does a read narrowed to an audience. A
+source the list no longer shows, such as a connected source whose account was disconnected,
+has its pending entry in the list's `revoked_sources` (its name and `revocation`, the first
+100 by name): an assigned source's to every reader of the namespace, any other's to a
+namespace admin alone, as a stopped source's details are shown to no one. Once such a
+source's purge is done it leaves the list, and its receipt is in the audit log, with its
+counts for a caller with no principal. The gauge
 `loom.knowledge.revocation_purge_overdue` counts the pending entries past their `due_by`
 once the leg has run
 ([`LoomRevocationPurgeOverdue`](../operations/alerts.md#loomrevocationpurgeoverdue)), and

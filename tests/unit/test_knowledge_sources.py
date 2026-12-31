@@ -23,6 +23,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 import server.auth.authz as authz
 from server.auth import reach
 from server.auth.authz import Role, check_authorized
+from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import instances, leases, rmt_carry
 from server.core.ch import sequential_reads_active
@@ -520,40 +521,51 @@ def _purged_source(fake: _Store) -> KnowledgeSource:
     return src
 
 
-def test_list_and_inspect_show_a_revocation_purge_its_holds_to_an_admin_alone(
-    fake: _Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a source's revocation purge is left out of its sync block, when its
-    deferring holds are shown to a caller who is not an admin of the namespace, or when
-    a mirrored source's counts are shown to anyone but such an admin."""
-    src = _purged_source(fake)
+# What a revocation block answers of a done purge: its state and times, then its counts
+# and holds as a caller with no principal reads them, and as every other caller does.
+_PURGE_TIMES = {
+    "state": "done",
+    "learned_at": "2026-04-01T09:00:00+00:00",
+    "due_by": "2026-04-01T10:00:00+00:00",
+    "done_at": "2026-04-01T09:40:00+00:00",
+}
+_PURGE_COUNTED = {"removed": 14, "purged": 12, "deferred": 2, "hold_ids": ["H-3"]}
+_PURGE_WITHHELD = {"removed": None, "purged": None, "deferred": None, "hold_ids": None}
+
+
+def _revocation_blocks(src: KnowledgeSource, auth: AuthInfo | None) -> list[dict[str, Any]]:
+    """The revocation block of `src` as list and inspect answer it to `auth`."""
     listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
     inspected = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=src.name)
-    for admin in (True, False):
-        monkeypatch.setattr(app._WorkerViewer, "admin", AsyncMock(return_value=admin))
+    set_current_auth(auth)
+    try:
         entry = asyncio.run(app.handle_knowledge_source_list(listed)).sources[0]
         shown = asyncio.run(app.handle_knowledge_source_inspect(inspected))
-        for sync in (entry.sync, shown.sync):
-            assert sync.revocation is not None
-            got = sync.revocation.model_dump()
-            assert got == {
-                "state": "done",
-                "learned_at": "2026-04-01T09:00:00+00:00",
-                "due_by": "2026-04-01T10:00:00+00:00",
-                "done_at": "2026-04-01T09:40:00+00:00",
-                "removed": 14,
-                "purged": 12,
-                "deferred": 2,
-                "hold_ids": ["H-3"] if admin else None,
-            }
-    fake.rows[(ORG, NS, src.name)] = dataclasses.replace(src, access=domain.MIRRORED_ACCESS)
-    for admin, counts in ((False, (0, 0, 0)), (True, (14, 12, 2))):
+    finally:
+        set_current_auth(None)
+    blocks = [entry.sync.revocation, shown.sync.revocation]
+    assert None not in blocks
+    return [b.model_dump() for b in blocks if b is not None]
+
+
+@pytest.mark.parametrize("access", ["shared", domain.MIRRORED_ACCESS])
+def test_list_and_inspect_give_a_revocation_purge_s_counts_to_a_caller_with_no_principal_alone(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, access: str
+) -> None:
+    """Fails when a source's revocation purge is left out of its sync block, or when its
+    counts or deferring holds are shown to a caller with a principal, a namespace admin
+    included, whatever the source's access: they count the source's copies at every home,
+    its namespace's mirror among them, as its receipt in the audit log does, which such a
+    caller reads without them. With auth off they are shown."""
+    src = _purged_source(fake)
+    if access != "shared":
+        src = fake.rows[(ORG, NS, src.name)] = dataclasses.replace(src, access=access)
+    for admin in (True, False):
         monkeypatch.setattr(app._WorkerViewer, "admin", AsyncMock(return_value=admin))
-        revocation = (
-            asyncio.run(app.handle_knowledge_source_list(listed)).sources[0].sync.revocation
-        )
-        assert revocation is not None
-        assert (revocation.removed, revocation.purged, revocation.deferred) == counts
+        assert _revocation_blocks(src, None) == [_PURGE_TIMES | _PURGE_COUNTED] * 2
+        for role in (Role.ADMIN, Role.VIEWER):
+            got = _revocation_blocks(src, _auth(role))
+            assert got == [_PURGE_TIMES | _PURGE_WITHHELD] * 2, (admin, role)
 
 
 def _narrowed() -> contextlib.AbstractContextManager[None]:
@@ -595,11 +607,10 @@ def test_a_source_read_narrowed_to_an_audience_is_no_administrator_s(
 def test_list_and_inspect_narrowed_to_an_audience_answer_a_revocation_purge_as_to_a_reader(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a source read narrowed to an audience names the holds that defer a
-    revocation purge, lists the purge of a source the list does not hold, counts a
-    mirrored source's, or answers the purge's state, times or counts otherwise for a
-    source whose copies are in no mirror, or when an admin's read for the caller alone
-    names no hold."""
+    """Fails when a source read narrowed to an audience, with auth off, names the holds
+    that defer a revocation purge or counts its copies, lists the purge of a source the
+    list does not hold, or answers the purge's state or times otherwise, or when a read
+    for the caller alone with auth off names no hold."""
     src = _purged_source(fake)
     done = fake.revocations[src.source_id]
     # A source the list does not hold, whose purge is pending again under the hold.
@@ -634,14 +645,7 @@ def test_list_and_inspect_narrowed_to_an_audience_answer_a_revocation_purge_as_t
         "inspect": ("done", 2, ["H-3"]),
         "revoked old-drive": ("pending", 2, ["H-3"]),
     }
-    assert narrowed == {where: {**alone[where], "hold_ids": None} for where in ("list", "inspect")}
-    fake.rows[(ORG, NS, src.name)] = dataclasses.replace(src, access=domain.MIRRORED_ACCESS)
-    with _narrowed():
-        counted = read()
-    assert {w: (b["removed"], b["purged"], b["deferred"]) for w, b in counted.items()} == {
-        "list": (0, 0, 0),
-        "inspect": (0, 0, 0),
-    }
+    assert narrowed == {where: alone[where] | _PURGE_WITHHELD for where in ("list", "inspect")}
 
 
 def test_a_connected_sources_revocation_purge_is_shown_to_its_admins_not_its_readers(
@@ -722,7 +726,7 @@ def test_list_answers_the_pending_purge_of_a_source_it_no_longer_lists(
         assert (shown.state, shown.due_by, shown.hold_ids) == (
             "pending",
             "2026-04-01T10:00:00+00:00",
-            [] if admin else None,
+            [],
         )
         assert out.sources[0].sync.revocation is not None
 

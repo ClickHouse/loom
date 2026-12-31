@@ -23,7 +23,7 @@ from server.core.audit_label import without_items, without_labels
 from server.core.errors import stored_caller_text
 from server.identity.domain.label_settings_audit import CHANGED_EVENT as LABEL_SETTINGS_EVENT
 from server.identity.domain.label_settings_audit import scoped_label_subject
-from server.knowledge.domain.removals import COPIES_PURGED
+from server.knowledge.domain import removals
 from server.memory.domain.audit_naming import NAMING_EVENTS, scoped_naming_subject
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
@@ -108,7 +108,7 @@ _REASON_FIELDS = {"erasure.failed": "error", "erasure.abandoned": "last_error"}
 # The audit events whose subject carries counts of rows not every reader is served: a
 # completed saga's steps' rows, census and stores reached, a failed or abandoned one's
 # residue, and a source purge's receipt, which counts the source's copies at every home.
-_COUNTED_EVENTS = frozenset({"erasure.completed", *_REASON_FIELDS, COPIES_PURGED})
+_COUNTED_EVENTS = frozenset({"erasure.completed", *_REASON_FIELDS, removals.COPIES_PURGED})
 
 
 def caller_audit_subject(
@@ -173,12 +173,9 @@ def caller_audit_subject(
     or residue of a store reached, residue count or residue failure counts. A failed or an
     abandoned saga's subject names no scope, so a caller with a principal reads it without
     them whatever the scope. A source purge's receipt (`knowledge.source.copies_purged`)
-    keeps its counts only for a caller who `reads_counts` too: it counts the source's
-    copies at every home, its namespace's mirror among them, whose copies each reader
-    reads through its own access list, and the copies are gone by the time it is read, so
-    no caller with a principal can be judged to read them all. For any other its copies
-    removed, purged and deferred, and the holds that defer them, are cut
-    (`receipts.uncounted`). Each default withholds."""
+    keeps its counts and the holds that defer its copies only for a caller who
+    `reads_counts` too (`removals.purge_counts_shown`), and is cut for any other
+    (`removals.uncounted_receipt`). Each default withholds."""
     subject = without_labels(subject)
     if withhold_items:
         subject = without_items(subject)
@@ -213,6 +210,9 @@ def _counted_subject(
     with a principal; without them otherwise (`caller_audit_subject`)."""
     from server.erasure.domain import receipts  # it imports this module
 
+    if event_type == removals.COPIES_PURGED:
+        shown = removals.purge_counts_shown(principal=not reads_counts)
+        return parsed if shown else removals.uncounted_receipt(parsed)
     if event_type == "erasure.completed":
         scope_type = str(parsed.get("scope_type") or "")
         withheld = receipts.counts_withheld(scope_type, caller=not reads_counts)

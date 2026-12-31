@@ -16,7 +16,6 @@ from typing import Any
 import pytest
 
 from server.auth import context as auth_context
-from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import ch, pg
 from server.core.datetimes import UNIX_EPOCH
@@ -1703,22 +1702,33 @@ async def test_copies_a_removal_with_its_documents_removed_are_purged_on_its_rec
     assert len(world.receipts()) == 1
 
 
-VIEWER = AuthInfo(
-    subject="viewer@example.com",
-    org=ORG,
-    namespaces=(NS,),
-    roles=(Role.VIEWER,),
-    is_service_account=False,
-)
+def _principal(role: Role) -> AuthInfo:
+    return AuthInfo(
+        subject=f"{role.name.lower()}@example.com",
+        org=ORG,
+        namespaces=(NS,),
+        roles=(role,),
+        is_service_account=False,
+    )
+
+
+# Who reads the audit log: a viewer of the namespace, an admin of it, and a caller with no
+# principal (auth off).
+READERS: dict[str, AuthInfo | None] = {
+    "viewer": _principal(Role.VIEWER),
+    "admin": _principal(Role.ADMIN),
+    "auth off": None,
+}
 
 
 async def _filed_and_served(
     monkeypatch: pytest.MonkeyPatch, *, hidden: bool
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """The receipt a worker source's purge files, then as `audit.list` serves it to a
-    viewer of the namespace and with auth off. The source's copies are at its namespace
-    and, with `hidden`, at the namespace's mirror too, whose copy each reader reads
-    through its own access list: one the viewer is not served, and a hold defers it."""
+) -> tuple[dict[str, Any], dict[str, tuple[dict[str, Any], str]]]:
+    """The receipt a worker source's purge files, then its subject and `row_hash` as
+    `audit.list` serves the row to each of `READERS`. The source's copies are at its
+    namespace and, with `hidden`, at the namespace's mirror too, whose copy each reader
+    reads through its own access list: one a reader may not be served, and a hold defers
+    it."""
     world = World(monkeypatch)
     world.homes = (NS, MIRROR)
     await _queued(world, "drive/a")
@@ -1741,38 +1751,43 @@ async def _filed_and_served(
     async def none_read(*_: Any, **__: Any) -> frozenset[str]:
         return frozenset()
 
-    async def none_administered(*_: Any, **__: Any) -> set[str]:
-        return set()
+    async def administered(*_: Any, **__: Any) -> set[str]:
+        return {NS}
 
     monkeypatch.setattr(audit_app, "readable_names", none_read)
     monkeypatch.setattr(audit_app, "listed_namespaces", none_read)
-    monkeypatch.setattr(audit_app, "administered_namespaces", none_administered)
-    set_current_auth(VIEWER)
-    try:
-        [viewed] = await audit_app._answered(ORG, [row], notes=False)
-    finally:
-        set_current_auth(None)
-    [whole] = await audit_app._answered(ORG, [row], notes=False)
-    assert whole.row_hash == "a" * 64
-    return filed, json.loads(viewed.subject), json.loads(whole.subject)
+    monkeypatch.setattr(audit_app, "administered_namespaces", administered)
+    served: dict[str, tuple[dict[str, Any], str]] = {}
+    for reader, auth in READERS.items():
+        auth_context.set_current_auth(auth)
+        try:
+            [answered] = await audit_app._answered(ORG, [row], notes=False)
+        finally:
+            auth_context.set_current_auth(None)
+        served[reader] = (json.loads(answered.subject), answered.row_hash)
+    return filed, served
 
 
-async def test_a_viewer_reads_the_receipt_the_same_with_and_without_a_copy_they_cannot_read(
+async def test_a_principal_reads_the_receipt_the_same_with_and_without_a_copy_they_cannot_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when `audit.list` serves a viewer of the namespace a count of the receipt, or
-    a hold it names, that a copy they cannot read moves: the purge counts the source's
-    copies at every home, its namespace's mirror among them. The receipt is filed whole, a
-    compliance record, and a caller with no principal, from whom no copy is hidden, reads
-    it so."""
-    plain_filed, plain, _ = await _filed_and_served(monkeypatch, hidden=False)
-    filed, viewed, whole = await _filed_and_served(monkeypatch, hidden=True)
+    """Fails when `audit.list` serves a caller with a principal, a viewer or an admin of
+    the namespace, a count of the receipt or a hold it names that a copy they cannot read
+    moves, or the stored `row_hash` beside the cut subject, from which the small counts
+    could be guessed: the purge counts the source's copies at every home, its namespace's
+    mirror among them. The receipt is filed whole, a compliance record, and a caller with
+    no principal, from whom no copy is hidden, reads it so with its hash."""
+    plain_filed, plain = await _filed_and_served(monkeypatch, hidden=False)
+    filed, served = await _filed_and_served(monkeypatch, hidden=True)
     assert (plain_filed["removed"], plain_filed["purged"], plain_filed["deferred"]) == (1, 1, 0)
     assert (filed["removed"], filed["purged"], filed["deferred"]) == (2, 1, 1)
     assert filed["hold_ids"] == [HOLD]
-    assert whole == filed
-    assert viewed == plain
-    assert (viewed["removed"], viewed["purged"], viewed["deferred"]) == (None, None, None)
-    assert "hold_ids" not in viewed
+    assert served["auth off"] == (filed, "a" * 64)
     kept = ("source", "source_id", "kind", "cause", "mechanism", "done_at", "late")
-    assert {k: viewed[k] for k in kept} == {k: filed[k] for k in kept}
+    for reader in ("viewer", "admin"):
+        subject, row_hash = served[reader]
+        assert (subject, row_hash) == plain[reader], reader
+        assert row_hash == ""
+        assert (subject["removed"], subject["purged"], subject["deferred"]) == (None, None, None)
+        assert "hold_ids" not in subject
+        assert {k: subject[k] for k in kept} == {k: filed[k] for k in kept}

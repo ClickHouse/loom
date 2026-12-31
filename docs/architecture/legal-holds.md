@@ -479,11 +479,12 @@ added or swapped after the preview makes the confirm stale.
 A legal hold outranks the purge of a rolling source whose credential was revoked
 ([revocation of a rolling source](source-governance.md#revocation-of-a-rolling-source)): a
 held copy gets a `deferred` record of cause `credential_revoked` naming its holds, and the
-purge's receipt lists those holds. The `("*", "credential_revoked")` evaluator deletes the
-copy for good at the release, unless the registration that wrote it read its upstream
-again after the record: a turn of its worker ended without an error, with its access
-standing. A newer registry row is no such evidence, as a pause or a discovery switch
-writes one too, and a connected source is never active again. A record in a mirror is
+stored receipt lists those holds, which a caller with no principal alone reads. The
+`("*", "credential_revoked")` evaluator deletes the copy for good at the release, unless
+the registration that wrote it read its upstream again after the record: a turn of its
+worker ended without an error, with its access standing. A newer registry row is no such
+evidence, as a pause or a discovery switch writes one too, and a connected source is never
+active again. A record in a mirror is
 judged by the registry row of the namespace the mirror serves, as the mirror holds none,
 so the Slack evaluator still answers for a mirrored Slack source, and the
 `("gdrive", "credential_revoked")` evaluator for a shared Drive source, which cancels once

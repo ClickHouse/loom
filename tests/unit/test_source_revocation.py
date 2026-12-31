@@ -344,9 +344,8 @@ def test_the_receipt_is_written_whole_and_cut_for_a_caller_with_a_principal(
 ) -> None:
     """Fails when the receipt is written without its counts, or when a caller with a
     principal (`audit.list`, `erasure.export`) or a snapshot's audit tail is served the
-    copies it removed and deferred or the hold that defers one: it counts every copy at
-    the source's home, a copy the caller cannot read among them. A caller with no
-    principal reads it as written."""
+    copies it removed and deferred: it counts every copy at the source's home, a copy the
+    caller cannot read among them. A caller with no principal reads it as written."""
     world.counts = {"purged": 2, "deferred": 1}
     _purge(now=DUE + timedelta(minutes=15))
     [row] = world.audits

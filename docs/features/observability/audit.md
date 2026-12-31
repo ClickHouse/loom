@@ -382,19 +382,21 @@ this cut.
 
 A source purge's receipt, the `knowledge.source.copies_purged` row a revoked or removed
 source's purge files, is stored whole and cut the same way for a caller with a principal,
-whatever the source: its `removed`, `purged` and `deferred` are `null` and it names no
-`hold_ids`, since its counts take the source's copies at every home, its namespace's
-mirror among them, whose copies each reader reads through its own access list, and a
-named hold says a copy was deferred. The copies are gone by the time the row is read, so
-no such caller can be judged to read them all. With auth off the row is returned as
-stored, and `namespace.snapshot`'s audit tail leaves the counts and holds out for every
-caller.
+a namespace admin included, whatever the source: its `removed`, `purged` and `deferred`
+are `null` and it names no `hold_ids`, since its counts take the source's copies at every
+home, its namespace's mirror among them, whose copies each reader reads through its own
+access list, and a named hold says a copy was deferred. The copies are gone by the time
+the row is read, so no such caller can be judged to read them all
+(`removals.purge_counts_shown`, `removals.uncounted_receipt`). With auth off the row is returned
+as stored, and `namespace.snapshot`'s audit tail leaves the counts and holds out for every
+caller. `knowledge.source.list` and `knowledge.source.inspect` answer the purge's counts
+and holds by the same rule.
 
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
 subject leaves a name, a count or an error's text out (a cut failure reason, an
-erasure's or a source purge's counts, a copy's source, a label change's namespaces, a repository group's
-members, a trunk access
-change's branches, a document move's other end, a declassification's dropped namespaces,
+erasure's or a source purge's counts, a copy's source, a label change's namespaces, a
+repository group's members, a trunk access change's branches, a document move's other end,
+a declassification's dropped namespaces,
 a restore's or a procedure fork's source, the namespaces an account or a token holds or a
 consent covers) answers `row_hash` as `''`. A row returned as stored, or without its
 labels alone, answers the hash the row stores. `erasure.export`, `namespace.snapshot` and
