@@ -492,15 +492,16 @@ test("a lookup the deadline leaves no time for is not made: the read or symbol g
   });
 });
 
-test("a confirming outline the deadline leaves no time for is not made, and the symbol's answer is not spent", async () => {
-  const deadline = Date.now() + 2500;
-  let asked = 0;
-  // The first code.symbol answers with 680 ms left: git still runs, and a
-  // lookup, which needs 700 ms, does not.
-  const symbol = () =>
-    asked++
-      ? SYMBOL["/v1/code.symbol"]
-      : new Promise((r) => setTimeout(() => r(SYMBOL["/v1/code.symbol"]), deadline - 680 - Date.now()));
+test("a confirming outline the deadline leaves no time for is not made, and the symbol's answer is not spent", async (t) => {
+  // The first symbol reply leaves 680 ms for git but too little for another
+  // lookup. Creating the checkout takes none of the call's time.
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const deadline = now + 2500;
+  const symbol = () => {
+    now = deadline - 680;
+    return SYMBOL["/v1/code.symbol"];
+  };
   await inSession({ ...OUTLINE, "/v1/code.symbol": symbol }, {}, async ({ dir, seen }) => {
     const grep = grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" });
     const late = await judge(grep, { deadline, segments: [], mcpTool });

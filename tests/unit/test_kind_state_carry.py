@@ -117,7 +117,14 @@ async def test_amend_keeps_the_heads_state() -> None:
         org="o", namespace="n", memory_key="k", value=text, valid_from=start, valid_to=end
     )
     correction = await amend._correction_row(
-        sent, head, json.dumps(text), sha256_value(text), version=5, start=start, end=end
+        sent,
+        head,
+        json.dumps(text),
+        sha256_value(text),
+        version=5,
+        start=start,
+        end=end,
+        label=None,
     )
     copy, _moved = amend._head_copy(head, version=7, end=end)
     for row in (correction, copy):
@@ -166,7 +173,7 @@ class _Stored:
         self.tags: list[list[str]] = []
         record = write_mod.handle_memory_set
 
-        async def _set(inp: Any) -> Any:
+        async def _set(inp: Any, **kw: Any) -> Any:
             w = _SetWrite(
                 input=inp,
                 version=1,
@@ -177,7 +184,7 @@ class _Stored:
             )
             _set_build_memory_row(w)
             self.tags.append(w.memory_row["tags"])
-            return await record(inp)
+            return await record(inp, **kw)
 
         monkeypatch.setattr(write_mod, "handle_memory_set", _set)
 

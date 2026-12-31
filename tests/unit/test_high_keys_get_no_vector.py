@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.core.label_scope import LabelScope
 from server.memory.api.models_admin import MemoryConsolidateInput
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
@@ -144,7 +145,7 @@ async def test_reindex_stamps_its_rows_above_the_keys_newest_row() -> None:
             return [{**ident, "ev": 15}]
 
     rows, position = await memory_repo.find_memories_to_reindex(
-        "o", "n", embedding_model="m", force=False, limit=5, ch=_CH()
+        "o", "n", embedding_model="m", force=False, limit=5, label=LabelScope(("n",)), ch=_CH()
     )
     assert position is None  # a page short of the limit is the last
     # above the newer embedding row of k; above its own memory row for k2

@@ -1,6 +1,7 @@
 """memory.list's instruction-file filters against a running server: a pasted marker finds its
-memory in the listed namespace, the `declined` state leaves out an undone decline, and the
-refs ride entries the dashboard projects without naming them.
+memory in the listed namespace, the `declined` state leaves out an undone decline, a poll
+under a state lists what a sync changed, and the refs ride entries the dashboard projects
+without naming them.
 
 Skips without LOOM_BASE_URL (tests/integration/conftest.py).
 """
@@ -67,6 +68,49 @@ def test_instruction_state_skips_undone_declines(
     undo = {"org": org, "repo": repo.tag, "namespaces": [ns], "undeclined": [marker[5:17]]}
     assert _ok(control_plane_url, writer, "memory.instructions_sync", undo)["undeclined"] == 1
     assert _list(repo, ns, instruction_state="declined") == []
+
+
+# Two rules that say different things, so neither is judged a duplicate of the other and
+# left out of a list.
+_RULES = {
+    "conventions/commits": "Sign off every commit.",
+    "conventions/tests": "Write the failing test before the fix.",
+}
+
+
+def test_a_poll_under_instruction_state_lists_what_a_sync_changed(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A sync writes the refs and no version of the namespace, so a `known_version` poll
+    under `instruction_state` is answered with the list as the sync left it, where the
+    same poll with no filter is answered `unchanged`."""
+    org, ns = unique_org("list-poll"), f"app-{uuid.uuid4().hex[:6]}"
+    repo = _Repo(control_plane_url, mint_test_token, org, uuid.uuid4().hex[:10])
+    keys = sorted(_RULES)
+    # Each write waits for its verdict: one that landed on its row after the list below
+    # would move the namespace's version.
+    markers = [
+        _marker(repo.remember(ns, key, value=_RULES[key], wait_for_verdict=True)) for key in keys
+    ]
+    writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"])
+    repo.sync_until_present(writer, [ns], markers[:1])
+    plain = {"org": org, "namespace": ns, "agent": AGENT}
+    in_file = plain | {"instruction_state": "present"}
+
+    listed = _ok(control_plane_url, repo.admin, "memory.list", in_file)
+    known = listed["namespace_version"]
+    assert _keys(listed["entries"]) == keys[:1]
+    # The second line's ref is the one this sync writes.
+    repo.sync_until_present(writer, [ns], markers, written=1)
+    poll = _ok(control_plane_url, repo.admin, "memory.list", in_file | {"known_version": known})
+    stood = _ok(control_plane_url, repo.admin, "memory.list", plain | {"known_version": known})
+
+    # The version stood from the list to the last read, across the sync and the poll.
+    assert stood.get("unchanged") and stood["entries"] == []
+    assert stood["namespace_version"] == known
+    assert not poll.get("unchanged")
+    assert sorted(_keys(poll["entries"])) == keys
+    assert (poll["total"], poll["namespace_version"]) == (2, known)
 
 
 def test_refs_ride_projected_entries(control_plane_url: str, mint_test_token: Any) -> None:

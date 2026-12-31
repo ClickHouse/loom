@@ -542,7 +542,8 @@ async def test_memory_update_by_key_checks_the_author(monkeypatch: pytest.Monkey
     async def _by_id(*_: Any, **__: Any) -> memory_repo.MemoryRow:
         return row
 
-    async def _update(inp: Any, existing: Any, ch: Any, *, op: str) -> Any:
+    async def _update(inp: Any, existing: Any, ch: Any, *, op: str, labelled: bool) -> Any:
+        assert labelled  # a wire call's revision takes its writer's label
         return SimpleNamespace(
             updated=True,
             new_version=2,

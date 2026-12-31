@@ -262,6 +262,8 @@ class _Names:
 
     def words(self) -> None:
         for m in _WORD.finditer(self.text):
+            if self._taken.find(1, *m.span()) >= 0:
+                continue
             word = m[0]
             if _product(word):
                 self.add("word", word, m.start())
@@ -362,6 +364,13 @@ def _shows(text: str, run: re.Match[str], name: Name, part: str) -> bool:
 
 def _spelled(text: str, name: Name, any_case: bool) -> Iterator[tuple[str, bool]]:
     """`_mentions` of a command or a phrase."""
+    # Each gap in the key needs at least one character. A whole phrase can
+    # span the entire decision, so avoid compiling it to match itself.
+    if len(text) < len(name.key):
+        return
+    if any_case and text == name.shown:
+        yield text, False
+        return
     gap = r"\s+" if name.kind == "command" else r"[\s_-]+"
     words = gap.join(map(re.escape, name.key.split()))
     pattern = rf"(?<![A-Za-z0-9]){words}(?![A-Za-z0-9]|-\w)"
@@ -376,11 +385,16 @@ def _mentions(text: str, name: Name, *, any_case: bool = False) -> Iterator[tupl
     if name.kind in ("command", "phrase"):
         yield from _spelled(text, name, any_case)
         return
+    # Rule out a missing literal before visiting every run. A word may have
+    # another spelling and a path may be written by its tail.
+    literal = name.kind == "exact" or (name.kind == "word" and name.key not in _RESPELLED)
+    if literal and name.key not in text.lower():
+        return
     for m in _RUN.finditer(text):
         low = m[0].lower()
         shown = name.shown
         if name.kind == "word":
-            if name.key not in low and name.key not in _RESPELLED:
+            if literal and name.key not in low:
                 continue
             part = next((p for p in PART.findall(m[0]) if _is_word(p, name.key)), "")
             if not part or (name.needs and not any_case and not _shows(text, m, name, part)):

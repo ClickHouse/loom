@@ -20,7 +20,7 @@ from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
 from server.clients import slack
-from server.core import ch_params, label_scope, pg
+from server.core import ch_params, label_scope, pg, request_work
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.listed_names import quoted_name
@@ -1381,12 +1381,17 @@ class ServedHead:
 async def served_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, ServedHead]:
     """`derived_heads` as a read of `ns` serves them to its caller: a copy every read
     withholds (`copy_freshness`) and a row the caller's label scope leaves out
-    (`label_scope.admits`, as `knowledge.get` asks it) are `withheld`."""
+    (`label_scope.admits`, as `knowledge.get` asks it) are `withheld`. The head read takes
+    each head whatever its label columns and judges it after, so a head withheld for its
+    label counts in the read's rows and bytes as a served one does: the request holds its
+    store figures back by the caller's scope and the org before the first read
+    (`request_work.withhold_store_parts_under`), whatever the read finds."""
+    label = await label_scope.scope(org, [ns])
+    await request_work.withhold_store_parts_under(org, label)
     heads = await derived_heads(org, ns, uris)
     if not heads:
         return {}
     fresh = set(await copy_freshness.served(org, ns, sorted(heads)))
-    label = await label_scope.scope(org, [ns])
     return {
         u: ServedHead(h, withheld=u not in fresh or not label_scope.admits(h, label))
         for u, h in heads.items()
