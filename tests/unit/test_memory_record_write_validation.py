@@ -447,6 +447,7 @@ def test_a_text_utf8_cannot_encode_is_refused_and_stores_nothing(through: str) -
 
 # How a refusal names an integer of more digits than Python writes as text.
 _NO_TEXT = f"(an integer of more than {sys.get_int_max_str_digits()} digits)"
+_PAST_DECIMAL_TEXT = 10 ** (sys.get_int_max_str_digits() + 700)
 
 
 @pytest.mark.parametrize("sign", [1, -1], ids=["positive", "negative"])
@@ -467,7 +468,7 @@ def test_an_integer_python_writes_no_text_of_is_refused_and_stores_nothing(
     raises where it converts it: the write then answers an error that is no refusal. A
     field of each type refuses it as a value of the field, named by that count of digits,
     and the write sends no statement that changes a row."""
-    value = sign * 10 ** (sys.get_int_max_str_digits() + 700)
+    value = sign * _PAST_DECIMAL_TEXT
     refusal, ch = _attempt({"f": {"value": value}}, declared=[{"field_name": "f"} | declared])
     assert refusal is not None, "the write was stored"
     assert refusal.status_code == 400
@@ -480,7 +481,6 @@ def test_an_integer_python_writes_no_text_of_is_refused_and_stores_nothing(
 
 
 _PAST_A_FLOAT = 10**400
-_PAST_DECIMAL_TEXT = 10 ** (sys.get_int_max_str_digits() + 700)
 
 
 @pytest.mark.parametrize(

@@ -57,7 +57,7 @@ def _strip_marks(s: str) -> str:
 def _digits(value: int) -> str:
     """An integer's decimal digits, taken from the integer itself, so one past a float's
     range has them. One of more digits than Python writes as decimal text, which no field
-    stores, is written in hexadecimal."""
+    stores and the HTTP transport's JSON reader refuses, is written in hexadecimal."""
     number = int(value)
     try:
         return str(number)
