@@ -1016,7 +1016,9 @@ async def _marks(
 
     async def get_by_id(mid, **kw):
         assert kw["strong"]
-        return SimpleNamespace(status=rows[mid], conflict_with=[]) if mid in rows else None
+        if mid not in rows:
+            return None
+        return SimpleNamespace(namespace="ns", status=rows[mid], conflict_with=[])
 
     statuses = {**rows, **(at_write or {})}
 
@@ -1030,7 +1032,7 @@ async def _marks(
                 n += 1
         return n
 
-    monkeypatch.setattr(memory_repo, "heads_by_ids", heads_from(get_by_id))
+    monkeypatch.setattr(memory_repo, "own_heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", write)
     await mark_peers_conflicted(org="o", namespace="ns", new_memory_id="n1", peer_ids=list(peers))
     return wrote
@@ -1066,9 +1068,11 @@ async def test_a_deferred_mark_with_every_peer_retired_says_if_the_row_moved(
 
     rows = {
         "n1": SimpleNamespace(
-            status=status, conflict_with=[], content_sha256=sha, redacted_at=None
+            namespace="ns", status=status, conflict_with=[], content_sha256=sha, redacted_at=None
         ),
-        "q": SimpleNamespace(status="superseded", conflict_with=[], content_sha256="q"),
+        "q": SimpleNamespace(
+            namespace="ns", status="superseded", conflict_with=[], content_sha256="q"
+        ),
     }
 
     async def get_by_id(mid, **kw):
@@ -1079,7 +1083,7 @@ async def test_a_deferred_mark_with_every_peer_retired_says_if_the_row_moved(
         raise AssertionError("nothing is written")
 
     monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
-    monkeypatch.setattr(memory_repo, "heads_by_ids", heads_from(get_by_id))
+    monkeypatch.setattr(memory_repo, "own_heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", write)
     landed = await mark_peers_conflicted(
         org="o", namespace="ns", new_memory_id="n1", peer_ids=["q"], expected_sha256="judged"

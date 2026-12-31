@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import subprocess
 import sys
 import textwrap
 
 import pytest
+
+from tests._inner_run import run_inner
 
 
 @pytest.mark.parametrize("kind", ["SystemExit", "KeyboardInterrupt"])
@@ -94,13 +95,7 @@ def test_native_failure_reaches_the_owner_after_cleanup(kind: str, phase: str, t
         asyncio.run(on_clock())
         """
     )
-    result = subprocess.run(
-        [sys.executable, "-c", program, kind, phase, str(tmp_path)],
-        text=True,
-        capture_output=True,
-        timeout=5,
-        check=False,
-    )
+    result = run_inner([sys.executable, "-c", program, kind, phase, str(tmp_path)])
     assert result.returncode == 0, result.stdout + result.stderr
     assert "owner-received-original-after-cleanup" in result.stdout
 
@@ -177,12 +172,8 @@ def test_actual_connection_context_keeps_first_failure_and_cleanup_end(
         asyncio.run(on_clock())
         """
     )
-    result = subprocess.run(
-        [sys.executable, "-c", program, connection_context, kind, exit_behavior, str(tmp_path)],
-        text=True,
-        capture_output=True,
-        timeout=5,
-        check=False,
+    result = run_inner(
+        [sys.executable, "-c", program, connection_context, kind, exit_behavior, str(tmp_path)]
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "first-failure-and-original-end-preserved" in result.stdout
@@ -232,12 +223,6 @@ def test_synchronous_context_exit_failure_keeps_original_migration_error(
         asyncio.run(main())
         """
     )
-    result = subprocess.run(
-        [sys.executable, "-c", program, exit_error, str(tmp_path)],
-        text=True,
-        capture_output=True,
-        timeout=5,
-        check=False,
-    )
+    result = run_inner([sys.executable, "-c", program, exit_error, str(tmp_path)])
     assert result.returncode == 0, result.stdout + result.stderr
     assert "synchronous-context-failure-contained" in result.stdout

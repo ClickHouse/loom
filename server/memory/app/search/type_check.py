@@ -32,6 +32,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+from server.core import request_work
 from server.core.ch import get_client, query_step_tag
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.errors import ValidationError
@@ -222,7 +223,13 @@ async def _read_sets(
     search's identity `bounds` (`entity_type_rows.type_set_sql`); None for a namespace
     with more than `TYPE_SET_MAX`, and for every one when the read passes its row cap. Any
     other failure refuses the search (503 `entity_types_unread`). Each namespace is counted
-    by how its legs read (`record_type_filter`): `set` or `ranked`."""
+    by how its legs read (`record_type_filter`): `set` or `ranked`. The read takes each
+    namespace's type rows by its name, with no label condition and no scope, those of a row
+    its caller is not served too, and a search can end after it without a leg (`settle`
+    before the embed, `widen` for namespaces read beside the search): the request holds its
+    store figures back first wherever the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     sets = {ns: f.names for ns, f in resolved.filters.items()}
     sql, params = entity_type_rows.type_set_sql(org, sets, most=TYPE_SET_MAX + 1, scope=bounds)
     rows: list[dict[str, Any]] | None

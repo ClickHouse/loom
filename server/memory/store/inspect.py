@@ -228,6 +228,7 @@ async def version_counts(
         params,
         org=org,
         targets=[namespace],
+        table="loom.memory_versions",
     )
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return {str(r["id"]): int(r["versions"]) for r in rows}

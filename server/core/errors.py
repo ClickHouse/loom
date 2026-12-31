@@ -10,6 +10,7 @@ import difflib
 import itertools
 import json
 import logging
+import math
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
@@ -794,22 +795,23 @@ class KeyTakenError(LoomServerError):
 class ScopeTooLargeError(ValidationError):
     """422 — the scope is too large: a search, a coding-agent report, a source's retention
     preview or a cost summary by group would read past its bound. A memory.search or
-    memory.search_trace of a namespace past `search_scope_ceiling_rows` vector rows: narrow
-    it with read_scope (own_user with user_id, own_session with session_id), user_id,
-    session_id or session_ids, or an agent under scope private. A `code.agent_use` or
-    `code.agent_sessions` read past its budget: fewer days (since_days), one branch or one
-    client. A `knowledge.source.set_retention` whose preview would read more than 200,000
-    of the source's documents or chat threads in scope past the cut-off: set a longer
-    retention first and shorten it in steps. A `cost.summary` grouped by `idp_group` under
-    the Postgres authority, for an org whose groups hold more than
-    `cost_group_members_ceiling_rows` member rows (`field` `group_by`, with `ceiling`):
-    group by other dimensions. A content read by a bot that can write whose answer holds
-    more items than Loom reads to record which namespaces its run read (`reason`
-    `answer_too_large`), which was not sent: ask for fewer items. A search's `facets` or
-    `facet_counts` (`field` `facets`) over namespaces whose live sources are more than one
-    read takes: narrow the namespaces. A `knowledge.query` facets dataset (`field`
-    `datasets`) over a namespace whose live sources are more than one read takes, which
-    its `sources` and `kinds` do not narrow."""
+    memory.search_trace of a namespace past `search_scope_ceiling_rows` vector rows (`field`
+    `read_scope`, with `ceiling`, and with `vector_rows` only for a caller whose labels were
+    read and hide no row of the namespace): narrow it with read_scope (own_user with
+    user_id, own_session with session_id), user_id, session_id or session_ids, or an agent
+    under scope private. A `code.agent_use` or `code.agent_sessions` read past its budget:
+    fewer days (since_days), one branch or one client. A `knowledge.source.set_retention`
+    whose preview would read more than 200,000 of the source's documents or chat threads in
+    scope past the cut-off: set a longer retention first and shorten it in steps. A
+    `cost.summary` grouped by `idp_group` under the Postgres authority, for an org whose
+    groups hold more than `cost_group_members_ceiling_rows` member rows (`field` `group_by`,
+    with `ceiling`): group by other dimensions. A content read by a bot that can write whose
+    answer holds more items than Loom reads to record which namespaces its run read
+    (`reason` `answer_too_large`), which was not sent: ask for fewer items. A search's
+    `facets` or `facet_counts` (`field` `facets`) over namespaces whose live sources are
+    more than one read takes: narrow the namespaces. A `knowledge.query` facets dataset
+    (`field` `datasets`) over a namespace whose live sources are more than one read takes,
+    which its `sources` and `kinds` do not narrow."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -1572,6 +1574,10 @@ class PreconditionFailedError(LoomServerError):
     "preview_stale"`, a fresh `would_run`, no hash): show the new counts and preview again.
     `decision.review` answers it to a confirm whose `if_match_sha256` is not the
     decision's content: read the decision again and confirm what it says.
+    `org.set_embedding_endpoint` answers it with `reason: "embedding_route_changed"` for a
+    route no longer at the `expected_generation` sent, or one that moved while the save
+    verified the endpoint; nothing is saved: read the route again and save with its
+    `generation`.
     `knowledge.source.set_retention` answers it with `reason` `preview_stale` (a fresh
     `would_delete`, no hash), `change_pending` (with `pending_change`), `change_applied`
     or `change_unreadable` (with `change_ids`: cancel each with `cancel_pending`): show
@@ -2569,19 +2575,19 @@ class OverloadedError(LoomServerError):
     documents, a repository documents option with a collection, link rules, path facets
     or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
-    `preferred_namespaces`, `archived_down_rank_factor`), `decision_categories` or
-    `mine_uploads`, turns `memory_protection` on, changes the attribution opt-out list
-    (its dry run too), changes `facet_person_grouping` or changes the default answer set, a
-    `namespace.register_ontology` that sends a relation field, a derived rule or an entity
-    kind's spec, a `memory_schema.register` or `.propose` that declares a `link`,
-    an archive import (`knowledge.source.import_archive`), a source's assignment to a
-    worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
-    an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
-    `.update`), an assignment or its preview with `access: mirrored`, a
-    `knowledge.source.add` with `access: observed` (not its dry run), a push source's
-    assignment or its preview, a table source's that sets `owner_webhook` or `derived`, a
-    `webhook.register` with `source.erasure_notice`, a `webhook.register` naming
-    `source.state_changed` while a live replica lacks the outbox's source columns, a
+    `preferred_namespaces`, `archived_down_rank_factor`), `decision_categories`,
+    `mine_uploads` or `embedding_route_host`, turns `memory_protection` on, changes the
+    attribution opt-out list (its dry run too), changes `facet_person_grouping` or changes
+    the default answer set, a `namespace.register_ontology` that sends a relation field, a
+    derived rule or an entity kind's spec, a `memory_schema.register` or `.propose` that
+    declares a `link`, an archive import (`knowledge.source.import_archive`), a source's
+    assignment to a worker subject, its preview and a pause, a resume or a
+    `discover_org_wide` change of an assigned source (`knowledge.source.worker_assign`,
+    `.worker_assign_preview`, `.update`), an assignment or its preview with
+    `access: mirrored`, a `knowledge.source.add` with `access: observed` (not its dry run),
+    a push source's assignment or its preview, a table source's that sets `owner_webhook` or
+    `derived`, a `webhook.register` with `source.erasure_notice`, a `webhook.register`
+    naming `source.state_changed` while a live replica lacks the outbox's source columns, a
     `knowledge.source.push_configure` with `scheme: standard_webhooks`, a source's
     environment tier (a `knowledge.source.add` that stores a `tier`, and every
     `knowledge.source.update` with `tier` or `tier_override_reason`), a live source's
@@ -2652,7 +2658,10 @@ class OverloadedError(LoomServerError):
     confirmed); a `knowledge.source.worker_assign`, its preview or a
     `knowledge.source.update` that sends mail fields while a store of people's addresses
     the personal-mailbox guard reads cannot be read (`reason: "person_stores_unread"`,
-    `retry_after_s` 5; nothing was written); and a `memory.set_from_messages` sent to the
+    `retry_after_s` 5; nothing was written); an `org.set_embedding_endpoint` whose
+    verification the endpoint asked to wait for, or which the process had no room to send
+    (`reason: "embedding_route_busy"`, `retry_after_s` the endpoint's wait or 1; nothing
+    was saved); and a `memory.set_from_messages` sent to the
     queue that per-item reads attribute, and so is extracted in the request, while an
     earlier window its caller queued for the session still waits in the queue
     (`reason: "windows_queued"`, `retry_after_s` the queue's cadence; nothing was
@@ -2755,6 +2764,21 @@ class ModelCallDeferred(ModelCallRefused):
 
     code = "MODEL_CALL_DEFERRED"
     status_code = 503
+
+
+class EmbeddingRouteHeld(ModelCallDeferred):
+    """503 — an org's embedding route did not serve a call that carries its stored text,
+    and the route's fallback to the deployment's embedding provider is off, so nothing was
+    sent: the route is held by a platform admin, not verified for the deployment's
+    embedding model, failing or not answering, or the call also carries text of a
+    namespace outside the route's scope. Retry after `retry_after_s`. A background job
+    leaves that work for as long, no attempt spent; a search's query is never held."""
+
+    code = "EMBEDDING_ROUTE_HELD"
+    status_code = 503
+
+    def __init__(self, message: str, *, hold_s: float) -> None:
+        super().__init__(message, retry_after_s=max(1, math.ceil(hold_s)), hold_s=hold_s)
 
 
 class ModelEndpointInsecure(ModelCallRefused):
@@ -2966,6 +2990,12 @@ class BackendUnavailableError(LoomServerError):
     Any request answers it with `reason: "label_state_unavailable"` and a 5 s wait when its
     org's namespace label settings could not be read, or hold more rows than one read takes
     (docs/architecture/labels.md): nothing was decided, so resend the call.
+
+    A write filed under a person's login handle (docs/architecture/labels.md) answers it
+    when the directory's read of that handle ended at its bound with no handle that is
+    the person's name: nothing was stored, since the handle may be stored past the
+    bound. A person's own mail upload raises it in its job, which is tried again, then
+    fails `retries_exhausted`.
 
     A content call answers it with `reason: "run_label_unavailable"`, a `cause` and a 5 s
     wait when the run's record of the namespaces the reply serves from cannot be stored
@@ -3531,6 +3561,7 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "ERASURE_RUNNING": ("capacity", True),
     "IDEMPOTENT_IN_PROGRESS": ("capacity", True),
     "MODEL_CALL_DEFERRED": ("capacity", True),
+    "EMBEDDING_ROUTE_HELD": ("capacity", True),
     "MODEL_CHANGE_IN_PROGRESS": ("capacity", True),
     "CONFIG_DRIFT": ("capacity", True),
     "IDEMPOTENT_TAKEN_OVER": ("capacity", True),

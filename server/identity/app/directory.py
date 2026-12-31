@@ -222,6 +222,19 @@ class IdentityDirectory:
             read[org] = registered
         return frozenset(configured) | registered
 
+    async def repositories_of(self, orgs: Sequence[str]) -> dict[str, frozenset[str]]:
+        from server.code.app.index import repo_registry
+
+        try:
+            registered = await repo_registry.registered_namespaces_of(orgs)
+        except Exception as e:  # an unread registry leaves the copy to its own age
+            raise _registry_unread("*", "*", e) from e
+        configured: dict[str, set[str]] = {org: set() for org in orgs}
+        for cfg in repos.config_entries():
+            if cfg.org in configured:
+                configured[cfg.org].add(cfg.namespace)
+        return {org: frozenset(configured[org]) | registered.get(org, frozenset()) for org in orgs}
+
     def restricted_code_namespaces(self, org: str) -> set[str]:
         return {
             namespace for entry_org, namespace in configured_restricted_pairs() if entry_org == org

@@ -743,6 +743,17 @@ namespace. The same reconcile publishes or deletes the head, and the erasure com
 when the recovery worker runs it again, or `loom erasure-re-verify --id <id> --resume`
 does once recovery has stopped retrying it.
 
+Under either authority a removal the funnel refuses for a document written or deleted
+after the removal read it fails its step with `SpeakerDocumentsWrittenSince`, in the same
+steps: the removal's delete tombstones an address only at the version the removal read
+([removal records](decision-lineage.md#removal-records)), and under the Postgres authority
+the removal is refused before it writes a record over a head a write committed after its
+read. The same rows name the step and that kind, and the server log names the namespace.
+No reconcile applies: the recovery worker runs the step again, or
+`loom erasure-re-verify --id <id> --resume` does once recovery has stopped retrying it,
+and the step reads the address again and decides on what it reads there then. A step that
+fails with either kind counts as one of the erasure's five attempts.
+
 `speaker.suppress` first copies the preview record under the erasure's id, so the ledger
 row covers it under either authority and every step reads it as the saga's own. It reads
 the record a page at a time, one kind of row after another (the run hashes 20 rows a
@@ -2088,7 +2099,11 @@ reached the step) answers no derived field.
 Under the Postgres authority a release whose removal the privacy removal funnel refuses
 over a head at a version ClickHouse does not hold fails that call of the runner with
 `SpeakerHeadsUnpublished` ([steps](#steps)), and the rows of the call stay waiting for
-the next pass; the same holds for the release of a row added from the identifier search.
+the next pass; the same holds for the release of a row added from the identifier search
+and of the erasure's own wait rows, for a head written after their runner's own check.
+Under either authority a release whose removal the funnel refuses for a document written
+or deleted after the removal read it fails that call with `SpeakerDocumentsWrittenSince`,
+and its rows stay waiting the same way.
 
 A purge confirms a key only once its rows are gone, and the history and entity mutations
 it sends are not waited for, so a decision with history takes two or three purge calls:
@@ -2185,14 +2200,26 @@ holds; `scope_sentence`, the fixed words of the requester's view and that copies
 it are not exported; and `user_erasure_sentence`, what a user erasure erases besides. The
 sentences are the same bytes whatever the person holds. The person's Loom user ids are
 their emails a Loom principal holds, each as the user id its rows are written under (an
-account's login handle where a verified email ties one). Whether an email is held can
-read the org's whole ledger, so the first page reads them and every cursor it issues
-carries them. The per-user sections (`memory`, `knowledge`, `conversations`,
-`conversation_threads`, `agent_events`, `audit_log`) are in the export only for an
-org-wide admin and a person who is a Loom user, each user's rows in turn; any other export
-holds none, and its `scope.user_ids` is empty. A page of their `knowledge` section refuses
-as any export's does where a field class is hidden from the request in a namespace that
-stores a chunk of the page ([field classes](sharing.md#field-classes)).
+account's login handle where a verified email ties one). An address held only through
+`user:<address>` grants or end-user tokens is not a Loom principal and is no Loom user id
+there. For an org-wide export, an
+account, a grant or a request row anywhere in the org holds an email, and a check that
+finds none reads the org's whole ledger. A namespace admin's export asks what an
+administrator of the exported namespaces can tell: an account, or a grant or a request row
+of those namespaces. The grants and the ledger are read for those namespaces alone, by
+each table's `(org, namespace)` key prefix, and the accounts as private work
+([read cost](sharing.md#read-cost)). So whether the person is a Loom user does not depend
+on another namespace's rows: a grant or a request row of a namespace the requester does
+not administer makes no Loom user of the person. Nor do the `ch` and `pg` parts of
+`Server-Timing`, within one bound: the granule at each end of those namespaces' key range
+in each part can also hold rows of the namespace next to it, and the read counts those
+rows in the `ch` part. The Postgres grant head has no such edge. The first page reads the
+ids and every cursor it issues carries them. The per-user sections (`memory`, `knowledge`,
+`conversations`, `conversation_threads`, `agent_events`, `audit_log`) are in the export
+only for an org-wide admin and a person who is a Loom user, each user's rows in turn; any
+other export holds none, and its `scope.user_ids` is empty. A page of their `knowledge`
+section refuses as any export's does where a field class is hidden from the request in a
+namespace that stores a chunk of the page ([field classes](sharing.md#field-classes)).
 
 Every section pages as any export does
 ([exporting what Loom holds](../features/memory/retention-and-erasure.md#exporting-what-loom-holds)),

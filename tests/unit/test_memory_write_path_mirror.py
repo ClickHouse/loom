@@ -26,11 +26,13 @@ from tests.unit.memory_store import pair_read_from, stub_key_heads
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 
 _NOW = datetime(2026, 6, 10, 12, 0, 0)
+# The row's id: a UUID, as every stored head carries one and a lookup by id takes.
+_MID = "00000000-0000-4000-8000-000000000123"
 
 
 def _mk_row(**overrides: Any) -> MemoryRow:
     base: dict[str, Any] = {
-        "memory_id": "mid-123",
+        "memory_id": _MID,
         "org": "test",
         "namespace": "personal",
         "agent": "cursor",
@@ -175,7 +177,7 @@ async def test_restore_mirrors_every_embedding_column(
             "value": '"User\'s dog is named Biscuit"',
             "confidence": 0.8,
             "source_trace": "",
-            "memory_id": "mid-123",
+            "memory_id": _MID,
             "entities": ["biscuit"],
             "tags": ["pets", "verify"],
             "valid_at": datetime(2025, 3, 1),
@@ -499,7 +501,7 @@ async def test_update_by_id_rejects_blacklisted_value(
         await update_mod.handle_memory_update_by_id(
             MemoryUpdateByIdInput(
                 org="test",
-                memory_id="mid-123",
+                memory_id=_MID,
                 value="now contains FORBIDDEN_TOKEN_XYZ",
             )
         )
@@ -524,7 +526,7 @@ async def test_update_by_id_preserves_memory_id_and_humanizes_key(
     out = await update_mod.handle_memory_update_by_id(
         MemoryUpdateByIdInput(
             org="test",
-            memory_id="mid-123",
+            memory_id=_MID,
             value="Dog is now named Bowie",
         )
     )
@@ -533,7 +535,7 @@ async def test_update_by_id_preserves_memory_id_and_humanizes_key(
 
     mem_rows = ch.rows_for("loom.memory")
     assert len(mem_rows) == 1
-    assert mem_rows[0]["memory_id"] == "mid-123"
+    assert mem_rows[0]["memory_id"] == _MID
 
     assert "user dog name" in embedder.calls
     assert "user_dog_name" not in embedder.calls
@@ -557,7 +559,7 @@ async def test_update_by_id_clears_a_redaction_only_with_a_new_value(
         monkeypatch, ch=ch, embedder=_RecordingEmbedder(), blacklist_calls=[], existing=scrubbed
     )
     out = await update_mod.handle_memory_update_by_id(
-        MemoryUpdateByIdInput(org="test", memory_id="mid-123", value=value, tags=["kept"])
+        MemoryUpdateByIdInput(org="test", memory_id=_MID, value=value, tags=["kept"])
     )
     assert out.updated is True
     [row] = ch.rows_for("loom.memory")
@@ -577,7 +579,7 @@ async def test_update_by_id_tags_only_rewrite_keeps_value_and_mirrors_facets(
     out = await update_mod.handle_memory_update_by_id(
         MemoryUpdateByIdInput(
             org="test",
-            memory_id="mid-123",
+            memory_id=_MID,
             tags=["Pets", "naming", " "],
             concepts=["pet_care"],
         )

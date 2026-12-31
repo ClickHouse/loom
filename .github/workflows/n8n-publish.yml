@@ -6,16 +6,16 @@ on:
       - integrations/n8n/**
       - .github/workflows/n8n-publish.yml
       - .github/pnpm/**
+  workflow_call:
   push:
     tags:
-      - v*
       - n8n-v*
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: n8n-publish-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -47,10 +47,18 @@ jobs:
           cd "$RUNNER_TEMP/n8n-package-check"
           tar -xzf "$GITHUB_WORKSPACE/integrations/n8n/package.tgz" --strip-components=1 -C node_modules/@clickhouse/n8n-nodes-loom
           node -e 'for (const path of ["Loom/Loom.node", "LoomMemory/LoomMemory.node"]) require("@clickhouse/n8n-nodes-loom/dist/nodes/" + path + ".js")'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref_type == 'tag'
+        with:
+          name: n8n-package
+          path: integrations/n8n/package.tgz
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
 
   publish:
     name: publish
-    if: github.event_name == 'push' && (startsWith(github.ref_name, 'n8n-v') || !contains(github.ref_name, '-'))
+    if: github.ref_type == 'tag' && (startsWith(github.ref_name, 'n8n-v') || !contains(github.ref_name, '-'))
     needs: check
     runs-on: ubuntu-latest
     environment: npm-n8n
@@ -58,9 +66,11 @@ jobs:
       contents: read
       id-token: write # Authenticate to npm as the registered publisher.
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          persist-credentials: false
+          name: n8n-package
+      - name: Read the checked package version
+        run: tar -xOzf package.tgz package/package.json > package.json
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
@@ -68,7 +78,6 @@ jobs:
           registry-url: https://registry.npmjs.org
       - name: Validate the publication tag
         id: publication-tag
-        working-directory: integrations/n8n
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
@@ -79,16 +88,7 @@ jobs:
           else
             [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           fi
-      - name: Install the locked package manager
-        run: |
-          npm ci --prefix .github/pnpm --ignore-scripts --no-fund --no-audit
-          echo "$PWD/.github/pnpm/node_modules/.bin" >> "$GITHUB_PATH"
-      - run: pnpm install --frozen-lockfile
-        working-directory: integrations/n8n
-      - run: pnpm build
-        working-directory: integrations/n8n
       - name: Publish using the registered npm trusted publisher
-        working-directory: integrations/n8n
         run: |
           VERSION=$(node -p 'require("./package.json").version')
           published() { npm view "@clickhouse/n8n-nodes-loom@$VERSION" version >/dev/null 2>&1; }
@@ -98,7 +98,7 @@ jobs:
           fi
           # Another tag's run can publish this version after the check above, and the
           # registry can lag that publish, so look again before failing.
-          if ! npm publish --provenance --access public; then
+          if ! npm publish ./package.tgz --provenance --access public; then
             for _ in 1 2 3 4 5 6; do
               sleep 10
               if published; then

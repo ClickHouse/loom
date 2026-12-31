@@ -89,7 +89,7 @@ async def peer_candidates(
         sql = _peer_candidates_sql(k, in_scope, keyed=True)
         bound["peer_keys"] = list(keys)
     rows: list[dict[str, Any]] = await ch.query_all(
-        label_scope.fill(sql, label, bound), params=bound
+        label_scope.fill(sql, label, bound, table="loom.memory_embeddings"), params=bound
     )
     return rows
 
@@ -209,7 +209,7 @@ _PINNED_ROW_FILTER = (
 
 
 def pinned_peers_sql(row_clause: str = "") -> str:
-    """The pinned peers within reach, nearest first, sent through `label_scope.fill`;
+    """The pinned peers within reach, nearest first, sent through `fill_pinned_peers`;
     `row_clause` is appended to the memory row's filter (alias `m`): a move's
     `not_renamed_key`, and the read scope's `scope_and` when only the writer's own pinned
     rows are read."""
@@ -227,7 +227,7 @@ def pinned_peers_sql(row_clause: str = "") -> str:
                    cosineDistance(embedding, {{emb:Array(Float32)}}) AS dist
             FROM loom.memory_embeddings FINAL
             WHERE org = {{org:String}}
-              AND /*label*/
+              AND /*vectors_label*/
               AND (namespace, agent, user_id, session_id, memory_key) IN (
                   SELECT m.namespace, m.agent, m.user_id, m.session_id, m.memory_key
                   FROM loom.memory m FINAL
@@ -244,6 +244,15 @@ def pinned_peers_sql(row_clause: str = "") -> str:
         LIMIT {PEER_LIMIT}
         SETTINGS use_skip_indexes_if_final = 1, use_skip_indexes_if_final_exact_mode = 1
         """
+
+
+def fill_pinned_peers(sql: str, label: LabelScope, params: dict[str, Any]) -> str:
+    """`sql`, a statement of `pinned_peers_sql`, with `label`'s condition of the memory rows
+    at its places (`label_scope.fill`) and of their vectors at `/*vectors_label*/`, each
+    rendered for its table, so each one's own-row term finds the row's writer."""
+    vectors = label_scope.namespaces_sql(label, params, prefix="lv", table="loom.memory_embeddings")
+    sql = sql.replace("/*vectors_label*/", vectors)
+    return label_scope.fill(sql, label, params, table="loom.memory")
 
 
 # `pinned_skip` and the key's ngram index prune under FINAL, as in `pinned_peers_sql`.
@@ -320,7 +329,8 @@ async def pinned_key_holders(
             "scope_ids": sorted(scope_ids),
             "others": others,
         }
-        sql = label_scope.fill(_PINNED_KEY_SQL, label_scope.every_row(writer.namespace), params)
+        every = label_scope.every_row(writer.namespace)
+        sql = label_scope.fill(_PINNED_KEY_SQL, every, params, table="loom.memory")
         with query_step_tag("pinned_key"), sequential_reads():
             rows = await ch.query_all(sql, params=params)
     if not rows:

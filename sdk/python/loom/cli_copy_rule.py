@@ -152,6 +152,10 @@ _REASON_WORDS = {
     "held": "the key here is locked",
     "label_too_wide": "its copy's label would name too many namespaces",
     "derived_from_mirror": "its copy's label would name an access mirror",
+    "kind_row_apart": (
+        "a decision's or another kind's row cannot be copied apart here; narrow the rule's "
+        "type, key prefix or tags, or have the destination's default label cover the source"
+    ),
 }
 # `--every`: a whole number of hours or days.
 _EVERY = re.compile(r"([1-9][0-9]*)([hd])")
