@@ -287,9 +287,16 @@ relabel below reaches its head, or a `loom reconcile` after a restore covers its
 written since the restore point) and sends it again. While the record's head stands,
 `memory.record.query`, at present and at a past time, and `memory.record.history` still
 leave it out for a reader that row hides: they check the head's writer's row too
-(`pg_records.heads_by_ids`, `pg_records.hidden_heads`). The other reads of the projection
-(the search's records leg, the counts, the history of a record no head holds) judge such a
-version by the label it carries, and the decision reads of the history that take no
+(`pg_records.heads_by_ids`, `pg_records.hidden_heads`). A decision version read by key and
+id (`records.decision_record_versions`) is read from the head when one holds it, judged by
+that row (`pg_records.heads_of_pairs`), and the history read of the versions no head
+serves leaves out each one whose head that row hides, which the history holds active too.
+A decision's view in a knowledge read (`decision_targets.reader_view`) reads no text from
+the history in place of a head the head read left out, as under the ClickHouse authority
+below. The search's records leg judges such a version by its writer's row as the
+projection holds it (`records.writer_hidden`), as under the ClickHouse authority. The
+other reads of the projection (the counts, the history of a record no head holds) judge
+such a version by the label it carries, and the decision reads of the history that take no
 `FINAL` (`records._DECISION_HISTORY_VERSIONS`, `_DECISION_RECORD_HISTORY`,
 `_FIRST_VERSIONS`) may judge a version `loom reconcile` or the record relabel sent again
 by the copy sent first until a merge folds the two. A restamp copies the label columns of
@@ -373,9 +380,28 @@ each active record asked, then those rows' label columns, two reads for the whol
 and only for a request whose scope leaves out rows of the namespace. It covers whichever
 write gives the row the removal without that write touching the record: republishing the
 record from each such write would have every memory write path find and rewrite the key's
-active record. A record a later write superseded is judged by the label it was written
-with, as a closed version is under Postgres, and the other reads of the records (the
-search's records leg, the counts, the decision reads) judge a record by its own label.
+active record. The decision reads and the search's records leg judge the key's active
+record by that row too: the active records of a key (`records.active_decision_records`),
+which decision trust, the worklist's people fields, the conflict list's decision people
+and a decision's versions read, an active version read by key and id
+(`records.decision_record_versions`), and the records leg of `memory.search`
+(`side_legs._search_memory_records`) leave out a record whose writer's row, its newest
+version at the key, of any type and deleted or not, the request's label scope leaves out.
+The term is part of the record statement (`records.writer_hidden`), added only for a
+request whose scope leaves out rows of the namespace, where it reads the namespace's
+memory rows at the keys once more; the records leg, which names no key, reads every memory
+row under the names it reads within the search's agent, user and session bounds, which the
+writer's row of each record it serves passes. A decision's view in a knowledge read
+(`decision_targets.reader_view`) falls back to the key's record history only when the
+history's newest record is not active: an active one is a record the read of the active
+records left out. The record a decision key is judged by whoever reads
+(`records.judged_record_labels`), which a decision strata report's stored figures leave
+out when it carries a label, carries its own label columns joined with that row's, read in
+the same statement, since the reads judge it by both: a declassification rewrites the row
+alone, so a record can keep a removal its row lost. A record whose writer has no row at
+the key is judged by its own label. A record a later write superseded is judged by the
+label it was written with, as a closed version is under Postgres, and the counts of the
+records judge a record by its own label.
 
 The head-state hash leaves the columns out, so it reads the same on builds with and
 without them. A namespace snapshot and an instance export carry a memory's entries and
@@ -1258,22 +1284,23 @@ of `rows_today` and `bounds_and_heads`), the upstream rule's reads
 search guidance and the worklist reach, and the rule's ladder and Postgres heads,
 `upstream_reads._ladder` and `pg_head_versions`), the decision rows, records and run records
 that `decision.pr_block` and a knowledge read's decision parts read (`records.key_row_facts`
-and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_records`, and
-`records._run_records`, which `run_decision_keys` and `decision.decisions_for_runs` read, so
-a block not yet sent reads the same with and without hidden decisions), a render of
-working-memory blocks (`working_memory._render_rows`), the rows a `memory.outcome_run`
-credits (`ops._recalled_rows`, the namespace's own rows at the recalled keys), the decision
-heads and the other documents a removal or a restore of documents counts by
-(`decision_lineage._admitted_heads`, `document_state.admitted_head_facts`; **Removal
-counts** under [mined decisions](#mined-decisions)), the decision rows the cascade's counts
-and a source's live decisions judge their edges by, read over the namespace
-(`decision_lineage._counted_scope`; **Cascade counts** there), and the reads that follow the
-memories search hits name to their links in `loom.memory_belief_sources`, under each name
-the links can be stored in: `memory.search`'s evidence support count and source passages
-(`evidence_support._evidence_support_count`, `payload._source_passages`) and `memory.ask`'s
-deep pass (`deep_evidence.fetch_raw_evidence`). A write that passes one of them the plain
-filter of the names it decides on has the figures held back where labels may be, as a read
-does. The reads of a namespace's event refs decide the same way
+and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_records`,
+`decision_record_versions`, and `records._run_records`, which `run_decision_keys` and
+`decision.decisions_for_runs` read, so a block not yet sent reads the same with and without
+hidden decisions), a render of working-memory blocks (`working_memory._render_rows`), the
+rows a `memory.outcome_run` credits (`ops._recalled_rows`, the namespace's own rows at the
+recalled keys), the decision heads and the other documents a removal or a restore of
+documents counts by (`decision_lineage._admitted_heads`,
+`document_state.admitted_head_facts`; **Removal counts** under
+[mined decisions](#mined-decisions)), the decision rows the cascade's counts and a source's
+live decisions judge their edges by, read over the namespace
+(`decision_lineage._counted_scope`; **Cascade counts** there), and the reads that follow
+the memories search hits name to their links in `loom.memory_belief_sources`, under each
+name the links can be stored in: `memory.search`'s evidence support count and source
+passages (`evidence_support._evidence_support_count`, `payload._source_passages`) and
+`memory.ask`'s deep pass (`deep_evidence.fetch_raw_evidence`). A write that passes one of
+them the plain filter of the names it decides on has the figures held back where labels may
+be, as a read does. The reads of a namespace's event refs decide the same way
 (`event_refs.cued_in_namespace`, `code_namespaces_of`, `has_cued_refs`, through
 `event_refs._shown`): a ref holds no label column, so where the scope leaves out rows of the
 namespace each leaves out, before its limit, the refs of a memory whose head the condition
@@ -3319,24 +3346,32 @@ person. Who reads such a decision is the current list of the item it governs fro
   wait holds for the source's other documents too and stops the source's mining in that
   pass. The pass goes on past the wait of a document that carries its own label, of one
   written again, or of a candidate (`ExtractReport.label_wait_own`).
-- **Removal counts.** What a removal of documents would do to the decisions mined from
-  them (`knowledge.inspect` `decisions_of`, a source's or a legal hold's preview), what
-  a restore of a deleted document brings back (`knowledge.list` `deleted_only`), and
-  what `knowledge.restore` counts, count a decision only when the caller's scope of its
-  target admits its row (`decision_lineage._admitted_heads`: `admits` on `loom.memory`'s
-  rules, with no requested version, as `reads.kind_heads` and
-  `decision_sources.source_decisions` judge their rows). The scope of each target is
-  read before the heads, a namespace the caller may not read included, which the loader
-  builds as any other. A row it leaves out counts as a key with no row, and nothing
-  after the heads (the decision's other edges, the documents they name, the author of
-  its text, its writer record, its memory.restore) asks for it, so the answer, the notes
-  and the statements, with what each asks, are those of a decision with no row. The
-  heads read and the read of the other documents below take a row before it is judged,
-  so each scope and the org decide before them whether the request holds its store
-  figures back (`request_work.withhold_store_parts_under`): `Server-Timing` and the
-  ledger row then tell a hidden row from none no more than the answer does. A restore
-  restores none of such a decision, as memory.restore under the same scope would not;
-  the cascade revives it later (R3). The other documents that keep a decision live are
+- **Removal counts.** A decision that carries a removal, from its document's label or
+  from the decisions its placement showed the model, is hidden, once the removal's rule
+  lapses, from a reader who lacks the removed namespace, whatever its role on the
+  decision's namespace. So what a removal of documents would do to the decisions mined
+  from them (`knowledge.inspect` `decisions_of`, a source's or a legal hold's preview),
+  what a restore of a deleted document brings back (`knowledge.list` `deleted_only`), and
+  what `knowledge.restore` counts, count a decision only in a namespace the caller may
+  read and only when the caller's scope of its target admits its row
+  (`decision_lineage._admitted_heads`: `admits` on `loom.memory`'s rules, with no
+  requested version, as `reads.kind_heads` and `decision_sources.source_decisions` judge
+  their rows). The scope of each target is read before the heads. A row it leaves out
+  counts as a key with no row, and nothing after the heads (the decision's other edges,
+  the documents they name, the author of its text, its writer record, its
+  memory.restore) asks for it, so the answer, the notes and the statements, with what
+  each asks, are those of a decision with no row. With a caller, each of these calls
+  holds the request's store figures back before it reads the edges at the document's
+  address, which are of decisions in any namespace and of any label
+  ([restore](decision-lineage.md#restore)). The heads read and the read of the other
+  documents below take a row before it is judged, so each scope and the org decide
+  before them whether the request holds its store figures back
+  (`request_work.withhold_store_parts_under`): `Server-Timing` and the ledger row then
+  tell a hidden row from none no more than the answer does. A worker and a call with
+  auth off count every decision. A restore restores only the decisions it counts, as
+  memory.restore restores no row its caller is not served, and leaves the others, in a
+  namespace the caller may not read too, to the cascade's next pass (R3). The other
+  documents that keep a decision live are
   judged by the same condition (`document_state.admitted_head_facts`,
   `documents.label_hidden`): one the caller's labels hide reads as an address with no
   row, so a count can say a removal retires a decision that such a document keeps live.
@@ -6207,26 +6242,28 @@ tombstoned one included.
   the record states, and a record that could be either of two versions with its text goes
   only once both are redacted. A record whose text no version under the target holds, as
   one a previous build wrote beside a version it stored in the shadow, is paired with no
-  version there, and one an erasure scrubbed is paired by its stamp. A version stored in
-  the shadow is paired with no record and keeps none, so no shadow version but the one
-  redacted, served to the caller or not, changes which records go or the count, which
-  takes the purged records the caller's labels admit, by each record's removal entries
-  and, under ClickHouse, by those of its writer's newest memory row at the key, as a
-  record read judges it (`record_query.hidden_records`). A redaction of a shadow version
-  names its text: a record that states it and no text of a target version goes, and one
-  whose text a target version holds, a declassified copy's for one, is paired with that
-  version. A request to change the memory is filed under the name of the head it was
-  refused on or under the target a caller names, so the key's requests are purged under
-  both names. A definition's drafts and plans are filed under the target and scrubbed
-  there, unless the key's live head stored under the target still serves the text. A head
-  in the shadow spares none, whoever calls: drafts kept for it would stay listed to every
-  reader of the target while the only live version of their text is one those readers are
-  not served, and what the redaction leaves does not depend on the caller's labels. A
-  reader of the label who redacts an older copy of the shadow head's text therefore loses
-  that text's drafts and plan item, where a key with no shadow keeps them. A head stored
-  under the target spares them even when a removal the caller lacks hides it, as for a key
-  with no shadow, so the drafts kept then show that a version the caller is not served
-  holds the text.
+  version there, and one an erasure scrubbed is paired by the stamp it was first written
+  at, which the erasure's rewrite keeps, and goes only with a call that redacts the
+  version it was written with, which a removal an earlier redaction left pending for it
+  waits for. A version stored in the shadow is paired with no record and keeps none, so
+  no shadow version but the one redacted, served to the caller or not, changes which
+  records go or the count, which takes the purged records the caller's labels admit, by
+  each record's removal entries and, under ClickHouse, by those of its writer's newest
+  memory row at the key, as a record read judges it (`record_query.hidden_records`). A
+  redaction of a shadow version names its text: a record that states it and no text of a
+  target version goes, and one whose text a target version holds, a declassified copy's
+  for one, is paired with that version. A request to change the memory is filed under the
+  name of the head it was refused on or under the target a caller names, so the key's
+  requests are purged under both names. A definition's drafts and plans are filed under
+  the target and scrubbed there, unless the key's live head stored under the target still
+  serves the text. A head in the shadow spares none, whoever calls: drafts kept for it
+  would stay listed to every reader of the target while the only live version of their
+  text is one those readers are not served, and what the redaction leaves does not depend
+  on the caller's labels. A reader of the label who redacts an older copy of the shadow
+  head's text therefore loses that text's drafts and plan item, where a key with no shadow
+  keeps them. A head stored under the target spares them even when a removal the caller
+  lacks hides it, as for a key with no shadow, so the drafts kept then show that a version
+  the caller is not served holds the text.
 - **Names.** The key lock, the record lock and the document source claim hash the
   target's name, so a write to a target and one to its shadow serialize on one name, and
   a build that never writes a shadow takes the same name. A build that stores labelled

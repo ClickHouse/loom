@@ -13017,16 +13017,20 @@ at a record time between `deleted_at` and the restore answers the document as de
 
 A restore also brings back the decisions mined from the document that the decision
 cascade retired when it was deleted, within 14 days of their retirement, after the
-document is live again: `decisions_restored` counts them in the namespaces the caller
-may read, and `decisions_not_restored` counts those that stay retired: `replaced` (a
-newer row or another writer's took the key, a person deleted, blacklisted or redacted
-its text since, or its row carries a
-[removal entry](../architecture/labels.md#reading-labelled-rows) you do not hold, which
-counts as a decision with no row and is revived by the `decision_cascade` worker within
-the 14 days) and `expired` (retired more than 14 days ago). A decision whose
-restore failed counts in neither: the answer notes the degradation `decisions_deferred`,
-and the `decision_cascade` worker restores it within the 14 days. A decision purged
-after a privacy removal never comes back.
+document is live again. It restores those whose row the caller is served (in a
+namespace it may read, and not left out by its label) and leaves the others retired.
+`decisions_restored` counts those it brought back, and `decisions_not_restored` those
+whose row the caller is served that stay retired: `replaced` (a newer row or another
+writer's took the key, or a person deleted, blacklisted or redacted its text since) and
+`expired` (retired more than 14 days ago). A decision whose restore failed counts in
+neither, and the answer notes the degradation `decisions_deferred`. The
+`decision_cascade` worker's next pass restores a decision the restore left retired, one
+the caller is not served or whose restore failed, only if the pass runs within 14 days
+of the decision's retirement and `decision_cascade_enabled` is on: a restore in the
+window's last pass interval, or one made while the cascade is off, can leave it retired.
+Such a decision is not deleted, and a writer of its namespace whose label scope admits
+its row can restore it with `memory.restore` within 14 days of its retirement. A
+decision purged after a privacy removal never comes back.
 
 Before a delete, `knowledge.inspect` with `decisions_of` (up to 50 addresses) answers,
 per address, the decisions a removal would retire or purge (`decisions_unfrozen`) and
@@ -13055,7 +13059,8 @@ went to when the caller reads it; `decisions_retired`, the decisions the cascade
 retired for it; of those and the ones it has not retired yet, `decisions_restorable`,
 the ones a restore now brings back, with `decisions_restorable_until` and
 `decisions_restorable_ids` (at most 50), each over the decisions the caller can read as
-`decisions_of` counts them; and `deleted_reason`, the first that holds:
+`decisions_of` counts them, and none for a document deleted in its namespace's derived
+shadow, from which no decision is mined; and `deleted_reason`, the first that holds:
 
 | `deleted_reason` | Meaning                                                  | Restore                                                                                          |
 | ---------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -13066,6 +13071,15 @@ the ones a restore now brings back, with `decisions_restorable_until` and
 | `store_retired`  | Its source no longer lists it, or its sync deleted it.   | `knowledge.restore`; the source's next sync may delete it again.                                 |
 | `copy_expired`   | Its source's connection expired or lost access.          | `knowledge.restore`; the source's next sync may delete it again.                                 |
 | `""`             | Nothing read says why.                                   | `knowledge.restore`.                                                                             |
+
+A document deleted in the namespace and one deleted in its derived shadow at the same
+address each take the delete or move found from their own deletion. A delete's record
+does not say which of the two it removed, so when both are on one page and the one found
+for the older came at or after the newer one's deletion and more than a minute after its
+own, the older names no one in `deleted_by`, and its `deleted_reason` is what else the
+page reads for it, `""` for a document of no source. One delete that removed both names
+its person on both, and two removals within a minute name the newer one's person on
+both.
 
 `loom docs deleted [PREFIX]` prints the list, one line per document with why it was
 deleted and what a restore brings back, then the `loom call knowledge.restore` command

@@ -1636,12 +1636,15 @@ async def restamp_records(
     status) and written again with the same id at a version above the one read, with every
     field row at that version. Without `scrub` that insert is the whole write: both record
     tables serve the new row under FINAL and the record-time history keeps the earlier ones.
-    With `scrub`, the erasure form, the rows of those records below the new version in the
-    three record tables and the conflict rows naming them (with `conflict_keys`, the person
-    keys the changes remove from the records' owner and decision maker refs, those of a ref
-    whose side naming one holds one of the keys: the only ones that hold what the changes
-    remove) are then deleted, one statement per table for the call, and an emptied
-    required field is written `absent`; without it, the write is checked as
+    With `scrub`, the erasure form, each record's new row is also written at the version
+    the record was first written at, kept in the record-time history, so the record keeps
+    the stamp by which it is paired with a memory version (`redaction.kind_records`); the
+    other rows of those records below the new version in the three record tables and the
+    conflict rows naming them (with `conflict_keys`, the person keys the changes remove
+    from the records' owner and decision maker refs, those of a ref whose side naming one
+    holds one of the keys: the only ones that hold what the changes remove) are then
+    deleted, one statement per table for the call (`record_rewrites.delete_below`), and an
+    emptied required field is written `absent`; without it, the write is checked as
     `write_record`'s. In either form a value a change brings is judged as a write's, and
     one the stored record already holds that its field refuses is carried, not refused: a
     field row that holds it is written again as stored, and with no field row the value is
@@ -1726,17 +1729,17 @@ async def restamp_records(
         )
         for rid, put in inputs.items()
     }
+    written = {
+        rid: {**stored[rid].row, **v._asdict(), "version": version, "updated_at": now}
+        for rid, v in values.items()
+    }
     if values and pg.enabled():
-        rows = [
-            {**stored[rid].row, **v._asdict(), "version": version, "updated_at": now}
-            for rid, v in values.items()
-        ]
         held = await pg_records.restamp_heads(
             org,
             namespace,
             schema,
             memory_key,
-            rows,
+            list(written.values()),
             field_rows,
             read_versions,
             scrub=scrub,
@@ -1771,7 +1774,7 @@ async def restamp_records(
             namespace,
             schema,
             memory_key,
-            landed,
+            {rid: written[rid] for rid in landed},
             _named_fields(field_map, (stored[rid].row["record_json"] for rid in landed)),
             version=version,
             conflict_keys=conflict_keys,
