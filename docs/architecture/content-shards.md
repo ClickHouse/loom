@@ -2194,14 +2194,14 @@ and Loom Lite have no content shard:
    of a row that a live run still holds fails at the same bound, which counts a round. The
    first namespace the step reaches in a pass, of whichever org, leads it: its abort or drop
    has no bound, since a later pass would reach that namespace no earlier. The orgs go
-   oldest deletion first, so an org deleted later never comes before it. So an abort longer
-   than a whole pass starts there instead of waiting at every pass. Then one Postgres
-   transaction deletes the org's source keys, hold keys and held source keys, and records
-   the org's content id and, the first time, the commit's time as the deletion's
-   `unreadable_at`; the job's record takes them only once that transaction committed. From
-   that commit no sealed byte of the org opens, in a shard, a batch log or a backup, held
-   versions included: an org's deletion is outside a hold's scope. The org's wraps go with
-   main's key batch, since they wrap its memory and journal keys too.
+   oldest deletion first, so an org deleted later never takes the lead from one deleted
+   earlier. So an abort longer than a whole pass starts there instead of waiting at every
+   pass. Then one Postgres transaction deletes the org's source keys, hold keys and held
+   source keys, and records the org's content id and, the first time, the commit's time as
+   the deletion's `unreadable_at`; the job's record takes them only once that transaction
+   committed. From that commit no sealed byte of the org opens, in a shard, a batch log or a
+   backup, held versions included: an org's deletion is outside a hold's scope. The org's
+   wraps go with main's key batch, since they wrap its memory and journal keys too.
 2. The content shard step, after the batches. On a pooled shard the masking pass drops the
    org's `dropping` namespaces whole, and the copies their moves left, and turns their
    `placement` rows `dropped`, ids only. The step waits until every `placement` row of the

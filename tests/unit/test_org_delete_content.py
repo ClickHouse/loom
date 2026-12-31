@@ -710,6 +710,8 @@ async def test_an_org_with_nothing_left_to_stop_leaves_the_lead_to_the_next_name
     )
     moving = Deletion(org="mmm", stop_from=NOW, d_s=0.0, step="content_keys")
     work = org_delete._Pass([committing, moving], wait_s, NOW)
+    with pytest.raises(content_move_abort.StillSending):
+        await content_move_abort.abort(OPS, left_s=work.left_s)
     assert await org_delete._content_keys(work) == 0
     assert committing.step == moving.step == "pg"
     assert world.stop_moves == [("ops", {"left_s": None}), ("team", {"left_s": work.left_s})]

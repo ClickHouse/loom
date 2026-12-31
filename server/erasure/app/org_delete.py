@@ -149,8 +149,10 @@ class _Pass:
     def lead(self) -> bool:
         """True at the first call only: the first namespace the content key step reaches in
         the pass leads it (`org_delete_content.key_step`)."""
-        first, self.led = not self.led, True
-        return first
+        if self.led:
+            return False
+        self.led = True
+        return True
 
     def due(self, step: str) -> list[Deletion]:
         return [
@@ -265,10 +267,10 @@ async def _content_keys(work: _Pass) -> int:
     A namespace's move abort or drop is bounded by the pass's time left, not the org's
     share: a share can be shorter than the abort's lease wait at every pass. The first
     namespace the step reaches in the pass, whichever org it belongs to, leads the step: its
-    abort or drop has no bound, since a later pass would reach it no earlier. An org whose
-    deletion started later never comes before its org. So an abort whose wait is longer than
-    a whole pass starts there instead of waiting at every pass. Returns the number of orgs
-    left for the next pass."""
+    abort or drop has no bound, since a later pass would reach it no earlier. The orgs go
+    oldest deletion first (`stop_from`), so an org deleted later never takes the lead from
+    one deleted earlier. So an abort whose wait is longer than a whole pass starts there
+    instead of waiting at every pass. Returns the number of orgs left for the next pass."""
     from server.erasure.app import org_delete_content
 
     due = sorted(work.due(CONTENT_KEYS), key=lambda r: r.stop_from)
