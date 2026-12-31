@@ -2666,15 +2666,14 @@ async def commit_text(
     end, its take-back and that retirement run as private work apart from the request
     (`labels.unserved_apart`): copies of its memos, no `degraded` note, and lines logged
     from no request, a failed take-back's or retirement's included. A write with a scope
-    reads the target's
-    holds again under the claim, whatever the address holds (`_holds_under_claim`): the
-    hold checks over such a head and the removals decide from them. A removal that cannot
-    finish stores no row, and what went before it stays removed
-    (`_head_after_removing_unserved`): a hold keeping the document refuses the write 422
-    `row_key_held`, and a head moved since under the name the write lands in is answered
-    as one the commit meets, one under the other name 409 whether or not the write is
-    guarded (`_OtherNameMoved`). A hold in them on a live document under the other name
-    that the request is served, which goes once the row is published
+    reads the target's holds again under the claim, whatever the address holds
+    (`_holds_under_claim`): the hold checks over such a head and the removals decide from
+    them. A removal that cannot finish stores no row, and what went before it stays
+    removed (`_head_after_removing_unserved`): a hold keeping the document refuses the
+    write 422 `row_key_held`, and a head moved since under the name the write lands in is
+    answered as one the commit meets, one under the other name 409 whether or not the
+    write is guarded (`_OtherNameMoved`). A hold in them on a live document under the
+    other name that the request is served, which goes once the row is published
     (`_supersede_other_name`), refuses the write 423 before any removal, as
     `knowledge.delete` words it. A head stored since the address was read that the
     write's read would have refused (`labels.over_other_side`) is never removed or
@@ -6406,11 +6405,11 @@ async def _removed_unserved(
     (LegalHoldError), or a head moved since the claim's read or one ClickHouse does not
     hold (HeadMoved). A lone document erased since is gone with its erasure, as
     `_remove_unserved` takes it; of several, DocumentErased raises, which one went not
-    being known. Holds the store cannot read
-    (503 HOLDS_UNREADABLE, worded as the write's own hold check) and an unfinished erasure
-    that may reach the namespace (ErasureUnfinished, worded as the write's own store words
-    it, as at an address with no such document) raise, as from a single write's removal
-    (`_remove_landed_over`): no removal there could pass."""
+    being known. Holds the store cannot read (503 HOLDS_UNREADABLE, worded as the write's
+    own hold check) and an unfinished erasure that may reach the namespace
+    (ErasureUnfinished, worded as the write's own store words it, as at an address with no
+    such document) raise, as from a single write's removal (`_remove_landed_over`): no
+    removal there could pass."""
     uris = [d.source_uri for d in docs]
     try:
         # No audit row of the request takes the label of a document left behind.

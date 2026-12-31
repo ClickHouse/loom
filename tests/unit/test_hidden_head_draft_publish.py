@@ -252,15 +252,17 @@ async def test_a_draft_held_beside_a_hidden_document_publishes_over_its_removal(
 
 @pytest.mark.asyncio
 @pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "mirror-marked"])
 async def test_a_publish_reads_a_hidden_document_beside_it_apart_from_the_request(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, marked: bool
 ) -> None:
     """Fails when what the publish of a draft held beside another label's live document in
     the derived shadow, which its author was not served, logs, notes or learns reading
     that document under the claim (`writes._publish_under_claim`) reaches the request: a
     line with the request id, a `degraded` note or a memo of the request, none of which
     the same publish at an empty address leaves. The read runs as private work apart from
-    the request, its line logged for the operator from no request."""
+    the request, its line logged for the operator from no request, or dropped in a
+    request a mirror leg marked, whose diagnostics withhold lines."""
     docs, seam, names, _ = await _world(monkeypatch, _upsert)
     names[SHADOW][URI] = _beside()
     _deciding(monkeypatch, seam)
@@ -269,20 +271,20 @@ async def test_a_publish_reads_a_hidden_document_beside_it_apart_from_the_reques
     )
     await _upsert()
     decide = _decide(seam)
-    hidden, beside, _ = await _in_request(
-        seam, lambda: drafts_app.handle_knowledge_draft_decide(decide), caplog
+    hidden, over_hidden, _ = await _in_request(
+        seam, lambda: drafts_app.handle_knowledge_draft_decide(decide), caplog, marked=marked
     )
     _emptied(docs, seam, names)
     await _upsert()
     decide = _decide(seam)
     none, at_empty, _ = await _in_request(
-        seam, lambda: drafts_app.handle_knowledge_draft_decide(decide), caplog
+        seam, lambda: drafts_app.handle_knowledge_draft_decide(decide), caplog, marked=marked
     )
     assert hidden.answer[1] == none.answer[1]  # the memos the request filled
-    assert beside == at_empty
+    assert over_hidden == at_empty
     assert (hidden.logs, hidden.notes) == (none.logs, none.notes)
     assert hidden.notes == []
-    assert "beside read's line" in hidden.apart
+    assert ("beside read's line" in hidden.apart) is not marked
 
 
 @pytest.mark.asyncio
