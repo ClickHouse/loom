@@ -7609,13 +7609,16 @@ async def test_a_row_memory_ask_s_legs_read_by_identifier_key_or_words_is_not_me
     its text fallback) and follows by key are fact hits whose `similarity` is the place
     their leg gives them, no cosine a search scored. Each hit carries the mark that says
     so, the ask's similarity cut and tier router measure none of them
-    (`pool._measured_rows`), and the mark is no field of the wire. Fails when a leg builds
-    its hit without the mark."""
-    from server.memory.app.ask import pool
+    (`pool._measured_rows`), the copy the final pass makes of a masked row included, and
+    the mark is no field of the wire. Fails when a leg builds its hit without the mark or
+    that copy drops it."""
+    from server.memory.app.ask import pool, supersession
 
     hit = await _ask_fact_hit(monkeypatch, read, {**_LEG_ROW, "source_class": "asserted"})
     assert hit._unmeasured is True
     assert pool._measured_rows([hit]) == []
+    # the copy the final pass makes of a row it masks, which the router reads
+    assert pool._measured_rows([supersession._with_excerpt(hit, "masked")]) == []
     assert "_unmeasured" not in hit.model_dump()
 
 

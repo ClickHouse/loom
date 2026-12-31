@@ -769,9 +769,9 @@ def _measured_rows(rows: list[Any]) -> list[Any]:
     """The rows the similarity cut and the tier router measure: a hit of a plane whose
     `similarity` is the cosine a search of the ask scored it with, that is no governed
     definition (served for its term, whatever it scores) and that no leg of the ask read
-    by an identifier, a key or its words (`_unmeasured`). The cut holds these against the
-    best of them and the router reads the first as its top hit; every other row carries
-    the place its leg gave it."""
+    by an identifier, a key, its words or the date of its session (`_unmeasured`). The
+    cut holds these against the best of them and the router reads the first as its top
+    hit; every other row carries the place its leg gave it."""
     from server.memory.app.search.verdict import _FLAG_COSINE_PLANES
 
     return [

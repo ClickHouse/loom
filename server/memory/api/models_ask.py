@@ -218,8 +218,8 @@ class MemoryAskInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # LOOM_MEMORY_ASK_RELEVANCE_GATE_MIN_KEEP; a governed definition and every
     # other row stay. The other rows are a row of the bound code index, a
     # computed figure, a typed record, a turn of a batch still waiting or read
-    # for a count, and a row the ask read by an identifier, a key or its words.
-    # None or 0 = no cut. Reported via gate_mode="knee".
+    # for a count, and a row the ask read by an identifier, a key, its words or
+    # the date of its session. None or 0 = no cut. Reported via gate_mode="knee".
     window_rel_floor: float | None = Field(default=None, ge=0.0, le=1.0)
     # Question decomposition: "" or "off" = none; "always" splits this
     # question into 2-4 sub-questions (the cheap tier) and retrieves each;
