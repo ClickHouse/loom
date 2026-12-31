@@ -1291,6 +1291,27 @@ async def test_a_shard_whose_walk_ends_early_passes_its_time_on_to_the_shards_af
     assert (result.waits, result.left) == (7, True)
 
 
+async def test_a_shard_between_two_others_has_its_share_of_the_time_left_to_those_not_yet_walked(
+    waits: _Waits, slow: ManualClock, fakes: _Fakes
+) -> None:
+    """Fails when a shard after the first takes all the time left, or a share counted over
+    the shards walked before it: of a pass's twelve page reads the lab's wait on shard 0
+    takes two of that shard's four, the team on shard 1 has half of the ten left, and the
+    yard on shard 2 the five after those."""
+    fakes.entries = [LAB, TEAM, YARD]
+    waits.rows = {
+        11: [_wait(2, k) for k in _LONG],
+        21: [_wait(2, b"Z")],
+        31: [_wait(2, k) for k in _LONG],
+    }
+    waits.shards = {11: 1, 31: 2}
+    waits.draw = lambda n: 0  # the key order: shard 0, the lab's, first
+    result = content_holds.Released()
+    await ce.finish_waits(result, slow.t + 12)
+    assert [ns_id for ns_id, _ in waits.done] == [21] + [11] * 5 + [31] * 5
+    assert (result.waits, result.left) == (11, True)
+
+
 @pytest.mark.parametrize(
     ("named", "ran", "behind"),
     [((1, 2, 3, 4), 0, False), ((1, 2, 3), 1, True), ((4,), 3, False)],
