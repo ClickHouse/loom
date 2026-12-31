@@ -164,7 +164,8 @@ class MemoryAskInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     include_superseded: bool = False
     # Precedent reuse: serve the earlier synthesized answer to
     # this question+shape when the synthesis window is byte-identical (same
-    # keys, same content hashes) to the one it was written from; no LLM call.
+    # keys, same content hashes, and for a superseded row the same replacing
+    # row and day) to the one it was written from; no LLM call.
     # None = the server setting (LOOM_MEMORY_ASK_PRECEDENTS, default off);
     # False forces a fresh synthesis (benches), True opts in for this call.
     precedents: bool | None = None
