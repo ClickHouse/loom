@@ -768,7 +768,10 @@ def test_memory_record_write_refuses_an_experiments_assessment_id() -> None:
     assert ch.inserts == []
 
 
-def test_a_decision_record_still_supersedes_key_wide() -> None:
+def test_a_decision_record_still_supersedes_key_wide(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.unit.test_memory_key_write_lock import FakeKeeper, _locks
+
+    _locks(FakeKeeper(), monkeypatch)
     ch = _KindCH({("agent-a", "-", "-"): {"outcome": "rollback"}})
     out = _kind_write("decision", "agent-b", {"outcome": "hotfix"}, ch, ["outcome"])
     assert "agent" not in ch.reads[0] and "agent" not in ch.executes[0]
