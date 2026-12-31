@@ -815,8 +815,6 @@ async def _copy(
     except BaseException as e:  # a cancel too: what this copy wrote must not serve
         if stored:
             await _take_back_held(copy)
-            if isinstance(e, _ERASED):  # its vectors may be in the index there
-                await chunk_writes.reset_after_erasure(doc.org, dst)
         else:  # its row not known in: one that is in, or may be, keeps the copy
             await to_its_end(
                 _settle_copy(copy, e, sent, arrived, started),
@@ -829,12 +827,13 @@ async def _copy(
 async def _settle_copy(
     copy: _Copy, refusal: BaseException, sent: writes.RowSent, arrived: int, started: int
 ) -> None:
-    """The copy whose row's insert raised `refusal`, what it sent in `sent`, settled
-    (`writes.cleanup_unlanded`): taken back when its row is known not to have landed or
-    is read absent, the index where it went reset when an erasure refused it, else kept
-    unless an erasure may reach the document (`_unless_erasing`). One task, so a cancel
-    during the settle skips no ledger read or reset; the settle's verdict leaves room for
-    that read (one statement: its reads run at once) before the take-back's first send."""
+    """The copy whose store raised `refusal` before its row was known in, what its row's
+    insert sent in `sent`, settled (`writes.cleanup_unlanded`): taken back when its row is
+    known not to have landed or is read absent, the index where it went reset when an
+    erasure refused it, else kept unless an erasure may reach the document
+    (`_unless_erasing`). One task, so a cancel during the settle skips no ledger read or
+    reset; the settle's verdict leaves room for that read (one statement: its reads run at
+    once) before the take-back's first send."""
     doc = copy.doc
     kept = await writes.cleanup_unlanded(
         doc.org,
