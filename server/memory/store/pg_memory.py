@@ -5216,18 +5216,21 @@ async def chunk_heads(
         )
         live = _live_sql(include_tombstoned=False, include_expired=False) + _SERVABLE
         live += f" AND {in_label}"
-        hidden = (
-            f"EXISTS (SELECT 1 FROM loom.memory_current c WHERE {writer} "
-            f"AND NOT coalesce({in_label}, false))"
+        # Whether the writer holds a head the scope leaves out: one index probe a writer,
+        # which stops at the first, and which LIMIT 1 keeps from turning into a join.
+        apart_sql = (
+            "LEFT JOIN LATERAL (SELECT true AS hidden FROM loom.memory_current c "
+            f"WHERE {writer} AND NOT coalesce({in_label}, false) LIMIT 1) w ON true "
         )
+        hidden = "coalesce(w.hidden, false)"
     else:
         live = _live_sql(include_tombstoned=False, include_expired=True)
-        hidden = "false"
+        apart_sql, hidden = "", "false"
     rows = await pg.fetch(
         "SELECT h.namespace, h.agent, h.user_id, h.memory_key, head.content, "
         f"head.content_key, head.memory_type, {hidden} AS hidden "
         "FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) "
-        "AS h(namespace, agent, user_id, memory_key) "
+        f"AS h(namespace, agent, user_id, memory_key) {apart_sql}"
         # Each writer's heads by index: a plain join may hash every head of the org.
         # OFFSET 0 keeps the planner from turning the probe back into that join.
         f"LEFT JOIN LATERAL (SELECT {fields_sql('c', ('value',))} AS content, "

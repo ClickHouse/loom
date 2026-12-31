@@ -756,12 +756,12 @@ and the decision extractors, which continue a record, read every version
 (`server.memory.store.past_time`) under the condition too, as the list below describes.
 
 A Postgres head read puts `where_pg` beside its other terms, the search reads of the heads
-(`parent_heads`, `duplicate_status`, `usage_rows`) included; the two that judge a hit
-(`live_versions`, `chunk_heads`) select it beside the head instead, so a head it leaves out
-is told apart from one that shows no document ([waiting for
-publication](#waiting-for-publication)); a read that loads heads by id or by key and
-filters them in Python (`heads_by_ids`, the conflict check's peer heads) applies `admits`
-to each head.
+(`parent_heads`, `duplicate_status`, `usage_rows`) included. The two that judge a hit tell
+a head it leaves out from one that shows no document ([waiting for
+publication](#waiting-for-publication)): `live_versions` selects the condition beside the
+head instead, and `chunk_heads` keeps it on the heads it opens and probes each writer once
+for a head it leaves out. A read that loads heads by id or by key and filters them in
+Python (`heads_by_ids`, the conflict check's peer heads) applies `admits` to each head.
 `heads_by_ids` reads each id under the names `key_sql` renders for the scope, the
 namespace and each shadow the scope reads, and serves a head under the name it is stored
 in; `heads_by_ids_for_write` reads the namespace alone. So a plan of `instructions` names
@@ -1509,7 +1509,7 @@ over every revision of those names, so the wait runs as private work.
 Below that bound, a revision the caller does not read that ClickHouse lacks, has not shown
 on every replica, or whose delivery parked, holds no wait, answers no 503, names no
 `writes_parked` in `degraded`, refuses no review queue and withholds no dedup cluster's
-`bulk_revision`; the read serves what ClickHouse held before that write, but where it
+`bulk_revision`; the read serves what ClickHouse held before that write, except where it
 judges a row by its key's head (a search's validation, below). A revision the caller reads
 still holds the read, and answers 503 past the wait. One that parks while the read waits
 for it refuses a review queue, and names `writes_parked` for a read that names parked
@@ -1540,7 +1540,7 @@ overlays or waits, nor its deadline, nor whether it reads sequentially, names
 private wait. That costs three things. Every write the caller reads in such a namespace is
 waited for, whoever wrote it, rather than overlaid, so a slow publication lane can answer
 503 `PROJECTION_BEHIND` there. A parked write the caller reads is named in
-`writes_parked` but no longer scored from its staged vectors. And a scope whose removals
+`writes_parked` but is not scored from its staged vectors. And a scope whose removals
 could not be read, or number more than `LOOM_LABEL_REMOVALS_MAX` (`summary_unread`), may
 leave out rows of every namespace, so no search of that org is overlaid.
 
@@ -1548,11 +1548,16 @@ A search then judges each hit by its key's head, as a read by key does: a hit wh
 head the caller's scope leaves out answers as one of a key with no head, as `memory.get`
 answers that key, whatever the head holds and whether or not it is published
 (`pg_validation.Verdict.HIDDEN`). It is dropped, so the older revision ClickHouse still
-holds is not served, and it is not counted in `stale_dropped`, its place is filled from what
-the check read, and whether the check reads further and the names it reports rejected are
-decided as without it ([search](storage-authority.md#search)). So neither `stale_dropped`
-nor the statements validation sends tell a key with such a head from one whose head the
-caller reads, and the page reads as it does once that head is published.
+holds is not served, and it is not counted in `stale_dropped`. Its place is filled as a
+stale hit's place is. Whether the check reads the rest of the remainder, what it counts
+and the names it reports rejected or replacing are decided as if such hits were served,
+and where only their places send a page on, it reads the rest as private work
+([search](storage-authority.md#search)). So neither `stale_dropped` nor the statements
+validation sends tell a key with such a head from one whose readable head still shows the
+document. The page is the one served once that head is published only where the refill
+picks what the ranking would: a page with no name fills the place from the part of the
+remainder checked first, as it fills a stale hit's, under none of the ranking's per-key,
+session, summary or speaker limits.
 `memory.search_trace`, the recent-first and anchor-first tiers, a parked page and
 `memory.ask`'s pool drop such a hit uncounted too.
 

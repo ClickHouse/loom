@@ -1999,8 +1999,8 @@ ClickHouse retrieves and ranks; Postgres says what is current
   parked live head the caller reads is named, and on self-managed replicas only the markers
   of those revisions are confirmed. That costs three things: every write the caller reads
   there is waited for, whoever wrote it, rather than overlaid, so a slow publication lane
-  can answer 503 `PROJECTION_BEHIND`; a parked write the caller reads is named but no
-  longer scored from its staged vectors; and a scope whose removals could not be read, or
+  can answer 503 `PROJECTION_BEHIND`; a parked write the caller reads is named but is not
+  scored from its staged vectors; and a scope whose removals could not be read, or
   number more than `LOOM_LABEL_REMOVALS_MAX` (`summary_unread`), may leave out rows of every
   namespace, so no search of that org is overlaid. The wait over the revisions the caller
   reads records no `loom.pg.search_wait_ms` sample. Under ClickHouse alone the search sends
@@ -2136,9 +2136,13 @@ ClickHouse retrieves and ranks; Postgres says what is current
 - **Refill.** The check reads up to one page of replacements from the ranked remainder.
   `stale_dropped` counts the dropped hits, but not those whose key's head the caller's
   scope leaves out: their places are filled as a stale hit's are, and whether the check
-  reads the rest of the remainder and whether it reports a name rejected are decided as
-  without them ([waiting for publication](labels.md#waiting-for-publication)). An ordinary
-  replacement does not repeat the assembler's per-key, session and token limits. If a
+  reads the rest of the remainder, what it counts and which names it reports rejected or
+  replacing are decided as if those hits were served. Where only their places send a page
+  with a name on, the check reads the rest as private work, which no count or
+  `Server-Timing` of the request shows; a hit that read drops is not served and stays in
+  the remainder, uncounted ([waiting for publication](labels.md#waiting-for-publication)).
+  An ordinary replacement does not repeat the assembler's per-key, session and token
+  limits. If a
   match by name goes stale, the replacements skip repeated excerpts, count the rows
   already kept toward the speaker quota and the session and summary limits, and respect
   the chunk share. If too few

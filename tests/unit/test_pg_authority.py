@@ -3087,6 +3087,43 @@ async def test_a_folded_chunk_is_checked_by_its_parents_key(
     assert asked == [("n", "a", "u", "long")]
 
 
+@pytest.mark.parametrize("apart", [False, True], ids=["read", "left_out"])
+async def test_a_chunk_no_admitted_head_cuts_is_hidden_where_its_writer_holds_a_head_left_out(
+    monkeypatch: pytest.MonkeyPatch, apart: bool
+) -> None:
+    """A passage the heads the caller's label scope admits do not cut is stale, unless its
+    writer also holds a head the scope leaves out, which may be the one that cuts it: then
+    it answers as a hit of a key with no head. A passage an admitted head cuts is served
+    either way."""
+    from server.memory.app.search import pg_validation
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    writer = ("n", "a", "u", "long")
+
+    async def _live(org: str, ids: list[Any]) -> tuple[set[Any], set[Any]]:
+        return set(), set()
+
+    async def _heads(org: str, ids: list[Any]) -> tuple[dict[Any, Any], set[Any]]:
+        return {writer: [("the long value", "semantic")]}, {writer} if apart else set()
+
+    monkeypatch.setattr(pg_memory, "live_versions", _live)
+    monkeypatch.setattr(pg_memory, "chunk_heads", _heads)
+    # The admitted head's value is cut into chunk 0 with this hash, and no other.
+    monkeypatch.setattr(
+        pg_validation, "set_chunk_identities", lambda v, t, k, at_least=0: {(0, "sha")}
+    )
+    cut, uncut = _hit("long", user=None, version=0), _hit("long", user=None, version=0)
+    for hit, sha in ((cut, "sha"), (uncut, "another value's chunk")):
+        hit.score_components = {"folded_from_chunk": 1.0}
+        hit._row_chunk = ("a", "u", 0, sha)
+    verdict = pg_validation.Verdict
+    assert await pg_validation.stale_flags("o", "n", [cut, uncut]) == [
+        verdict.SERVED,
+        verdict.HIDDEN if apart else verdict.STALE,
+    ]
+
+
 async def test_a_hit_made_from_a_chunk_is_judged_by_its_row_and_its_chunk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

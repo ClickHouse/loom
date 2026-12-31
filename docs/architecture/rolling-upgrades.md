@@ -29814,9 +29814,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       overlaid by an N-1 replica and waited for by an N replica, and a write it does not
       read can hold an N-1 search alone. N's validation drops a hit whose key's head the
       caller's scope leaves out as one of a key with no head, counted in no
-      `stale_dropped` and read no further for; N-1 drops it as stale and counts it. The
-      statements read the tables N-1 reads and write nothing. No operator step is needed
-      and a rollback needs none.
+      `stale_dropped` and read on for only as private work; N-1 drops it as stale and
+      counts it in `memory.search_trace`, and in a search where its overlay did not first
+      remove the hit through `replaced`. The statements read the tables N-1 reads and
+      write nothing. No operator step is needed and a rollback needs none.
       `tests/unit/test_search_overlay.py` checks N's side; the mixed-version gate does not
       check this rule.
 

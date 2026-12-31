@@ -12,8 +12,9 @@ scope may leave out, which it does not overlay, for the revisions the caller rea
 what its document was built from (`validate`, `stale_flags`); a page is refilled once from
 the ranked remainder and counts what it dropped (`stale_dropped`). A hit whose key's head
 the caller's label scope leaves out answers as one of a key with no head, as a read by key
-answers it: it is dropped, and neither counted nor read further for. What is checked and
-what is not: docs/architecture/storage-authority.md, "Search".
+answers it: it is dropped and counted nowhere, and a page reads on for its place only as
+private work. What is checked and what is not: docs/architecture/storage-authority.md,
+"Search".
 """
 
 from __future__ import annotations
@@ -641,8 +642,8 @@ class Verdict(enum.IntEnum):
     STALE = 1
     # Its key's head is one the caller's label scope leaves out, whatever that head holds:
     # the hit answers as one of a key with no head, as a read by key answers it, so no older
-    # document stands in for the head and no count or further read tells it apart from a
-    # hit the legs never found.
+    # document stands in for the head; it is counted nowhere, and what the page counts and
+    # reads in counted statements is decided as if it were served (`validate`).
     HIDDEN = 2
 
 
@@ -766,15 +767,37 @@ def _reads_on(
     )
 
 
+async def _filled_apart(
+    ctx: SearchContext,
+    page: list[Any],
+    filled: _Refilled,
+    verdicts: list[Verdict],
+    *,
+    named: bool,
+) -> _Refilled:
+    """`filled` with its places chosen from the whole remainder, for a page with a name
+    whose hidden hits alone send it on to the rest (`_reads_on`). That read runs as private
+    work, so no statement, `Server-Timing` or count of the request tells the page from the
+    one served if those hits were served: a hit it drops is not served and stays in the
+    remainder, as one no read judged."""
+    checked = len(verdicts) - len(page)
+    with private_work(logs_after=True), op_named():
+        more = await stale_flags(ctx.input.org, ctx.input.namespace, ctx.page_tail[checked:])
+    gone_hits, kept, rest, _ = filled
+    _, _, _, added = _refill(ctx, page, ctx.page_tail, [*verdicts, *more], named=named)
+    return gone_hits, kept, rest, added
+
+
 async def validate(ctx: SearchContext) -> list[Any]:
     """Drop the stale memory hits from the page and refill it from the remainder,
     updating `final_hits`, `page_tail`, `candidates_total`, `candidate_notes`,
     `stale_dropped` and `stale_versions` on `ctx`. A replaced row whose text its key still
     holds fills no place and stays in the remainder. A hidden hit (`Verdict.HIDDEN`) leaves
     the page, its remainder and the candidates as a row no leg found, and its place is
-    filled from what was checked; whether the page checks further, what it counts and the
-    names it reports rejected are decided as without it. The page as it is without the
-    Postgres authority."""
+    filled as a stale hit's is; whether the page reads the rest of the remainder, what it
+    counts and the names it reports rejected or replacing are decided as if those hits were
+    served, and a read on for their places alone is private (`_filled_apart`). The page as
+    it is without the Postgres authority."""
     page: list[Any] = ctx.final_hits
     if not pg.enabled():
         return page
@@ -791,23 +814,25 @@ async def validate(ctx: SearchContext) -> list[Any]:
     )
 
     def refill(checked: list[Any]) -> tuple[_Refilled, _Refilled]:
-        """The page refilled from `checked`, and as it is without the hidden hits."""
+        """The page refilled from `checked`, and as it is if the hidden hits were served."""
         filled = _refill(ctx, page, checked, verdicts, named=named)
         if Verdict.HIDDEN not in verdicts:
             return filled, filled
         stale = [v == Verdict.STALE for v in verdicts]
         return filled, _refill(ctx, page, checked, stale, named=named)
 
-    filled, seen = refill(tail)
-    if _reads_on(ctx, page, tail, seen, named=named):
+    filled, as_served = refill(tail)
+    if _reads_on(ctx, page, tail, as_served, named=named):
         verdicts.extend(await stale_flags(org, namespace, ctx.page_tail[len(tail) :]))
-        filled, seen = refill(ctx.page_tail)
+        filled, as_served = refill(ctx.page_tail)
+    elif _reads_on(ctx, page, tail, filled, named=named):
+        filled = await _filled_apart(ctx, page, filled, verdicts, named=named)
     gone_hits, kept, rest, added = filled
-    stale_hits, seen_kept, _, _ = seen
-    if named and len(seen_kept) < len(page):
+    stale_hits, served_kept, _, served_added = as_served
+    if named and len(served_kept) < len(page):
         ctx.name_rejected = bool(lost)
         # A replacement that is itself a name already gets the same checks.
-        ctx.named_replacements = {id(h) for h in added if not is_named_match(h)}
+        ctx.named_replacements = {id(h) for h in served_added if not is_named_match(h)}
     kept += added
     used = {id(h) for h in kept}
     # The remainder a next page serves: the rows neither used nor dropped.
