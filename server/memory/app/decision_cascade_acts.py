@@ -783,7 +783,7 @@ async def _apply(
     key = batch.key(memory_key)
     if q is not None and plan.rederived:
         await decision_rederive.queue(batch.org, key, plan, q, plan.cause)
-    await decision_purge.settle_versions(batch.org, key, plan)
+    await decision_purge.settle_versions(batch.org, key, plan, row=batch.heads[memory_key])
     deferred = behind and bool(plan.purged or plan.scrub)
     if deferred:
         batch.purge_waits.add(memory_key)

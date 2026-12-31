@@ -26,8 +26,7 @@ from typing import Any
 import pytest
 
 import server.memory.store as memory_repo
-from server.core import audit_label, governance_journal, label_scope
-from server.core.label_scope import LabelScope
+from server.core import audit_label, governance_journal
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
@@ -47,6 +46,7 @@ from server.memory.store.decision_purge import Held
 from server.memory.store.decision_sources import Candidate
 from server.observability import audit
 from server.workers.status import PUBLIC_COUNTS
+from tests.unit._audit_served import served_with_and_without
 from tests.unit.ch_fake import RecordingCH
 
 NS = "eng"
@@ -1004,25 +1004,14 @@ async def test_a_terms_delete_purges_every_row_derived_from_it_first(terms: _Ter
 # The removal entry of the document a decision was mined from, which its row carries.
 REMOVAL = "docs#2:default_label"
 LABEL = {"namespace": NS, "input_namespaces": [], "label_set_id": 0, "reach_removed": [REMOVAL]}
-# A reader of the namespace that holds the removal entry, and one the removal hides.
-HOLDS_REMOVAL = LabelScope(targets=(NS,))
-HIDES_REMOVAL = LabelScope(targets=(NS,), unheld={NS: (REMOVAL,)})
 
 
 async def _served(monkeypatch: pytest.MonkeyPatch, subject: dict[str, Any]) -> list[bool]:
     """Whether a reader that holds the removal entry, then one it hides, is served the
-    audit row `subject` is stored as (`audit_label.served`)."""
-    stored = audit.audit_row("decision.cascade", "acme", NS, CASCADE_ACTOR, subject)["subject"]
-    answers = []
-    for scope in (HOLDS_REMOVAL, HIDES_REMOVAL):
-
-        async def load(org: str, targets: Any, scope: LabelScope = scope) -> LabelScope:
-            return scope
-
-        monkeypatch.setattr(label_scope, "_loader", load)
-        (served,) = await audit_label.served("acme", [stored])
-        answers.append(served)
-    return answers
+    `decision.cascade` row `subject` is stored as."""
+    return await served_with_and_without(
+        monkeypatch, "decision.cascade", "acme", NS, subject, REMOVAL
+    )
 
 
 @pytest.mark.parametrize(

@@ -31,6 +31,7 @@ from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Quote
 from server.memory.store import WriterRecord
 from server.memory.store.decision_proposals import Proposal
 from server.memory.store.records import DecisionRecord
+from tests.unit._audit_served import served_with_and_without
 
 T0 = datetime(2026, 5, 4, 9, 0, tzinfo=UTC)
 PASSAGE = "We will spill the hash table to disk once it passes the memory limit."
@@ -948,14 +949,14 @@ async def test_a_version_or_a_proposal_leaves_its_audit_row(planes: _Planes) -> 
 
 
 async def test_a_version_or_a_proposal_on_a_decision_with_a_removal_carries_its_label(
-    planes: _Planes,
+    planes: _Planes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A document whose decisions carry a removal entry, placed as a change onto a decision
     whose row carries it, once as a version and once as a proposal. Fails when either audit
     row holds no label: it names the decision and the document's namespace and address
     hash, and with no note of the decision's row in the run (`loom decisions extract`
     notes none) every reader of the namespace would be served it, a reader the removal
-    hides both from included."""
+    hides both from included. A reader that holds the entry is served each."""
     removal = "h#1:hr"
     planes.add("decision:other", said=1, reach_removed=[removal])
     planes.add("decision:pinned", said=1, pinned=True, reach_removed=[removal])
@@ -968,6 +969,9 @@ async def test_a_version_or_a_proposal_on_a_decision_with_a_removal_carries_its_
     label = {"namespace": "ns", "input_namespaces": [], "label_set_id": 0}
     labels = [s[audit_label.FIELD] for _e, s in planes.audits]
     assert labels == [[{**label, "reach_removed": [removal]}]] * 2
+    for event, subject in planes.audits:
+        served = await served_with_and_without(monkeypatch, event, "o", "ns", subject, removal)
+        assert served == [True, False]
 
 
 @pytest.mark.parametrize(("verdict", "audited"), [("same", []), ("changes", [False])])

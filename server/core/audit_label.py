@@ -292,12 +292,14 @@ def with_labels(
     labels: Iterable[Mapping[str, Any] | None],
 ) -> dict[str, Any]:
     """`subject`, an audit subject of `org` filed under `namespace`, carrying `labels`, the
-    entries (`label_of`, `unread_entry`; None for a row that carries no label) of rows it
-    names by a value no note of the request reaches (a decision named beside its document's
-    address hash, a copy the request counts), beside those the request noted of the rows
-    the subject names (`noted_labels`), once each: the row is served only to a reader whose
-    label scope admits every one (`served`). With no entry, the subject as given, which
-    takes the noted labels when it is stored (`stored_subject`)."""
+    entries (`label_of`; None for a row that carries no label) of rows no note of the
+    request reaches (a decision named beside its document's address hash, a copy the
+    request counts, a decision a pass read without noting it or that
+    `loom decisions extract` wrote or changed outside any request), beside those the
+    request noted of the rows the subject names (`noted_labels`), once each: the row is
+    served only to a reader whose label scope admits every one (`served`). With no entry,
+    the subject as given, which takes the noted labels when it is stored
+    (`stored_subject`)."""
     field: list[dict[str, Any]] = []
     for label in labels:
         if label is not None and label not in field:

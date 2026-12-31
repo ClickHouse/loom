@@ -15,10 +15,9 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
-from server.core import audit_label, label_scope
+from server.core import audit_label
 from server.core.ch import sequential_reads_active
 from server.core.errors import PreconditionFailedError
-from server.core.label_scope import LabelScope
 from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.app import decision, decision_current
 from server.memory.app import records as records_app
@@ -34,7 +33,7 @@ from server.memory.domain.decision_schema import SCHEMA_FIELDS
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import WriterRecord, records
 from server.memory.store.records import KindRecord, RecordHistory
-from server.observability.audit import audit_row
+from tests.unit._audit_served import served_with_and_without
 from tests.unit.ch_fake import RecordingCH
 
 T0 = datetime(2026, 6, 1, 8, 0, tzinfo=UTC)
@@ -213,8 +212,7 @@ async def test_a_said_time_never_orders_the_active_version_before_another(
     assert {c.status for c in changes.values()} == {records_app.UNSET}
 
 
-# A decision's row that carries the removal entry of the document it was mined from, and a
-# reader of its namespace that holds the entry and one the entry hides.
+# A decision's row that carries the removal entry of the document it was mined from.
 REMOVAL = "docs#2:default_label"
 DECISION_ROW = SimpleNamespace(
     org="o",
@@ -224,23 +222,14 @@ DECISION_ROW = SimpleNamespace(
     label_set_id=0,
     reach_removed=[REMOVAL],
 )
-HOLDS_REMOVAL = LabelScope(targets=("ns",))
-HIDES_REMOVAL = LabelScope(targets=("ns",), unheld={"ns": (REMOVAL,)})
 
 
 async def _served(mp: pytest.MonkeyPatch, subject: dict[str, Any]) -> list[bool]:
     """Whether a reader that holds the removal entry, then one it hides, is served the
-    audit row `subject` is stored as (`audit_label.served`)."""
-    stored = audit_row(decision_current.VERSION_AUDIT, "o", "ns", "process:cli", subject)
-    answers = []
-    for scope in (HOLDS_REMOVAL, HIDES_REMOVAL):
-
-        async def load(org: str, targets: Any, scope: LabelScope = scope) -> LabelScope:
-            return scope
-
-        mp.setattr(label_scope, "_loader", load)
-        answers.extend(await audit_label.served("o", [stored["subject"]]))
-    return answers
+    `decision.version` row `subject` is stored as."""
+    return await served_with_and_without(
+        mp, decision_current.VERSION_AUDIT, "o", "ns", subject, REMOVAL
+    )
 
 
 @pytest.mark.parametrize("action", ["said_time", "settled"])

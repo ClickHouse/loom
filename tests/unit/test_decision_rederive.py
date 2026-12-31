@@ -1165,7 +1165,7 @@ async def test_an_expiry_redacts_the_memory_versions_its_rows_name(
         plans.append({"expired": set(expired), **kw})
         return SimpleNamespace(current="v1", moves=False, dropped=())
 
-    async def purge(org: str, key: Any, plan: Any) -> None:
+    async def purge(org: str, key: Any, plan: Any, *, row: Any = None) -> None:
         purged.append(plan)
 
     monkeypatch.setattr(app, "_head", _async(head))
@@ -1243,7 +1243,7 @@ async def test_an_expiry_whose_row_cannot_move_to_the_version_left_purges_it_who
         written["stored"] = []
         return 1
 
-    async def settle(org: str, key: Any, plan: Any) -> None:
+    async def settle(org: str, key: Any, plan: Any, *, row: Any = None) -> None:
         settled.append(plan)
         raise HTTPException(423, detail={"code": "LOCKED", "message": "locked"})
 

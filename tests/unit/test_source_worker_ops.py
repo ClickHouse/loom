@@ -99,6 +99,7 @@ from server.observability.events import AgentEvent
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import arg_check
+from tests.unit._audit_served import served_with_and_without
 from tests.unit.embedder_tokens import CountsTokens
 from tests.unit.hold_deferral_fakes import Records
 from tests.unit.hold_deferral_fakes import records as records  # the fixture
@@ -4400,7 +4401,8 @@ def test_the_audit_row_of_a_copy_that_carries_a_removal_holds_the_copys_label(
     label. The row names the copy by its address's hash alone, which no note of the write
     reaches, so every reader of the namespace would be served it, a reader the removal
     hides included: it would learn that the copy exists and hold a hash to check a guessed
-    address against. A copy that carries no label leaves a row every reader is served."""
+    address against. A reader that holds the entry is served it. A copy that carries no
+    label leaves a row every reader is served."""
     src = world.assign()
     claim = _claim().claim
     assert _put(claim, _upload("page-1")).status == "stored"
@@ -4424,6 +4426,9 @@ def test_the_audit_row_of_a_copy_that_carries_a_removal_holds_the_copys_label(
     entry = {"namespace": HOME, "input_namespaces": [], "label_set_id": 0}
     stored = audit_label.stored_subject(ORG, HOME, labelled)
     assert stored[audit_label.FIELD] == [{**entry, "reach_removed": [removal]}]
+    for subject, served in ((labelled, [True, False]), (plain, [True, True])):
+        readers = served_with_and_without(monkeypatch, PUT, ORG, HOME, subject, removal)
+        assert asyncio.run(readers) == served
 
 
 def worker_reads(monkeypatch: pytest.MonkeyPatch, *, lost: str = "") -> None:

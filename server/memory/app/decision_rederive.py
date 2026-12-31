@@ -949,7 +949,7 @@ async def _settled(org: str, key: MemoryKey, head: MemoryRow, plan: VersionPlan)
         return False
     try:
         with pipeline_actor(SYNC_WORKER_ACTOR):
-            await decision_purge.settle_versions(org, key, plan)
+            await decision_purge.settle_versions(org, key, plan, row=head)
             await decision_purge.purge_versions(org, key, plan)
     except (LoomServerError, HTTPException) as e:
         if decision_current.row_refusal(e) is None:

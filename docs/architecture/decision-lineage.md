@@ -1803,12 +1803,13 @@ placement writes, each said time it stores, and each settle of a decision's vers
 writes (a version retired, the active record moved or the memory row moved), leaves a
 hash-only `decision.version` audit row: the key, the action, the records and, for a
 placement, the source's namespace, its address's hash and whether its edge landed. A
-placement's row, the row of a said time it stores and the row of a settle the extractor
-writes when a document stops stating a decision carry the label of the decision's row
-their writer read (a placement reads it under the lease, and it holds every removal entry
-of the source's label), so only a reader of the decision is served them, under
-`loom decisions extract` too, which notes nothing ([audit rows of labelled
-rows](labels.md#audit-rows-of-labelled-rows)).
+placement's row, the row of a said time it stores, the row of a settle the extractor
+writes when a document stops stating a decision, and the row of a settle the cascade's
+version leg, a narrowing or a re-derivation's expiry makes carry the label of the
+decision's row their writer read (a placement reads it under the lease, and it holds every
+removal entry of the source's label), so only a reader of the decision is served them,
+under `loom decisions extract` too, which notes nothing, and where a settle leaves the row
+as it is ([audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows)).
 
 ## Per-item decisions
 

@@ -53,6 +53,7 @@ from server.memory.store import WriterRecord, decision_sources
 from server.memory.store.records import RecordHistory
 from server.observability import degradations
 from server.observability.audit import audit_row
+from tests.unit._audit_served import served_with_and_without
 
 DOC = (
     "# Spilling\n\n"
@@ -3961,6 +3962,44 @@ async def test_each_write_leaves_the_audit_row_the_transport_would(monkeypatch) 
     # log is not erased and a hash of a short text confirms a guess of it.
     assert set(record_subject["scenario"]) == {"chars"}
     assert len(world.updates) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_runs_audit_rows_are_served_only_to_a_reader_of_the_decision(monkeypatch) -> None:
+    """A decision recorded with its document's removal entry, and a decision whose row
+    carries one deleted once its document stopped stating it, in a run outside any request
+    or worker pass, which notes nothing. Fails when the `decision.record` or the
+    `memory.delete_version` row carries no label of its decision: every reader of the
+    namespace would be served the decision's key and what the run did to it, a reader the
+    removal hides included. A reader that holds the entry is served each."""
+    removal = "k#3:default_label"
+    world = _World(monkeypatch, [_candidate()])
+    world.label = LabelSet((), (removal,), "bot", "workload")
+    world.record("decision:gone", {"reasoning": "gone"}, reach_removed=[removal])
+    await _run()
+    rows = [(e, s) for e, _, s in world.audits if e in ("decision.record", "memory.delete_version")]
+    assert sorted(e for e, _ in rows) == ["decision.record", "memory.delete_version"]
+    for event, subject in rows:
+        served = await served_with_and_without(monkeypatch, event, "o", "ns", subject, removal)
+        assert served == [True, False], event
+
+
+@pytest.mark.asyncio
+async def test_a_decision_recorded_again_keeps_its_rows_label_on_its_audit_row(monkeypatch) -> None:
+    """A decision whose row carries a removal its document no longer passes on, recorded
+    again with the removal its document passes on now. Fails when the `decision.record`
+    row carries only the label derived from the document: the revision keeps the removal
+    its row carries, so a reader that removal hides would be served the row."""
+    kept = "n#0:everyone"
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.label = LabelSet((), ("k#3:default_label",), "bot", "workload")
+    world.record(_key(c), _same_fields(c), files=[HEADER], reach_removed=[kept])
+    report = await _run()
+    assert report.records[0].action == "revised"
+    (subject,) = [s for e, _, s in world.audits if e == "decision.record"]
+    served = await served_with_and_without(monkeypatch, "decision.record", "o", "ns", subject, kept)
+    assert served == [True, False]
 
 
 @pytest.mark.asyncio

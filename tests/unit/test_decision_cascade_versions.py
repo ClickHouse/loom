@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import json
 from collections import Counter
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -42,6 +43,9 @@ from server.memory.domain.review_state import ReviewRecord
 from server.memory.store.decision_reviews import RecordsRead
 from server.memory.store.decision_sources import CandidateEdge
 from server.memory.store.pg_memory import AdmissionContendedError
+from server.memory.store.records import KindRecord
+from server.observability import audit
+from tests.unit._audit_served import served_with_and_without
 
 pytestmark = pytest.mark.asyncio
 
@@ -134,6 +138,8 @@ class _World:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, head: Any, versions: list[Any]) -> None:
         self.calls: list[tuple[str, Any]] = []
+        # The decision's row each settle was given, whose label its audit row carries.
+        self.settled_rows: list[Any] = []
         self.head = head
         self.busy = False
         self.stored = list(EDGES)
@@ -178,8 +184,9 @@ class _World:
         async def writer_versions(org: str, ns: str, writers: Any, **kw: Any) -> Any:
             return {w: [Version(1, "sha-v1"), Version(2, "sha-v2")] for w in writers}
 
-        async def settle_versions(org: str, key: Any, plan: Any) -> None:
+        async def settle_versions(org: str, key: Any, plan: Any, *, row: Any = None) -> None:
             self.calls.append(("settle_versions", (plan.purged, plan.current)))
+            self.settled_rows.append(row)
             self.calls.append(("exempt", protection.exempt_now()))
             if self.refusal is not None:
                 raise self.refusal
@@ -295,6 +302,73 @@ async def test_a_removal_that_leaves_a_version_purges_the_rest_and_writes_the_ed
         "retention",
         1,
     )
+
+
+# The settle itself, which `_World` stands in for.
+SETTLE = acts.decision_purge.settle_versions
+# The removal entry of the document the decision was mined from, which its head carries.
+REMOVAL = "docs#2:default_label"
+
+
+def _held(rid: str, hours: int, status: str) -> KindRecord:
+    """The extractor's held record `rid`, said `hours` in."""
+    at = T0 + timedelta(hours=hours)
+    body = json.dumps({"outcome": rid, "category": "design:joins", "scenario": "Hash join"})
+    return KindRecord(KEY, (EXTRACTOR_AGENT, "-", "-"), rid, body, at, status, at, None, hours)
+
+
+async def test_the_settle_of_a_version_leg_is_served_only_to_a_reader_of_the_decision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A removal that leaves a version of a decision whose head carries its document's
+    removal entry, the settle run as stored (`decision_purge.settle_versions`). Fails when
+    the settle's `decision.version` row carries no label of the head the pass read: the
+    pass reads heads without noting them, and a row that does not move takes no note, so
+    every reader of the namespace would be served the decision's key and that versions of
+    it were purged, a reader the removal hides included. A reader that holds the entry
+    is served it."""
+    head = _head(reach_removed=[REMOVAL])
+    _World(monkeypatch, head, VERSIONS)
+    emitted: list[dict[str, Any]] = []
+
+    async def emit(event_type: str, *, subject: Any = None, **kw: Any) -> str:
+        emitted.append(subject)
+        return "h"
+
+    async def held(org: str, ns: str, key: str) -> list[KindRecord]:
+        return [_held("v1", 1, "superseded"), _held("v2", 2, "active")]
+
+    async def restamp(org: str, ns: str, schema: str, key: str, changes: Any, **kw: Any) -> int:
+        return len(changes)
+
+    async def nothing(*_a: Any, **_k: Any) -> Any:
+        return None
+
+    async def unmoved(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def no_history(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {}
+
+    current = acts.decision_current
+    monkeypatch.setattr(acts.decision_purge, "settle_versions", SETTLE)
+    monkeypatch.setattr(acts.decision_purge, "_restamp_kept", nothing)
+    monkeypatch.setattr(acts.decision_purge, "clear_tags", nothing)
+    monkeypatch.setattr(current, "held_versions", held)
+    monkeypatch.setattr(current.records, "held_decision_record_history", no_history)
+    monkeypatch.setattr(current, "restamp_records", restamp)
+    monkeypatch.setattr(current, "_move_row", unmoved)
+    monkeypatch.setattr(audit, "emit", emit)
+    batch = _batch(head, EDGES, gone={"m.md": "retention"})
+    whole = Verdict("delete", "retention")
+    removed = dc._privately_removed(batch, KEY, whole)
+    assert await acts.act_versions(batch, KEY, whole, "", T0, removed=removed) == Verdict("none")
+    (subject,) = [s for s in emitted if s["action"] == "settled"]
+    assert subject["purged_record_ids"] == ["v2"]
+    served = await served_with_and_without(
+        monkeypatch, current.VERSION_AUDIT, "acme", NS, subject, REMOVAL
+    )
+    assert served == [True, False]
 
 
 async def test_a_privacy_plan_whose_erase_is_not_sent_writes_nothing(
@@ -729,7 +803,7 @@ async def test_a_pass_stopped_before_the_tag_clear_clears_the_tag_on_the_next(
     world.stored = edges
     stale: list[tuple[str, ...]] = []
 
-    async def settle(org: str, key: Any, plan: Any) -> None:
+    async def settle(org: str, key: Any, plan: Any, *, row: Any = None) -> None:
         stale.append(plan.stale_tags)
         if len(stale) == 1:
             raise AdmissionContendedError("the row kept changing")

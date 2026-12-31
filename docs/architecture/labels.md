@@ -4847,9 +4847,14 @@ it is mined from ([mined decisions](#mined-decisions)), so only a reader of the 
 is served the row, also where the act writes no row a note reaches (a keep, a retire over
 a tombstone already in, the second phase of a privacy delete) and under
 `loom decisions extract`, which notes nothing. The `decision.version` rows of a said time
-a placement stores and of a settle the extractor writes when a document stops stating a
-decision carry the entry of the decision's row the same way. A cascade row about a key
-whose head the pass did not read leaves the document's namespace and address hash out and
+a placement stores, of a settle the extractor writes when a document stops stating a
+decision and of a settle of the cascade's version leg, of a narrowing or of a
+re-derivation's expiry, and the `decision.record` and `memory.delete_version` rows
+`loom decisions extract` writes, carry the entry of the decision's row the same way, the
+one each read: a settle whose row does not move notes nothing. A `decision.record` row
+carries the label derived from the document and, for a decision recorded again, the entry
+of its row, since a revision keeps what the row carries. A cascade row about a key whose
+head the pass did not read leaves the document's namespace and address hash out and
 carries no label: the record of a purge stays listed to every reader of its namespace and
 names no document. A subject whose rows carry no label stores no `row_labels`.
 

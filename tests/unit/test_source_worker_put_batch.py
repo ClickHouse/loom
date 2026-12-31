@@ -77,6 +77,7 @@ from server.transport import gates
 from tests.unit import test_keep_out_content as kept
 from tests.unit import test_source_worker_mirrored as mirrored
 from tests.unit import test_source_worker_ops as ops
+from tests.unit._audit_served import served_with_and_without
 from tests.unit.principals import acting_as
 from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.test_bulk_screening import CLOUD
@@ -1601,8 +1602,8 @@ def test_the_audit_row_of_a_batch_holds_the_label_of_each_copy_it_counts(
     """Fails when the call's audit row holds no label of a copy it stored that carries a
     removal entry: it counts that copy and names copies by their addresses' hashes alone,
     which no note of the write reaches, so every reader of the namespace would be served
-    it, a reader the removal hides included. A batch of copies that carry no label leaves
-    a row every reader is served."""
+    it, a reader the removal hides included. A reader that holds the entry is served it. A
+    batch of copies that carry no label leaves a row every reader is served."""
     src = world.assign()
     claim = ops._claim().claim
     removal = "ops#1:default_label"
@@ -1629,6 +1630,11 @@ def test_the_audit_row_of_a_batch_holds_the_label_of_each_copy_it_counts(
         2,
         [{**entry, "reach_removed": [removal]}],
     )
+    for subject, served in ((labelled, [True, False]), (plain, [True, True])):
+        readers = served_with_and_without(
+            monkeypatch, PUT_BATCH, ops.ORG, ops.HOME, subject, removal
+        )
+        assert asyncio.run(readers) == served
 
 
 def test_a_mirrored_batch_is_stored_in_the_mirror_with_each_entrys_list(

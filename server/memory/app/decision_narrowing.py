@@ -1771,7 +1771,7 @@ async def _settle(change: _Change, read: _Read, seen: _Seen) -> tuple[str, froze
                 if q is not None and plan.rederived:
                     held = {v.version_id: v.memory_versions for v in fresh.versions}
                     await decision_rederive.queue(org, key, plan, q, CAUSE, held=held)
-            await decision_purge.settle_versions(org, key, plan)
+            await decision_purge.settle_versions(org, key, plan, row=fresh.head)
             await decision_purge.purge_versions(org, key, plan)
             if q is not None:
                 await decision_rederive.after_purge(org, key, q, CAUSE, utc_now())
