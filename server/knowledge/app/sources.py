@@ -1834,19 +1834,14 @@ def _withhold_unserved(
 
 def _mining_withheld(found: Sequence[KnowledgeSource], every_copy: bool) -> set[str]:
     """The sources of `found`, by name, whose mining counts the caller is shown none of:
-    each one that may mine (`mining.refusal`) whose turn counts it is not shown
-    (`source_passes.counts_shown_to`). That is one whose counts not every reader of its
-    namespace may see, such as a source whose copies are in the namespace's mirror, each
-    read by those its list admits, and an assignment whose copies in the namespace carry
-    labels the caller's scope may hide (`every_copy` False). The mining worker counts their
-    documents once, for every copy, as a turn does: no figure of them is shown, its spend
-    and discovery state included (`mining_view.views`). A source never mined has no figure
-    to withhold, and says why (`not_mined`)."""
-    return {
-        s.name
-        for s in found
-        if not mining.refusal(s) and not source_passes.counts_shown_to(s, every_copy=every_copy)
-    }
+    each one whose turn counts it is not shown (`source_passes.counts_shown_to`). That is
+    one whose counts not every reader of its namespace may see, such as a source whose
+    copies are in the namespace's mirror, each read by those its list admits, and an
+    assignment whose copies in the namespace carry labels the caller's scope may hide
+    (`every_copy` False). The mining worker counts their documents once, for every copy,
+    as a turn does: no figure of them is shown, its spend and discovery state included
+    (`mining_view.views`)."""
+    return {s.name for s in found if not source_passes.counts_shown_to(s, every_copy=every_copy)}
 
 
 def _identities_shown(

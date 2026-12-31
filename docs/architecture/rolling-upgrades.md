@@ -29615,24 +29615,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       those the caller reads** (no migration, no setting, no stored form; two answer
       fields, each left out when false: `mining.counts_withheld` and the catalogue card's
       `documents_withheld`; `sources._mining_withheld`, `source_passes.every_copy_served`,
-      `sources.served_copies`). N answers a caller not shown the turn counts of a source
-      that may be mined (every caller of a mirrored source, an assignment or one holding a
-      shared credential, and of a namespace assignment a caller whose scope of the
-      namespace may leave a copy out, a namespace admin included) none of the sync block's
-      mining counts and none of the `mining` view's `pending`, `queued`, `spent_today_usd`
-      and `discovering`, with `counts_withheld: true`. Its `knowledge.catalog` card
-      answers such a caller of a namespace assignment `documents` and its items' counts
-      and dates as null with `documents_withheld: true`. A consolidation dry run counts an
-      opened namespace assignment's items over the copies the caller's labels let it read.
-      N-1 shows every count, spend, discovery state and card count to every caller shown
-      the sync block or the card, sends neither field, and counts every copy of an opened
-      source. While both builds serve, the same source can show a caller its mining counts
-      and its card's count from N-1 and withhold them from N, and an offered grant can
-      count more items from N-1; the dashboard and the CLI show the counts when the field
-      is absent, as from N-1, and say they are withheld when it is true. Both builds store
-      the same rows and hash a consolidation the same way, since its hash covers no count.
-      A rollback needs no step. `tests/unit/test_assigned_source_counts_served.py` checks
-      N's side; the mixed-version gate does not check this rule.
+      `sources.served_copies`). N answers a caller not shown a source's turn counts (every
+      caller of a source that may be mined whose copies are in a mirror, and of a
+      namespace assignment a caller whose scope of the namespace may leave a copy out, a
+      namespace admin included) none of the sync block's mining counts and none of the
+      `mining` view's `pending`, `queued`, `spent_today_usd` and `discovering`, with
+      `counts_withheld: true`. Its `knowledge.catalog` card answers such a caller of a
+      namespace assignment `documents` and its items' counts and dates as null with
+      `documents_withheld: true`. A consolidation dry run counts an opened namespace
+      assignment's items over the copies the caller's labels let it read. N-1 shows every
+      count, spend, discovery state and card count to every caller shown the sync block or
+      the card, sends neither field, and counts every copy of an opened source. While both
+      builds serve, the same source can show a caller its mining counts and its card's
+      count from N-1 and withhold them from N, and an offered grant can count more items
+      from N-1; the dashboard and the CLI show the counts when the field is absent, as
+      from N-1, and say they are withheld when it is true. Both builds store the same rows
+      and hash a consolidation the same way, since its hash covers no count. A rollback
+      needs no step. `tests/unit/test_assigned_source_counts_served.py` checks N's side;
+      the mixed-version gate does not check this rule.
 
 ## What checks them
 

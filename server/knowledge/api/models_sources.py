@@ -2610,7 +2610,8 @@ class KnowledgeSourceSync(BaseModel):
         "copies are in a mirror.",
     )
     # The mining counts, from `pending_extract` to `extract_error`: none (zero or '') to a
-    # caller shown none of the source's turn counts, said by `mining.counts_withheld`.
+    # caller shown none of the source's turn counts; of a source that may be mined,
+    # `mining.counts_withheld` says so.
     # Documents whose stored revision is not yet mined for decisions: waiting to be mined,
     # a thread's quiet period included, and not held for their chat channel's notice.
     pending_extract: int = 0

@@ -207,14 +207,16 @@ def test_a_mirrored_assignments_mining_counts_go_to_no_reader(
 
 
 @pytest.mark.usefixtures("governed")
+@pytest.mark.parametrize("access", [domain.MIRRORED_ACCESS, domain.OBSERVED_ACCESS])
 def test_a_mirrored_shared_sources_mining_counts_go_to_no_reader(
-    fake: native._Store, monkeypatch: pytest.MonkeyPatch
+    fake: native._Store, monkeypatch: pytest.MonkeyPatch, access: str
 ) -> None:
     """Fails when list or inspect answers a reader, or a namespace admin, the mining
-    counts of a mirrored source holding a shared credential: every reader is shown its
-    sync block and none its turn counts, since its copies are each read by the readers
-    its list admits, and the worker kept these once, over every copy."""
-    src = dataclasses.replace(_stored_native(), access=domain.MIRRORED_ACCESS)
+    counts of a source holding a shared credential whose copies are in the mirror,
+    mirrored or observed: every reader is shown its sync block and none its turn counts,
+    since its copies are each read by the readers its list admits, and the worker kept
+    these once, over every copy."""
+    src = dataclasses.replace(_stored_native(), access=access)
     fake.rows[(native.ORG, native.NS, src.name)] = src
     _mining_on(monkeypatch, src.source_id, _mined(False))
     callers = [

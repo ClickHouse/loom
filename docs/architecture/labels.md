@@ -1244,9 +1244,9 @@ counts its documents once, for every copy (`decision_mining.keep_counts`), so th
 block's mining counts and the `mining` view's documents waiting and queued, the day's spend
 and the discovery state go only to a caller shown its turn's counts; anyone else is
 answered zeros, `''` and false with the view's `counts_withheld`, and the request reads
-none of them (`sources._mining_withheld`). A mirrored source's, an assignment's or one
-holding a shared credential, go to no caller, as its turn counts do. The catalogue's stats
-rows count every copy too (`catalog_stats.refresh`), so the card answers such a caller
+none of them (`sources._mining_withheld`). Those of a source that may be mined whose
+copies are in a mirror go to no caller, as its turn counts do. The catalogue's stats rows
+count every copy too (`catalog_stats.refresh`), so the card answers such a caller
 `documents` and each item's count and dates as null with `documents_withheld`; the
 catalogue decides it per namespace, reading the scope only where the request counts copies
 and the namespace holds such a source. A consolidation's offered grant lists the sources it
