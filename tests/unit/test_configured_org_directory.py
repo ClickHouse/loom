@@ -10,19 +10,13 @@ import asyncio
 import getpass
 import json
 import logging
-import re
-import shlex
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
-import jwt as pyjwt
 import pytest
 
-import server.cli as cli
 from server import boot
 from server.auth import local_orgs, org_claims
-from server.cli import access
 from server.cli import org as org_cli
 from server.core import cell, leases, org_admins, org_registry, rmt_carry
 from server.core.errors import OrgExistsError
@@ -504,67 +498,34 @@ def test_the_hosts_claim_says_where_to_post_it_with_no_public_url(
     ) in out
 
 
-def _no_connect(*_a: Any, **_k: Any) -> Any:
-    raise AssertionError("a refused command connects to nothing")
-
-
-class _NoKeys:
-    """A ClickHouse with no keyring rows, for the mint the refusal names."""
-
-    async def query_all(self, sql: str, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
-        return []
-
-
-@pytest.mark.usefixtures("stub_model_command")
-@pytest.mark.parametrize("argv", [("--subject", "ann"), ("--claim",)])
-def test_postgres_with_no_router_refuses_and_names_a_mint_that_makes_the_org_admin(
+@pytest.mark.parametrize(
+    ("cell_name", "authority", "argv", "named"),
+    [
+        ("", "postgres", ("--subject", "ann"), "--roles org_admin` mints from the host"),
+        ("", "postgres", ("--claim",), "--roles org_admin` mints from the host"),
+        ("eu-1", "postgres", ("--claim",), "pass --subject"),
+    ],
+)
+def test_the_host_refuses_where_it_keeps_no_rows_it_could_write(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    tmp_path: Path,
+    cell_name: str,
+    authority: str,
     argv: tuple[str, ...],
+    named: str,
 ) -> None:
-    """Fails when the refusal names a platform admin as that mode's org-wide authority
-    (platform_admin counts at no tenant check), or names a mint command that does not run
-    there and give the subject an org_admin token of the org, audited in the org."""
-    monkeypatch.setattr(settings, "cell", "")
-    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    """Fails when a refusal names a platform admin as an org-wide authority: platform_admin
+    counts at no tenant check. The mint it names runs in test_mint_token_org_admin.py."""
+    monkeypatch.setattr(settings, "cell", cell_name)
+    monkeypatch.setattr(settings, "storage_authority", authority)
+
+    def _no_connect(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a refused command connects to nothing")
+
     monkeypatch.setattr(org_cli, "run_connected", _no_connect)
     assert org_cli._cmd_admin_add(_parsed("--org", "acme", *argv)) == 2
     err = capsys.readouterr().err
-    assert "platform admin" not in err
-    [printed] = re.findall(r"`(loom mint-token [^`]*)`", err)
-
-    audited: list[tuple[str, dict[str, Any]]] = []
-
-    async def emit(event: str, **kw: Any) -> str:
-        audited.append((event, kw))
-        return "row-hash"
-
-    # The mint runs offline with no Postgres to read; the mode it mints for is `kept()`.
-    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-    monkeypatch.setattr(org_admins, "kept", lambda: False)
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(settings, "jwt_secret", "s" * 40)
-    monkeypatch.setattr(audit, "emit", emit)
-    monkeypatch.setattr(
-        access, "run_connected", lambda run, **_declared: asyncio.run(run(_NoKeys()))
-    )
-    mint = shlex.split(printed.replace("<org>", "acme").replace("<subject>", "ann"))
-    assert cli.main(mint[1:]) == 0
-    claims = pyjwt.decode(capsys.readouterr().out.strip(), options={"verify_signature": False})
-    assert (claims["org"], claims["sub"], claims["roles"]) == ("acme", "ann", ["org_admin"])
-    [(event, kw)] = audited
-    assert (event, kw["org"], kw["subject"]["subject"]) == ("auth.org_admin_minted", "acme", "ann")
-
-
-def test_a_cell_refuses_a_claim_it_could_not_write(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setattr(settings, "cell", "eu-1")
-    monkeypatch.setattr(settings, "storage_authority", "postgres")
-    monkeypatch.setattr(org_cli, "run_connected", _no_connect)
-    assert org_cli._cmd_admin_add(_parsed("--org", "acme", "--claim")) == 2
-    assert "pass --subject" in capsys.readouterr().err
+    assert named in err and "platform admin" not in err
 
 
 def test_the_command_takes_a_subject_or_a_claim_never_both_nor_neither() -> None:

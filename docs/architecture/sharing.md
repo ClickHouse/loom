@@ -414,11 +414,11 @@ Under any other audience a read also leaves out:
   card, its contract, its mailboxes, a chat source's channels, the team items of a
   tracker source in the mirror, the probe of a tracker source with member access or of a
   recording source in the mirror and the people a recording source's config names that
-  the call did not send) answer to a namespace's administrators or to a platform admin
-  alone, and the email addresses of a meeting's or a chat's participants: each answers
-  as to a reader who is no administrator, and a refusal of the update names a chat
-  source's channels and a mail source's mailboxes only by the ids and the addresses the
-  call sent ([access follows the source](document-sources.md#access-follows-the-source),
+  the call did not send) answer to a namespace's administrators alone, and the email
+  addresses of a meeting's or a chat's participants: each answers as to a reader who is no
+  administrator, and a refusal of the update names a chat source's channels and a mail
+  source's mailboxes only by the ids and the addresses the call sent
+  ([access follows the source](document-sources.md#access-follows-the-source),
   [reads](discussion-contract.md#reads)).
 
 The gate decides the audience after the caller, in every form it takes
@@ -1053,33 +1053,33 @@ who can already adopt it (`/v1/admin/namespace.adopt`), and a flat `admin` token
 claim covers it, which `grants.approve` admits there as it does on every namespace of
 that claim. `grants.pending_for_me` reads them in the same statement as the requests in
 the namespaces the caller administers, one pass over the org's grants that counts each
-namespace's live admins, when the caller holds `admin` or above (an org admin, a platform
-admin) on a token with no per-namespace roles. The list names every request on such a
-namespace that its reader can decide, so the one who can approve it is told it exists.
-The statement leaves out the namespaces whose directory row is inactive or missing and,
-for a claim that names namespaces, those it does not name, except where a platform admin's
-own authority reaches past the claim (a `write_namespaces` claim still holds it); the
-handler then keeps a request only where the gate admits the caller at admin, the same
-check `grants.approve` makes, once per namespace. So every row listed is one its reader
-can decide, and these rows say `has_admin: false`. The requests in the namespaces the
-caller's subject administers pass the same check, since a token can hold less than its
-subject: a delegated token holds no more than its creator holds now, so a service
-account's token is not shown a request where the account is an admin and its creator is
-not, and a token with a role map holds no more than the map names, so for it the
-statement reads only the namespaces its map names at admin. A grant of the subject never
-stands in for the gate. An org admin's own token of the org passes that check on every
-namespace of it but a personal collection, since it administers access there
-(`authz._administers_access`). For anyone else, on a restricted namespace the gate also
-needs the token's own role at admin, beside the direct admin grant and the name in its
-claim, so the request is listed to the sign-in of a platform admin who administers the
-namespace, or to a token an operator mints at `admin` there in the name of an admin of
-the namespace (`loom mint-token`), and not to the `writer` sign-in of a person who is no
-org admin, which `grants.approve` refuses there too. Every delegated token (one with a
-creator: a token a person makes with `loom token create`, the dashboard or
-`admin/token.mint`, and a bot's token under a consent or a group consent) counts at most
-`writer` as its own role on a restricted namespace (`authz.restricted_own_role`),
-whatever its claim or the bot's roles say, so it never lists or decides those requests. A
-namespace whose settings carry a default label, which the gate refuses to a request that
+namespace's live admins, when the caller's token holds `admin` or above as a tenant role (a
+flat `admin` token, an org admin's) and no per-namespace roles; `platform_admin` does not
+count. The list names every request on such a namespace that its reader can decide, so the
+one who can approve it is told it exists. The statement leaves out the namespaces whose
+directory row is inactive or missing and, for a claim that names namespaces, those it does
+not name, except where an org admin's own token of the org reaches past the claim
+(`authz.org_reach`; a `write_namespaces` claim still holds it); the handler then keeps a
+request only where the gate admits the caller at admin, the same check `grants.approve`
+makes, once per namespace. So every row listed is one its reader can decide, and these rows
+say `has_admin: false`. The requests in the namespaces the caller's subject administers
+pass the same check, since a token can hold less than its subject: a delegated token holds
+no more than its creator holds now, so a service account's token is not shown a request
+where the account is an admin and its creator is not, and a token with a role map holds no
+more than the map names, so for it the statement reads only the namespaces its map names at
+admin. A grant of the subject never stands in for the gate. An org admin's own token of the
+org passes that check on every namespace of it but a personal collection, since it
+administers access there (`authz._administers_access`). For anyone else, on a restricted
+namespace the gate also needs the token's own role at admin, beside the direct admin grant
+and the name in its claim, so the request is listed to a token an operator mints at `admin`
+there in the name of an admin of the namespace (`loom mint-token`), and not to the `writer`
+sign-in of a person who is no org admin, a platform admin's sign-in included, which
+`grants.approve` refuses there too. Every delegated token (one with a creator: a token a
+person makes with `loom token create`, the dashboard or `admin/token.mint`, and a bot's
+token under a consent or a group consent) counts at most `writer` as its own role on a
+restricted namespace (`authz.restricted_own_role`), whatever its claim or the bot's roles
+say, so it never lists or decides those requests.
+A namespace whose settings carry a default label, which the gate refuses to a request that
 does not hold the label ([labels](labels.md#reading-a-labelled-namespace)), has its
 requests listed only to a token that holds it. Rows the gate refuses are skipped by
 reading further windows of at least 500 rows, at most four a poll; behind a longer run of
@@ -1234,8 +1234,8 @@ admits the namespace without that grant, since elsewhere the gate decides the ne
 the same map. With auth off, which runs no gate, both do.
 
 A collection's name, not a lookup, decides that it is one, so a namespace that already
-used the `col-` prefix admits only a platform admin after the upgrade; the server logs the
-active ones at boot.
+used the `col-` prefix admits no one after the upgrade; the server logs the active ones at
+boot.
 
 A revoke of `everyone` or `public`, and a move out from under a parent granted to everyone,
 also narrow what other places serve: rows written into them from this collection carry a

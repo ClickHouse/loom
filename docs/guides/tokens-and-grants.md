@@ -264,9 +264,11 @@ An account becomes an org admin, from its next sign-in, when:
   claim for someone with no account yet.
 
 Every way but the connection's admin group writes a row of `loom.org_admins`, which a cell
-keeps, or, with no router, a deployment under the ClickHouse authority. A Postgres-authority
-deployment with no router keeps none: there every change to them refuses, and the role comes
-from a connection's admin group, a gateway's `roles` claim or the host's mint below.
+keeps, or, with no router, a deployment under the ClickHouse authority. A way that names the
+account (`org.admin.add`, `org.update` with `add_org_admin`, `loom org admin add --subject`)
+refuses one that does not already exist in the org. A Postgres-authority deployment with no
+router keeps none: there every change to them refuses, and the role comes from a
+connection's admin group, a gateway's `roles` claim or the host's mint below.
 
 On a deployment where nobody signs in, the operator mints an org admin's token with
 `loom mint-token --org <org> --subject <account> --namespaces '*' --roles org_admin`, which
@@ -276,15 +278,15 @@ any subject, audited in the org. A token with `admin` on every namespace
 (`--namespaces '*' --roles admin`) is not an org admin: an org's own ops refuse it and say
 how to make one.
 
-The account must already exist in the org. Removing one (**Remove org admin**,
-`org.admin.remove`, or a platform admin's `org.update` with `remove_org_admin`) ends its
-tokens that carry the role: at once on the server process that made the change, and on the
-others at their next revocation refresh (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, 30 s by
-default). Its next sign-in carries only its own grants. `org.admin.remove` refuses the org's
-last org admin (409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`), and so does a
-platform admin's `remove_org_admin`. Each change is audited. `org.admin.add` and
-`org.admin.remove` answer `changed`, which the audit row records: false when the account
-already was an org admin, or an earlier call had removed it.
+Removing an org admin (**Remove org admin**, `org.admin.remove`, or a platform admin's
+`org.update` with `remove_org_admin`) ends its tokens that carry the role: at once on the
+server process that made the change, and on the others at their next revocation refresh
+(`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, 30 s by default). Its next sign-in carries only
+its own grants. `org.admin.remove` refuses the org's last org admin (409
+`PRECONDITION_FAILED`, `reason: "last_org_admin"`), and so does a platform admin's
+`remove_org_admin`. Each change is audited. `org.admin.add` and `org.admin.remove` answer
+`changed`, which the audit row records: false when the account already was an org admin, or
+an earlier call had removed it.
 
 The reach holds on the token its principal uses itself: a password, dashboard or
 `loom login` sign-in. A delegated or scoped token minted from it, a token used for another
@@ -953,6 +955,7 @@ account live. When it was asked on, the default, a server a release behind answe
 `not applied by this server: live_accounts`, and exits 1, and the SDKs raise
 `NotAppliedError` with the token in its `answer`. The token list does not show which one
 a token is: to change it, make a new token and revoke the old one.
+
 Unless you are an org admin, it administers nothing you did not name. To let it manage a
 namespace's members, settings or erasure, name that namespace at `admin` (**Only what you
 choose** in the dashboard, `--namespace-role app=admin` on the command line), so a default

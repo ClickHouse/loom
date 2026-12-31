@@ -6847,7 +6847,7 @@ read-service connections, the bot keys, the delegations (read through
 `server.auth.consent` with the caller's view, as `delegation.list` reads them) and the
 tracker sources. A row is listed to the admins of its owning scope and of each namespace
 one of its uses names, cut to the reader's view (`server/identity/domain/credentials.py`):
-the deployment's to platform admins, the org's to its admins and platform admins, a
+the deployment's to platform admins, the org's to its org admins (`authz.org_reach`), a
 namespace's to the admins whose view holds it. A bot key never reaches a namespace admin,
 and its rows are not read for one; a delegation reaches only an admin whose view holds one
 of its namespaces. A call that names `holders` reads only those holders' rows, by each
