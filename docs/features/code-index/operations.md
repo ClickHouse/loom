@@ -1142,6 +1142,10 @@ It normally shows up to two matching `lines` of at most 120 characters each.
   assignment or return. A separate option or comment can bring its neighbors too.
   The lines keep their indentation and source order. A jump in numbers means
   lines were omitted. Use `code.read` for the surrounding code.
+- When a Python docstring leaves a branch cut off, the excerpt can instead
+  show all nonblank lines after the docstring in the indexed span. It keeps
+  matching documentation. A signature match with default values stays
+  unless the question supplies those arguments by name.
 - Caller questions keep the ordinary matches. For a behavior question, MCP
   reserves matching lines in possible helpers before expanding the source.
   Other results can still show matching lines that mention the function by name.
@@ -1152,6 +1156,12 @@ It normally shows up to two matching `lines` of at most 120 characters each.
 - When a short Python method takes its result from another method on `self`,
   MCP can include that method's body too. It must already appear later in the
   results under the same class and in the same file. Both bodies must fit.
+- For a Python spelling such as `client.message`, Loom can follow explicit
+  imports through up to two package initializers to a function already on the
+  page. It checks the package files and definition against the indexed commit
+  in the local mirror. This check needs a whole-repository index and an
+  unfiltered search. A wildcard, conflicting binding or unavailable source
+  leaves the ordinary matches in place.
 - This choice fits within the ordinary page's estimated cost. It applies only
   with a finite budget, one namespace in the results and no `cursor` or `bodies`
   option. `LOOM_CODE_SEARCH_PLACES_SOURCE_MAX_LINES` caps both forms of extra source.
@@ -1424,6 +1434,12 @@ missing one, and a role that could not be checked answers 503.
 | `code.examples`         | real call sites of a symbol                                                                                                                                                                                                            |
 | `code.setting_facts`    | what the tree says about one ClickHouse setting (declaration, change history, CI randomization); meaningful only for a ClickHouse source tree                                                                                          |
 | `code.rename_plan`      | rename a definition: a diff for `git apply`, and the references the plan could not bind                                                                                                                                                |
+
+In an MCP graph reply, read each edge from `from_symbol` to `to_symbol`.
+When every caller points to the same unambiguous seed, `code.callers` can
+name that destination once in `seed` and omit `to_symbol` on each edge.
+`code.callees` keeps the destination on the edge even for a single call.
+When different symbols share a name in the reply, their IDs distinguish them.
 
 `code.callers` / `code.callees` take `min_confidence` to drop parser-tier edges below a
 grade (compiler edges are always 1.0). `candidate_sites` lists apart from the edges the
