@@ -18,11 +18,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from scripts.codegen.page_summary import first_sentence
 from server.cli import content as content_cli
 from server.core import ch, content_directory, pg
 from server.core.content_directory import Shard, ShardRefused, Warehouse
 from server.core.schema import content_migrate
+from server.core.sentence_cut import first_sentence
 from server.knowledge.app import content_capacity, content_shard_add
 from server.settings import settings
 
