@@ -15,15 +15,17 @@ A defect these fail on: a hint pass whose lookup, reach checks or reads count in
 request, so that its figures grow with active records at the key in a namespace the caller
 cannot reach, under either memory authority; one that fills the request's memos (a gate
 check, an item's collection) or its collection limits, so a later read of the request runs
-fewer statements, or fails on a limits read that failed in the pass; one that notes a
-shadow its scopes let in on the run's record; one that leaves off the run's record the
-label set or a removal of a row that named a hint, or that notes the removals of the
-records at the key, or a namespace it checked and did not name; one whose named holder's
-check could not be verified and leaves the request unmarked, or whose unreachable holder's
-unread grant marks it; one that leaves on the request what the check, the label scope or
-the read of a holder it does not name noted (a check a repeat must pass, a platform grant,
-a degraded read, a check that could not be verified); and one whose failed lookup answers
-anything but the error.
+fewer statements, or fails on a limits read that failed in the pass; one that notes a shadow
+its scopes let in on the run's record; one that leaves off the run's record the label set or
+a removal of a row that named a hint, or that notes the removals of the records at the key,
+or a namespace it checked and did not name; one whose named holder's check could not be
+verified and leaves the request unmarked, or whose unreachable holder's unread grant marks
+it; one that leaves on the request what the check, the label scope or the read of a holder
+it does not name noted (a check a repeat must pass, a platform grant, a degraded read, a
+check that could not be verified); one whose failed lookup answers anything but the error;
+one that fails the pass, or drops a namespace it names, for a failed read of a holder it
+does not name; and one that logs such a failure in more than one line, with the request's
+id, or where diagnostics are not public.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ import logging
 import re
 import tempfile
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -43,6 +45,7 @@ import pytest
 from server.auth import authz, context, fail_closed, namespace_labels
 from server.auth.jwt import AuthInfo
 from server.core import grant_cache, label_scope, per_item_scope, pg, request_work
+from server.core.diagnostics import private_work, public_log
 from server.core.label_scope import ItemRef
 from server.core.logging_config import request_id_var
 from server.core.naming import shadow_of
@@ -52,6 +55,7 @@ from server.identity.store import namespaces as namespaces_repo
 from server.knowledge.app import decision_mark_reads, item_check, source_access
 from server.knowledge.store import mirrors as mirrors_repo
 from server.memory.app import decision_targets
+from server.memory.app.log_once import LogOnce
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.record_identity import KEY_HEX
 from server.memory.store import pg_records, records
@@ -61,6 +65,7 @@ from server.observability.event_args import request_work_columns
 from server.operations.base import Role
 from server.transport.http import server_timing_header
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, figures_read, run
+from tests.unit.not_public import NOT_PUBLIC, NotPublic, unfiltered_lines
 
 # The caller reads NS, where the document is, and PEER; it cannot reach APART, whose name
 # sorts first, so its check runs before PEER's.
@@ -733,63 +738,129 @@ async def test_a_holder_the_hint_does_not_name_leaves_no_note_on_the_request(
 
 
 class _Logged(logging.Handler):
-    """The message of each record a handler of the root logger takes, with the request id
-    bound when it was emitted."""
+    """The message of each record of `decision_targets` a handler of the root logger takes,
+    with the request id bound when it was written; it filters records as the server's
+    handlers do (`public_log`)."""
 
     def __init__(self) -> None:
         super().__init__()
+        self.addFilter(public_log)
         self.seen: list[tuple[str, str | None]] = []
 
     def emit(self, record: logging.LogRecord) -> None:
-        self.seen.append((record.getMessage(), request_id_var.get()))
+        if record.name == decision_targets.log.name:
+            self.seen.append((record.getMessage(), request_id_var.get()))
 
 
-async def test_a_holder_whose_read_fails_in_the_walk_is_left_out(
-    held: Holders, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """OTHER, which the caller reaches, holds an active record at the key, and the walk's
-    read of its rows fails. The hint names PEER, as with no record at OTHER, and the
-    failure is logged once, with no request id, although the walk runs as private work.
-    When the read of PEER, which the walk named, fails as the pass reads it again, the pass
-    fails."""
-    reads: dict[str, int] = {}
-    fails_again = False
-
-    async def rows(org: str, namespace: str, keys: list[str], **_: Any) -> Any:
-        reads[namespace] = reads.get(namespace, 0) + 1
-        if namespace == OTHER or (namespace == PEER and fails_again and reads[PEER] > 1):
-            raise ConnectionError("rows unreachable")
-        return {k: [ScopedRow("-", "-", "human:ann", 1, True)] for k in keys}
-
-    async def reaches(namespace: str) -> bool:
-        return namespace != APART
-
-    async def hinted() -> Hints:
-        token = request_id_var.set("req-1")
-        try:
-            with _request():
-                return await decision_targets.namespace_hints(
-                    ORG, [KEY], home_ns=NS, may_read_ns=reaches, scope=WHOLE_NAMESPACE
-                )
-        finally:
-            request_id_var.reset(token)
-
+@contextmanager
+def _root_logged() -> Iterator[_Logged]:
     logged = _Logged()
     logging.getLogger().addHandler(logged)
     try:
-        got = {}
-        for case, holders in {
-            "alone": [APART, PEER, NS],
-            "beside": [APART, OTHER, PEER, NS],
-        }.items():
-            held(holders)
-            monkeypatch.setattr(records, "decision_rows_in_scope", rows)
-            got[case] = await hinted()
-        seen = list(logged.seen)
-        fails_again, reads[PEER] = True, 0
-        with pytest.raises(ConnectionError, match="rows unreachable"):
-            await hinted()
+        yield logged
     finally:
         logging.getLogger().removeHandler(logged)
+
+
+@dataclasses.dataclass
+class _Failing:
+    """The holders whose rows read fails, and whether PEER's fails past its first read
+    since `peer_reads` was last zero."""
+
+    holders: set[str] = dataclasses.field(default_factory=set)
+    peer_again: bool = False
+    peer_reads: int = 0
+
+
+@pytest.fixture
+def failing(monkeypatch: pytest.MonkeyPatch) -> _Failing:
+    """Rows reads that fail as `_Failing` says; each other holder the caller reaches holds a
+    live row at the key. The walk's failures are logged as if no line had been before."""
+    fails = _Failing()
+
+    async def rows(org: str, namespace: str, keys: list[str], **_: Any) -> Any:
+        if namespace == PEER:
+            fails.peer_reads += 1
+        if namespace in fails.holders or (
+            namespace == PEER and fails.peer_again and fails.peer_reads > 1
+        ):
+            raise ConnectionError("rows unreachable")
+        return {k: [ScopedRow("-", "-", "human:ann", 1, True)] for k in keys}
+
+    monkeypatch.setattr(records, "decision_rows_in_scope", rows)
+    monkeypatch.setattr(decision_targets, "_UNREAD_LOGGED", LogOnce())
+    return fails
+
+
+async def _failing_hints(not_public: NotPublic | None = None) -> Hints:
+    """The hints of KEY for a document in NS, in a request whose id is bound, under private
+    work or in a request a mirror marked when `not_public` says so."""
+    token = request_id_var.set("req-1")
+    try:
+        with _request():
+            if not_public == "mirror_marked_owner":
+                assert request_work.mark_mirrored()
+            with private_work() if not_public == "private_work" else nullcontext():
+                return await decision_targets.namespace_hints(
+                    ORG, [KEY], home_ns=NS, may_read_ns=_not_apart, scope=WHOLE_NAMESPACE
+                )
+    finally:
+        request_id_var.reset(token)
+
+
+async def _not_apart(namespace: str) -> bool:
+    return namespace != APART
+
+
+async def test_a_holder_whose_read_fails_in_the_walk_is_left_out(
+    held: Holders, failing: _Failing
+) -> None:
+    """OTHER, which the caller reaches, holds an active record at the key, and the walk's
+    read of its rows fails. The hint names PEER, as with no record at OTHER. When the read
+    of PEER, which the walk named, fails as the pass reads it again, the pass fails."""
+    failing.holders.add(OTHER)
+    got = {}
+    for case, holders in {"alone": [APART, PEER, NS], "beside": [APART, OTHER, PEER, NS]}.items():
+        held(holders)
+        got[case] = await _failing_hints()
     assert got["beside"] == got["alone"] == {KEY: (PEER,)}
-    assert [(OTHER in message, rid) for message, rid in seen] == [(True, None)]
+    failing.peer_again, failing.peer_reads = True, 0
+    with pytest.raises(ConnectionError, match="rows unreachable"):
+        await _failing_hints()
+
+
+async def test_the_walks_failed_reads_are_logged_in_one_line_with_no_request_id(
+    held: Holders, failing: _Failing
+) -> None:
+    """The walk's reads of OTHER and OTHER_B fail. Once it ends, one line names both, with
+    no request id although the request's is bound; the same failures in a later pass log
+    no line."""
+    other_b = f"{OTHER}-b"
+    failing.holders.update({OTHER, other_b})
+    held([APART, OTHER, other_b, PEER, NS])
+    with _root_logged() as logged:
+        first = await _failing_hints()
+        seen = list(logged.seen)
+        again = await _failing_hints()
+    assert first == again == {KEY: (PEER,)}
+    assert [(OTHER in m and other_b in m and "(2)" in m, rid) for m, rid in seen] == [(True, None)]
+    assert logged.seen == seen
+
+
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+async def test_a_walks_failed_read_is_not_logged_where_diagnostics_are_not_public(
+    held: Holders, failing: _Failing, kind: NotPublic, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under private work, or in a request a mirror marked, where `public_log` drops every
+    other line of the request, the walk's failed read of OTHER writes no line, and keeps
+    no key: a later request whose diagnostics are public logs it."""
+    failing.holders.add(OTHER)
+    held([APART, OTHER, PEER, NS])
+    lines = unfiltered_lines(monkeypatch, decision_targets.log)
+    with _root_logged() as logged:
+        hidden = await _failing_hints(kind)
+        seen, written = list(logged.seen), list(lines)
+        await _failing_hints()
+    assert hidden == {KEY: (PEER,)}
+    assert (seen, written) == ([], [])
+    assert [OTHER in m for m, _ in logged.seen] == [True]

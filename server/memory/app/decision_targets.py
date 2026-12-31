@@ -40,6 +40,7 @@ from server.auth.fail_closed import noting_unverified_private
 from server.core import request_work
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.datetimes import as_aware_utc, to_naive_utc, utc_now
+from server.core.diagnostics import public_diagnostics
 from server.core.error_summary import error_summary
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.logging_config import log_value
@@ -48,6 +49,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_
 from server.memory.app import decisions as svc
 from server.memory.app import upstream
 from server.memory.app.id_namespace import apart_blocks, apart_read
+from server.memory.app.log_once import LogOnce
 from server.memory.domain.decision_digest import claims_digest, outcome_digest
 from server.memory.domain.decision_schema import Stage, is_decision_key
 from server.memory.domain.upstream import (
@@ -86,6 +88,10 @@ _HINT_HOLDERS_AT_ONCE: Final = 4
 # and the namespaces named, and apart from them the walk of the holders.
 _HINTS: Final = "decision_targets.hints"
 _HINT_WALK: Final = "decision_targets.hint_walk"
+# not a setting: the holders one log line of a hint pass's failed checks and reads names
+_UNREAD_NAMED: Final = 5
+# Each (org, holder, error) of a failed check or read in a hint's walk, logged once a day.
+_UNREAD_LOGGED = LogOnce()
 
 
 @dataclass(frozen=True, slots=True)
@@ -510,8 +516,9 @@ async def namespace_hints(
     (`decision_mark_reads.reads_namespace`) counts a grant it could not read as no and marks
     nothing. A failed lookup, or a failed check or read of a namespace the walk named,
     fails the pass; a holder whose check or read fails in the walk is left out, as one with
-    no live row in scope, and logged with no request id (`_log_unread`), so the answer does
-    not change with a failure at a holder the caller may not read.
+    no live row in scope, so the answer does not change with a failure at a holder the
+    caller may not read, and once the walk ends its failures are logged in one line where
+    diagnostics are public (`_log_unread`).
 
     Once the pass ends, the run's record takes what each namespace a hint names rests on,
     as a read of those rows notes them (`_note_named`): each live row in scope that named
@@ -534,11 +541,13 @@ async def namespace_hints(
         held = await records.namespaces_holding(org, key, limit=_HINT_HOLDERS_MAX + 1)
         return [ns for ns in held if ns != home_ns][:_HINT_HOLDERS_MAX]
 
+    unread: list[tuple[str, str]] = []
+
     async def walked(key: str, ns: str) -> _Named | None:
         try:
             return await named(key, ns)
         except Exception as e:  # noqa: BLE001 — a holder the walk cannot read is left out of the hint, never named
-            _log_unread(org, ns, e)
+            unread.append((ns, error_summary(e)))
             return None
 
     async def walk(key: str, held: list[str]) -> list[str]:
@@ -562,6 +571,7 @@ async def namespace_hints(
         bounded_gather(_HINT_KEYS_AT_ONCE, (walk(k, h) for k, h in zip(wanted, held, strict=True))),
         shared=_HINT_WALK,
     )
+    _log_unread(org, unread)
     hints = await kept(
         bounded_gather(
             _HINT_KEYS_AT_ONCE, (again(k, w) for k, w in zip(wanted, named_first, strict=True))
@@ -573,17 +583,26 @@ async def namespace_hints(
     return {k: tuple(h.namespace for h in at) for k, at in zip(wanted, hints, strict=True)}
 
 
-def _log_unread(org: str, namespace: str, error: Exception) -> None:
-    """Log that the walk of a hint could not check or read `namespace`, in an empty
-    context: the record carries no request id, so no line of the request's log tells a
-    failure at a holder the caller may not read, and it is logged although the walk runs as
-    private work, which drops the request's records."""
+def _log_unread(org: str, unread: list[tuple[str, str]]) -> None:
+    """Log in one line the holders a hint pass's walk left out for a failed check or read,
+    each (`org`, holder, error) once a day (`LogOnce`), and only where diagnostics are
+    public: under private work, or in a request a mirror marked, `public_log` drops every
+    other line of the request, so none is written and no key kept. The line is written in
+    an empty context, so no request id or trace context rides it."""
+    if not public_diagnostics():
+        return
+    day = utc_now().date()
+    fresh = [u for u in sorted(set(unread)) if _UNREAD_LOGGED.first((org, *u), day)]
+    if not fresh:
+        return
+    more = len(fresh) - _UNREAD_NAMED
     contextvars.Context().run(
         log.warning,
-        "namespace hint: holder %s of org %s left out, its check or read failed: %s",
-        log_value(namespace),
+        "namespace hints of org %s left out the holders whose check or read failed (%d): %s%s",
         log_value(org),
-        error_summary(error),
+        len(fresh),
+        ", ".join(f"{log_value(ns)} ({error})" for ns, error in fresh[:_UNREAD_NAMED]),
+        f" and {more} more" if more > 0 else "",
     )
 
 

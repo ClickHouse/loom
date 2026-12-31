@@ -29548,19 +29548,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       only what the checks and reads of a namespace a hint names note: the checks a repeat
       of the call must pass, the platform grants the call's audit rows name, the audience
       cut, the mirror marks, the degraded reads and the mark of a check that could not be
-      verified. A holder whose check or read fails in the walk is left out and logged with
-      no request id; a failed lookup, or a failed check or read of a namespace the walk
-      named, fails the pass. N-1 here is a build with the rule _A bare decision key's
-      namespace hints run apart from the request_. It checks the first 10 holders, so 10
-      holders sorting before a namespace the caller reads, fewer than 3 of them named, keep
-      it from naming that one, and under Postgres a shadow's head and a head the caller's
-      labels hide are among them; it keeps on the request what the check and the read of
-      every holder it reached note, so those notes and the call's ledger status can change
-      with a record the caller cannot read; and a failed check or read of any holder it
-      reached fails its pass. While both builds serve, the same get or write can show a hint
-      under N that N-1 leaves out, and a replay of a write N-1 answered can check a
-      namespace its hints did not name. Both builds count none of the pass in the request's
-      figures. A rollback needs no step. `tests/unit/test_decision_targets.py`,
+      verified. A holder whose check or read fails in the walk is left out, and once the
+      walk ends one line logs such holders where diagnostics are public, with no request id;
+      a failed lookup, or a failed check or read of a namespace the walk named, fails the
+      pass. N-1 here is a build with the rule _A bare decision key's namespace hints run
+      apart from the request_. It checks the first 10 holders, so 10 holders sorting before
+      a namespace the caller reads, fewer than 3 of them named, keep it from naming that
+      one, and under Postgres a shadow's head and a head the caller's labels hide are among
+      them; it keeps on the request what the check and the read of every holder it reached
+      note, so those notes and the call's ledger status can change with a record the caller
+      cannot read; and a failed check or read of any holder it reached fails its pass. While
+      both builds serve, the same get or write can show a hint under N that N-1 leaves out,
+      and a replay of a write N-1 answered can check a namespace its hints did not name.
+      Both builds count none of the pass in the request's figures. A rollback needs no step.
+      `tests/unit/test_decision_targets.py`,
       `tests/unit/test_namespace_hints_store_figures.py` and `tests/unit/test_pg_records.py`
       check N's side; the mixed-version gate does not check this rule.
 
