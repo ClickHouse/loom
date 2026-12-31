@@ -28151,56 +28151,70 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1099. **A `memory.ask` caches no response written from an entity summary and stores no
       precedent over a hit that quotes a memory whose key no hit of its window has, a
-      derived aggregate names the memories whose facts it lists, the note on code that
-      moved names the memories of its lines, and `memory.redact` counts the cached answers
-      and precedents of its own namespace** (no migration; no wire field removed; a cache
-      row and a precedent row keep their shape). On N a hit is listed in a cache row
-      (`window_keys` of `loom.llm_response_cache`) under its own key and under the keys of
-      the memories it quotes, as its leg read them: a chunk's parent memory
-      (`parent_memory_key`), the memories a session digest compressed, the memory a
-      current-state observation repeats, the memories whose derived facts a derived
-      aggregate lists and the memories the note on code that moved, changed or went names
-      (`derived_from`). A derived aggregate is a count, a sum or a date span over derived
-      facts, and lists the object, amount and date of up to eight of them; a sum also
-      prints the unit of the first fact that carries one, and names that fact's memory.
-      The note is one hit of the ask's pool (`code:staleness`), written from the code
-      links of the memories among the pool's first eight rows before the window is cut and
-      served in no response; it carries the keys of the up to eight lines it prints. N
-      serves the keys a digest, an observation and a derived aggregate carry in
-      `derived_from`, the one field an ask reads them from, wherever such a hit is served
-      (`memory.search`, the `results` of `memory.ask`, `search.query`), and names in each
-      item of `derived_aggregate` the memory its fact was read from (`memory_key`). N-1
-      serves an empty `derived_from` there and no `memory_key` on an item, so during the
-      upgrade a client reads the keys or none by the replica that answers, and
-      `context.pack`, which prints no observation, prints `derived_from=` on a digest's
-      and an aggregate's line on N alone. An entity summary restates memories and carries
-      none of their keys: on N a model call of the ask that prints one runs outside the
-      cache, as does one that prints memory rows while the ask has published no key. A hit
-      that neither quotes nor restates a memory row (the interval between two event dates,
-      which prints the dates alone, and a typed record or a session passage with no parent
-      memory) is listed under its own key on both builds. A precedent
-      (`loom.memory_ask_precedents`) lists each hit of its window under the hit's own key
-      alone on both builds, since the read that serves a precedent compares that list with
-      the fresh window. N stores no precedent for a window that holds an entity summary,
-      or a hit that quotes a memory under another key (a chunk with a parent memory, a
-      digest of memories it names, an observation, a derived aggregate, the note on code
-      that moved) while no hit of the window has that memory's key. N-1 stores a precedent
-      for such a window, caches the responses of an ask whose window holds an entity
-      summary, and lists a derived aggregate and the note on code that moved in a cache
-      row under their own keys alone. A user erasure and `memory.redact` delete a cache
-      row and a precedent by the keys they list, by the same predicates on both builds,
-      and neither a call's cache key nor a precedent's key changes, so each build reads,
-      serves and deletes the rows the other stored. A delete by a memory's key finds such
-      a row of N-1 only through the other keys the row lists, on either build; otherwise
-      the row expires by its table's TTL, at a merge once 7 days (a cache row) or 30 days
-      (a precedent) have passed since it was written. `cache_rows_deleted` and
+      precedent lists the ranked rows its window leaves out, a derived aggregate names the
+      memories whose facts it lists, the note on code that moved names the memories of its
+      lines, and `memory.redact` counts the cached answers and precedents of its own
+      namespace** (no migration; no wire field removed; a cache row and a precedent row
+      keep their shape). On N a hit is listed in a cache row (`window_keys` of
+      `loom.llm_response_cache`) under its own key and under the keys of the memories it
+      quotes, as its leg read them: a chunk's parent memory (`parent_memory_key`), the
+      memories a session digest compressed, the memory a current-state observation
+      repeats, the memories whose derived facts a derived aggregate lists and the memories
+      the note on code that moved, changed or went names (`derived_from`). A derived
+      aggregate is a count, a sum or a date span over derived facts, and lists the object,
+      amount and date of up to eight of them; a sum also prints the unit of the first fact
+      that carries one, and names that fact's memory. The note is one hit of the ask's
+      pool (`code:staleness`), written from the code links of the memories among the
+      pool's first eight rows before the window is cut and served in no response; it
+      carries the keys of the up to eight lines it prints. N serves the keys a digest, an
+      observation and a derived aggregate carry in `derived_from`, the one field an ask
+      reads them from, wherever such a hit is served (`memory.search`, the `results` of
+      `memory.ask`, `search.query`), and names in each item of `derived_aggregate` the
+      memory its fact was read from (`memory_key`). N-1 serves an empty `derived_from`
+      there and no `memory_key` on an item, so during the upgrade a client reads the keys
+      or none by the replica that answers, and `context.pack`, which prints no
+      observation, prints `derived_from=` on a digest's and an aggregate's line on N
+      alone. An entity summary restates memories and carries none of their keys: on N a
+      model call of the ask that prints one runs outside the cache, as does one that
+      prints memory rows while the ask has published no key. A hit that neither quotes nor
+      restates a memory row (the interval between two event dates, which prints the dates
+      alone, and a typed record or a session passage with no parent memory) is listed
+      under its own key on both builds. A precedent (`loom.memory_ask_precedents`) lists
+      each hit of its window under the hit's own key alone on both builds, since the read
+      that serves a precedent compares those rows with the fresh window. On N it also
+      lists each ranked row its window leaves out, which the synthesis prompt stands for
+      with one line: under the row's key and the keys of the memories it quotes, as a
+      cache row lists it (`window_keys`), with the namespace the row is stored in
+      (`window_namespaces`) and `named` where a row of the window holds its content hash
+      (`window_sha256`). N compares the rows that hold a hash and no other, so on N those
+      rows change neither a precedent's key nor what a repeat must match. N-1 lists the
+      window alone. N stores no precedent for a window that holds an entity summary, or a
+      hit that quotes a memory under another key (a chunk with a parent memory, a digest
+      of memories it names, an observation, a derived aggregate, the note on code that
+      moved) while no hit of the window has that memory's key. N-1 stores a precedent for
+      such a window, caches the responses of an ask whose window holds an entity summary,
+      and lists a derived aggregate and the note on code that moved in a cache row under
+      their own keys alone. A user erasure and `memory.redact` delete a cache row and a
+      precedent by the keys they list, by the same predicates on both builds, and neither
+      a call's cache key nor a precedent's key changes, so each build reads and deletes
+      the rows the other stored, and serves them but for one case: N-1 compares every pair
+      a row lists, so it serves no precedent of N that lists a row outside its window,
+      answers that ask with a fresh synthesis and stores its own row in its place. A
+      `namespace` erasure on either build deletes a precedent of N by the namespace such a
+      row is stored in, as by a window row's. A delete by a memory's key finds a row N-1
+      stored where N stores none or lists more keys (a precedent whose window leaves
+      ranked rows out among them) only through the keys the row lists, on either build;
+      otherwise the row expires by its table's TTL, at a merge once 7 days (a cache row)
+      or 30 days (a precedent) have passed since it was written. `cache_rows_deleted` and
       `precedent_rows_deleted` of `memory.redact` count on N the deleted rows of the
       redacted memory's own namespace (the `memory.ask` responses and precedents asked
       there and the `code.ask` answers written from its memory) and on N-1 every deleted
       row of the org; the delete is the same statement on both. No operator step is
-      needed. After a rollback N-1 stores what it stored before, and serves and deletes
-      the rows N stored by the keys they list; a rollback needs no step.
+      needed. After a rollback N-1 stores what it stored before and deletes the rows N
+      stored by the keys they list; it serves them too, but for a precedent that lists a
+      row outside its window, which it replaces at the next ask; a rollback needs no step.
       `tests/unit/test_ask_cache_window_keys.py`,
+      `tests/unit/test_memory_ask_precedents.py`,
       `tests/unit/test_memory_code_staleness.py`, `tests/unit/test_profile_redaction.py`
       and `tests/unit/test_erasure_cache_key_axis.py` check N's side, and the
       mixed-version gate does not check this rule.
@@ -30496,6 +30510,79 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N-1 after a Postgres restore is issued again on N.
       `tests/unit/test_blacklist_sweep.py` and `tests/unit/test_pg_authority.py` check N's
       side; the mixed-version gate does not check this rule.
+
+1164. **A links read reads no finding record or decision at the end of a row its owner
+      check drops** (no migration, no setting, no wire field; no stored row changes
+      shape). N resolves the records and decisions that own a page's rows, those at the
+      ends of rows an item the read may read asserts (the seed, or an owner an earlier
+      page admitted) and a version of the decision that owns its row, read in that
+      decision's own statements (`item_links_read._read_first`), before the owner check,
+      and those at the other ends once the check keeps a row toward them
+      (`item_links_read._held_ends`), in a second round of the same reads. N-1 resolves
+      every end before the check, so a failed records read, a failed decisions read or the
+      check of a per-item decision whose plan cannot read its access lists names
+      `knowledge: finding_records_unread`, `knowledge: decisions_unread` or
+      `knowledge: mirror_unread` in `degraded`, and logs the failure, for the end of a row
+      the reader may not read too. While both serve, a request whose read fails that way
+      where only such a row names a record or a decision lists the note on N-1 and not on
+      N, unless the read of that row's owner fails; the links and items an answer serves
+      are the same on both. A rollback needs no step. `tests/unit/test_item_links_read.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
+1165. **A read of `loom.memory` by exact key narrows through a bloom filter index both
+      builds use** (migration `542_memory_key_bloom.sql`; no wire field, no stored row
+      changes shape): the migration adds the skip index `memory_key_bloom`, a
+      `bloom_filter(0.001)` on `memory_key`, and changes metadata only. No statement of
+      either build names it. Inserts and merges on either build write it into every new
+      part, and ClickHouse uses it in both builds' reads that filter by an exact key,
+      which read fewer granules of those parts and answer the same rows. A part stored
+      before the migration is read as before until the out-of-band build writes the index
+      into it ([upgrades](../operations/upgrades.md#exact-key-reads-of-memory)), which an
+      operator may run while either build serves. The build issues one mutation per
+      partition, and a mutation of `loom.memory` that either build issues meanwhile (an
+      erasure step, a decision purge, a redaction scrub, a retention recalculation)
+      changes that partition's parts only once the build ends. A stopped build leaves its
+      partition's mutation running, and the next run waits for it instead of issuing
+      another. N-1's page statement of `decision.review_queue`, which ignores
+      `memory_key_ngram` for its large set of keys, checks the new index as N's does, a
+      pass of about 10 ms at most for 75,000 keys. A rollback needs no step: the index
+      stays and N-1 reads through it, and a partition's build still running goes on, with
+      N-1's mutations of that partition waiting for it.
+      `tests/unit/test_memory_key_reads_cost.py` checks what a read by key reads, on a
+      table created with the index and on one migrated with rows stored before it; the
+      mixed-version gate does not check this rule.
+
+1166. **A grant fold, a reader's contact rows, the alias reads and the other reads of
+      every org's SSO links count in no request's work** (no migration, no setting, no
+      wire field; no stored row changes shape). Inside an HTTP request, N runs as private
+      work (`ch.uncounted_in_request`) the subject reads of `server.auth.aliases` and
+      every read in `server.auth.alias_rows`, the statement that folds each spelling
+      granted on a namespace, or asked about, onto its person for `grants.list`,
+      `grants.resolve` and a namespace's member count (`grants._PERSON_OF`; under the
+      Postgres authority the read of the spellings' accounts, `grants._person_of`), a
+      reader's contact rows (`reader_identity.resolve_reader` and `resolve_readers`), the
+      mail guard's person stores (`mail_guard.facts_for`), the addresses an admin mail
+      goes to (`namespaces.login_emails`), under ClickHouse-only the contact rows of
+      `admin.users` (`admin_users._contacts`), the principal check's statement for an
+      org-wide `person.export` (`aliases.held_by_loom_principal`; its head reads stay
+      counted under the Postgres authority) and, under ClickHouse-only, `person.remove`'s
+      read of the links of the account it releases (`sso_links.forget_account`) and the
+      reads before a link write (`sso_links._write`: the email's newest version and, with
+      a journal store, the written links' stored rows, read by key; the writes stay
+      counted). Under
+      ClickHouse-only a read of accounts or aliases takes in every account or alias of the
+      org; a grant fold's statement also reads the namespace's grants, and the principal
+      check the org's ledger; a read that checks a verified email, joins a link or reads a
+      namespace's links reads every org's SSO links (`grant_sql.VERIFIED_EMAIL_SQL`); and
+      a read of one email's links, by email or by key, reads the rest of the email's
+      granule. Their statements count in no `ch` or `pg` part of `Server-Timing` and in
+      none of the ledger row's statement figures, and carry the op alone in `log_comment`
+      (`ch.op_named`), so `cost.summary`'s compute CPU leaves them out. N-1 counts every
+      one of those reads in the request. While both serve, a request's figures and its
+      compute CPU include them or not by the build that served it; the answers and the
+      statements are the same on both. A rollback needs no step.
+      `tests/unit/test_account_reads_apart.py` checks N's side; the mixed-version gate
+      does not check this rule.
 
 1164. **`cost.summary` joins a call's compute by the call tag the server minted for it**
       (migration 542: `call_tag` on `loom.agent_events` and

@@ -1809,8 +1809,9 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   on the `search.query` memory section for each decision the fold admits, and on the other
   reads for each decision their check admits (`decision_mirror.admit`), a list's or a
   timeline's before the answer is cut, as a search notes the copies it ranked. A links
-  read resolves the ends of rows its owner check then drops, so its check notes nothing:
-  its answer notes each decision it serves by the item the decision's row carries
+  read resolves the decisions that assert its rows before its owner check drops some of
+  them, and keeps rows its answer need not serve, so its check notes nothing: its answer
+  notes each decision it serves by the item the decision's row carries
   (`item_links_read.ServedRow`). A later write of the reader is then attributed to that
   item (`labels.item_evidence`), so it is kept for its writer or stored for the readers
   every item's list admits, never for a reader of the namespace that list leaves out. The

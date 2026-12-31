@@ -1,6 +1,8 @@
 """The speaker release runner: once a legal hold is released, `erase_released` erases what
 the hold kept, by the entry's person and choices, and answers `ReleaseLeft` for what it
-could not finish, so those wait rows stay waiting.
+could not finish, so those wait rows stay waiting. A call whose removal the privacy
+removal funnel refuses fails with the kind of the refusal, and every row of the call
+stays waiting.
 
 A defect these fail on: a runner hold_waits does not find, a document still held or
 conflicted twice reported done, a narrowed label or a kept title erased, a decision
@@ -18,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
@@ -921,3 +924,65 @@ async def test_a_released_document_whose_head_clickhouse_does_not_hold_waits(
     assert run.left and dict(run.finished) == {"speaker": [rows[1]]}
     assert world.rewritten == [STANDUP]
     assert asked == [(NS, [PLANNING, STANDUP])]
+
+
+def _refused_once(monkeypatch: pytest.MonkeyPatch, call: str, refusal: Exception) -> None:
+    """The first call of `speaker_documents.<call>` raises `refusal`, as that call raises a
+    refusal of the privacy removal funnel (`speaker_documents._funnel`); each call after it
+    runs as the world's."""
+    run = getattr(speaker_documents, call)
+    pending = [refusal]
+
+    async def refusing(*args: Any, **kw: Any) -> Any:
+        if pending:
+            raise pending.pop()
+        return await run(*args, **kw)
+
+    monkeypatch.setattr(speaker_documents, call, refusing)
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        speaker_documents.SpeakerHeadsUnpublished(NS, 1),
+        speaker_documents.SpeakerDocumentsWrittenSince(NS),
+    ],
+    ids=["a head ClickHouse does not hold", "a document written since"],
+)
+@pytest.mark.parametrize("call", ["remove_deleted", "purge_deleted"])
+async def test_a_release_whose_removal_is_refused_fails_its_call_and_every_row_of_it_waits(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    call: str,
+    refusal: Exception,
+) -> None:
+    """The runner of a person erasure's own rows, run as the release leg runs it, with each
+    of its two calls into the privacy removal funnel (`remove_deleted`, `purge_deleted`)
+    refused with each kind a refusal of the funnel is raised as (`SpeakerHeadsUnpublished`,
+    `SpeakerDocumentsWrittenSince`): the call fails, the leg's one warning names the kind
+    and no address, no row of the call is finished, the row of a live head the call rewrote
+    among them, and the deleted document keeps its head. The next pass, whose removal is
+    not refused, finishes both rows and removes the deleted document for good."""
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    world.add(sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]))
+    said = sw.meeting(OTHER, [("Ana Ruiz", SHIP)])
+    world.add(said, deleted=True)
+    _refused_once(monkeypatch, call, refusal)
+    rows = world.rows([OTHER, PLANNING], ENTRY)
+    groups = {("speaker", sw.ERASURE_ID): rows}
+    with caplog.at_level(logging.WARNING, logger=hold_waits.__name__):
+        run = await hold_waits._run_groups(ORG, NS, groups, None)
+    assert run.left and dict(run.finished) == {} and run.stopped is None
+    assert world.rewritten == [PLANNING]  # the call rewrote the live head; its row waits too
+    (warning,) = [r for r in caplog.records if r.name == hold_waits.__name__]
+    assert isinstance(warning.args, tuple) and warning.args[-1] == type(refusal).__name__
+    assert OTHER not in warning.getMessage() and PLANNING not in warning.getMessage()
+    assert world.gone[(NS, OTHER)] == said
+    assert not [c for c in world.calls if c.startswith("purge_deleted:")]
+    # `remove_deleted` writes the removal record: none exists where it is refused.
+    assert ((NS, OTHER) in world.privacy) == (call == "purge_deleted")
+    run = await hold_waits._run_groups(ORG, NS, groups, None)
+    assert not run.left and dict(run.finished) == {"speaker": rows}
+    assert (NS, OTHER) not in world.gone and world.privacy[(NS, OTHER)] == said.row.doc_id
+    assert world.rewritten == [PLANNING] and world.below[(NS, PLANNING)] == 0

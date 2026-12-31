@@ -3585,6 +3585,12 @@
           "type": "integer",
           "description": "The deadline of each statement of a content namespace's move: a range's copy or check, the read of where a postings range ends, a whole table's copy. Read at each statement; the default is an estimate."
         },
+        "content_move_term_df_rows": {
+          "default": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The `term_df` rows, one a (term, level), a split reads at once from its target at the flip and inserts negated on its source, so the source's counts leave out the buckets it moved (docs/architecture/content-shards.md#a-namespace-larger-than-a-shard). Read at each page; the default is an estimate."
+        },
         "content_org_lists_state_ttl_s": {
           "default": 60.0,
           "exclusiveMinimum": 0,
@@ -3773,7 +3779,7 @@
           "default": 1000000000,
           "minimum": 10,
           "type": "integer",
-          "description": "Chunks a content shard holds: an org whose chunks pass a tenth of them while it has chunks on pooled shards is reported for dedicated shards by `loom content status`, and by `loom doctor` while it has none (docs/architecture/content-directory.md#dedicated-shards). The default is an estimate, not yet measured on a shard."
+          "description": "Chunks a content shard holds: an org whose chunks pass a tenth of them while it has chunks on pooled shards is reported for dedicated shards by `loom content status`, and by `loom doctor` while it has none (docs/architecture/content-directory.md#dedicated-shards), and a namespace that holds more of them on one shard is reported by both to spread over shards (docs/architecture/content-shards.md#a-namespace-larger-than-a-shard). The default is an estimate, not yet measured on a shard."
         },
         "content_shard_target_bytes": {
           "default": 3675000000000,
