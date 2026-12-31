@@ -462,10 +462,10 @@ def test_an_operators_skill_draft_names_it_so_it_reviews_none_of_its_own() -> No
 def test_an_operators_rate_limit_actor_is_spelled_in_the_org_it_acts_in(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when an operator's draws in acme, by a `*` token or one of its own org, key
-    the actor bucket of acme's account of the same name, or another bucket than the
-    upload route draws for the same op class. In its own org the operator draws under
-    its own subject, a member draws its own, and a delegation token draws its bot's."""
+    """Fails when an operator's draws in acme are not `platform:<subject>` (a `*` token's
+    would key acme's service account of the same name) or differ from the upload route's for
+    the same caller. In its own org the operator draws under its own subject, a member draws
+    its own, and a delegation token draws its bot's."""
     from server.core import ratelimit
     from server.knowledge.app import upload_routes
     from server.operations.registry import OPERATIONS_BY_NAME
