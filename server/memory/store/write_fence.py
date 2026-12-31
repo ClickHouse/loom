@@ -27,7 +27,7 @@ from server.memory.domain.admission import admit, other_names
 from server.memory.domain.expire_reasons import is_sweep_tombstone
 from server.memory.domain.proposal_review import other_name
 from server.memory.store import protection_gate, review_gate, suite_gate
-from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved, SourceDeletedError
+from server.memory.store.pg_memory import HeadChangedError, HeadMoved, SourceDeletedError
 from server.memory.store.reads import memory_rows_by_identity_keys
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key, memory_head_state
 from server.observability.otel import traced
@@ -131,6 +131,17 @@ def _check_deletions(
             raise SourceDeletedError("the memory was deleted while it was read")
 
 
+def _refuse_moved(
+    current: Mapping[IdentityKey, MemoryRow], checked: Mapping[IdentityKey, MemoryRow | None]
+) -> None:
+    """Raise `HeadChangedError` when the head of a key of `checked` is not the one read.
+    Compared whole: clock skew lets independent writers choose the same head+2 version."""
+    if any(
+        memory_head_state(current.get(key)) != memory_head_state(h) for key, h in checked.items()
+    ):
+        raise HeadChangedError("the memory changed while it was read")
+
+
 @asynccontextmanager
 async def checked_write(
     rows: Sequence[Mapping[str, Any]],
@@ -142,6 +153,7 @@ async def checked_write(
     copies: bool = False,
     refuse_values: bool = False,
     before_write: Callable[[], Awaitable[None]] | None = None,
+    heads_first: bool = False,
 ) -> AsyncIterator[None]:
     """Every value writer takes these fences too, closing the check/insert window.
 
@@ -153,11 +165,15 @@ async def checked_write(
     column types sent no batch, and one whose batch ClickHouse refused before the
     statement ran wrote none of it. The count is read when the block fails, so it holds
     for a block that awaits each statement it sends and starts no task, as this one
-    does: the fence's own send (`refusals.record_clickhouse`) and the one caller's body
-    (`insert_memory_versions`), one insert each. It sees the sends of the client and its
+    does: the fence's own send (`refusals.record_clickhouse`) and each caller's body, one
+    insert in `insert_memory_versions` and, in `instance_import._backfill`, a read of the
+    revisions missing and one insert of them. It sees the sends of the client and its
     driver alone, so nothing between Loom and ClickHouse may send a request again by
     itself.
     An expected head no row writes is a guard: fenced and checked, not written.
+    `heads_first`: the expected heads are compared before the admission, so a moved head
+    raises `HeadChangedError` whatever the admission would make of it, and no rule or suite
+    judges it; without it they are compared after, so a head protected since is judged.
     `read_heads`: the head each writer read, a deleted one too, None for none; one of them,
     or its key's head, that holds a capture timer is checked as an expected head is.
     `starts_over`: the caller reads its heads and the patterns again on `HeadMoved`, raised
@@ -215,6 +231,8 @@ async def checked_write(
                 include_tombstoned=True,
             )
         _check_deletions(rows, current, read_heads or {}, starts_over=starts_over, copies=copies)
+        if heads_first:
+            _refuse_moved(current, checked_heads)
         admit(
             rows,
             current,
@@ -232,13 +250,7 @@ async def checked_write(
                 live is not None and live.capture_demote_days is not None
             ):
                 checked_heads[key] = read
-        if checked_heads:
-            # Clock skew lets independent writers choose the same head+2 version.
-            if any(
-                memory_head_state(current.get(key)) != memory_head_state(head)
-                for key, head in checked_heads.items()
-            ):
-                raise AdmissionContendedError("the memory changed while it was read")
+        _refuse_moved(current, checked_heads)
         with traced("memory.write.refusals"):
             await refusals.check_clickhouse(ch, rows)
         if before_write is not None:

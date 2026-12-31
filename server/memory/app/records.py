@@ -1042,31 +1042,23 @@ async def _write_in_clickhouse(
     # as-of reads still see it. `pair` is read for every keyed write.
     if pair is not None:
         with traced("records.supersede"):
-            await supersede_active_record(
-                input.org,
-                input.namespace,
-                input.schema_name,
-                memory_key,
-                close_at=input.valid_at or now,
-                version=version,
-                now=now,
-                identity=_own(input),
-                ch=ch,
+            await _close_active(input, input.namespace, memory_key, version=version, now=now, ch=ch)
+            # The key's active records under the derived shadow go too: the key has one
+            # active record across both names. Those under a name that holds none the caller
+            # is served are closed as private work, so the write sends and counts what it
+            # does with none there.
+            others = pair.others(input.namespace)
+            served_in = {r.namespace for r in pair.admitted(others)}
+            for name in sorted(served_in):
+                await _close_active(input, name, memory_key, version=version, now=now, ch=ch)
+            hidden = [r for r in pair.hidden_of(others) if r.namespace not in served_in]
+            await labels.remove_unserved(
+                MEMORY_RECORD_WRITE,
+                len(hidden),
+                functools.partial(
+                    _close_unserved, input, hidden, memory_key, version=version, now=now, ch=ch
+                ),
             )
-            # The key's active records under the derived shadow, served or not, go too: the
-            # key has one active record across both names.
-            for name in sorted({r.namespace for r in pair.others(input.namespace)}):
-                await supersede_active_record(
-                    input.org,
-                    name,
-                    input.schema_name,
-                    memory_key,
-                    close_at=input.valid_at or now,
-                    version=version,
-                    now=now,
-                    identity=_own(input),
-                    ch=ch,
-                )
 
     removed = {"reach_removed": list(removals)} if removals else {}
     with traced("records.insert"):
@@ -1101,6 +1093,45 @@ async def _write_in_clickhouse(
         key_source=key_source,
         reach_removed=removals,
     )
+
+
+async def _close_active(
+    input: MemoryRecordWriteInput,
+    namespace: str,
+    memory_key: str,
+    *,
+    version: int,
+    now: datetime,
+    ch: Any,
+) -> None:
+    """Close the writer's active records of `memory_key` under `namespace` ahead of the
+    record the write stores at `version` (`supersede_active_record`)."""
+    await supersede_active_record(
+        input.org,
+        namespace,
+        input.schema_name,
+        memory_key,
+        close_at=input.valid_at or now,
+        version=version,
+        now=now,
+        identity=_own(input),
+        ch=ch,
+    )
+
+
+async def _close_unserved(
+    input: MemoryRecordWriteInput,
+    records: Sequence[Any],
+    memory_key: str,
+    *,
+    version: int,
+    now: datetime,
+    ch: Any,
+) -> None:
+    """`_close_active` under each namespace of `records`, active records of the key the
+    caller is not served (`labels.remove_unserved` runs it as private work)."""
+    for name in sorted({r.namespace for r in records}):
+        await _close_active(input, name, memory_key, version=version, now=now, ch=ch)
 
 
 def _joined(held: Sequence[str], more: Sequence[str]) -> tuple[str, ...]:
