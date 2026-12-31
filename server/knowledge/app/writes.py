@@ -196,7 +196,7 @@ from server.memory.domain.provenance import (
     kept_text_class,
     stricter_class,
 )
-from server.observability import audit, metrics
+from server.observability import audit, degradations, metrics
 from server.observability.event_args import validation_error_text
 from server.observability.otel import traced
 from server.settings import settings
@@ -2240,12 +2240,22 @@ async def _head_after_removing_unserved(
     before its claim (`_labelled`, `_other_name_held`), so the removed `head` stays gone
     while the hold stands. The removals and the read after them run as private work, under
     the op's name (`ch.op_named`): a write at an address that holds nothing sends none of
-    them, so the request's counted statements, spans and metrics leave them out."""
+    them, so the request's counted statements, spans and metrics leave them out. They read
+    and fill copies of the request's memos (`request_work.memos_apart`), their notes reach
+    no `degraded`, and what they log is logged once they end from no request (`private_work`
+    with `logs_apart`), so no line with the request id tells such a document from none."""
     if any(_covers(held, doc) for doc in unserved):
         raise _row_key_held()
     await _refuse_served_held(org, served, held, scope)
     # not served: the row a write's version and revision go above; the write serves no text
-    with private_work(logs_after=True), op_named(), own_write_reads(), _unread_holds_refuse():
+    with (
+        degradations.scoped(),
+        private_work(logs_apart=True),
+        op_named(),
+        request_work.memos_apart(),
+        own_write_reads(),
+        _unread_holds_refuse(),
+    ):
         for doc in unserved:
             await _remove_landed_over(org, ns, doc, held)
         if head is None or not any(doc is head for doc in unserved):
