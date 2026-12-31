@@ -9,10 +9,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.code.app import answers
+from server.code.app import answers, answers_cache
 from server.code.app.answers_entry import _EXCERPT_CHARS, _HISTORY_NOTE, _MEMORY_NOTE, AskResult
 from server.code.app.search import CodeSearchResult
-from server.code.domain.units import CodeUnit
+from server.code.domain.units import CodeUnit, budget_units
 
 
 def _unit(name: str, body: str, path: str = "") -> CodeUnit:
@@ -41,17 +41,21 @@ async def _run(
     history: dict[str, Any] | None = None,
     synthesize: bool = True,
     stop: str = "stop",
+    budget: int = 0,
+    pool: list[CodeUnit] | None = None,
+    question: str = "How does it work?",
+    bodies: str = "auto",
 ) -> tuple[AskResult, str]:
-    retrieval = CodeSearchResult(units=units, tokens_returned=991, history=history or {})
+    retrieval = CodeSearchResult(
+        units=units, pool=pool or [], tokens_returned=991, history=history or {}
+    )
     monkeypatch.setattr("server.code.app.search.search", AsyncMock(return_value=retrieval))
     monkeypatch.setattr(answers, "_expand_mechanism", AsyncMock(return_value=extra or []))
     monkeypatch.setattr(
         answers, "_inject_memory_context", AsyncMock(return_value=memory or answers.MemoryContext())
     )
     monkeypatch.setattr(answers, "_memory_context_cacheable", AsyncMock(return_value=True))
-    ctx: Any = SimpleNamespace(
-        org="org", ns="repo", repo=None, question="How does it work?", model="fake"
-    )
+    ctx: Any = SimpleNamespace(org="org", ns="repo", repo=None, question=question, model="fake")
     llm = SimpleNamespace(
         complete=AsyncMock(
             return_value=SimpleNamespace(text="An answer.\nCOVERAGE: full", stop_reason=stop)
@@ -61,7 +65,7 @@ async def _run(
         ctx,
         embedder=None,
         llm=llm,
-        search_kwargs={"extra_terms": []},
+        search_kwargs={"extra_terms": [], "token_budget": budget, "bodies": bodies},
         allow_synthesis=synthesize,
         cache_llm=False,
     )
@@ -146,3 +150,358 @@ async def test_wire_context_comes_from_synthesis(
         CodeAskInput(question="How is config loaded?", synthesize=synthesize)
     )
     assert out.context_tokens == expected
+
+
+async def test_skip_an_expansion_that_would_exceed_the_remaining_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = _unit("read", "source")
+    big = _unit("large", "large body" * 300)
+    small = _unit("final", "return True")
+    expected = ceil(len(_text(first)) / 4) + ceil(len("\n\n" + _text(small)) / 4)
+    result, prompt = await _run(monkeypatch, [first], budget=expected, extra=[big, small])
+    assert prompt.endswith(_text(first) + "\n\n" + _text(small))
+    assert big.path not in prompt
+    assert [c["unit_id"] for c in result.citations] == ["read", "final"]
+    assert result.shown_paths == ["read.py", "final.py"]
+    assert result.context_tokens == expected
+    assert result.retrieval and result.retrieval.tokens_returned == 991
+    result, prompt = await _run(monkeypatch, [first], budget=expected - 1, extra=[big, small])
+    assert prompt.endswith(_text(first)) and result.context_tokens < expected
+
+
+async def test_history_and_bound_memory_fit_as_whole_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    history = {"prs": [{"pr_number": 1234, "title": "fix"}]}
+    memory = answers.MemoryContext(
+        "org",
+        "notes",
+        (
+            answers.MemoryExcerpt("decision", "why", "included"),
+            answers.MemoryExcerpt("big", "more" * 100, "excluded"),
+        ),
+    )
+    records = "- PR #1234 merged — fix"
+    context = "- [decision] why"
+    budget = ceil(len(records) / 4) + ceil(len(context) / 4)
+    result, prompt = await _run(monkeypatch, [], budget=budget, memory=memory, history=history)
+    assert prompt.endswith(_HISTORY_NOTE + records + _MEMORY_NOTE + context)
+    assert result.context_tokens == budget
+    assert result.memory_namespace == "notes" and result.memory_keys == ["included"]
+    assert result.memoize
+    result, prompt = await _run(monkeypatch, [], budget=1, memory=memory, history=history)
+    assert result.abstain and result.partial and not result.memoize
+    assert not prompt and result.context_tokens == 0
+
+
+async def test_only_an_identical_ranked_card_can_use_spare_room(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = _unit("load", "def load():\n    return 4")
+    cards, _ = budget_units([source], 0, bodies="none")
+    assert cards[0].elided
+    result, prompt = await _run(
+        monkeypatch,
+        cards,
+        budget=30,
+        question="How does load() work?",
+        extra=[_overflow()],
+        pool=[source],
+    )
+    assert source.body in prompt and result.context_tokens <= 30
+    assert cards[0].elided and not cards[0].body
+    _, prompt = await _run(
+        monkeypatch,
+        cards,
+        budget=30,
+        question="How does load() work?",
+        extra=[_overflow()],
+        pool=[source],
+        bodies="none",
+    )
+    assert source.body not in prompt
+    for change in (
+        {"namespace": "different"},
+        {"path": "other.py"},
+        {"symbol": "other"},
+        {"end_line": 3},
+        {"unit_id": "other"},
+        {"elided": True},
+    ):
+        foreign = source.model_copy(update=change)
+        _, prompt = await _run(
+            monkeypatch,
+            cards,
+            budget=30,
+            question="How does load() work?",
+            extra=[_overflow()],
+            pool=[foreign],
+        )
+        assert source.body not in prompt
+
+
+async def test_when_only_cards_fit_anchor_an_expansion_at_a_named_identifier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cards, _ = budget_units([_unit("owner", "definition")], 0, bodies="none")
+    body = (
+        "def large():\n    # unrelated\n"
+        + "    do_other_work()\n" * 50
+        + "    do_work()\n    return 3\n"
+        + "    # notes\n" * 40
+    )
+    hit = _unit("large", body).model_copy(
+        update={"end_line": body.count("\n"), "via": "mechanism_expansion"}
+    )
+    result, prompt = await _run(
+        monkeypatch, cards, budget=30, extra=[hit], question="How is do_work() used?"
+    )
+    assert "[large.py:53-" in prompt and "    do_work()\n    return 3\n" in prompt
+    assert result.context_tokens <= 30 and result.citations[-1]["start_line"] == 53
+    assert prompt.endswith("\n") and hit.start_line == 1
+    for question in ["Explain the other work", "What about work()?"]:
+        _, prompt = await _run(monkeypatch, cards, budget=30, extra=[hit], question=question)
+        assert "large.py" not in prompt
+    _, prompt = await _run(
+        monkeypatch,
+        cards,
+        budget=30,
+        extra=[hit.model_copy(update={"kind": "class_skeleton"})],
+        question="How is do_work() used?",
+    )
+    assert "large.py" not in prompt
+
+
+async def test_keep_the_savings_on_a_page_with_bodies(monkeypatch: pytest.MonkeyPatch) -> None:
+    first = _unit("first", "shown")
+    second = _unit("second", "would fit")
+    cards, _ = budget_units([second], 0, bodies="none")
+    result, prompt = await _run(monkeypatch, [first, *cards], budget=100, pool=[first, second])
+    assert first.body in prompt and second.body not in prompt
+    assert result.context_tokens < 100
+
+
+def test_only_a_finite_budget_changes_the_cache_scope() -> None:
+    from server.code.app.answers_entry import cache_key_for
+
+    scope = {"path_prefix": "lib/"}
+    uncapped = cache_key_for(dict(scope, token_budget=0), "model")
+    finite = cache_key_for(dict(scope, token_budget=500), "model")
+    assert uncapped.scope == '{"path_prefix":"lib/"}'
+    assert finite.scope != uncapped.scope
+    assert finite.budget_bucket == 1000
+
+
+def _overflow() -> CodeUnit:
+    return _unit("oversize", "unrelated " * 100)
+
+
+async def test_leave_room_unspent_when_all_excerpts_fit(monkeypatch: pytest.MonkeyPatch) -> None:
+    primary = _unit("locale", "return language")
+    hidden = _unit("load", "unrelated settings")
+    cards, _ = budget_units([hidden], 0, bodies="none")
+    result, prompt = await _run(
+        monkeypatch,
+        [primary, *cards, *cards],
+        pool=[primary, hidden, hidden],
+        question="How does load() detect the language?",
+        budget=90,
+    )
+    assert prompt.endswith("\n\n".join(map(_text, [primary, *cards, *cards])))
+    assert hidden.body not in prompt
+    assert result.context_tokens < 90
+
+
+async def test_an_overflow_can_show_a_named_declaration_without_repeating_its_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    function = _unit("load", "def load():\n    return 4")
+    cards, _ = budget_units([function], 0, bodies="none")
+    question = "How does load() work?"
+    result, prompt = await _run(
+        monkeypatch, cards, budget=25, pool=[function], extra=[_overflow()], question=question
+    )
+    source = f"[load.py:1-2]\n{function.body}"
+    assert prompt == f"Code excerpts:\n\n{source}\n\nQuestion: {question}"
+    assert result.context_tokens == ceil(len(source) / 4)
+    assert result.citations[0]["symbol"] == "load"
+
+
+async def test_an_explicit_owner_gets_its_own_method_before_a_namesake(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unrelated = _unit("lib::File::load", "return file", "lib.py")
+    target = _unit("lib::Table::load", "return table", "lib.py")
+    pool = [unrelated, target, _unit("preview", "unused")]
+    cards, _ = budget_units(pool, 0, bodies="none")
+    result, prompt = await _run(
+        monkeypatch,
+        cards,
+        budget=80,
+        pool=pool,
+        extra=[_overflow()],
+        question="What does Table.load() return?",
+    )
+    assert prompt.endswith(_text(target))
+    assert unrelated.body not in prompt and "preview" not in prompt
+    assert [c["symbol"] for c in result.citations] == [target.symbol]
+    assert result.shown_paths == ["lib.py"] and result.context_tokens <= 80
+
+
+async def test_a_named_factory_keeps_its_callable_in_the_same_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = _unit("lib::make_check", "return Check(result)", "lib.py")
+    call = _unit("lib::Check::__call__", "return self.result", "lib.py")
+    other = _unit("other::Check::__call__", "return 9", "other.py")
+    hidden = call.model_copy(
+        update={"namespace": "elsewhere", "body": "return 10", "unit_id": "other"}
+    )
+    pool = [factory, other, hidden, call]
+    cards, _ = budget_units(pool, 0, bodies="none")
+    result, prompt = await _run(
+        monkeypatch,
+        cards,
+        budget=100,
+        pool=pool,
+        extra=[_overflow()],
+        question="What does make_check() give me?",
+    )
+    assert prompt.endswith(_text(factory) + "\n\n" + _text(call))
+    assert "return 10" not in prompt and "return 9" not in prompt
+    assert result.context_tokens <= 100
+
+
+async def test_named_calls_share_space_only_with_relevant_helpers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    load = _unit("load", "return read_data()")
+    read = _unit("read_data", "return 3")
+    pool = [load, read, _unit("other", "return 9")]
+    cards, _ = budget_units(pool, 0, bodies="none")
+    for query in ("Does .load() read data?", "How do load() and read_data() differ?"):
+        result, prompt = await _run(
+            monkeypatch, cards, budget=55, pool=pool, extra=[_overflow()], question=query
+        )
+        assert prompt.endswith(_text(load) + "\n\n" + _text(read))
+        assert result.context_tokens <= 55 and "other" not in prompt
+    result, prompt = await _run(
+        monkeypatch,
+        cards,
+        budget=15,
+        pool=pool,
+        extra=[_overflow()],
+        question="Does load() read data?",
+    )
+    assert prompt.endswith(_text(load))
+    assert result.context_tokens <= 15
+
+
+async def test_a_named_function_does_not_displace_authoritative_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    load = _unit("load", "return 7")
+    cards, _ = budget_units([load], 0, bodies="none")
+    history = {"prs": [{"pr_number": 1234, "title": "fixed loading"}]}
+    result, prompt = await _run(
+        monkeypatch,
+        cards,
+        budget=10,
+        pool=[load],
+        question="Did #1234 fix load()?",
+        history=history,
+    )
+    assert "PR #1234 merged" in prompt and load.body not in prompt
+    assert not result.shown_paths and result.context_tokens <= 10
+
+
+async def test_a_concrete_match_can_take_an_outlines_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = _unit("load_data", "return 7")
+    outline = _unit("Reader", "class header " * 4).model_copy(update={"kind": "class_skeleton"})
+    pool = [target]
+    cards, _ = budget_units(pool, 0, bodies="none")
+    result, prompt = await _run(
+        monkeypatch,
+        cards,
+        budget=28,
+        pool=pool,
+        extra=[outline, _overflow()],
+        question="How do I load data?",
+    )
+    assert target.body in prompt and outline.body not in prompt
+    assert result.context_tokens <= 28
+    result, prompt = await _run(
+        monkeypatch,
+        cards,
+        budget=28,
+        pool=pool,
+        extra=[outline, _overflow()],
+        question="Which reader?",
+    )
+    assert target.body not in prompt and outline.body in prompt
+    assert result.context_tokens <= 28
+
+
+@pytest.mark.parametrize("with_pool", [True, False])
+async def test_even_an_empty_page_must_not_cache_a_budget_miss(
+    monkeypatch: pytest.MonkeyPatch, with_pool: bool
+) -> None:
+    pool = [_unit("load", "return 3")]
+    units, _ = budget_units(pool, 1)
+    assert not units
+    result, prompt = await _run(monkeypatch, units, budget=1, pool=pool if with_pool else [])
+    assert result.partial and result.abstain and not result.memoize
+    assert result.abstain_reason == "context budget exhausted"
+    assert not prompt and result.context_tokens == 0
+    cacheable = AsyncMock(return_value=False)
+    monkeypatch.setattr("server.code.app.answers_cache._answer_may_be_gone", cacheable)
+    ctx: Any = SimpleNamespace(index_head="head")
+    await answers_cache._remember(ctx, result, None)
+    cacheable.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "symbol",
+    ["current::Table::load_data", "pkg.current::Table::load_data", "current::Table.load_data"],
+)
+async def test_longest_written_owner_wins_even_when_only_the_other_body_fits(
+    monkeypatch: pytest.MonkeyPatch, symbol: str
+) -> None:
+    old = _unit("legacy::Table::load_data", "def load_data(): return 3", "old.py")
+    new = _unit(symbol, "def load_data(): return 4", "new.py")
+    for target in (new, new.model_copy(update={"body": new.body + " " * 800})):
+        pool = [old, target]
+        cards, _ = budget_units(pool, 0, bodies="none")
+        result, prompt = await _run(
+            monkeypatch,
+            cards,
+            budget=80,
+            pool=pool,
+            extra=[_overflow()],
+            question="What does current.Table.load_data() return?",
+        )
+        assert old.body not in prompt
+        assert (new.body in prompt) == (target is new)
+        assert result.context_tokens <= 80
+
+
+async def test_exact_fit_counts_only_the_header_the_model_sees(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    function = _unit("load", "def load():\n    return 4" + " " * 340)
+    cards, _ = budget_units([function], 0, bodies="none")
+    budget = ceil(len(f"[load.py:1-2]\n{function.body}") / 4)
+    for limit in (budget, budget - 1):
+        result, prompt = await _run(
+            monkeypatch,
+            cards,
+            budget=limit,
+            pool=[function],
+            extra=[_overflow()],
+            question="What does load() return?",
+        )
+        assert (function.body in prompt) == (limit == budget)
+        assert result.context_tokens <= limit
