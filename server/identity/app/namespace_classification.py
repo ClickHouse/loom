@@ -69,7 +69,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth.directory import ClassificationUnavailable
 from server.code.domain.inheritance import BranchAccess
-from server.core import pg, pg_registry, tenant_pool
+from server.core import pg, pg_registry
 from server.core.background import bounded_gather, detached_task
 from server.core.ch_params import one_of
 from server.core.errors import caller_text
@@ -299,8 +299,8 @@ async def _read(client: Any, orgs: Sequence[str], rows_of: _Statement) -> _Restr
     snapshot of each kept when the statement ends (`_keep`) and its restricted names
     answered, or the failure, logged here and answered to the calls that wait, whose
     snapshots decide what they are served."""
-    from server.auth.context import org_quota_key
-    from server.core.ch import decision_reads, set_query_tag, set_quota_key
+    from server.auth.context import set_org_keys
+    from server.core.ch import decision_reads, set_query_tag
 
     set_query_tag(_READ_TAG)
     if len(orgs) == 1:
@@ -308,8 +308,7 @@ async def _read(client: Any, orgs: Sequence[str], rows_of: _Statement) -> _Restr
         # key its callers share, and its slot of the ClickHouse pool. Counted as work
         # outside a request, the reads of every org would share the slots the tenant
         # reserve leaves one key.
-        set_quota_key(org_quota_key(orgs[0]))
-        tenant_pool.set_key(orgs[0])
+        set_org_keys(orgs[0])
     began = time.monotonic()
     try:
         # A decision statement: its answer decides who reads a restricted namespace.

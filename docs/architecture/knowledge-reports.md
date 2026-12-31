@@ -477,13 +477,17 @@ missing report a 404. This `reason` is not the op's `reason` field, which holds 
 maintainer's words.
 
 An accepted [correction plan](corrections.md#reports) resolves each report it names
-through this same update, as the reviewer who accepted it: a report about a memory row
-on the revision readers are served of the row the plan's item published, which is the
-published version or that of a later copy of the row, and a report with no target by a
-reference to the row the plan added. Every rule above applies, so a resolution the rules
-refuse leaves the report open and the plan's line holds the refusal's code. A report
-someone resolved or dismissed meanwhile is left as it is. A plan resolves no report on a
-document: such a report is resolved or dismissed here, by a maintainer.
+through this same update, as the reviewer who accepted it. A report on a procedure is
+resolved once the procedure serves the plan's graph with no revision under test, on the
+version of the procedure's row the accept reads then: each evaluation of the procedure
+rewrites the row, so that version can be later than the published one. A report about
+any other memory row is resolved on the revision readers are served of the row the
+plan's item published, which is the published version or that of a later copy of the
+row. A report with no target is resolved by a reference to the row the plan added. Every
+rule above applies, so a resolution the rules refuse leaves the report open and the
+plan's line holds the refusal's code. A report someone resolved or dismissed meanwhile
+is left as it is. A plan resolves no report on a document: such a report is resolved or
+dismissed here, by a maintainer.
 
 Whether a resolve needs a revision or a reference is known only once the report is read, so
 these rules run under the report's claim (under the Postgres authority, before a write
@@ -594,12 +598,17 @@ in one of two ways:
 An item the caller cannot read, or that is gone, answers 404 with one message, whatever
 the reason, so a request never says whether a link names something the caller cannot
 read. A mirrored copy answers so too: it is removed where its source is held, and no
-admin of the namespace removes it, so the dashboard offers no request on one. A document
-whose turn map names no author, and a memory that is not a decision from a meeting or a
-chat, are refused 422 with `reason` `not_discussion`. `remove_what` is `item` (keep the
-meeting, thread or page out of Loom) or `my_words` (remove the requester's words from
-it), and `note` holds up to 2,000 characters for the admins. A token that names no person
-cannot file one while auth is required.
+admin of the namespace removes it, so the dashboard offers no request on one. A link is
+resolved under the caller's label scope, the request's store figures held back first
+(`sources.document_address` with `scope`): a form whose newest row carries a removal
+entry the caller does not hold holds nothing, so a message link whose thread the caller
+cannot read names its channel-day, as when no thread is stored, and the request is filed
+about the day, with the same reads, or answers 404. A document whose turn map names no
+author, and a memory that is not a decision from a meeting or a chat, are refused 422
+with `reason` `not_discussion`. `remove_what` is `item` (keep the meeting, thread or page
+out of Loom) or `my_words` (remove the requester's words from it), and `note` holds up to
+2,000 characters for the admins. A token that names no person cannot file one while auth
+is required.
 
 The report's id hashes the org, the namespace, the requester, the target and
 `remove_what`, and not the note: the same person asking the same thing about the same

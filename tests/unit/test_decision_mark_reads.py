@@ -17,6 +17,9 @@ from typing import Any
 
 import pytest
 
+from server.auth import authz
+from server.core import request_work
+from server.core.diagnostics import private_work
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.app import decision_links, decision_mark_reads
 from server.knowledge.app.decision_mark_reads import (
@@ -37,6 +40,7 @@ from server.memory.app import decision_targets
 from server.memory.app.decision_targets import KeyState, ReaderView
 from server.memory.store.records import ScopedRow
 from server.observability import degradations, invocation
+from server.operations.base import Role
 from tests.unit._served_marks import decision_change, stored_decision_mark
 from tests.unit.test_decision_targets import D2, D3, OWN_A, PAYLOAD, T0, D, Store, history, ver
 from tests.unit.test_decision_targets import NS as TEAM
@@ -466,6 +470,36 @@ async def test_page_decisions_reads_views_and_the_successors_of_departed_keys(
     assert page.read and set(page.views) == {split_address(addr(c)) for c in "abc2"}
     assert page.states[split_address(addr("8"))].successor_key == "decision:" + "2" * 16
     assert await decision_mark_reads.page_decisions("acme", []) is decision_mark_reads.NO_DECISIONS
+
+
+@pytest.mark.parametrize("named", ["part", "departed"])
+async def test_a_decision_whose_grant_went_unread_marks_a_page_read_in_private_work(
+    store: Store, monkeypatch: pytest.MonkeyPatch, named: str
+) -> None:
+    """A page's marks read runs as private work under a plan that binds a mirror
+    (`knowledge.list` from its row reads on, `knowledge.synthesize`, a parked page, a
+    search's page, `knowledge.inspect`), and the reader's check of a decision's namespace
+    (`row_in_scope`) marks the answer when the caller's grant there could not be read.
+    Fails when that private work drops the mark: the decision a mark's part names
+    (`reader_view`) reads as unreadable, so the answer is the server's. The departed case
+    is a mechanism test of `reader_states`, the same check: only a get passes departed
+    Rests on keys, and a get's marks read runs outside private work."""
+
+    async def unread(org: str, namespace: str, role: Role = Role.VIEWER) -> bool | None:
+        return None
+
+    monkeypatch.setattr(decision_targets, "row_in_scope", authz.row_in_scope)
+    monkeypatch.setattr(authz, "row_reach", unread)
+    ref = (TEAM, D)
+    bag = request_work.RequestWork()
+    with request_work.bind(bag), private_work():
+        if named == "part":
+            m = doc_mark(decision_change(join_address(*ref), change_kind="revised", successor=""))
+            page = await decision_mark_reads.page_decisions("o", [m])
+        else:
+            page = await decision_mark_reads.page_decisions("o", [], departed=[ref])
+    assert page.read and not page.decision(ref, DOC_NS).readable and ref not in page.states
+    assert bag.answered_unverified
 
 
 def _withdrawn_by_a(store: Store) -> None:

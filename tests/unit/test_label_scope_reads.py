@@ -519,7 +519,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.search.evidence_support:_key_support_sql",
             "server.memory.app.search.evidence_support:_served_sql",
             "server.memory.app.search.evidence_support:_support_sql",
-            "server.memory.app.search.named_memories:links_of",
             "server.memory.app.search.named_memories:memories_sql",
             "server.memory.app.search.payload:_source_links_sql",
             "server.memory.app.search.payload:_usage_rows_sql",
@@ -796,7 +795,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.sources:assigned_stored_at",
             "server.knowledge.store.sources:container_counts",
             "server.knowledge.store.sources:copies_at",
-            "server.knowledge.store.sources:copies_named",
             "server.knowledge.store.sources:count_assigned_copies",
             "server.knowledge.store.sources:count_assigned_documents_by_partition",
             "server.knowledge.store.sources:count_documents",
@@ -842,6 +840,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "who administers both collections: it names an address of a copy read per item only "
         "where the item check admits the caller, and of one read collection-wide only where "
         "the label condition keeps its row (`label_hidden`)"
+    ),
+    "server.knowledge.store.sources:_named_copy_rows": (
+        "a source's live copies at named addresses: `copies_named` applies the request's label "
+        "test (`label_scope.admits`) to its rows for a namespace source's exclusion, and keeps "
+        "every copy for a retention plan, which acts on each whatever a reader may see, and "
+        "for a mirrored source's exclusion, whose mirror copies carry no label column"
     ),
     "server.knowledge.store.sources:source_documents": (
         "a source's sync and retirement read every copy the source wrote, which they keep or "
@@ -1136,6 +1140,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.domain.docset:facet_sql": _FACET_TERM,
     "server.memory.app.evidence_transfer:read_chunks": _BUILDER,
+    "server.memory.store.curator:_read_rows": _BUILDER,
     "server.memory.app.evidence_transfer:read_admitted": (
         "reads the hashes of the chunks at a page's positions under the label condition "
         "the export took from label_scope for its page (`where`); it serves no row, the "
@@ -1343,6 +1348,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "a narrowing's read of every memory version of an extractor's decision key, whatever "
         "its labels, which tells a writer's own edit from the extractor's text: it serves no row"
     ),
+    "server.memory.store.decision_moves:key_citations": (
+        "a narrowing's read of what every memory version of an extractor's decision key at "
+        "the mirror cites, whatever its labels, which tells a mining's review records from a "
+        "copy's: it serves no row"
+    ),
     **dict.fromkeys(
         (
             "server.memory.store.decision_moves:keys_of_ids",
@@ -1364,6 +1374,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.reads:label_heads_by_identity_keys",
         ),
         _LABEL_HEADS,
+    ),
+    "server.memory.store.record_query:_hidden_by_writer": (
+        "the writers' rows in `loom.memory` that carry a removal the request's scope leaves "
+        "out, read to leave out the records they wrote (`record_history_start`, "
+        "`record_conflicts`): a decision statement that serves no memory row, and a row it "
+        "left out would serve a record its writer's removal hides"
     ),
     **dict.fromkeys(
         (

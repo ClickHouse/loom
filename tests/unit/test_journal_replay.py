@@ -386,12 +386,13 @@ def _run(
     read_only: bool = False,
     apply: bool = True,
     started_at: datetime = STARTED,
+    points: Sequence[str] = (T0.isoformat(),),
 ) -> JournalRun:
-    points = parse_points([T0.isoformat()])
+    parsed = parse_points(points)
     kind = st.kind if st is not None else ""
-    report = journal_replay.new_report("clickhouse", points, apply=apply, store=kind)
+    report = journal_replay.new_report("clickhouse", parsed, apply=apply, store=kind)
     report.started_at = started_at
-    return JournalRun(points, report, st, read_only=read_only)
+    return JournalRun(parsed, report, st, read_only=read_only)
 
 
 def _replayed(run: JournalRun, *, apply: bool = True) -> list[tuple[str, str]]:
@@ -1063,17 +1064,36 @@ class _Census:
 
         self.replayed: list[tuple[str, str]] = []
         self.entries: list[Mapping[str, Any]] = []
+        self.points: list[datetime] = []  # the point each replay is handed
         self.discover: list[bool] = []
         self.requeued: list[tuple[str, str]] = []
         self.counted: list[tuple[Any, ...]] = []
         self.lost: set[str] = set()  # the speaker erasures whose preview record is gone
         self.asked: list[str] = []
+        # The row the restored ledger is trusted with, each read of it, and what a read
+        # raises; `trusted_by_id` holds one erasure's own row, or what its read raises.
+        self.trusted: dict[str, Any] | None = None
+        self.trusted_by_id: dict[str, dict[str, Any] | Exception] = {}
+        self.trusted_reads: list[tuple[str, str, datetime, str]] = []
+        self.unreadable: Exception | None = None
+
+        async def trusted_row(
+            org: str, erasure_id: str, *, before: datetime, actor: str
+        ) -> dict[str, Any] | None:
+            self.trusted_reads.append((org, erasure_id, before, actor))
+            if self.unreadable is not None:
+                raise self.unreadable
+            row = self.trusted_by_id.get(erasure_id, self.trusted)
+            if isinstance(row, Exception):
+                raise row
+            return row
 
         async def replay(
             entry: Mapping[str, Any], restored: str, point: datetime, *, discover: bool = False
         ) -> str:
             self.replayed.append((str(entry["id"]), restored))
             self.entries.append(entry)
+            self.points.append(point)
             self.discover.append(discover)
             return "completed"
 
@@ -1116,6 +1136,7 @@ class _Census:
 
         monkeypatch.setattr(erasure_replay, "replay", replay)
         monkeypatch.setattr(erasure_replay, "requeue", requeue)
+        monkeypatch.setattr(erasure_replay.erasure_ledger, "trusted_row", trusted_row)
         monkeypatch.setattr(erasure_replay, "census_spellings", spellings)
         monkeypatch.setattr(erasure_replay, "census_contact_keys", contact_keys)
         monkeypatch.setattr(erasure_replay, "erased_scope", erased_scope)
@@ -1155,7 +1176,7 @@ def test_an_erasure_made_again_is_counted_as_its_saga_counts_it(
 ) -> None:
     """Each scope is counted with what its saga's census needs: a user's spellings and the
     entity person keys its saga pinned, a namespace scope expanded to its mirrors, a
-    speaker's own census; and up to the second the erasure was recorded in, which its
+    speaker's own census; and under the second the erasure was recorded in, which its
     receipt names."""
     census = _Census(monkeypatch)
     done = _receipt("e-1", AT + timedelta(minutes=1), scope_type=scope_type)
@@ -1183,6 +1204,107 @@ def test_residue_after_an_erasure_made_again_fails_the_run(
     # Under the Postgres authority one store was restored: the other holds later writes.
     monkeypatch.setattr(pg, "enabled", lambda: True)
     assert asyncio.run(run.census()) == 0
+
+
+def test_an_erasure_the_restored_ledger_shows_completed_before_the_point_is_not_counted(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An erasure whose trusted restored row reads completed and names the saga's census
+    step is not counted: it has no line in the report's census list and none on stderr,
+    and the census answers 0. The row is read once, with the entry's org and id, the
+    run's earliest point and the reconcile's actor; the replay is handed that point too,
+    on a run whose first and last points are later ones."""
+    census = _Census(monkeypatch, residue=2)
+    census.trusted = {
+        "status": "completed",
+        "completed_at": AT,
+        "done": {"memory.retire", "verify.residue"},
+    }
+    later, last = T0 + timedelta(minutes=30), T0 + timedelta(minutes=45)
+    points = [
+        f"governance={later.isoformat()}",
+        f"memory={T0.isoformat()}",
+        f"content={last.isoformat()}",
+    ]
+    journal = _journal(ring, [_erasure("user_id", "ada"), _receipt("e-1", AT)])
+    run = _run(journal, points=points)
+    assert [p.point for p in run.points] == [later, T0, last]
+    _replayed(run)
+    capsys.readouterr()
+    assert asyncio.run(run.census()) == 0
+    assert census.counted == [] and run.report.census == []
+    assert capsys.readouterr().err == ""
+    assert census.points == [T0]
+    assert census.trusted_reads == [("acme", "e-1", T0, "loom-reconcile")]
+
+
+@pytest.mark.parametrize(
+    "trusted",
+    [
+        None,
+        {"status": "completed", "done": {"memory.retire"}},
+        {"status": "failed", "done": {"memory.retire", "verify.residue"}},
+        {"status": "in_progress", "done": {"verify.residue"}},
+        {"status": "abandoned", "done": {"verify.residue"}},
+        {"status": "completed", "done": set()},
+    ],
+)
+def test_an_erasure_the_reconcile_completed_or_left_pending_is_counted(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, trusted: dict[str, Any] | None
+) -> None:
+    """An erasure is counted when the restored ledger holds no trusted row of it, when
+    its row reads completed and names no census step, as the row a reconcile completes
+    does, and when a row that names the census step reads another status."""
+    census = _Census(monkeypatch, residue=2)
+    census.trusted = trusted
+    run = _run(_journal(ring, [_erasure("user_id", "ada"), _receipt("e-1", AT)]))
+    _replayed(run)
+    assert asyncio.run(run.census()) == 1
+    assert [(c.erasure_id, c.rows) for c in run.report.census] == [("e-1", 2)]
+
+
+def test_a_census_that_cannot_read_the_ledger_fails_the_run(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A census whose read of the ledger fails is a census that failed: the run answers
+    1, the erasure has no line in the report's census list and nothing is counted."""
+    census = _Census(monkeypatch, residue=2)
+    census.unreadable = RuntimeError("the ledger cannot be read")
+    run = _run(_journal(ring, [_erasure("user_id", "ada"), _receipt("e-1", AT)]))
+    _replayed(run)
+    assert asyncio.run(run.census()) == 1
+    assert run.report.census == [] and census.counted == []
+    assert len(census.trusted_reads) == 1
+
+
+@pytest.mark.parametrize("unreadable", [False, True], ids=["not_counted", "unreadable"])
+def test_the_census_goes_on_after_an_erasure_it_does_not_count_or_cannot_read(
+    ring: AuditKeyRing,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    unreadable: bool,
+) -> None:
+    """The census goes on to the next erasure after one it does not count and after one
+    whose read of the ledger fails: the ledger is read for both erasures, the report's
+    census list holds the second alone, counted once, and the run answers 1. A read that
+    fails is reported on stderr as a census that failed, and stderr names no rows found
+    for the first erasure."""
+    census = _Census(monkeypatch, residue=2)
+    completed = {"status": "completed", "completed_at": AT, "done": {"verify.residue"}}
+    failed = RuntimeError("the ledger cannot be read")
+    census.trusted_by_id["e-1"] = failed if unreadable else completed
+    records = [_erase(AT, "e-1"), _erase(AT, "e-2"), _receipt("e-1", AT), _receipt("e-2", AT)]
+    run = _run(_journal(ring, records))
+    _replayed(run)
+    capsys.readouterr()
+    assert asyncio.run(run.census()) == 1
+    assert [(c.erasure_id, c.rows) for c in run.report.census] == [("e-2", 2)]
+    assert [erasure_id for _, erasure_id, _, _ in census.trusted_reads] == ["e-1", "e-2"]
+    assert len(census.counted) == 1
+    err = capsys.readouterr().err
+    assert "finds 2 rows in scope of erasure e-2" in err
+    assert "in scope of erasure e-1" not in err
+    assert ("the erasure residue census of erasure e-1 failed" in err) is unreadable
 
 
 def test_an_erasure_the_ledger_runs_is_run_once(

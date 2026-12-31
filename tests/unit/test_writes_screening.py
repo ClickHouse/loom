@@ -637,14 +637,7 @@ def _storing(
         guarded = 1 if how == "bulk-guarded" else None
         b = _bulk_write(body, now, embedder)
         stored = [_bulk_entry(_URI, doc, guarded)]
-        await writes._insert_bulk(
-            b,
-            stored,
-            {},
-            {_URI: None},
-            held,
-            row=writes.RowSent(),
-        )
+        await writes._insert_bulk(b, stored, {}, {}, {}, held, row=writes.RowSent())
 
     return seen, store
 
@@ -841,12 +834,7 @@ async def test_a_bulk_write_settles_on_its_last_insert_alone(
     stored = [_bulk_entry(_URI, docs[_URI], 1), _bulk_entry(_OTHER, docs[_OTHER], None)]
     with pytest.raises(RuntimeError, match="answer was lost"):
         await writes._insert_bulk(
-            _bulk_write(body, now, embedder),
-            stored,
-            {},
-            {_URI: None, _OTHER: None},
-            held,
-            row=writes.RowSent(),
+            _bulk_write(body, now, embedder), stored, {}, {}, {}, held, row=writes.RowSent()
         )
     assert sends == [{_URI, _OTHER}, {_OTHER}]
     assert seen == [("insert", ["h1", "h2"]), _DROPPED, _TAKEN_BACK]
