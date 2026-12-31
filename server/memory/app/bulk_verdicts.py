@@ -5,7 +5,6 @@ first stated event date a merged row keeps. No I/O."""
 from __future__ import annotations
 
 import dataclasses
-import functools
 from collections.abc import Collection, Mapping
 from typing import Any
 
@@ -23,15 +22,14 @@ from server.memory.domain.conflicts import kept_versions
 
 @dataclasses.dataclass(slots=True)
 class AuditedVerdicts:
-    """The plan's `merged`, `rejected_pinned`, `duplicates` and `conflicted` as the
-    batch's audit row names them: without the entries whose verdict a row carrying a label
-    decided (`BulkVerdictPlan.file`), which not every reader of the namespace reads, while
-    the row is listed to them all."""
+    """The plan's `merged` and `rejected_pinned` as the batch's audit row names them:
+    without the entries a peer carrying a removal entry merged or refused
+    (`BulkVerdictPlan.file`). No stored row records such an entry, and the peer may be one
+    a reader of the audit row is not served when it lists it. A duplicate or a conflict is
+    counted whatever decided it: the entry's stored row shows its `status`."""
 
     merged: list[str] = dataclasses.field(default_factory=list)
     rejected_pinned: list[str] = dataclasses.field(default_factory=list)
-    duplicates: list[str] = dataclasses.field(default_factory=list)
-    conflicted: list[str] = dataclasses.field(default_factory=list)
 
 
 class BulkVerdictPlan:
@@ -55,11 +53,10 @@ class BulkVerdictPlan:
         # id() of a merged row -> the stored row it merged into, as `reinforced` names it.
         # By row, not key: a key written twice can merge twice.
         self.merged_into: dict[int, tuple[str, str]] = {}
-        # The rows whose verdict a row carrying a label decided (`_decided_apart`). By
-        # `id()`, and by memory id the substitutions among them, which a proposal or a
-        # refused retirement files under `conflicted` later.
+        # By `id()`, the rows merged or refused where the rows read that carry no removal
+        # entry reach another verdict alone (`ConflictResult.unlabelled`). A repeat of one
+        # is filed as it is (`bulk_rows._copy_verdict`).
         self.decided_apart: set[int] = set()
-        self.refines_apart: set[str] = set()
         self.audited = AuditedVerdicts()
         self.unchecked: int = 0
 
@@ -69,8 +66,8 @@ class BulkVerdictPlan:
     @staticmethod
     def file(into: list[str], named: list[str], key: str, *, apart: bool) -> None:
         """An entry of `key` into one of the plan's lists (`into`), and into the same
-        list as the audit row names it (`named`, of `audited`) unless a labelled row
-        decided its verdict (`apart`)."""
+        list as the audit row names it (`named`, of `audited`) unless a peer carrying a
+        removal entry merged or refused it (`apart`)."""
         into.append(key)
         if not apart:
             named.append(key)
@@ -140,7 +137,8 @@ def _fold_verdict(
     emb_idx_of: list[int],
 ) -> None:
     """One row's verdict into the plan: a drop, a duplicate stamp, a refine
-    or a conflict to cross-link. `apart`: a labelled row decided it (`decided_apart`)."""
+    or a conflict to cross-link. `apart`: a merge or a refusal a peer carrying a removal
+    entry decided (`decided_apart`)."""
     key = str(row["memory_key"])
     verdict = getattr(v, "verdict", "clear")
     if apart:
@@ -159,20 +157,18 @@ def _fold_verdict(
         row["status"] = "duplicate"
         row["duplicate_of"] = str(getattr(v, "duplicate_of_id", "") or "")
         dup_idx.add(idx)
-        plan.file(plan.duplicates, plan.audited.duplicates, key, apart=apart)
+        plan.duplicates.append(key)
     elif verdict == "refines":
         refined = list(getattr(v, "refined_peers", None) or [])
         if refined:
             _keep_first_event_date(row, embedding_rows, emb_idx_of, idx, refined)
             plan.add_refine(row, key, refined)
             plan.refined.append(key)
-            if apart:
-                plan.refines_apart.add(str(row["memory_id"]))
     elif verdict == "conflict":
         peers = [str(p.memory_id) for p in (getattr(v, "peers", None) or [])]
         if peers:
             plan.conflict_marks.append((str(row["memory_id"]), peers))
-            plan.file(plan.conflicted, plan.audited.conflicted, key, apart=apart)
+            plan.conflicted.append(key)
     mark = resolver_mark(v)
     if mark is not None and verdict not in NOT_LANDING and idx in emb_idx_of:
         embedding_rows[emb_idx_of.index(idx)]["conflict_checked_at"] = mark
@@ -213,8 +209,6 @@ def stamp_proposals(plan: BulkVerdictPlan) -> dict[str, list[Any]]:
         (new_id, [str(p.memory_id) for p in refined]) for new_id, _key, refined in plan.refines
     ]
     plan.conflicted += list(held)
-    apart = {key for new_id, key, _r in plan.refines if new_id in plan.refines_apart}
-    plan.audited.conflicted += [key for key in held if key not in apart]
     plan.refines = []
     return held
 
@@ -284,52 +278,6 @@ def _undisputed(v: Any, row: Mapping[str, Any]) -> Any:
     )
 
 
-def _settled(
-    v: Any,
-    row: dict[str, Any],
-    *,
-    landing_ids: set[str],
-    settling: set[int],
-    stale: bool,
-) -> tuple[Any, str, bool]:
-    """`v` as the batch settles it for `row`, the verdict the row takes and whether it was
-    demoted to `clear`: what an undecided row or a distilled event would dispute taken back
-    (`_undisputed`) and the peers a landing row rewrites left out (`_without_rewritten_peers`).
-    A verdict that is `stale`, has no peer left to mark or retire, or whose row a later entry
-    of its key replaced is demoted."""
-    v = _undisputed(v, row)
-    trimmed = _without_rewritten_peers(v, landing_ids)
-    if trimmed is not v:
-        left = trimmed.refined_peers if trimmed.verdict == "refines" else trimmed.peers
-        if not left and trimmed.disputed and id(row) in settling:
-            # A peer it did not replace stays live, unflagged: the row keeps its mark.
-            trimmed = dataclasses.replace(trimmed, verdict="clear", peers=[], refined_peers=[])
-        elif not left:  # nothing left to mark or retire, or a later entry replaced the row
-            stale = True
-    verdict = getattr(trimmed, "verdict", "clear")
-    # A later entry of this key replaced the value judged: nothing to mark or retire.
-    replaced = stale or (verdict in ("refines", "conflict") and id(row) not in settling)
-    return trimmed, "clear" if replaced else verdict, replaced
-
-
-def _acted_on(v: Any, verdict: str) -> set[str]:
-    """The ids of the peers a later step of the batch acts on for `v` settled as
-    `verdict`: those a substitution retires and those a conflict marks."""
-    if verdict == "refines":
-        return {str(p.memory_id) for p in getattr(v, "refined_peers", None) or ()}
-    if verdict == "conflict":
-        return {str(p.memory_id) for p in getattr(v, "peers", None) or ()}
-    return set()
-
-
-def _decided_apart(v: Any, verdict: str, alone: Any, shown: str) -> bool:
-    """Whether a row carrying a label decided `v`, settled as `verdict`, where the rows
-    that carry none reach `alone`, settled as `shown`: the two differ, or `v` retires or
-    marks a peer `alone` does not. Whether that peer's retirement is refused, or a mark
-    lands on it alone once another peer retired, turns on it."""
-    return shown != verdict or bool(_acted_on(v, verdict) - _acted_on(alone, shown))
-
-
 def apply_bulk_verdicts(
     memory_rows: list[dict[str, Any]],
     embedding_rows: list[dict[str, Any]],
@@ -349,34 +297,48 @@ def apply_bulk_verdicts(
     that land (`settle_steps`); a peer one of them rewrites is not marked or retired.
     An undecided row or a distilled event disputes nothing: its `conflict` or `refines`
     lands clear and owes no resolver judgement.
-    A verdict a labelled row decided (`_decided_apart`, on `ConflictResult.unlabelled`) is
-    folded as any other and left out of the batch's audit row (`BulkVerdictPlan.audited`)."""
+    A merge or a refusal where the rows read that carry no removal entry reach another
+    verdict alone (`ConflictResult.unlabelled`) is folded as any other and left out of the
+    batch's audit row (`BulkVerdictPlan.audited`)."""
+    verdicts = {i: _undisputed(v, memory_rows[i]) for i, v in verdicts.items()}
     plan = BulkVerdictPlan()
     drop: set[int] = set()
     dup_idx: set[int] = set()
+    stale = {i for i in verdicts if id(memory_rows[i]) in stale_rows}
     landing_ids = {str(r.get("memory_id") or "") for r in memory_rows if id(r) in landed_rows}
     settling = _settling_rows(memory_rows, landed_rows)
-    for idx, checked in verdicts.items():
-        row = memory_rows[idx]
-        settle = functools.partial(
-            _settled,
-            row=row,
-            landing_ids=landing_ids,
-            settling=settling,
-            stale=id(row) in stale_rows,
-        )
-        v, verdict, replaced = settle(checked)
+    for i, v in list(verdicts.items()):
+        trimmed = _without_rewritten_peers(v, landing_ids)
+        if trimmed is v:
+            continue
+        verdicts[i] = trimmed
+        left = trimmed.refined_peers if trimmed.verdict == "refines" else trimmed.peers
+        if left:
+            continue
+        if trimmed.disputed and id(memory_rows[i]) in settling:
+            # A peer it did not replace stays live, unflagged: the row keeps its mark.
+            verdicts[i] = dataclasses.replace(trimmed, verdict="clear", peers=[], refined_peers=[])
+        else:  # nothing left to mark or retire, or a later entry of its key replaced the row
+            stale.add(i)
+    for idx, v in verdicts.items():
+        verdict = getattr(v, "verdict", "clear")
+        # A later entry of this key replaced the value judged: nothing to mark or retire.
+        replaced = verdict in ("refines", "conflict") and id(memory_rows[idx]) not in settling
+        replaced = replaced or idx in stale
+        if replaced:
+            verdict = "clear"
         if idx < len(results):
             # A verdict demoted to clear names no peers, as memory.set's demotion does.
             _stamp_result(results[idx], None if replaced else v, str(verdict or ""))
         if replaced:
             continue
-        unlabelled = getattr(checked, "unlabelled", None)
+        # A merge or a refusal the rows read that carry no removal entry do not reach alone.
+        alone = getattr(getattr(v, "unlabelled", None), "verdict", verdict)
         _fold_verdict(
             plan,
-            row,
+            memory_rows[idx],
             v,
-            apart=unlabelled is not None and _decided_apart(v, verdict, *settle(unlabelled)[:2]),
+            apart=verdict in NOT_LANDING and alone != verdict,
             idx=idx,
             drop=drop,
             dup_idx=dup_idx,

@@ -846,9 +846,10 @@ async def check_on_commit(
 
     The result's `read_ids` hold the memory id of every row of the write's scope the
     verdict was reached on. `unlabelled_verdict` (a batch's check, whose audit row names
-    what it reads): when one of those rows carries a label (`audit_label.label_of`),
-    `unlabelled` holds the verdict the rows read that carry none reach alone, under the
-    same policy, allowlist and duplicate threshold, each read once for both."""
+    what it reads): when one of those rows carries a removal entry
+    (`audit_label.label_of`), `unlabelled` holds the verdict the rows read that carry
+    none reach alone, under the same policy, allowlist and duplicate threshold, each read
+    once for both."""
     # Non-searchable types (episodic) carry no embedding → skip cleanly.
     if not new_embedding:
         return ConflictResult(verdict="clear", peers=[])
@@ -888,8 +889,16 @@ async def check_on_commit(
         apart = unlabelled_verdict and len(plain) < len(rows)
         if apart:
             # Both verdicts below judge under the same policy, allowlist and duplicate
-            # threshold. A policy the gate could not read keeps the cosine path in both.
-            resolved_policy = resolved_policy or ""
+            # threshold, each read once here. A policy the gate could not read is read
+            # again as `_substitution_verdict` would; one still unreadable keeps the
+            # cosine path in both.
+            if resolved_policy is None:
+                try:
+                    resolved_policy = await namespace_conflict_policy(
+                        org, namespace, ch=get_client()
+                    )
+                except Exception:  # noqa: BLE001 — unknown policy keeps the cosine path
+                    resolved_policy = ""
             if allowlisted_keys is None:
                 allowlisted_keys = await _allowlisted_keys(org, namespace, memory_key)
             if resolved_duplicate_threshold is None:

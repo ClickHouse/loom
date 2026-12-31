@@ -1,20 +1,21 @@
-"""A `memory.bulk_set` audit row names no verdict a peer carrying a removal entry decided.
+"""A `memory.bulk_set` audit row names no entry a peer carrying a removal entry merged or
+refused.
 
 The batch path writes only unlabelled rows, and its conflict check reads the target's own
 rows the writer's label scope admits, less every row that carries a lapsed removal entry
 (`label_scope.beside_write`): its peers are unlabelled rows and rows that carry a removal
-entry standing at the write, never a shadow row, a labelled row or a row whose entry
-lapsed. The batch's one audit row is filed under the namespace and judged when it is
-listed (`audit_label.served`): a removal entry standing at the write may lapse later or go
-unread for a reader at list time, who is then not served the peer but still lists the row.
-So the check also reaches the verdict the rows that carry no removal reach alone
-(`ConflictResult.unlabelled`), and an entry whose verdict differs from it, or that retires
-or marks a peer it does not, is named in neither `merged` nor `rejected_pinned` and
-counted in neither `duplicates` nor `conflicted`: that reader is served the row a batch
-would leave without that peer, an entry the peer kept from landing named as one never
-sent. An entry whose verdict an unlabelled row reached is named as before, a row carrying a
-removal entry read beside it or not. The row keeps only the labels of the rows it wrote, so
-its writer is served it whatever removals the writer holds later.
+entry standing at the write. The batch's one audit row is filed under the namespace and
+judged when it is listed (`audit_label.served`): a removal entry standing at the write may
+lapse later or go unread for a reader at list time, who is then not served the peer but
+still lists the row. So the check also reaches the verdict the rows that carry no removal
+reach alone (`ConflictResult.unlabelled`), and an entry merged or refused where those rows
+alone reach another verdict is named in neither `merged` nor `rejected_pinned`: no stored
+row shows that verdict, and that reader is served the row a batch would leave without the
+peer, an entry the peer kept from landing named as one never sent. An entry an unlabelled
+row merged or refused is named as before, a row carrying a removal entry read beside it or
+not. `duplicates` and `conflicted` count every entry whatever peer decided it: the entry's
+stored row shows that reader its `status`. The row keeps only the labels of the rows it
+wrote, so its writer is served it whatever removals the writer holds later.
 
 The two label scopes stand for the two times: `WRITER` is the writer's at the write, when
 the peer's entry stands (nothing unheld), and `READER` another reader's at list time, once
@@ -36,7 +37,7 @@ from server.memory.api.models_bulk import _BulkSetResult
 from server.memory.app import bulk_set
 from server.memory.app import conflicts as cf
 from server.memory.app.bulk_rows import _BulkWriteState, _copy_verdict, _Step
-from server.memory.app.bulk_verdicts import apply_bulk_verdicts, stamp_proposals
+from server.memory.app.bulk_verdicts import BulkVerdictPlan, apply_bulk_verdicts
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.store import conflict_candidates, pg_memory
@@ -52,32 +53,27 @@ READER = LabelScope(targets=(NAMESPACE,), unheld={NAMESPACE: (REMOVAL,)})
 NEAR, OTHER = "k1", "k0"
 _OTHER_VALUE = "The office plant needs water on Mondays"
 
-# Per verdict: the near entry's value, the peer's columns, the batch's run, and whether the
-# entry lands beside the peer.
-_CASES: dict[str, tuple[str, dict[str, Any], str, bool]] = {
-    "merge": ("The deploy window is Friday", {"value": "The deploy window is Friday"}, "-", False),
+# Per verdict: the near entry's value, the peer's columns and the batch's run.
+_CASES: dict[str, tuple[str, dict[str, Any], str]] = {
+    "merge": ("The deploy window is Friday", {"value": "The deploy window is Friday"}, "-"),
     "rejected": (
         "The deploy window is Friday",
         {"value": "The deploy window is Tuesday", "dist": 0.01, "pinned": 1},
         "-",
-        False,
     ),
     # A run's restatement of a row written outside it is stored as the run's duplicate.
-    "duplicate": (
-        "The deploy window is Friday",
-        {"value": "The deploy window is Friday"},
-        "run-7",
-        True,
-    ),
+    "duplicate": ("The deploy window is Friday", {"value": "The deploy window is Friday"}, "run-7"),
     "conflict": (
         "PR 1 is about the merge join",
         {"value": "PR 1 has a bug in the hash join", "dist": 0.08},
         "-",
-        True,
     ),
 }
 
 
+# The verdicts no stored row shows, which the audit row names only when the rows every
+# reader reads reach them alone, and those it counts whatever decided them.
+_WITHHELD, _COUNTED = ("merge", "rejected"), ("duplicate", "conflict")
 # The field of the audit row each verdict is named under.
 _FIELD = {
     "merge": "merged",
@@ -165,10 +161,10 @@ def gate(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 async def _batch(
     monkeypatch: pytest.MonkeyPatch, keys: tuple[str, ...], value: str, run_id: str
-) -> tuple[dict[str, Any], str]:
+) -> tuple[dict[str, Any], str, BulkVerdictPlan]:
     """The subject of the audit row of a batch of `keys`, the near entry's value `value`,
-    judged as the batch path judges it, and the verdict of the near entry's last result
-    ('' when not sent)."""
+    judged as the batch path judges it, the verdict of the near entry's last result ('' when
+    not sent), and the batch's plan."""
     values = {OTHER: _OTHER_VALUE, NEAR: value}
     write = NS(org=ORG, namespace=NAMESPACE, agent="ag", user_id="-", session_id="-", run_id=run_id)
     rows = [
@@ -210,7 +206,7 @@ async def _batch(
     monkeypatch.setattr(audit, "emit", emit)
     await bulk_set._audit_bulk_write(write, plan.memory_rows, plan)
     near = next((r.conflict_verdict for r in reversed(results) if r.memory_key == NEAR), "")
-    return (emitted[0] if emitted else {}), near
+    return (emitted[0] if emitted else {}), near, plan
 
 
 async def _served(
@@ -228,23 +224,44 @@ async def _served(
     return ok, audit_label.without_labels(stored) if ok else ""
 
 
-@pytest.mark.parametrize("verdict", list(_CASES))
+@pytest.mark.parametrize("verdict", _WITHHELD)
 async def test_a_reader_is_served_the_batch_row_it_would_be_without_a_peer_hidden_from_it(
     monkeypatch: pytest.MonkeyPatch, gate: list[dict[str, Any]], verdict: str
 ) -> None:
-    """Two worlds, a peer carrying a removal entry that stood at the write and lapsed for the
-    reader since, and none: the reader is served the same audit row in both, an entry that lands beside the peer as one that
-    met none and an entry the peer kept from landing as one never sent. Fails when the
-    row names a verdict reached on that peer (`merged`, `rejected_pinned`) or counts one
-    (`duplicates`, `conflicted`); its writer is served it either way."""
-    value, columns, run_id, lands = _CASES[verdict]
+    """Two worlds, a peer carrying a removal entry that stood at the write and lapsed for
+    the reader since, and none: the reader is served the same audit row in both, an entry
+    the peer kept from landing as one never sent. Fails when the row names a merge or a
+    refusal reached on that peer (`merged`, `rejected_pinned`); its writer is served it
+    either way."""
+    value, columns, run_id = _CASES[verdict]
     gate[:] = [_peer(**columns)]
-    hidden, met = await _batch(monkeypatch, (OTHER, NEAR), value, run_id)
+    hidden, met, _ = await _batch(monkeypatch, (OTHER, NEAR), value, run_id)
     assert met == verdict
     gate[:] = []
-    missing, _ = await _batch(monkeypatch, (OTHER, NEAR) if lands else (OTHER,), value, run_id)
+    missing, _, _ = await _batch(monkeypatch, (OTHER,), value, run_id)
     assert await _served(monkeypatch, READER, hidden) == await _served(monkeypatch, READER, missing)
     assert (await _served(monkeypatch, WRITER, hidden))[0]
+
+
+@pytest.mark.parametrize("verdict", _COUNTED)
+async def test_a_duplicate_or_a_conflict_beside_a_hidden_peer_is_counted_as_its_row_shows_it(
+    monkeypatch: pytest.MonkeyPatch, gate: list[dict[str, Any]], verdict: str
+) -> None:
+    """An entry a peer carrying a removal entry made a duplicate or a conflict lands with
+    that verdict on its own row, whose `status` its readers are served, so the audit row
+    counts it as a batch beside a peer every reader reads does. Fails when the count
+    leaves out an entry its stored row shows."""
+    value, columns, run_id = _CASES[verdict]
+    gate[:] = [_peer(**columns)]
+    subject, met, plan = await _batch(monkeypatch, (OTHER, NEAR), value, run_id)
+    assert met == verdict
+    (row,) = [r for r in plan.memory_rows if r["memory_key"] == NEAR]
+    if verdict == "duplicate":
+        assert (row["status"], row["duplicate_of"]) == ("duplicate", "p1")
+    else:
+        assert plan.conflict_marks == [(row["memory_id"], ["p1"])]
+    assert _named(subject) == _expected(verdict)
+    assert (await _served(monkeypatch, READER, subject))[0]
 
 
 @pytest.mark.parametrize("verdict", list(_CASES))
@@ -253,9 +270,9 @@ async def test_a_verdict_beside_a_row_every_reader_reads_is_named(
 ) -> None:
     """Fails when the batch row stops naming a verdict reached on a peer that carries no
     label, which every reader of the namespace is served."""
-    value, columns, run_id, _lands = _CASES[verdict]
+    value, columns, run_id = _CASES[verdict]
     gate[:] = [_peer(**columns, reach_removed=[])]
-    subject, met = await _batch(monkeypatch, (OTHER, NEAR), value, run_id)
+    subject, met, _ = await _batch(monkeypatch, (OTHER, NEAR), value, run_id)
     assert met == verdict
     assert _named(subject) == _expected(verdict)
     assert (await _served(monkeypatch, READER, subject))[0]
@@ -293,18 +310,18 @@ _BESIDE = {
 async def test_a_verdict_a_row_every_reader_reads_reached_is_named_beside_a_hidden_row(
     monkeypatch: pytest.MonkeyPatch, gate: list[dict[str, Any]], verdict: str, sent: int
 ) -> None:
-    """Two worlds, a row carrying a removal entry that lapsed for the reader since the write,
-    read beside the unlabelled peer that decides the near entry's verdict, and none: the reader is served the same
-    audit row in both, naming the verdict, for the near entry sent once and twice. Fails
-    when a row read beside the peer, which decides nothing, takes the entry out of the
-    row."""
-    value, columns, run_id, _lands = _CASES[verdict]
+    """Two worlds, a row carrying a removal entry that lapsed for the reader since the
+    write, read beside the unlabelled peer that decides the near entry's verdict, and none:
+    the reader is served the same audit row in both, naming the verdict, for the near entry
+    sent once and twice. Fails when a row read beside the peer, which decides nothing,
+    takes the entry out of the row."""
+    value, columns, run_id = _CASES[verdict]
     keys = (OTHER, *[NEAR] * sent)
     gate[:] = [_peer(**columns, reach_removed=[]), _peer(**_BESIDE)]
-    beside, met = await _batch(monkeypatch, keys, value, run_id)
+    beside, met, _ = await _batch(monkeypatch, keys, value, run_id)
     assert met == verdict
     gate[:] = [_peer(**columns, reach_removed=[])]
-    alone, _ = await _batch(monkeypatch, keys, value, run_id)
+    alone, _, _ = await _batch(monkeypatch, keys, value, run_id)
     assert _named(alone) == _expected(verdict, sent)
     assert await _served(monkeypatch, READER, beside) == await _served(monkeypatch, READER, alone)
     assert (await _served(monkeypatch, WRITER, beside))[0]
@@ -325,55 +342,35 @@ def _result(verdict: str, *, unlabelled: str | None, **more: Any) -> ConflictRes
     return ConflictResult(verdict=verdict, peers=[peer], unlabelled=alone, **more)
 
 
-@pytest.mark.parametrize("unlabelled", [None, "merge"], ids=["plain", "same_alone"])
-def test_a_verdict_is_filed_later_as_its_entry_is_named(unlabelled: str | None) -> None:
-    """A repeat of a merged entry (`_copy_verdict`) and a substitution a proposal files under
-    `conflicted` (`stamp_proposals`) are named in the audit row when the rows every reader
-    reads reach the verdict alone, and left out with the entry when a labelled row decided
-    it. Fails when either is named while its entry is not, or the reverse."""
-    rows = [
-        {"memory_key": "m", "memory_id": "id-m", "memory_type": "semantic", "tags": []},
-        {"memory_key": "r", "memory_id": "id-r", "memory_type": "semantic", "tags": []},
-    ]
-    peer = ConflictPeer(
-        memory_id="p2", memory_key="peer2", similarity=0.9, pinned=False, canonical=""
+@pytest.mark.parametrize(
+    ("unlabelled", "named"),
+    [(None, True), ("merge", True), ("clear", False)],
+    ids=["plain", "same_alone", "apart"],
+)
+def test_a_repeat_of_a_merged_entry_is_named_as_its_entry_is(
+    unlabelled: str | None, named: bool
+) -> None:
+    """A repeat of a merged entry (`_copy_verdict`) is named in the audit row when the rows
+    every reader reads reach the merge alone, and left out with the entry when a peer
+    carrying a removal entry decided it. Fails when the repeat is named while its entry is
+    not, or the reverse."""
+    row = {"memory_key": "m", "memory_id": "id-m", "memory_type": "semantic", "tags": []}
+    result = _BulkSetResult(memory_key="m", version=1)
+    merge = {"existing_memory_id": "p1", "existing_namespace": NAMESPACE}
+    plan = apply_bulk_verdicts(
+        [row],
+        [{"memory_key": "m"}],
+        [0],
+        [result],
+        {0: _result("merge", unlabelled=unlabelled, **merge)},
+        stale_rows=set(),
+        landed_rows={id(row)},
     )
-    verdicts = {
-        0: _result(
-            "merge", unlabelled=unlabelled, existing_memory_id="p1", existing_namespace=NAMESPACE
-        ),
-        1: _result(
-            "refines",
-            unlabelled=None if unlabelled is None else "refines",
-            refined_peers=[peer],
-        ),
-    }
-    labelled = {
-        0: _result(
-            "merge", unlabelled="clear", existing_memory_id="p1", existing_namespace=NAMESPACE
-        ),
-        1: _result("refines", unlabelled="clear", refined_peers=[peer]),
-    }
-    for checked, named in ((verdicts, True), (labelled, False)):
-        results = [_BulkSetResult(memory_key=r["memory_key"], version=1) for r in rows]
-        plan = apply_bulk_verdicts(
-            rows,
-            [{"memory_key": r["memory_key"]} for r in rows],
-            [0, 1],
-            results,
-            checked,
-            stale_rows=set(),
-            landed_rows={id(r) for r in rows},
-        )
-        merged = _Step(result=results[0], entry=None, row=rows[0])
-        repeat = _BulkSetResult(memory_key="m", version=1)
-        _copy_verdict(
-            NS(restated=[]), plan, _Step(result=repeat, entry=None, row={}, repeats=merged)
-        )
-        stamp_proposals(plan)
-        assert (plan.merged, plan.conflicted) == (["m", "m"], ["r"])
-        expected = (["m", "m"], ["r"]) if named else ([], [])
-        assert (plan.audited.merged, plan.audited.conflicted) == expected
+    merged = _Step(result=result, entry=None, row=row)
+    repeat = _BulkSetResult(memory_key="m", version=1)
+    _copy_verdict(NS(restated=[]), plan, _Step(result=repeat, entry=None, row={}, repeats=merged))
+    assert plan.merged == ["m", "m"]
+    assert plan.audited.merged == (["m", "m"] if named else [])
 
 
 def test_the_audit_row_names_its_entries_in_the_order_they_were_sent() -> None:
@@ -403,8 +400,7 @@ def test_the_audit_row_names_its_entries_in_the_order_they_were_sent() -> None:
 
 
 # The peers of the cases settled after the insert: L carries a removal entry that lapsed
-# for the reader since the write and outranks the batch's rows, so its retirement is
-# refused; P carries none and retires.
+# for the reader since the write, P carries none.
 _L = ConflictPeer(memory_id="L", memory_key="l", similarity=0.9, pinned=False, canonical="")
 _P = ConflictPeer(memory_id="P", memory_key="p", similarity=0.9, pinned=False, canonical="")
 
@@ -417,13 +413,18 @@ def _verdict(verdict: str, *peers: ConflictPeer, alone: ConflictResult | None = 
 
 
 async def _settled_subject(
-    monkeypatch: pytest.MonkeyPatch, checked: dict[str, Any], *, flagged: set[str]
-) -> dict[str, Any]:
+    monkeypatch: pytest.MonkeyPatch,
+    checked: dict[str, Any],
+    *,
+    flagged: set[str],
+    outranks: frozenset[str] = frozenset({"L"}),
+) -> tuple[dict[str, Any], set[str]]:
     """The audit row's subject of a batch of the entries of `checked` (key -> its verdict)
-    once its verdicts settle after the insert (`bulk_set._bulk_settle_verdicts`): a
-    retirement of L is refused and flags the entry's row, any other peer retires, and a
-    conflict mark lands while one of its peers is live. `flagged`: the rows the batch's
-    same-key supersession or outranked pairs flagged before."""
+    once its verdicts settle after the insert (`bulk_set._bulk_settle_verdicts`), and the
+    keys of the rows the settle left `conflicted`: the retirement of a peer that `outranks`
+    names is refused and flags the entry's row, any other peer retires, and a conflict mark
+    lands, flagging the entry's row, while one of its peers is live. `flagged`: the rows
+    the batch's same-key supersession or outranked pairs flagged before."""
     rows = [
         {
             "memory_key": k,
@@ -451,14 +452,19 @@ async def _settled_subject(
         *, new_memory_id: str, refined_peers: list[Any], refused: list[str], **k: Any
     ) -> None:
         for peer in refined_peers:
-            if peer.memory_id == _L.memory_id:
+            if peer.memory_id in outranks:
                 refused.append(peer.memory_id)
                 k["flagged"].add(new_memory_id)
             else:
                 retired.add(peer.memory_id)
 
-    async def mark_peers_conflicted(*, peer_ids: list[str], **_k: Any) -> str:
-        return "conflict" if set(peer_ids) - retired else "clear"
+    marked: set[str] = set()
+
+    async def mark_peers_conflicted(*, new_memory_id: str, peer_ids: list[str], **_k: Any) -> str:
+        if not set(peer_ids) - retired:
+            return "clear"
+        marked.add(new_memory_id)
+        return "conflict"
 
     monkeypatch.setattr(cf, "apply_refines", apply_refines)
     monkeypatch.setattr(cf, "mark_peers_conflicted", mark_peers_conflicted)
@@ -475,51 +481,47 @@ async def _settled_subject(
 
     monkeypatch.setattr(audit, "emit", emit)
     await bulk_set._audit_bulk_write(write, plan.memory_rows, plan)
-    return emitted[0]
+    return emitted[0], {state.key_of[i] for i in state.flagged | marked}
 
 
 @pytest.mark.parametrize("flagged_before", [False, True], ids=["refusal", "flagged_before"])
-async def test_a_refused_retirement_of_a_hidden_row_flags_no_entry_in_the_audit_row(
+async def test_a_refused_retirement_of_a_hidden_row_is_counted_as_the_flag_it_leaves(
     monkeypatch: pytest.MonkeyPatch, flagged_before: bool
 ) -> None:
-    """Two worlds, a substitution of L and P, L outranking the new row, and one of P alone:
-    the reader is served the same audit row in both. L's refused retirement flags the
-    entry's row `conflicted`, which the batch without L never does, so the row counts it
-    in neither; a row the batch flagged before its retirements is counted in both. Fails
-    when the flag of a substitution that retires a peer its verdict alone does not is
-    counted. A refused retirement of a row every reader reads is counted."""
+    """A substitution of L and P, L outranking the new row: L's refused retirement flags
+    the entry's row `conflicted`, whose `status` its readers are served, so the audit row
+    counts the entry, as it counts one flagged before the retirements. Fails when the
+    count leaves out a row the settle flagged."""
     before = {f"id-{NEAR}"} if flagged_before else set()
-    hidden = await _settled_subject(
+    subject, flagged = await _settled_subject(
         monkeypatch,
         {NEAR: _verdict("refines", _L, _P, alone=_verdict("refines", _P))},
         flagged=before,
     )
-    missing = await _settled_subject(monkeypatch, {NEAR: _verdict("refines", _P)}, flagged=before)
-    assert hidden["conflicted"] == missing["conflicted"] == int(flagged_before)
-    assert await _served(monkeypatch, READER, hidden) == await _served(monkeypatch, READER, missing)
-    shown = await _settled_subject(monkeypatch, {NEAR: _verdict("refines", _L)}, flagged=set())
-    assert shown["conflicted"] == 1
+    assert flagged == {NEAR}
+    assert subject["conflicted"] == 1
+    assert (await _served(monkeypatch, READER, subject))[0]
 
 
-async def test_a_conflict_mark_left_on_a_hidden_row_alone_counts_no_entry_in_the_audit_row(
+async def test_a_conflict_mark_held_on_a_hidden_row_alone_is_counted_as_the_mark_it_leaves(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Two worlds, an entry in conflict with L and P, and with P alone, while another entry
-    of the batch retires P: the reader is served the same audit row in both. With L the
-    mark lands on L alone and holds; without it the mark finds no live peer and the entry
-    is clear. Fails when an entry whose verdict marks a peer its verdict alone does not is
-    counted."""
+    """An entry in conflict with L and P while another entry of the batch retires P: the
+    mark holds on L alone and flags the entry's row `conflicted`, whose `status` its
+    readers are served, so the audit row counts the entry; without L the mark finds no
+    live peer and the entry is clear and not counted. Fails when the count leaves out a
+    row the mark flagged, or counts one it left clear."""
     other = _verdict("refines", _P)
-    hidden = await _settled_subject(
+    hidden, flagged = await _settled_subject(
         monkeypatch,
         {OTHER: other, NEAR: _verdict("conflict", _L, _P, alone=_verdict("conflict", _P))},
         flagged=set(),
     )
-    missing = await _settled_subject(
+    missing, cleared = await _settled_subject(
         monkeypatch, {OTHER: other, NEAR: _verdict("conflict", _P)}, flagged=set()
     )
-    assert hidden["conflicted"] == missing["conflicted"] == 0
-    assert await _served(monkeypatch, READER, hidden) == await _served(monkeypatch, READER, missing)
+    assert (flagged, hidden["conflicted"]) == ({NEAR}, 1)
+    assert (cleared, missing["conflicted"]) == (set(), 0)
 
 
 async def _check(rows: list[dict[str, Any]], *, batch: bool = True) -> ConflictResult:
@@ -542,20 +544,16 @@ async def _check(rows: list[dict[str, Any]], *, batch: bool = True) -> ConflictR
 
 @pytest.mark.parametrize(
     ("row", "labelled"),
-    [
-        ({}, False),
-        ({"reach_removed": [REMOVAL]}, True),
-        ({"namespace": f"{NAMESPACE}~derived", "label_set_id": 7}, True),
-    ],
-    ids=["plain", "removal", "shadow"],
+    [({}, False), ({"reach_removed": [REMOVAL]}, True)],
+    ids=["plain", "removal"],
 )
 async def test_a_verdict_carries_the_one_the_rows_every_reader_reads_reach_alone(
     gate: list[dict[str, Any]], row: dict[str, Any], labelled: bool
 ) -> None:
     """Fails when a batch's check loses the verdict its unlabelled rows reach alone once it
-    read a row that carries a label (`audit_label.label_of`: for a batch, a removal entry
-    standing at the write), the only place a batch learns it, or carries one when it read no such row, or a point write's check, which nothing
-    reads it for, reaches it."""
+    read a row that carries a removal entry standing at the write, the only place a batch
+    learns it, or carries one when it read no such row, or when a point write's check,
+    which nothing reads it for, reaches it."""
     peer = {**_peer(**_CASES["conflict"][1]), "reach_removed": []}
     assert (await _check([{**peer, **row}], batch=False)).unlabelled is None
     result = await _check([{**peer, **row}])
@@ -591,7 +589,7 @@ def test_every_peer_read_keeps_the_removals_its_rows_carry() -> None:
     assert cf.peer_row(head)["reach_removed"] == [REMOVAL]
 
 
-async def test_a_postgres_head_the_writer_holds_reaches_the_check_with_its_removal(
+async def test_a_postgres_head_reaches_the_check_with_its_standing_removal(
     monkeypatch: pytest.MonkeyPatch, gate: list[dict[str, Any]]
 ) -> None:
     """Stage B from the Postgres heads (`conflicts._peer_heads`) keeps a head that carries a
@@ -635,3 +633,42 @@ async def test_a_postgres_head_the_writer_holds_reaches_the_check_with_its_remov
     result = await _check([{**rows[0], "dist": 0.08}])
     assert result.verdict == "conflict"
     assert result.unlabelled is not None and result.unlabelled.verdict == "clear"
+
+
+async def test_a_conflict_held_on_a_peer_every_reader_reads_is_counted_beside_a_hidden_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two worlds, an entry in conflict with L and P, P left live, and with P alone: the
+    mark holds on P in both, and the reader is served the same audit row, counting the
+    entry. Fails when L, read beside P, takes the entry out of the count."""
+    hidden, _ = await _settled_subject(
+        monkeypatch,
+        {NEAR: _verdict("conflict", _L, _P, alone=_verdict("conflict", _P))},
+        flagged=set(),
+    )
+    missing, _ = await _settled_subject(
+        monkeypatch, {NEAR: _verdict("conflict", _P)}, flagged=set()
+    )
+    assert hidden["conflicted"] == missing["conflicted"] == 1
+    assert await _served(monkeypatch, READER, hidden) == await _served(monkeypatch, READER, missing)
+
+
+async def test_a_refused_retirement_of_a_peer_every_reader_reads_is_counted_beside_a_hidden_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two worlds, a substitution of L and P where P outranks the new row and L does not,
+    and one of P alone: P's refused retirement flags the entry's row in both, and the
+    reader is served the same audit row, counting the entry. Fails when L, retired beside
+    P, takes the entry out of the count."""
+    p_outranks = frozenset({_P.memory_id})
+    hidden, _ = await _settled_subject(
+        monkeypatch,
+        {NEAR: _verdict("refines", _L, _P, alone=_verdict("refines", _P))},
+        flagged=set(),
+        outranks=p_outranks,
+    )
+    missing, _ = await _settled_subject(
+        monkeypatch, {NEAR: _verdict("refines", _P)}, flagged=set(), outranks=p_outranks
+    )
+    assert hidden["conflicted"] == missing["conflicted"] == 1
+    assert await _served(monkeypatch, READER, hidden) == await _served(monkeypatch, READER, missing)
