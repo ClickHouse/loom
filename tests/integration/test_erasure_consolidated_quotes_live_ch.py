@@ -13,6 +13,7 @@ before it reads their keys. A statement a step sends again is a command of its o
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import AsyncIterator, Callable
 from typing import Any
@@ -509,15 +510,19 @@ async def test_a_user_erasure_deletes_the_orgs_cached_responses_that_list_no_key
 
 
 async def test_a_statement_a_step_sends_again_is_a_command_of_its_own_on_the_live_table(
-    ch_client, ch
+    ch_client, ch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """`llm_response_cache.delete` run twice in one saga, each run over one cached response
     of the org that lists no key, so both send the statement that binds the org alone.
-    Fails when a run leaves its row, or when the two sends are not two finished commands
-    whose tags are equal but for the 32 characters each send adds."""
+    Fails when a run leaves its row, when a wait does not list the command its run sent, or
+    when the two sends are not two finished commands whose tags are equal but for the 32
+    characters each send adds."""
     org = unique_org("ersent")
     cache = "SELECT key FROM loom.llm_response_cache WHERE org = {org:String}"
-    with erasure_mutations.saga_scope(f"erasure-{org}"):
+    with (
+        caplog.at_level(logging.WARNING, logger=erasure_mutations.log.name),
+        erasure_mutations.saga_scope(f"erasure-{org}"),
+    ):
         for n in range(2):
             ch_client.insert(
                 "loom.llm_response_cache",
@@ -529,6 +534,9 @@ async def test_a_statement_a_step_sends_again_is_a_command_of_its_own_on_the_liv
             )
             assert deleted == 1
             assert _column(ch_client, org, cache) == []
+    # what a wait logs when it lists no command for its tag
+    warned = [record.getMessage() for record in caplog.records]
+    assert not any("never appeared in system.mutations" in text for text in warned), warned
     db, table = split_table("loom.llm_response_cache")
     commands = ch_client.query(
         "SELECT command, is_done FROM system.mutations WHERE database = {db:String} "
