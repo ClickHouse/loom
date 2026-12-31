@@ -757,9 +757,9 @@ async def test_an_ops_target_read_counts_the_same_statements_over_a_hidden_head(
     every label and its caller judges it after, so those statements would tell a head the
     caller is not served from an empty address, in the request's counted work and in the
     statements `system.query_log` holds under its request id and call tag, which
-    `cost.summary`'s compute joins. Each is still sent, as private work naming the op alone (`_CONFIRMS`), and the case
-    fails when one is not; the request counts the head read and ClickHouse's first
-    statement, as at an empty address."""
+    `cost.summary`'s compute joins. Each is still sent, as private work naming the op alone
+    (`_CONFIRMS`), and the case fails when one is not; the request counts the head read and
+    ClickHouse's first statement, as at an empty address."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
     _scope_is(monkeypatch, _READ_LABELS["leaves a removal out"])
     _org_labels(monkeypatch, True)
