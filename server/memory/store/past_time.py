@@ -1301,7 +1301,6 @@ async def heads_behind(
     only such a version of under the head's name is named here."""
     ch = ch or _default_client()
     params = _reduction_params(query, record_ns, since_s, margin_s)
-    params["page"] = HEADS_BEHIND_MAX
     where = _key_filters(query, scope, params)
     if after is not None:
         where += _AFTER
@@ -1331,6 +1330,7 @@ async def heads_behind(
             PREWHERE org = {{org:String}} AND /*key*/
             WHERE {alive}/*label*/{where}{_UNFENCED}"""
     if listed is None or not label.reads_labels:
+        params["page"] = HEADS_BEHIND_MAX
         sql = f"""{heads}
               AND {settled}
               AND {unread}

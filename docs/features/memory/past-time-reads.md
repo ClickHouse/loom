@@ -405,8 +405,20 @@ versions of those keys alone, so nine heads in ten had no history row, it held 7
 that time, where the statement without that search held 166 MB, most of it for the
 grouping of the keys that hold a version the caller may not read: over that history with
 no such version it held 208 MB, where the statement without that search held 168 MB, as
-the heads the history lacks take only the places of its limit. Its cost without labels is
-measured below.
+the heads the history lacks take only the places of its limit. Where every key held such a
+version above versions the caller may read, at a time after every key was written, it held
+about half the limit on memory (`LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`), as the
+statement that names the keys does: ClickHouse spills a grouping to disk there while
+`max_bytes_ratio_before_external_group_by` keeps its default of 0.5, so that limit does
+not refuse it. Over 3,000,000 keys it read 42.0 million rows, held 2.1 GB and ran 8.4
+seconds, and over 6,000,000 keys it read 84.0 million rows, held 2.2 GB and ran 18.4
+seconds, where the statement without that search held 415 MB and ran 2.8 seconds and the
+statement that names the keys held 2.1 GB and ran 8.4 seconds. There the limit on time
+(`LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S`) binds first: at those times the page that ends
+such a list reaches its default of 30 seconds at about 10 million keys of four versions,
+where the statement that names the keys reaches it at about 20 million. A server or
+profile that sets that setting to 0 turns the spill off, and the page can then be refused
+for memory instead. Its cost without labels is measured below.
 
 Under the Postgres memory authority that statement reads ClickHouse's copy of the rows.
 A key whose first write is a parked delivery has no row there, so no page lists the key

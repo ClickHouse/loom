@@ -1163,6 +1163,27 @@ async def test_the_heads_cap_takes_every_head_of_the_last_key_read_for_a_hidden_
 
 
 @pytest.mark.parametrize("world_time", [False, True])
+async def test_the_heads_cap_leaves_out_the_head_past_it_of_another_key(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, world_time: bool
+) -> None:
+    """With room for one head, of two keys whose one head the history lacks the
+    statement returns the first alone, and the page counts it once as `pending`: the
+    statement asks for one head past the cap, which it keeps only beside the other head
+    of its own key. Fails when the head past the cap is kept: both keys come back, and
+    the page counts two."""
+    monkeypatch.setattr(past_time.store, "HEADS_BEHIND_MAX", 1)
+    heads = (*_READABLE, _values(NS, "b", _SHARED), _values(NS, "c", _SHARED))
+    world = _ASKED if world_time else None
+    found = await _heads_behind(clickhouse(_setup(*_READABLE, heads=heads)), world)
+    assert [key[3] for key in found] == ["b"]
+    pages, _ = await _list(
+        clickhouse, _setup(*_READABLE, heads=heads), world_time=world_time, limit=10
+    )
+    assert _listed(pages) == ["a", "z"]
+    assert _behind(pages) == [("pending", 1)]
+
+
+@pytest.mark.parametrize("world_time", [False, True])
 @pytest.mark.parametrize("way", _HIDDEN)
 async def test_a_key_left_out_for_a_hidden_version_counts_no_gap_when_its_head_today_serves(
     clickhouse: Any, way: str, world_time: bool
