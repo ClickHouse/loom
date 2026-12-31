@@ -68,16 +68,19 @@ HOW = {
     "active record's own label": (True, False),
     "superseded record's own label": (False, True),
 }
-# A user an erasure's fence holds, as the ledger's reading names them, lowercased in
-# Python, and as a record of the hidden key stores them, with a capital letter past ASCII;
-# and the users of the hidden key's earlier and later record when one or both are that
-# user's, with nothing else kept from any reader.
-ERASED = "Émile"
-FENCE = past_time.Fence(users=frozenset({ERASED.lower()}))
+# Two users an erasure's fence holds, as the ledger's reading names them, lowercased in
+# Python, and as a record of the hidden key stores them: one with a capital letter past
+# ASCII, and one whose id starts with U+A7DC, a capital ClickHouse's `lowerUTF8` lowers
+# and a Python whose Unicode data lacks it keeps. Then the users of the hidden key's
+# earlier and later record when one or both are such a user's, with nothing else kept
+# from any reader.
+ERASED, ERASED_NEWER = "Émile", "\ua7dcmile"
+FENCE = past_time.Fence(users=frozenset({ERASED.lower(), ERASED_NEWER.lower()}))
 ERASED_SIDES = {
     "earlier record": (ERASED, "-"),
     "later record": ("-", ERASED),
     "both records": (ERASED, ERASED),
+    "later record, newer capital": ("-", ERASED_NEWER),
 }
 
 
@@ -373,7 +376,9 @@ async def test_a_conflict_of_a_record_whose_user_an_erasure_fences_answers_as_ne
     figures alone are held back. With no erasure, both are served the hidden key's
     conflict. Fails when the conflict read serves the row, whose two cities quote the
     record the erasure is deleting, and which a page of one then holds in place of the
-    shown key's, as it does when the stored id is lowercased as ASCII alone."""
+    shown key's, as it does when the stored id is lowercased as ASCII alone, or when the
+    stored id alone is folded, which turns U+A7DC into U+019B there and not in the
+    name."""
     answers: dict[str, list[Any]] = {}
     statements: dict[str, list[Any]] = {}
     for hidden in (side, ""):
@@ -409,7 +414,7 @@ async def test_the_fence_is_read_after_the_statement_that_it_then_sends_again(
     store.fences = [FENCE]
     assert (await _conflicts(50))[0] == SHOWN
     assert store.fence_reads == [1, 2] and len(store.sent) == 2
-    assert [params.get("users") for _, params in store.sent] == [None, [ERASED.lower()]]
+    assert [params.get("users") for _, params in store.sent] == [None, sorted(FENCE.users)]
     store.sent.clear()
     store.fence_reads.clear()
     readings = range(1, past_time._PAGE_READINGS_MAX + 1)

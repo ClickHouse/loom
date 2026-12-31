@@ -540,12 +540,14 @@ def _unfenced(fenced_users: Sequence[str], params: dict[str, Any]) -> str:
     """The term that leaves out of a read of records, or of their versions, the rows of
     `fenced_users`, the users an erasure's fence holds, lowercased (`past_time.Fence`), as
     `memory.record.query` at a past time drops a record of theirs, its value bound in
-    `params`; empty for no user, which binds nothing. The fence lowercases a name as
-    Python does, so the stored id is lowercased past ASCII too (`lowerUTF8`)."""
+    `params`; empty for no user, which binds nothing. The fence lowercases a name in
+    Python, so the term folds both the names and the stored id with `lowerUTF8`: an id and
+    the name Python lowered it to then fold alike wherever ClickHouse lowers what Python
+    lowers, past ASCII and for a capital that Python keeps and ClickHouse lowers."""
     if not fenced_users:
         return ""
     params["users"] = list(fenced_users)
-    return " AND lowerUTF8(user_id) NOT IN {users:Array(String)}"
+    return " AND NOT has(arrayMap(u -> lowerUTF8(u), {users:Array(String)}), lowerUTF8(user_id))"
 
 
 async def record_history_start(

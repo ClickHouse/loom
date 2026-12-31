@@ -813,14 +813,16 @@ def fenced_and(
     scope of `namespace`, that the request does not read (`label_scope.unkept_and`): the
     read by key judges the versions it read, which leave out another person's kept
     versions, so a consolidated one of those drops no key here either. Empty for no
-    user, which binds none of those parameters. The fence lowercases a name as Python
-    does, so the stored id is lowercased past ASCII too (`lowerUTF8`)."""
+    user, which binds none of those parameters. The fence lowercases a name in Python, so
+    the term folds both the names and the stored id with `lowerUTF8`: an id and the name
+    Python lowered it to then fold alike wherever ClickHouse lowers what Python lowers,
+    past ASCII and for a capital that Python keeps and ClickHouse lowers."""
     if not users:
         return ""
     params["fenced"] = list(users)
     unkept = label_scope.unkept_and(label, namespace, params, table="loom.memory_versions")
     return f"""
-          AND lowerUTF8(user_id) NOT IN {{fenced:Array(String)}}
+          AND NOT has(arrayMap(u -> lowerUTF8(u), {{fenced:Array(String)}}), lowerUTF8(user_id))
           AND ({_KEY_COLS}) NOT IN (
               SELECT {_KEY_COLS}
               FROM loom.memory_versions
