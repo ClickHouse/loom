@@ -504,6 +504,43 @@ async def test_a_profile_is_tagged_with_no_fact_it_is_not_built_from(kind: str) 
 
 @_needs_ch
 @pytest.mark.asyncio
+async def test_a_build_beside_a_fact_with_a_removal_counts_it_nowhere(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the worker's build counts a fact that carries a removal entry: its
+    `profile_count` tag would count a fact hidden from a reader of the profile row. The
+    build sends the plain fact alone, is tagged with one source, and the profile then reads
+    `ready` to a caller the removal hides the other fact from."""
+    from server.memory.app import profile_schema as schema_app
+    from server.memory.store import profile_sources as src
+    from server.memory.workers import structured_profile as w
+
+    setup = [ddl("memory"), _fact(_A, "u1", "tz", "a"), _unserved("removal")]
+    monkeypatch.setattr(src, "_default_client", lambda: _LocalCH(*setup))
+    written: list[dict[str, Any]] = []
+    sent: list[str] = []
+
+    async def write(**kw: Any) -> None:
+        written.append(kw)
+
+    async def ask(org: str, ns: str, props: Any, facts: str) -> dict[str, Any]:
+        sent.append(facts)
+        return {"tz": "UTC"}
+
+    monkeypatch.setattr(schema_app, "write_structured_profile", write)
+    monkeypatch.setattr(w, "_ask", ask)
+    schema = w.ActiveSchema("o", "n", ps.parse(_schema(tz=_TZ)), _SHA)
+    assert await w.build_profile(schema, "u1") == 0
+    (row,) = written
+    assert (row["memory_ids"], row["source_count"], len(sent)) == ([_A], 1, 1)
+    tags = src.profile_tags(_SHA, row["sources_digest"], row["source_count"])
+    assert "profile_count:1" in tags
+    _serves_no_hidden_fact(monkeypatch)
+    assert await _profile_reads(monkeypatch, *setup, _profile("u1", tags)) == "ready"
+
+
+@_needs_ch
+@pytest.mark.asyncio
 async def test_the_answer_holds_its_store_figures_back(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the answer's `Server-Timing` keeps the bytes its statements read: the
     digest scans the namespace's facts, those its caller is not served too, and the profile

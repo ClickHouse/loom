@@ -11,6 +11,7 @@ says why it waits for every revision (`_EVERY_REVISION`)."""
 from __future__ import annotations
 
 import ast
+import json
 import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime
@@ -233,6 +234,26 @@ async def _definition_disputes(monkeypatch: pytest.MonkeyPatch) -> Any:
     )
 
 
+async def _profile_structured(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """profile.structured in a namespace with a schema, whose wait covers the namespace."""
+    from server.memory.api.models_profile import ProfileStructuredInput
+    from server.memory.app import profile_schema
+    from server.memory.store import profile_sources
+
+    zone = {"type": "string", "description": "the user's time zone"}
+    schema = {
+        "schema_json": json.dumps({"type": "object", "properties": {"timezone": zone}}),
+        "schema_sha256": "s",
+    }
+    monkeypatch.setattr(profile_schema.repo, "get", AsyncMock(return_value=schema))
+    monkeypatch.setattr(profile_sources, "profile_row", AsyncMock(return_value=None))
+    monkeypatch.setattr(profile_sources, "sources_digest", AsyncMock(return_value=("", 0)))
+    out = await profile_schema.handle_profile_structured(
+        ProfileStructuredInput(org=_ORG, namespace=_NS, agent="a", user_id="u")
+    )
+    return out.status
+
+
 async def _upstream_notes(monkeypatch: pytest.MonkeyPatch) -> Any:
     """The re-read of upstream notes, which waits for the namespace and its shadow and
     answers whether they were published."""
@@ -329,6 +350,7 @@ _ADMIT = [
     pytest.param(_memory_list, False, id="memory.list"),
     pytest.param(_past_time, False, id="past-time-read"),
     pytest.param(_definition_disputes, False, id="memory.definitions.disputes"),
+    pytest.param(_profile_structured, False, id="profile.structured"),
     pytest.param(_upstream_notes, True, id="upstream-notes"),
 ]
 _PUBLISHED_READS = [

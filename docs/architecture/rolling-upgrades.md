@@ -29801,9 +29801,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1141. **`profile.structured` counts only the facts a profile is built from, waits only for
       the revisions its caller reads, and names no store figures** (no migration, no
       setting, no wire field; no stored row changes shape). N's profile sources leave out
-      a fact that carries a label set or a removal entry (`profile_sources.CURRENT_FACTS`),
-      which neither build builds a profile from, so the sources digest and count of a user
-      with such a fact differ between the builds. N's `profile.structured` status, and the
+      a fact that carries a removal entry (`profile_sources.CURRENT_FACTS`), which neither
+      build builds a profile from, so the sources digest and count of a user with such a
+      fact differ between the builds. N's `profile.structured` status, and the
       `profile_count` tag N's worker writes, are the same whatever the caller reads. N-1
       counts such a fact: it answers `pending` for a user with no profile whose only facts
       carry removals, `stale` after an edit of one, and counts them in the tag. While both
@@ -29812,13 +29812,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rebuilt once after the upgrade and once after a rollback; while both builds serve,
       the same read can answer `ready` or `stale` by the replica that served it. N's
       profile fold spends no place of its memory limit on such a fact, which neither
-      build folds. Under the Postgres authority N's read waits for the revisions its
-      caller's label scope admits, where N-1 waits for every revision of the namespace.
-      N's answer leaves its ClickHouse statement count and bytes read out of
-      `Server-Timing`; N-1 names them. Those profile versions aside, a rollback changes no
-      data and needs no step. `tests/unit/test_profile_schema.py` and
-      `tests/unit/test_profile_current_facts.py` check N's side, and the mixed-version gate
-      does not check this rule.
+      build folds, and N's two profile workers count none in
+      `loom.labels.derivation_skipped`. Under the Postgres authority N's read waits for
+      the revisions its caller's label scope admits, where N-1 waits for every revision of
+      the namespace. N's `Server-Timing` and ledger row of the answer carry no ClickHouse
+      or Postgres figures; N-1's carry them. Those profile versions aside, a rollback
+      changes no data and needs no step. `tests/unit/test_profile_schema.py`,
+      `tests/unit/test_profile_current_facts.py` and
+      `tests/unit/test_reads_wait_for_readable_revisions.py` check N's side, and the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 
