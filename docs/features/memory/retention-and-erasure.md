@@ -672,10 +672,15 @@ the graph rows extracted from them and the namespace-wide copies promoted from t
 deletes the cached `memory.ask` answers and precedents that quoted them too.
 
 A `user_id` erasure deletes the typed records filed under the user, with their field rows,
-their versions and the conflicts that quote them. A record another user wrote over one of
-theirs holds none of their values: a record write keeps values of the record it supersedes
-only when that record is filed under the same user
-([typed records](writing.md#typed-records)).
+their versions and the conflicts that quote them. A record write keeps values of the record
+it supersedes only when that record is filed under the same user, so a record another user
+writes over one of theirs holds none of their values
+([typed records](writing.md#typed-records)). A record that an earlier build wrote over
+another user's record, or that the previous build writes during a rolling upgrade, can hold
+that user's values, and so can each later version its own user writes of the key, which
+keeps them. Nothing in a record tells which of its values came from another user, so a
+`user_id` erasure leaves them; a `namespace` erasure deletes them
+([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
 
 A `user_id` erasure deletes the cached `memory.ask` answers and precedents that list one
 of the user's memory keys, the key of a summary built from them, or a current-state

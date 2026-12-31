@@ -3674,9 +3674,14 @@ and the field and conflict rows of those records by their ids, and under the Pos
 authority `pg_records.delete` deletes the user's heads first. A record write keeps values
 of the record it supersedes (a field it leaves empty, a list it joins) only when that
 record is filed under the write's own user (`records._kept_from`); over another user's it
-stores the fields it sends, as a kind's record does. So no record filed under another
-user holds a value of the erased user's, and the step needs no read of what a record
-kept.
+stores the fields it sends, as a kind's record does. So no record such a write files under
+another user holds a value of the erased user's, and the step needs no read of what a
+record kept. A record that an earlier build, or the previous build during a rolling
+upgrade, wrote over another user's record can hold that user's values, and so can each
+later version of the key its own user writes, which keeps them. No column tells which
+values a record kept, so the step leaves them and the residue census does not count them;
+a `namespace` erasure deletes them
+([rolling upgrades](rolling-upgrades.md#the-rules)).
 
 The `chunk_terms.erase` step follows `chunks.supersede` in both sagas. It deletes the
 scope's postings from `loom.chunk_terms`, the words of each chunk's text and their
