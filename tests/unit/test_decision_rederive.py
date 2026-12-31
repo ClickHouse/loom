@@ -717,6 +717,20 @@ async def test_a_version_is_stated_again_in_place_and_the_empty_row_moved_to_it(
     assert audit["action"] == "rederived" and audit["record_id"] == "v2"
 
 
+async def test_a_version_stated_again_under_a_row_that_states_text_keeps_the_row(
+    tried: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the settle after a restated version moves a row that still states text
+    (a person or a process stands behind it), or takes another row than the head the
+    worker read for its audit row's label."""
+    head = SimpleNamespace(memory_id=MID, value="Decided.", tags=[])
+    monkeypatch.setattr(app, "_head", _async(head))
+    monkeypatch.setattr(app, "_call", _async(_restated(SAID)))
+    assert await app.run_one(ORG, _row(), deadline=1e12) == rd.DONE
+    ((_ns, _key, retired, kw),) = tried["retires"]
+    assert retired == () and kw == {"move_row": False, "label": None, "row": head}
+
+
 async def test_a_reply_the_passages_do_not_back_is_tried_again_later(
     tried: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

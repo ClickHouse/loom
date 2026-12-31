@@ -599,9 +599,7 @@ async def _rederive(
         "rederived_from": sources_text({e.address for e in edges}),
     }
     try:
-        await _write_back(
-            org, row, stored.version, restated, move_row=head.value == "", label=label, head=head
-        )
+        await _write_back(org, row, stored.version, restated, label=label, head=head)
     except _MOVED as e:
         raise _Stop(WRITE) from e
     except Exception as e:
@@ -619,15 +617,14 @@ async def _write_back(
     read_version: int,
     restated: Mapping[str, Any],
     *,
-    move_row: bool,
     label: LabelSet | None,
     head: MemoryRow,
 ) -> None:
     """The restated record written in place over the record version read, its record id
     and every other field kept (no scrub, so the decision schema checks the write), and
-    the memory row moved to it with `label` when `move_row`; the settle's audit row
-    carries the label of `head`, the decision's row the worker read. A record moved since
-    the read raises PreconditionFailedError."""
+    the memory row moved to it with `label` when `head`, the decision's row the worker
+    read, stands empty; the settle's audit row carries the label of `head`. A record moved
+    since the read raises PreconditionFailedError."""
     namespace, memory_key = row.key[0], row.key[4]
     change = {row.record_id: RecordChange(dict(restated), read_version=read_version)}
     with pipeline_actor(SYNC_WORKER_ACTOR):
@@ -636,7 +633,7 @@ async def _write_back(
                 f"decision {memory_key!r} changed while its version was stated again"
             )
         await decision_current.retire_versions(
-            org, namespace, memory_key, (), move_row=move_row, label=label, row=head
+            org, namespace, memory_key, (), move_row=head.value == "", label=label, row=head
         )
 
 
