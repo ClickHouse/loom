@@ -144,6 +144,19 @@ def _unsupported(keywords: list[str]) -> str:
     return f"{len(keywords)} {named}" if listed is None else f"{named} [{listed}]"
 
 
+def _stored_bytes(schema: dict[str, Any]) -> int:
+    """The size of the schema as stored, in UTF-8 bytes. A schema that holds a lone
+    surrogate has none and is refused: a JSON body can carry half of a surrogate pair, in
+    a name or a value at any depth."""
+    try:
+        return len(stored_form(schema).encode())
+    except UnicodeEncodeError:
+        # The error holds the schema's text, so the refusal does not chain it.
+        raise _bad(
+            "holds a lone surrogate (half of a UTF-16 pair), which UTF-8 cannot encode"
+        ) from None
+
+
 def _scalar_spec(
     where: str, spec: dict[str, Any], allowed: set[str], *, stored: bool
 ) -> tuple[str, tuple[str, ...], tuple[tuple[str, Any], ...]]:
@@ -181,15 +194,7 @@ def parse(schema: Any, *, stored: bool = False) -> list[ProfileProperty]:
     `record_constraints.validate_shape` takes it."""
     if not isinstance(schema, dict):
         raise _bad("must be a JSON object")
-    try:
-        size = len(stored_form(schema).encode())
-    except UnicodeEncodeError:
-        # A JSON body can carry half of a surrogate pair, in a name or a value at any
-        # depth. The error holds the schema's text, so the refusal does not chain it.
-        raise _bad(
-            "holds a lone surrogate (half of a UTF-16 pair), which UTF-8 cannot encode"
-        ) from None
-    if size > MAX_SCHEMA_BYTES:
+    if _stored_bytes(schema) > MAX_SCHEMA_BYTES:
         raise _bad(f"larger than {MAX_SCHEMA_BYTES} bytes")
     unknown = sorted(set(schema) - _SCHEMA_KEYS)
     if unknown:
