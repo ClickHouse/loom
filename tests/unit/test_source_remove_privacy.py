@@ -121,6 +121,37 @@ def test_a_mirrored_source_is_removed_for_good_from_the_mirror_with_its_count_wi
     assert fake.mailed[0]["withheld"] is True
 
 
+def test_a_mirrored_removal_for_good_answers_and_records_no_held_count(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a mirrored source's removal for good, whose counts are withheld, answers
+    # the documents a legal hold keeps, or records them in its audit row, which every
+    # reader of the namespace reads: its administrators' mail withholds them too.
+    from server.knowledge.app import legal_holds, mirrors
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, NAME)
+    fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
+
+    async def mirror(org: str, namespace: str) -> str:
+        return "acl-" + "b" * 24
+
+    async def queued(src: Any, *, queued_at: str) -> str:
+        return "queued"
+
+    async def held(org: str, namespace: str, name: str) -> int:
+        return 3
+
+    monkeypatch.setattr(mirrors, "live_mirror", mirror)
+    monkeypatch.setattr(app, "_queue_removal", queued)
+    monkeypatch.setattr(legal_holds, "held_count_of_source", held)
+    body = _remove(delete_documents=True)
+    out = asyncio.run(app.handle_knowledge_source_remove(body))
+    assert (out.documents_pending, out.documents_on_hold, out.documents_withheld) == (0, 0, True)
+    subject = app.source_remove_audit_subject(body, out.model_dump())
+    assert (subject["documents_pending"], subject["documents_on_hold"]) == (None, None)
+
+
 @pytest.mark.parametrize("given", [{"reason": "privacy"}, {"requester": "ada@example.com"}])
 def test_a_reason_or_requester_without_delete_documents_is_refused(
     fake: _Store, given: dict[str, Any]

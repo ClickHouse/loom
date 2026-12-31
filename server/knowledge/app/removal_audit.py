@@ -68,6 +68,30 @@ async def copies_audited(org: str, namespace: str, uris: Sequence[str]) -> dict[
     return documents_counted(org, namespace, uris)
 
 
+# The fields a `knowledge.delete` row of a retirement page or of a released hold's delete
+# names its addresses in, this build's and an earlier build's: a person's delete and a
+# sync's retirement of one document name one `source_uri` instead.
+LISTED_ADDRESSES = ("address_hmacs", "address_sha256s")
+
+
+def listed_delete(event_type: str, subject: Any) -> bool:
+    """Whether the stored row of `event_type` with the parsed `subject` is a
+    `knowledge.delete` row that names its addresses in a list (`LISTED_ADDRESSES`), one
+    `audit.list` reads as `audit_repo.list_page`'s `listed_deletes` term does."""
+    return (
+        event_type == "knowledge.delete"
+        and isinstance(subject, dict)
+        and any(f in subject for f in LISTED_ADDRESSES)
+    )
+
+
+def listed_delete_withheld(subject: dict[str, Any]) -> str:
+    """A `listed_delete` row's subject with no count and no address hash, as
+    `copies_audited` writes one wherever the org may hold a labelled row."""
+    kept = {k: v for k, v in subject.items() if k not in LISTED_ADDRESSES}
+    return json.dumps({**kept, "documents": None}, sort_keys=True)
+
+
 def documents_counted(org: str, namespace: str, uris: Sequence[str]) -> dict[str, Any]:
     """How many documents a `knowledge.delete` row of `uris` in `namespace` retired, and
     the keyed hash of each address (`address_hmacs`)."""

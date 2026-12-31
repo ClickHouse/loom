@@ -2214,16 +2214,14 @@ async def test_a_preview_for_a_caller_served_every_row_keeps_no_scenario_of_a_se
     """Fails when a caller whose scope serves every row of the collection is answered the
     scenario of a sensitive decision, or not answered a decision's count, key or record
     ids."""
-    made = _previewed(monkeypatch, _preview_reads("decision:open", "decision:high"), unheld=())
-    previewed = await dn.preview("acme", COLLECTION, "drive")
-    assert previewed is not None
-    counts, affected = previewed
-    assert counts == dn.MoveCounts(2, 0)
-    assert {a.memory_key: (a.scenario, a.moving) for a in affected} == {
-        "decision:high": ("", ("r1",)),
-        "decision:open": ("retry storage", ("r1",)),
-    }
-    assert made == ["scope", "lineage", "versions"]
+    _previewed(monkeypatch, _preview_reads("decision:open", "decision:high"), unheld=())
+    assert await dn.preview("acme", COLLECTION, "drive") == (
+        dn.MoveCounts(2, 0),
+        [
+            dn.Affected("decision:high", "", ("r1",), (), ()),
+            dn.Affected("decision:open", "retry storage", ("r1",), (), ()),
+        ],
+    )
 
 
 async def test_a_settle_judges_the_changes_cap_under_its_lock(

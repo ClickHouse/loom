@@ -18669,7 +18669,7 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   losing_reach?: string[];
   /** More readers than listed: over 200, or a parent you cannot see grants someone not listed. */
   losing_reach_truncated?: boolean;
-  /** With a switch: the decisions mined from the source's copies that move and those that retire and, with a narrowing, the kept decisions with a version that moves… */
+  /** With a switch: the decisions mined from the source's copies that move or retire and, with a narrowing, the kept decisions with a version that moves or is… */
   decisions?: DecisionSwitchPreview | null;
   /** Of a call that sends a mail field: each mailbox with the verdict decided now, as the assignment would answer it; left out otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;

@@ -115,10 +115,10 @@ _Seen = tuple[int, int]
 @dataclass(frozen=True, slots=True)
 class Affected:
     """A kept decision a narrowing splits that has a version that moves or is stated
-    again: its key, its scenario ('' for a sensitive one, whose text a list never shows,
-    and for one the caller's label condition leaves out), and the record ids of its
-    versions that move, that stay and that are stated again from the collection's other
-    sources."""
+    again: its key, its scenario ('' for a sensitive one, whose text a list never shows),
+    and the record ids of its versions that move, that stay and that are stated again from
+    the collection's other sources. Listed only to a caller served every row of the
+    collection (`preview`)."""
 
     memory_key: str
     scenario: str
@@ -269,9 +269,7 @@ async def preview(
     affected = [
         Affected(
             k,
-            _scenario(r.versions)
-            if r.head.sensitivity != "high" and label_scope.admits(r.head, held)
-            else "",
+            _scenario(r.versions) if r.head.sensitivity != "high" else "",
             r.plan.moving,
             r.plan.staying,
             r.plan.rederived,

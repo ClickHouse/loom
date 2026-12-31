@@ -1218,9 +1218,9 @@ restored. Before the retired row, the call writes a change of the source (cause
 or `other`), its `requester` (an email address or a principal, the caller by default) and
 the copies it found. It removes copies for up to 20 seconds, then answers
 `documents_pending`, the copies left, `documents_on_hold` and `change_id`. A mirrored
-source's copies are removed from the namespace's mirror, and its count is withheld
-(`documents_withheld`), as is an assigned source's from a caller whose labels may hide one
-of its copies. The namespace's admins are emailed which source lost how many documents and
+source's copies are removed from the namespace's mirror, and its counts are withheld,
+those a legal hold keeps among them (`documents_withheld`), as are an assigned source's
+from a caller whose labels may hide one of its copies. The namespace's admins are emailed which source lost how many documents and
 why, never a title, an address or who asked; a mirrored source's mail, and in an org that
 may hold a labelled row an assigned source's and the call's audit row, names no count. The
 row also carries the request for the sync worker, even when no document is counted yet (a

@@ -3617,7 +3617,8 @@ class KnowledgeSourceEntry(BaseModel):
     # Legal holds, answered to a namespace admin only: whether a hold names the source
     # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
     # many of its documents any hold preserves (by the source or by address), and per
-    # cause the deletions of its documents that wait on a hold.
+    # cause the deletions of its documents that wait on a hold. Both counts are null for a
+    # source whose copies carry their uploads' labels when your labels may hide one.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
     documents_on_hold: int | None = None
@@ -5715,12 +5716,13 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         "namespace admins only, null otherwise.",
     )
     # Decisions mined from this source's documents that the cascade retired, deleted for
-    # good or kept after their document was removed. Zero, with `decisions`, for a source
-    # whose copies carry their uploads' labels to a caller whose labels may hide one.
+    # good or kept after their document was removed; zero for a source whose copies carry
+    # their uploads' labels when your labels may hide one.
     cascade: CascadeCounts = Field(default_factory=CascadeCounts)
-    # Decisions mined from this source's live documents: those a removal would retire or
-    # delete, and those a person stands behind that would stay. Approximate: a row a
-    # person edited counts as unfrozen here; knowledge.inspect `decisions_of` is exact.
+    # Decisions mined from this source's live documents, those a removal would retire or
+    # delete and those a person stands behind that would stay; zero for a source whose
+    # copies carry their uploads' labels when your labels may hide one. Approximate: a row
+    # a person edited counts as unfrozen here; knowledge.inspect `decisions_of` is exact.
     decisions: SourceDecisions = Field(default_factory=SourceDecisions)
     card: SourceCardSummary | None = Field(default=None, description=_CARD_INSPECTED)
     contract: ContractView | None = Field(default=None, description=_CONTRACT)
@@ -5973,8 +5975,9 @@ class KnowledgeSourceRemoveOutput(BaseModel):
     # the caller's labels may hide, since which of them the call reaches depends on the
     # hidden ones.
     documents_pending: int = 0
-    # With `delete_documents`: the source's live documents a legal hold preserves. They
-    # stay until the hold is released, then are removed. Zero without it.
+    # With `delete_documents`: the source's live documents a legal hold preserves, which
+    # stay until the hold is released and are then removed; zero without it and with
+    # `documents_withheld`.
     documents_on_hold: int = 0
     copies: str = Field(default="", description=_COPIES)
     # True when a removal answers no count, `documents_pending` and `documents_on_hold`
@@ -6569,9 +6572,9 @@ class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
     decisions: DecisionSwitchPreview | None = Field(
         None,
         description="With a switch: the decisions mined from the source's copies that move "
-        "and those that retire and, with a narrowing, the kept decisions with a version that "
-        "moves or is stated again, as of this preview and outside `preview_sha256`; null "
-        "otherwise, and for a narrowing when your labels may hide a row of the namespace.",
+        "or retire and, with a narrowing, the kept decisions with a version that moves or is "
+        "restated, outside `preview_sha256`; null otherwise or when your labels may hide a "
+        "row.",
     )
     mailboxes: list[KnowledgeSourceMailbox] | None = Field(
         None,

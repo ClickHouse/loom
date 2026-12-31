@@ -1245,7 +1245,9 @@ address in `source_uri`, as a person's delete does. The `knowledge.delete` row o
 retirement, or of a release, of the copies of a source assigned to a worker subject holds
 a null `documents` and no `address_hmacs` wherever the org may hold a labelled row
 (`removal_audit.copies_audited`): each copy is stored under its upload's label, and every
-reader of the namespace reads the row
+reader of the namespace reads the row. To a reader whose scope of the namespace leaves a
+row out, `audit.list` answers any `knowledge.delete` row that lists its documents with
+neither, an earlier build's too, and its document check matches none of them
 ([labels](labels.md#reading-labelled-rows)).
 
 The keyed hash is `removal_audit.address_hmac`: the hex HMAC-SHA-256 of the compact JSON

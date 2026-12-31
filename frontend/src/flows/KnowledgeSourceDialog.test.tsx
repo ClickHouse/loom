@@ -2100,7 +2100,9 @@ describe("RetireSourceDialog", () => {
     fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
     fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
     await waitFor(() => expect(onRetired).toHaveBeenCalled());
-    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe("Retired design-docs. Its stored copies will be removed.");
+    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe(
+      "Retired design-docs. Its stored copies will be removed. Documents a namespace admin preserves stay; their count is not shown.",
+    );
   });
 
   // Fails when a mirrored assignment's removal, whose copies are only queued for the
@@ -2355,6 +2357,38 @@ describe("RetireSourceDialog and legal holds", () => {
     await waitFor(() => expect(onRetired).toHaveBeenCalled());
     expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toMatch(
       /\. 3 documents preserved by a namespace admin stay\.$/,
+    );
+  });
+
+  // Fails when a removal for good that withholds its counts, held ones included, is said to
+  // remove every copy: its answer counts 0 on hold whatever a hold keeps.
+  it("says held documents stay uncounted when the answer withholds its counts", async () => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: 0,
+      documents_on_hold: 0,
+      documents_withheld: true,
+      change_id: "c-1",
+    });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="mirrored"
+        documentsOnHold={3}
+        onRetired={onRetired}
+      />,
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: REMOVAL_WORDS.forGood }));
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe(
+      "Retired design-docs; its copies are being removed for good. Documents on legal hold stay; their count is not shown.",
     );
   });
 

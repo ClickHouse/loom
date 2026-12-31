@@ -718,8 +718,11 @@ async def _audit_retired(
     counts, the keyed hash of each address (`address_hmac`) and how the records say it was
     decided (one that names nothing, its cause's, as its rewrite does), never an address
     or an unkeyed hash of one. Of the copies of a source assigned to a worker subject,
-    each stored under its upload's label, the count and the hashes are those a
-    retirement's own row would name (`removal_audit.copies_audited`)."""
+    each stored under its upload's label, the row holds the count and the hashes only
+    where the org may hold no labelled row (`removal_audit.copies_audited`). A mirror's
+    release writes its row too, where a mirrored copy's retirement writes none
+    (`source_retirements.retire_listed`); the gate admits no token to a mirror, so no
+    reader is served it."""
 
     def decided(r: Removal) -> tuple[str, str, int, str, str]:
         mechanism = r.mechanism or MECHANISM_OF_CAUSE.get(r.cause, "")

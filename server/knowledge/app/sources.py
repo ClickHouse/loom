@@ -1832,6 +1832,21 @@ def _withhold_unserved(
             _withhold_turn_counts(sync)
 
 
+def _withhold_held(
+    found: Sequence[KnowledgeSource], entries: Sequence[Any], every_copy: bool
+) -> None:
+    """Withhold, as `_withhold_unserved` the turn counts, the documents a legal hold
+    preserves and the deletions waiting on one of each source of `found` whose copies carry
+    their uploads' labels from a caller whose scope may hide one of them: both count every
+    copy. Which holds name the source is still answered."""
+    if every_copy:
+        return
+    for src, entry in zip(found, entries, strict=True):
+        if copies_labelled(src):
+            entry.documents_on_hold = None
+            entry.deferred_deletions = None
+
+
 def _identities_shown(
     detail: dict[str, Any], *, bound_s: int, now: datetime, designated: bool = False
 ) -> KnowledgeSourceIdentities:
@@ -2550,6 +2565,7 @@ async def handle_knowledge_source_list(
     mail = await _mail_cards(found, viewer, synced, op="knowledge.source.list")
     await _fill_mailboxes(found, entries, states, viewer, mail, cards.contracts)
     await legal_holds.fill_sources(input.org, input.namespace, entries)
+    _withhold_held(found, entries, every_copy)
     _fill_governance(found, entries, views)
     await _fill_disclosure(input.org, input.namespace, found, entries)
     await _fill_tiers(found, entries, viewer)
@@ -7679,8 +7695,9 @@ async def handle_knowledge_source_remove(
         note_budget_shape("assigned")  # the request retires copies before it answers
         pending = await retire_removed(src)
     mirrored = src.access in domain.MIRROR_ACCESS
-    # A withheld removal answers no count, what a legal hold keeps included: that counts
-    # every copy, hidden ones too.
+    # A removal that withholds its counts withholds what a legal hold keeps too: a mirrored
+    # source's, as its mail does, and an assignment's from a caller whose scope may hide a
+    # copy, which the held count takes.
     withheld = (mirrored and change is not None) or hidden
     return KnowledgeSourceRemoveOutput(
         name=src.name,

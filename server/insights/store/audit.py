@@ -129,6 +129,18 @@ _DOCUMENT_MATCH = (
 )
 
 
+# The DOCUMENT_EVENTS rows a document check leaves out for a reader whose label scope may
+# hide a row of the namespace: the `knowledge.delete` row of a retirement page and of the
+# delete a released hold lets run, which name their addresses in a list (`address_hmacs`,
+# an earlier build's `address_sha256s`) where a person's delete and a sync's retirement of
+# one document name one `source_uri`. Such a row may name a copy the reader is not
+# served; a row this build writes where the org may hold a labelled row names none.
+_LISTED_DELETES_CUT = (
+    " AND NOT (event_type = 'knowledge.delete'"
+    " AND (JSONHas(subject, 'address_hmacs') OR JSONHas(subject, 'address_sha256s')))"
+)
+
+
 class DocumentMatch(NamedTuple):
     """What a document check matches the DOCUMENT_EVENTS rows on: the keyed hashes rows of
     this build name the document by (`removal_audit.address_hmac`), the sha256s rows of
@@ -246,6 +258,7 @@ async def list_page(
     before: tuple[datetime, str] | None = None,
     write: tuple[datetime, str] | None = None,
     document: DocumentMatch | None = None,
+    listed_deletes: bool = True,
     purged: DocumentMatch | None = None,
     term: tuple[str, str | None] | None = None,
     reasons: Sequence[str] = (),
@@ -262,7 +275,9 @@ async def list_page(
     `write` = (ts, request_id) keeps only that one write's rows. `document` keeps only
     the DOCUMENT_EVENTS rows that name one of its values: a keyed hash in `address_hmac`,
     `address_hmacs` or `released_hmacs`, a sha256 in `address_sha256`, `address_sha256s`
-    or `released_sha256s`, an address in `source_uri` or `source_uris`. `purged` keeps
+    or `released_sha256s`, an address in `source_uri` or `source_uris`; without
+    `listed_deletes`, none of the `knowledge.delete` rows that name their addresses in a
+    list (`_LISTED_DELETES_CUT`), in the same statement. `purged` keeps
     only the rows whose `address_hmac` or `address_sha256` is one of its hashes, a
     `knowledge.document.purged` row's two fields (`_purge_match`). `term` = (kind,
     name or None) keeps only the ONTOLOGY_EVENTS rows of terms of that kind, of that exact
@@ -307,6 +322,8 @@ async def list_page(
             doc_h=list(document.sha256s),
             doc_u=list(document.addresses),
         )
+        if not listed_deletes:
+            where += _LISTED_DELETES_CUT
     if purged is not None:
         match, bound = _purge_match(purged)
         where += match
