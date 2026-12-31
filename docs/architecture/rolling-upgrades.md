@@ -31816,7 +31816,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       both. A rollback needs no step. `tests/unit/test_link_audits_app.py` checks N's side;
       the mixed-version gate does not check this rule.
 
-1209. **The pages built from a document and the documents resting on a decision are read
+1211. **The pages built from a document and the documents resting on a decision are read
       on until their bound holds rows the reader may read** (no migration, no setting, no
       wire field; no stored row changes shape; `links_read.derived_into`,
       `resting_documents._known_resting`, `document_links.reverse_keys`,
