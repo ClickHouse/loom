@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
-from server.core import audit_label, label_scope, usage_counters, write_deadline
+from server.core import audit_label, label_scope, request_work, usage_counters, write_deadline
 from server.core.ch import own_write_reads
 from server.core.datetimes import end_of_second, naive_utc_now
 from server.core.errors import RequestDeadlineError, SelfLinkError, ValidationError
@@ -930,10 +930,13 @@ async def _recalled_rows(
     """The namespace's own live rows at `keys`, any identity's, with their label columns,
     that the request's label scope reads (`without_shadows`): each id an outcome is
     recorded for. A row the caller may not read takes no credit, nor does a labelled row,
-    stored in the derived shadow: the outcome is recorded under the namespace named, where
-    the usage fold finds no memory of the shadow's."""
+    stored in the derived shadow. The read prunes by the name alone and judges the rows
+    after the merge, so the rows and bytes it reads grow with a row at a key the caller is
+    not served: the request holds its store figures back under that scope
+    (`request_work.withhold_store_parts_under`), decided before the read."""
     params: dict[str, Any] = {"org": input.org, "keys": keys}
     own = label_scope.without_shadows(await label_scope.scope(input.org, [input.namespace]))
+    await request_work.withhold_store_parts_under(input.org, own)
     names = label_scope.namespaces_sql(own, params)
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""

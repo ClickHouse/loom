@@ -227,6 +227,47 @@ def test_an_outcome_of_recalled_keys_names_a_memory_carrying_a_removal_only_to_i
     assert "row_labels" not in unnamed, unnamed
 
 
+@pytest.mark.parametrize(
+    ("removal", "labelled_org", "withheld"),
+    [(True, True, True), (False, True, True), (False, False, False)],
+    ids=["scope-reads-labels", "labelled-org", "plain-org"],
+)
+def test_an_outcome_of_recalled_keys_holds_its_store_figures_back_where_a_row_may_be_hidden(
+    env, monkeypatch, removal, labelled_org, withheld
+) -> None:
+    """Fails when memory.outcome_run's read of the recalled rows (`_recalled_rows`) keeps
+    the request's store figures in an org that may hold a row its caller is not served:
+    the read prunes by the namespace name and judges after the merge, so its rows and bytes
+    grow with a row at the key that the caller's labels leave out, and `Server-Timing` and
+    the ledger row would tell that row from no row. Decided by the scope and the org before
+    the read; an org that holds no labelled row keeps its figures."""
+    from server.core import label_scope, request_work
+    from server.memory.app.ops import handle_memory_outcome_run
+
+    async def load(org, targets):
+        unheld = {"n": (_REMOVAL,)} if removal else {}
+        return label_scope.LabelScope(targets=tuple(targets), unheld=unheld)
+
+    async def possible(org: str) -> bool:
+        return labelled_org
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+    fake, _ = env
+    fake.all.append([{"memory_id": "id-a", "memory_key": "k1", "namespace": "n"}])
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        out = asyncio.run(
+            handle_memory_outcome_run(
+                MemoryOutcomeRunInput(
+                    org="o", namespace="n", outcome="positive", memory_keys=["k1"]
+                )
+            )
+        )
+    assert out.applied == 1
+    assert bag.store_parts_withheld is withheld
+
+
 def test_an_outcome_of_a_runs_keys_credits_and_counts_only_what_the_caller_reads(
     env, monkeypatch
 ) -> None:

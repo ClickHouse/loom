@@ -667,7 +667,8 @@ def test_a_client_close_whose_recalled_count_fails_writes_nothing(env, monkeypat
 
     monkeypatch.setattr(key_holders, "keys_read", keys_read)
     fake.one.append(_run_row())
-    fake.all.append([{"memory_id": "id-a", "memory_key": "ci:flaky"}])  # key -> id
+    # key -> id
+    fake.all.append([{"memory_id": "id-a", "memory_key": "ci:flaky", "namespace": "n"}])
     close = RunCompleteInput(
         org="o", namespace="n", run_id="r1", status="completed", memories_used=["ci:flaky"]
     )
@@ -800,7 +801,8 @@ def test_a_close_whose_written_count_fails_credits_nothing(env, monkeypatch, rea
 
     monkeypatch.setattr(h.runs_store, read, refused)
     fake.one.append(_run_row())
-    fake.all.append([{"memory_id": "id-a", "memory_key": "ci:flaky"}])  # key -> id
+    # key -> id
+    fake.all.append([{"memory_id": "id-a", "memory_key": "ci:flaky", "namespace": "n"}])
     close = RunCompleteInput(
         org="o", namespace="n", run_id="r1", status="completed", memories_used=["ci:flaky"]
     )

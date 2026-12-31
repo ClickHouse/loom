@@ -1215,19 +1215,20 @@ that `decision.pr_block` and a knowledge read's decision parts read (`records.ke
 and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_records`, and
 `records._run_records`, which `run_decision_keys` and `decision.decisions_for_runs` read, so
 a block not yet sent reads the same with and without hidden decisions), a render of
-working-memory blocks (`working_memory._render_rows`), and the decision heads and the other
-documents a removal or a restore of documents counts by (`decision_lineage._admitted_heads`,
-`document_state.admitted_head_facts`; **Removal counts** under
-[mined decisions](#mined-decisions)). A write that passes one of them the plain filter of
-the names it decides on has the figures held back where labels may be, as a read does. The
-namespaces a decision part's bare key is hinted in are found by an org-wide lookup
-(`records.namespaces_holding`) that holds nothing back: its statement counts, and the rows
-and bytes it reads grow with the active decision records at the key that the caller's labels
-admit in namespaces the caller does not read. By the same sort as above, a read under the
-plain filter at a key in a granule at the edge of its namespace's rows reads the rows there
-of a neighbouring namespace (`team-eu` beside `team`), which the caller may not reach. In an
-org that may hold a labelled row the org check holds the read's figures back anyway; in an
-org that holds none, nothing holds them back for those rows.
+working-memory blocks (`working_memory._render_rows`), the rows a `memory.outcome_run`
+credits (`ops._recalled_rows`, the namespace's own rows at the recalled keys), and the
+decision heads and the other documents a removal or a restore of documents counts by
+(`decision_lineage._admitted_heads`, `document_state.admitted_head_facts`; **Removal
+counts** under [mined decisions](#mined-decisions)). A write that passes one of them the
+plain filter of the names it decides on has the figures held back where labels may be, as a
+read does. The namespaces a decision part's bare key is hinted in are found by an org-wide
+lookup (`records.namespaces_holding`) that holds nothing back: its statement counts, and the
+rows and bytes it reads grow with the active decision records at the key that the caller's
+labels admit in namespaces the caller does not read. By the same sort as above, a read under
+the plain filter at a key in a granule at the edge of its namespace's rows reads the rows
+there of a neighbouring namespace (`team-eu` beside `team`), which the caller may not reach.
+In an org that may hold a labelled row the org check holds the read's figures back anyway;
+in an org that holds none, nothing holds them back for those rows.
 
 The scans of `memory.list`, of the counts of a namespace's rows and of `memory.search`,
 which have no key or id to find, read by the names alone too: the label condition sits in
@@ -1362,10 +1363,11 @@ caller is not served too. So do the reads of a key's rows of one name under ever
 (`reads.served_key_rows`, which `memory.delete` reads to put back the chunks a key's rows
 share, `pending_heads_by_keys`, `fact_ids_by_keys`, `key_heads_across_sessions`), the label
 judge of a link's ends under both names (`reads._judged`, for `memory.backlinks`,
-`memory.provenance` and `memory.export_evidence`), the heads a parked search page and a
-procedure's fields are judged by (`judged_heads`, `procedure_fields`), a working-memory
-block's rows under both names (`working_memory._block_rows`, and the block's Postgres
-transaction, `_pg_write`), a knowledge write's read of an address under both names
+`memory.provenance` and `memory.export_evidence`) and the count of a key's sources under
+both names (`reads.key_evidence_count`, for `memory.backlinks`), the heads a parked search
+page and a procedure's fields are judged by (`judged_heads`, `procedure_fields`), a
+working-memory block's rows under both names (`working_memory._block_rows`, and the block's
+Postgres transaction, `_pg_write`), a knowledge write's read of an address under both names
 (`source_claims.document_pair`), whose read of the target counts a document there that
 carries a removal its caller does not hold, the shadow's runs uncounted, and a copy rule's
 evaluation (`copy_rules._evaluate`), which holds them itself: its read of the rule's copies
@@ -1498,7 +1500,9 @@ and nothing listed or counted. Its `evidence_count` counts the evidence of the k
 versions the condition admits, read under the namespace and the shadows `read_names` names
 (`reads.key_evidence_count`): a link's newest version names the memory it is judged by, so
 a hidden version's evidence counts for nothing, and a source linked under both names
-counts once.
+counts once. The count reads every link under both names and the versions under the
+condition, so it holds the request's store figures back in an org that may hold a labelled
+row (`request_work.withhold_store_parts_in`), as `reads._judged` does.
 
 A session digest is served only while its source rows are, as [derived rows](#derived-rows)
 describe: each read that serves one (the export, `memory.digests`, `memory.outline`,
