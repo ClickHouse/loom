@@ -134,6 +134,9 @@ async def test_a_stale_opening_or_checkout_prevents_the_comparison() -> None:
         "I need a single-file answer. Where does cargo.tracking read its code?",
         "In a single  file, where does cargo.tracking read its code?",
         "Where is cargo.tracking used?",
+        "Where do we use cargo.tracking?",
+        "Which file defines cargo.tracking?",
+        "What source file provides cargo.tracking?",
         "Where was cargo.tracking referenced?",
     ],
 )
@@ -155,6 +158,10 @@ async def test_a_different_owner_or_request_does_not_select_the_branch(query: st
         ("def __getattr__", "@replace\ndef __getattr__"),
         ("    if key", "    normalize = other\n    if key"),
         ("    if key", "    key = alias\n    if key"),
+        (
+            "    if key",
+            "    class Override:\n        nonlocal key\n        key = 'other'\n    if key",
+        ),
         ("    if key", "    return None\n    if key"),
         ("    if key", '    if key == "tracking":\n        return cached\n    if key'),
         ("lookup()", "lookup('" + "z" * 125 + "')"),
@@ -294,12 +301,32 @@ async def test_another_class_can_write_a_mangled_attribute() -> None:
     assert not await _inspect(edits=edits, links=_NESTED)
 
 
-async def test_an_excluded_child_can_still_set_a_package_attribute() -> None:
-    text = _FILES[_MODULE].replace("tracking", "test_tracking") + "import cargo.test_tracking\n"
+@pytest.mark.parametrize(
+    ("name", "child"),
+    [("test_tracking", "test_tracking.py"), ("__tests__", "__tests__/__init__.py")],
+)
+async def test_an_excluded_child_can_still_set_a_package_attribute(name: str, child: str) -> None:
+    text = _FILES[_MODULE].replace("tracking", name) + f"import cargo.{name}\n"
     assert not await _inspect(
-        _QUERY.replace("tracking", "test_tracking"),
-        edits={_MODULE: text, "src/cargo/test_tracking.py": "item = 1\n"},
+        _QUERY.replace("tracking", name),
+        edits={_MODULE: text, "src/cargo/" + child: "item = 1\n"},
     )
+
+
+async def test_a_child_package_outside_the_source_set_can_replace_an_import() -> None:
+    files = {p: s.replace("normalize", "test") for p, s in _FILES.items()}
+    files[_MODULE] += "import cargo.test\nlookup = lambda: 'X'\n"
+    files["src/cargo/test/__init__.py"] = "def utility(): pass\n"
+    assert not await _inspect(edits=files)
+
+
+async def test_an_excluded_package_can_hide_the_target_module() -> None:
+    files = {
+        _MODULE: _FILES[_MODULE].replace(".codes", ".test"),
+        "src/cargo/test.py": _FILES[_FORMAT],
+        "src/cargo/test/__init__.py": "def normalize(value): return None\n",
+    }
+    assert not await _inspect(edits=files, links=((0, 0, len(_FILES), 0),))
 
 
 async def test_a_cache_in_a_returning_branch_cannot_fall_through() -> None:

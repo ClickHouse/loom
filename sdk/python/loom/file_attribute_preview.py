@@ -28,7 +28,12 @@ from loom.file_validators import _bindings
 from loom.pointers import _TEST_PATH, implementation_path
 
 _Lines = tuple[tuple[str, tuple[int, ...]], ...]
-_USES = re.compile(r"\b(?:called|invoked|referenced|used|usages?|references?|call sites?)\b", re.I)
+_USES = re.compile(
+    r"\b(?:called|invoked|referenced|used|usages?|references?|call sites?"
+    r"|where (?:do|does|did) \w+ (?:call|invoke|use|reference))\b",
+    re.I,
+)
+_FILE = re.compile(r"\b(?:which|what) (?:source )?(?:file|path)\b", re.I)
 # These attributes can already exist before the package initializer runs.
 _IMPLICIT = frozenset(dir(ModuleType)).union(
     "__name__ __file__ __loader__ __doc__ __spec__ __package__ __path__ __cached__ "
@@ -41,6 +46,7 @@ def _child(init: str, name: str, files: set[str]) -> bool:
     child = init.removesuffix("__init__.py") + name
     return (
         not implementation_path(child + ".py")
+        or not implementation_path(child + "/__init__.py")
         or child + ".py" in files
         or any(p.startswith(child + "/") for p in files)
     )
@@ -104,7 +110,12 @@ def _getter(tree: ast.Module, edge: Link) -> tuple[ast.FunctionDef, set[str]] | 
 
 def _site(fn: ast.FunctionDef, key: str) -> tuple[ast.If, ast.Call] | None:
     params = _params(fn)
-    if len(params) != 1 or _bindings(fn)[params[0]] != 1 or bool(getattr(fn, "type_params", ())):
+    if (
+        len(params) != 1
+        or _bindings(fn)[params[0]] != 1
+        or bool(getattr(fn, "type_params", ()))
+        or any(isinstance(n, ast.Nonlocal) and params[0] in n.names for n in ast.walk(fn))
+    ):
         return None
     found = None
     for step in _body(fn):
@@ -235,6 +246,7 @@ def suggest(
         or _OTHER_INTENT.search(words)
         or _OTHER_OWNER.search(words)
         or _USES.search(words)
+        or _FILE.search(words)
         or _ONE_LOCATION.search(words)
         or _SEARCH_SCOPE.search(query)
         or _limited(query)
@@ -253,7 +265,8 @@ def suggest(
     init = roots.pop()
     root = init.removesuffix("/__init__.py")
     if (
-        not absolute_import(root.replace("/", "."), package, files)
+        not implementation_path(package + ".py")
+        or not absolute_import(root.replace("/", "."), package, files)
         or _child(init, key, files)
         or _child(init, "__getattr__", files)
     ):
@@ -272,6 +285,8 @@ def suggest(
     if (
         not _locations(query, paths)
         or not all(_module_path(p, files) for p in paths)
+        # An excluded package can take precedence over its sibling source file.
+        or not implementation_path(edge.target.path[:-3] + "/__init__.py")
         or (other and not _verified(other, docs, texts, openings))
         or not (checked := verified_pair(paths, docs, texts, openings))
     ):
