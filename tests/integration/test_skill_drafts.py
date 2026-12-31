@@ -188,6 +188,8 @@ def test_a_save_is_read_back(space: _Space, ch_client: Any) -> None:
                 "actor": "process:sa:skill-writer",
                 "at": saved_at,
                 "note": "first cut",
+                "restored": False,
+                "replaced_revision": 0,
             }
         ],
         # A draft, read with a token by a writer, in a namespace that holds no admin

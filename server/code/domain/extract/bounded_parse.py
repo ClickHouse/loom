@@ -22,7 +22,9 @@ The child is the server's interpreter with `-I` and an empty environment, so it 
 the grammars from that interpreter's own site-packages (no `PYTHONPATH`, no user site).
 The child bounds resources and is no sandbox: a local process that holds no token and
 makes no ClickHouse or network call, started from `domain/` beside the parsers that call
-it. The limits hold on Linux.
+it. On macOS the parent also samples resident size while native work holds the child's
+GIL. A burst between samples can cross the limit. The child checks its peak before it
+lets the server repeat the parse.
 
 The parse here reads the source `_CHUNK` bytes at a time through a callback: the binding
 holds the GIL while it parses, and the callback is where another thread can take it, so
@@ -38,6 +40,7 @@ import contextlib
 import enum
 import functools
 import logging
+import os
 import selectors
 import signal
 import site
@@ -267,6 +270,42 @@ _ANSWERS = {
 }
 
 
+def _wait_for_answer(
+    waiting: selectors.BaseSelector, child: subprocess.Popen[bytes], budget: float, memory: int
+) -> bool:
+    """After sending the request, wait for the limit and answer or EOF under one deadline."""
+    if sys.platform != "darwin":
+        return bool(waiting.select(_wall_bound(budget)))
+    deadline = time.monotonic() + _wall_bound(budget)
+    if not waiting.select(_wall_bound(budget)):
+        return False
+    # The child writes the limit in one pipe write. Leave the answer in the pipe
+    # so the selector sees it even when both arrive together.
+    header = parse_child.RESIDENT_LIMIT
+    data = os.read(cast("IO[bytes]", child.stdout).fileno(), header.size)
+    if not data:
+        return True  # EOF before the parse started
+    if len(data) != header.size:
+        raise _not_ran(RuntimeError("the parse process sent an incomplete resident limit"))
+    (limit,) = header.unpack(data)
+    while (left := deadline - time.monotonic()) > 0:
+        if waiting.select(min(left, 0.001)):
+            return True
+        try:
+            resident = parse_child.task_info(child.pid).resident_size
+        except ProcessLookupError:
+            # A dying process can disappear from libproc before its pipe closes or
+            # waitpid has its status. Let EOF carry the signal through the retry path.
+            continue
+        if resident > limit:
+            # This kill is ours. A second attempt would repeat the same allocation.
+            raise ParseTimeout(
+                f"parse ran past {memory >> 20} MB of resident growth"
+                f" (its process ended by signal {signal.SIGKILL})"
+            )
+    return False
+
+
 def _ask(
     child: subprocess.Popen[bytes], grammar: str, source: bytes, budget: float, memory: int
 ) -> tuple[_Outcome, bool]:
@@ -283,7 +322,7 @@ def _ask(
         outcome = _Outcome.SILENT
         with selectors.DefaultSelector() as waiting:  # not select(): no descriptor cap
             waiting.register(stdout, selectors.EVENT_READ)
-            if waiting.select(_wall_bound(budget)):
+            if _wait_for_answer(waiting, child, budget, memory):
                 answer = stdout.read(1)
                 outcome = _ANSWERS.get(answer, _Outcome.GARBLED if answer else _Outcome.ENDED)
     except BrokenPipeError:

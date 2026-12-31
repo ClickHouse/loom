@@ -1227,6 +1227,8 @@ _NO_NOTES = {
     "fixed set of ops, not a transfer",
     "doctor.py": "hands the call to the client checks, which grade each probe: a fixed set "
     "of probes, not a transfer",
+    "install.py": "asks whether the server takes a call without a token, and reads the "
+    "status alone",
     "instance_merge.py": "a transfer from a source that runs this build's release, checked "
     "before the first op (`_same_release`): no field it is sent goes unapplied, and the "
     "bundle it answers is checked against its plan",

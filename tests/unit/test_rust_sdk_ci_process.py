@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shlex
 import signal
 import sys
 from pathlib import Path
@@ -28,6 +29,32 @@ def test_the_live_step_runs_after_the_boot_that_sets_the_latch() -> None:
     names = [step.get("name", "") for step in workflow["jobs"]["integration"]["steps"]]
     latched = names.index("Boot control plane with auth and mirrored sources on")
     assert latched < names.index("Rust SDK live contracts (auth on)")
+
+
+def test_the_live_runner_reuses_both_prebuilt_binaries() -> None:
+    """A fresh build can spend the live requests' entire five minutes compiling."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    steps = workflow["jobs"]["integration"]["steps"]
+    names = [step.get("name") for step in steps]
+    build = names.index("Build the Rust SDK live tests")
+    live = names.index("Rust SDK live contracts (auth on)")
+    assert build < live
+    assert steps[build]["if"] == steps[live]["if"]
+    assert steps[build]["env"].items() <= steps[live]["env"].items()
+    command = next(line for line in steps[build]["run"].splitlines() if line.startswith("cargo "))
+    assert shlex.split(command) == [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "sdk/rust/Cargo.toml",
+        "--test",
+        "live",
+        "--test",
+        "live_identity",
+        "--features",
+        "blocking",
+        "--no-run",
+    ]
 
 
 @pytest.mark.parametrize("outcome", ["complete", "failure", "timeout", "cancel", "exited-parent"])
