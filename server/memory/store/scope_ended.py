@@ -4,9 +4,9 @@ session and branch rows. Each reads one (org, namespace) prefix of its table, is
 bounded by its `LIMIT` and carries the request's read scope: under a narrowed one the
 runs read counts only the runs of the scope's user, and under `own_session` only those
 in its session. The memory rows take the request's whole label condition after FINAL
-(`label_scope`), and both scans of them hold the request's store figures back by it
-(`request_work.withhold_store_parts_under`). Whether a branch merged is read through the
-code plane (`memory_links.branch_states`)."""
+(`label_scope`), and both scans of them hold the request's store figures back by the
+scope and the org (`request_work.withhold_store_parts_under`). Whether a branch merged is
+read through the code plane (`memory_links.branch_states`)."""
 
 from __future__ import annotations
 

@@ -1,16 +1,17 @@
 """A read that scans a namespace, with no key or id to locate (`memory.list`'s page and its
 counts, a search's candidate legs, a count of a namespace's rows, a startup pack's count of
-the caller's ended session and branch rows), prunes by the namespace names alone and
-applies the label condition after it reads, so the rows and bytes it reads grow with a row
-the caller is not served: another label set's row in the derived shadow,
-or a row of the namespace carrying a removal the caller does not hold. Those figures reach
-the caller in the `ch` and `pg` parts of `Server-Timing` and the request's ledger row. So a
-request whose label scope can leave such a row out holds its store figures back
-(`request_work.withhold_store_parts_under`), decided by the scope and the org before the
-read. The plain filter holds them back too where the org may hold a labelled row: a
-namespace's merged granule holds its shadow's first rows beside its own last, and a scan
-of the namespace reads more rows with a hidden one there, though not while each part holds
-one namespace. In an org that holds none, a scan under the plain filter keeps them.
+the caller's ended session and branch rows, the profile sections, a pack's runs manifest),
+prunes by the namespace names alone and applies the label condition after it reads, so the
+rows and bytes it reads grow with a row the caller is not served: another label set's row
+in the derived shadow, or a row of the namespace carrying a removal the caller does not
+hold. Those figures reach the caller in the `ch` and `pg` parts of `Server-Timing` and the
+request's ledger row. So a request whose label scope can leave such a row out holds its
+store figures back (`request_work.withhold_store_parts_under`), decided by the scope and
+the org before the read. The plain filter holds them back too where the org may hold a
+labelled row: once their parts merge, a namespace's last granule can hold its shadow's
+first rows, and a scan of the namespace then reads more rows with a hidden one there,
+though not while each part holds one namespace. In an org that holds none, a scan under
+the plain filter keeps them.
 
 A defect these fail on: a scan under a scope that reads a label set of the shadow, or that
 leaves rows of the namespace out by their removals, whose figures differ between a world
@@ -18,8 +19,10 @@ with a hidden row and one without; a scan under the plain filter that holds its 
 back in an org with no labelled row, or keeps them in one that may hold one; and the
 overlay's gap read under the Postgres authority or the read of an entity type's sets, each
 of which takes the search's namespaces by name with no label condition, that keeps its
-figures in an org that may hold a labelled row; and the ended count, under either memory
-authority, that keeps its figures where such a scan holds them.
+figures in an org that may hold a labelled row; the ended count, under either memory
+authority, that keeps its figures where such a scan holds them; and the profile render's
+read of the shadow's label sets, before its scope loads, that keeps its figures in an org
+that may hold a labelled row.
 """
 
 from __future__ import annotations
@@ -38,16 +41,27 @@ from typing import Any
 import pytest
 
 import server.core.ch as ch_mod
-from server.core import label_scope, pg, request_work, unconfirmed
+from server.core import label_scope, per_item_scope, pg, request_work, unconfirmed
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.core.past_time import Instants
+from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.core.ttl_cache import clear_all
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
+from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_crud import MemoryListInput
+from server.memory.api.models_profile import ProfileRenderInput
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.app import query, recent_seeds, retrieval, scope_ended, type_filter
+from server.memory.app import (
+    context_pack,
+    profile,
+    query,
+    recent_seeds,
+    retrieval,
+    scope_ended,
+    type_filter,
+)
 from server.memory.app.past_time import SharedCopy, SharedSet
 from server.memory.app.retrieval import derived, summaries
 from server.memory.app.search import (
@@ -204,6 +218,25 @@ async def _past_shared_legs(ch: WorldCH) -> Any:
     return await past_time._shared_legs(input, search, shared, VECTOR, "m", 10)
 
 
+async def _ended_count(ch: Any) -> Any:
+    """A startup pack's count of the caller's session and branch rows that ended since a
+    time (`scope_ended.scoped_ended`), whose rows are read by their writer
+    (`own_scoped_rows`). It notes a failed read and answers None, which fails here."""
+    owner = pipeline_session_owner_var.set("human:ana")
+    try:
+        out = await scope_ended.scoped_ended(ORG, NS, datetime(2025, 1, 1))
+    finally:
+        pipeline_session_owner_var.reset(owner)
+    assert out is not None
+    return out
+
+
+async def _pack(**fields: Any) -> Any:
+    """A `context.pack` of the sections `fields` asks for, none of which searches."""
+    input = ContextPackInput(org=ORG, namespace=NS, agent="a", **fields)
+    return await context_pack.handle_context_pack(input)
+
+
 # Each scan of NS under the request's label scope, run with the client it reads through.
 READERS: dict[str, Read] = {
     # memory.list's page and counts, and the counts of a namespace's rows
@@ -310,21 +343,14 @@ READERS: dict[str, Read] = {
         _ctx(), [NS]
     ),
     # context.pack's count of the caller's ended session and branch rows
-    "ended count": lambda ch: _ended_count(ch),
+    "ended count": _ended_count,
+    # the profile sections, read alone and as a pack's only section, and a pack's runs
+    "profile.render": lambda ch: profile.handle_profile_render(
+        ProfileRenderInput(org=ORG, namespace=NS, agent="a")
+    ),
+    "context.pack, profile without memories": lambda ch: _pack(only_sections=["profile"]),
+    "context.pack, runs": lambda ch: _pack(only_sections=["runs"], include_runs=True),
 }
-
-
-async def _ended_count(ch: Any) -> Any:
-    """A startup pack's count of the caller's session and branch rows that ended since a
-    time (`scope_ended.scoped_ended`), whose rows are read by their writer
-    (`own_scoped_rows`). It notes a failed read and answers None, which fails here."""
-    owner = pipeline_session_owner_var.set("human:ana")
-    try:
-        out = await scope_ended.scoped_ended(ORG, NS, datetime(2025, 1, 1))
-    finally:
-        pipeline_session_owner_var.reset(owner)
-    assert out is not None
-    return out
 
 
 async def _audience_user_rows(ctx: Any, namespaces: list[str]) -> Any:
@@ -447,26 +473,61 @@ async def test_a_scan_under_the_plain_filter_holds_its_figures_where_labels_may_
 
 
 @pytest.mark.parametrize(
-    ("scope", "possible"),
-    [("reads a set", True), ("leaves removed rows out", True), ("plain", True), ("plain", False)],
+    ("scope", "possible", "held"),
+    [
+        # The org check answers no: the scope's label column alone holds them back.
+        ("reads a set", False, True),
+        ("leaves removed rows out", False, True),
+        ("plain", True, True),
+        ("plain", False, False),
+    ],
 )
 async def test_the_ended_count_holds_its_figures_under_the_postgres_authority_too(
     scope: str,
     possible: bool,
+    held: bool,
     scope_of: Callable[[LabelScope], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under the Postgres memory authority the ended count still scans `loom.memory` in
     ClickHouse, so it decides as under the ClickHouse authority: held back by a scope that
-    reads a label column, and under the plain filter in an org that may hold a labelled
-    row; kept in an org that holds none."""
+    reads a label column whatever the org check answers, and under the plain filter in an
+    org that may hold a labelled row; kept in an org that holds none."""
     scope_of(SCOPES[scope])
     monkeypatch.setattr(pg, "enabled", lambda: True)
     _labels(monkeypatch, possible)
     header, columns = await _figures(_ended_count, [*SERVED, HIDDEN[scope]], monkeypatch)
-    held = possible
     assert ("ch;dur=" not in header) is held, header
     assert ("out_ch_statements" not in columns) is held, columns
+
+
+async def test_the_profile_sets_read_holds_its_figures_before_the_scope_loads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A render that serves no per-item document and counts what it leaves out, of a
+    namespace whose shadow holds a set that carries items, reads the label sets of the
+    shadow's profile rows, every set whatever the caller reads, before its scope loads
+    (`profile._section_sets`). Where the org may hold a labelled row it holds the figures
+    back before that read, so a load that then fails reports none of them."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    _labels(monkeypatch, True)
+
+    async def carries(org: str, namespace: str) -> bool:
+        return True
+
+    async def unreadable(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        raise RuntimeError("label state unreadable")
+
+    monkeypatch.setattr(profile, "_shadow_carries_items", carries)
+    monkeypatch.setattr(label_scope, "_loader", unreadable)
+    monkeypatch.setattr(ch_mod, "_ch", WorldCH([*SERVED, HIDDEN["plain"]]))
+    counted = PerItemScope(Items.NONE, Rows.OWN, counts=True)
+    render = ProfileRenderInput(org=ORG, namespace=NS, agent="a")
+    with _request() as work, per_item_scope.bound(counted):
+        with pytest.raises(RuntimeError):
+            await profile.handle_profile_render(render)
+    assert work.ch_statements == 1  # the sets' read
+    assert work.store_parts_withheld
 
 
 async def test_a_kept_count_holds_its_figures_back(
@@ -685,4 +746,4 @@ async def test_a_merged_granule_grows_the_rows_a_plain_scan_reads(
             read[case] = rows_read(sql, params, path=Path(path), setup=setup)
     (alone, n_alone), (beside, n_beside) = read["alone"], read["beside a hidden row"]
     assert alone == beside != []
-    assert (n_beside > n_alone) is merged and n_beside >= n_alone, read
+    assert n_beside > n_alone if merged else n_beside == n_alone, read

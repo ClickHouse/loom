@@ -29513,19 +29513,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `readable_shadow_version`, `live_tally`, `identity_tally`, `live_row_count`,
       `live_row_counts_by_writer` or `set_row_counts`, list watermark, counts, shadow
       version or list by score, read of the ended scoped lines
-      (`scope_ended.scoped_lines`), search vector leg (`retrieval.label.labelled`),
-      spelling read of a search's names (`entities.held_entity_spellings`), audience read
-      of user rows (`audience_count._reads`) or search leg that loads its own scope (the
-      anchor pool, the key match, the digest descent, the spelling lookup, the summaries,
-      the derived legs, the recent graph seeds and the past-time legs) reads under a scope
-      whose condition reads a label column; and, in an org that may hold a labelled row,
-      of a request where one of them reads under any other scope (the plain filter of its
-      target, whose merged granule holds the derived shadow's first rows beside the
+      (`scope_ended.scoped_lines`), read of the caller's own session and branch rows for a
+      startup pack's ended count (`scope_ended.own_scoped_rows`), profile render
+      (`profile.render`, a pack's `profile` section included), runs manifest
+      (`runs_manifest.fetch_manifest_rows`), search vector leg
+      (`retrieval.label.labelled`), spelling read of a search's names
+      (`entities.held_entity_spellings`), audience read of user rows
+      (`audience_count._reads`) or search leg that loads its own scope (the anchor pool,
+      the key match, the digest descent, the spelling lookup, the summaries, the derived
+      legs, the recent graph seeds and the past-time legs) reads under a scope whose
+      condition reads a label column; and, in an org that may hold a labelled row, of a
+      request where one of them reads under any other scope (the plain filter of its
+      target, whose merged granule can hold the derived shadow's first rows beside the
       target's last, or a shadow's own name), or where a search sends the overlay's gap
-      read under the Postgres memory authority (`overlay.admit`) or the read of an entity
+      read under the Postgres memory authority (`overlay.admit`), the read of an entity
       type's sets (`type_check.settle` and `widen`), which take namespaces by name with no
-      label condition: `memory.list`, `memory.search`, `memory.search_trace`,
-      `namespace.inventory`, `context.pack` and `memory.ask` among them. Its
+      label condition, or a profile render reads the label sets of the shadow's profile
+      rows before its scope loads (`profile._section_sets`): `memory.list`,
+      `memory.search`, `memory.search_trace`, `namespace.inventory`, `context.pack`,
+      `profile.render` and `memory.ask` among them, under either memory authority. Its
       `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
       `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
       while both builds serve, the figures N-1 reports for such a request still grow with
@@ -29533,22 +29539,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       body and write the same rows. A rollback needs no step.
       `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
-
-1136. **A startup pack's count of the caller's ended session and branch rows holds the
-      request's store figures back where its scan can take a row the caller is not
-      served** (no migration, no setting, no stored form, no wire field;
-      `request_work.withhold_store_parts_under`). Under either memory authority, N holds
-      back the statement count, rows and bytes read of a `context.pack` whose
-      `scoped_ended_since` count reads the caller's own rows (`scope_ended.own_scoped_rows`)
-      under a scope whose condition reads a label column, and, in an org that may hold a
-      labelled row, under the plain filter of its target, whose merged granule holds the
-      derived shadow's first rows beside the target's last. Its `Server-Timing` carries no
-      `ch` or `pg` part and its ledger row no `out_ch_*`, `out_pg_statements`,
-      `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so while both builds serve,
-      the figures N-1 reports for such a pack still grow with a row of the namespace that
-      the caller is not served. Both builds answer the same body and write the same rows. A
-      rollback needs no step. `tests/unit/test_unkeyed_scan_store_figures.py` checks N's
-      side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
