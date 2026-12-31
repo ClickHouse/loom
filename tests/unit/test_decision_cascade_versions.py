@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import json
 from collections import Counter
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -39,9 +40,13 @@ from server.memory.domain.decision_versions import VersionRead
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Verdict
 from server.memory.domain.redaction_lineage import Version
 from server.memory.domain.review_state import ReviewRecord
+from server.memory.store.decision_rederivations import Receipt
 from server.memory.store.decision_reviews import RecordsRead
 from server.memory.store.decision_sources import CandidateEdge
 from server.memory.store.pg_memory import AdmissionContendedError
+from server.memory.store.records import KindRecord
+from server.observability import audit
+from tests.unit._audit_served import served_with_and_without
 
 pytestmark = pytest.mark.asyncio
 
@@ -134,6 +139,8 @@ class _World:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, head: Any, versions: list[Any]) -> None:
         self.calls: list[tuple[str, Any]] = []
+        # The decision's row each settle was given, whose label its audit row carries.
+        self.settled_rows: list[Any] = []
         self.head = head
         self.busy = False
         self.stored = list(EDGES)
@@ -178,8 +185,9 @@ class _World:
         async def writer_versions(org: str, ns: str, writers: Any, **kw: Any) -> Any:
             return {w: [Version(1, "sha-v1"), Version(2, "sha-v2")] for w in writers}
 
-        async def settle_versions(org: str, key: Any, plan: Any) -> None:
+        async def settle_versions(org: str, key: Any, plan: Any, *, row: Any = None) -> None:
             self.calls.append(("settle_versions", (plan.purged, plan.current)))
+            self.settled_rows.append(row)
             self.calls.append(("exempt", protection.exempt_now()))
             if self.refusal is not None:
                 raise self.refusal
@@ -297,6 +305,85 @@ async def test_a_removal_that_leaves_a_version_purges_the_rest_and_writes_the_ed
     )
 
 
+# The settle itself, which `_World` stands in for.
+SETTLE = acts.decision_purge.settle_versions
+# The removal entry of the document the decision was mined from, which its head carries.
+REMOVAL = "docs#2:default_label"
+
+
+def _held(rid: str, hours: int, status: str) -> KindRecord:
+    """The extractor's held record `rid`, said `hours` in."""
+    at = T0 + timedelta(hours=hours)
+    body = json.dumps({"outcome": rid, "category": "design:joins", "scenario": "Hash join"})
+    return KindRecord(KEY, (EXTRACTOR_AGENT, "-", "-"), rid, body, at, status, at, None, hours)
+
+
+async def test_the_settle_and_receipt_of_a_version_leg_are_served_only_to_its_readers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A removal that leaves a version of a decision whose head carries its document's
+    removal entry and purges the other for want of a notice on its remaining source, the
+    settle (`decision_purge.settle_versions`) and the removal's receipt
+    (`decision_rederive.after_purge`) run as stored. Fails when the settle's or the
+    receipt's `decision.version` row carries no label of the head the pass read: the pass
+    reads heads without noting them, and a row that does not move takes no note, so every
+    reader of the namespace would be served the decision's key and that a removal purged
+    versions of it, a reader the removal hides included. A reader that holds the entry is
+    served each."""
+    head = _head(reach_removed=[REMOVAL])
+    _World(monkeypatch, head, VERSIONS)
+    q = decision_rederive.Queueing("rm-1", T0 + timedelta(hours=24), {}, {"v2": rd.NOTICE})
+    _rederiving(monkeypatch, q)
+    emitted: list[dict[str, Any]] = []
+
+    async def emit(event_type: str, *, subject: Any = None, **kw: Any) -> str:
+        emitted.append(subject)
+        return "h"
+
+    async def held(org: str, ns: str, key: str) -> list[KindRecord]:
+        return [_held("v1", 1, "superseded"), _held("v2", 2, "active")]
+
+    async def restamp(org: str, ns: str, schema: str, key: str, changes: Any, **kw: Any) -> int:
+        return len(changes)
+
+    async def nothing(*_a: Any, **_k: Any) -> Any:
+        return None
+
+    async def unmoved(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def no_history(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {}
+
+    async def receipt(*_a: Any) -> Receipt:
+        return Receipt(0, 1, 0, 0.0)
+
+    monkeypatch.setattr(acts.decision_rederive.store, "write", nothing)
+    monkeypatch.setattr(acts.decision_rederive.store, "receipt", receipt)
+    current = acts.decision_current
+    monkeypatch.setattr(acts.decision_purge, "settle_versions", SETTLE)
+    monkeypatch.setattr(acts.decision_purge, "_restamp_kept", nothing)
+    monkeypatch.setattr(acts.decision_purge, "clear_tags", nothing)
+    monkeypatch.setattr(current, "held_versions", held)
+    monkeypatch.setattr(current.records, "held_decision_record_history", no_history)
+    monkeypatch.setattr(current, "restamp_records", restamp)
+    monkeypatch.setattr(current, "_move_row", unmoved)
+    monkeypatch.setattr(audit, "emit", emit)
+    batch = _batch(head, EDGES, gone={"m.md": "retention"})
+    whole = Verdict("delete", "retention")
+    removed = dc._privately_removed(batch, KEY, whole)
+    assert await acts.act_versions(batch, KEY, whole, "", T0, removed=removed) == Verdict("none")
+    (settled,) = [s for s in emitted if s["action"] == "settled"]
+    assert settled["purged_record_ids"] == ["v2"]
+    (purged,) = [s for s in emitted if s["action"] == "rederive_purged"]
+    assert (purged["record_id"], purged["reason"]) == ("v2", rd.NOTICE)
+    for subject in (settled, purged):
+        served = await served_with_and_without(
+            monkeypatch, current.VERSION_AUDIT, "acme", NS, subject, REMOVAL
+        )
+        assert served == [True, False], subject["action"]
+
+
 async def test_a_privacy_plan_whose_erase_is_not_sent_writes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -373,7 +460,7 @@ async def test_a_removal_that_leaves_no_version_hands_the_key_to_the_delete(
 
 def _rederiving(monkeypatch: pytest.MonkeyPatch, q: decision_rederive.Queueing) -> list[Any]:
     """`rederivable` answering `q`; what the decision's queue and whole delete note, in
-    order."""
+    order, the whole delete with the head its receipt takes its label from."""
     noted: list[Any] = []
 
     async def rederivable(*_a: Any) -> decision_rederive.Queueing:
@@ -382,8 +469,8 @@ def _rederiving(monkeypatch: pytest.MonkeyPatch, q: decision_rederive.Queueing) 
     async def queue(org: str, key: Any, plan: Any, got: Any, cause: str) -> None:
         noted.append(("queue", [s.record_id for s in plan.rederived]))
 
-    async def whole(org: str, key: Any, got: Any, cause: str) -> None:
-        noted.append(("whole", key, dict(got.sources), dict(got.purged), cause))
+    async def whole(org: str, key: Any, got: Any, cause: str, *, head: Any) -> None:
+        noted.append(("whole", key, dict(got.sources), dict(got.purged), cause, head))
 
     monkeypatch.setattr(acts.decision_rederive, "rederivable", rederivable)
     monkeypatch.setattr(acts.decision_rederive, "queue", queue)
@@ -411,7 +498,7 @@ async def test_a_decision_left_with_no_version_notes_its_restatable_ones_purged(
     assert noted == [] and batch.gone_whole == {KEY: q}
     assert world.named("holding") == [0] and world.named("settle_versions") == []
     await acts.note_gone_whole(batch, [(KEY, verdict)])
-    assert noted == [("whole", MKEY, {}, {"v1": reason}, "retention")]
+    assert noted == [("whole", MKEY, {}, {"v1": reason}, "retention", head)]
 
 
 async def test_a_queued_version_whose_row_cannot_move_goes_whole_noted_gone(
@@ -433,7 +520,7 @@ async def test_a_queued_version_whose_row_cannot_move_goes_whole_noted_gone(
     assert noted == [("queue", ["v2"])] and batch.gone_whole == {KEY: q}
     assert world.named("purge_versions") == []
     await acts.note_gone_whole(batch, [(KEY, verdict)])
-    assert noted[1:] == [("whole", MKEY, {"v2": left}, {}, "retention")]
+    assert noted[1:] == [("whole", MKEY, {"v2": left}, {}, "retention", head)]
 
 
 async def test_a_delete_notes_its_restatable_versions_only_once_out_of_every_read(
@@ -465,7 +552,7 @@ async def test_a_delete_notes_its_restatable_versions_only_once_out_of_every_rea
     await dc._delete_batch(batch, [(r, verdict) for r in rows], T0, dc.SweepResult())
     assert noted == [
         ("retire", [KEY, other]),
-        ("whole", MKEY, {"v2": ()}, {}, "retention"),
+        ("whole", MKEY, {"v2": ()}, {}, "retention", head),
         ("purge",),
     ]
 
@@ -729,7 +816,7 @@ async def test_a_pass_stopped_before_the_tag_clear_clears_the_tag_on_the_next(
     world.stored = edges
     stale: list[tuple[str, ...]] = []
 
-    async def settle(org: str, key: Any, plan: Any) -> None:
+    async def settle(org: str, key: Any, plan: Any, *, row: Any = None) -> None:
         stale.append(plan.stale_tags)
         if len(stale) == 1:
             raise AdmissionContendedError("the row kept changing")

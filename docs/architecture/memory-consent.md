@@ -79,6 +79,12 @@ grow with the distinct lengths and the fingerprints it looks up, not with how ma
 a scope deleted. With ClickHouse alone a read of the past folds the sizes of its scopes
 into the erasure ledger read ([reads of the past](../features/memory/past-time-reads.md)).
 
+With ClickHouse alone every statement of a probe is a decision statement, sent with the
+query condition cache off at the sequential consistency its caller reads at ([decision
+statements](clickhouse.md#decision-statements)): a write's policy read with its erasure
+legs, a read's sizes read, the lookups after either and a restore's whole-value lookup. A
+probe that read fewer rows would admit or serve a value its writer deleted.
+
 ClickHouse writers and deletions share admission fences. Every scope (organization,
 namespace, user id) has 32 admission stripes and a gate. A publisher takes one stripe of
 each scope its rows are in, any stripe that is free, and none while a deletion holds the
@@ -234,7 +240,11 @@ for itself, and a speaker run whose rewrite another erasure holds back counts no
 
 Erasure captures ClickHouse revision history under either storage authority. A native
 revision whose payload was cleared still supplies its typed identity for raw dependent
-capture; ClickHouse history supplies its content before either copy is removed.
+capture; ClickHouse history supplies its content before either copy is removed. The
+capture's reads of the scope's rows, of the summaries other users hold of a user's rows
+and of a native delete's raw dependents are decision statements at sequential
+consistency: a row a page left out would record no refusal while a later step still
+deletes it.
 
 Canonical tombstones check erasure policy even though their content is no longer served.
 Point deletion can retain its canonical history. Native authority commits check point

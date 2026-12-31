@@ -664,7 +664,7 @@ def test_memory_set_hears_its_row_once_it_landed(
 
         return None, planned, None, Pair(served=planned, hidden=(), live=(planned,)), None, None
 
-    async def unguarded(*_a: Any) -> tuple[bool, None]:
+    async def unguarded(*_a: Any, **_k: Any) -> tuple[bool, None]:
         return False, None
 
     async def expiry(*_a: Any, **_k: Any) -> None:

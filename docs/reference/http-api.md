@@ -177,7 +177,10 @@ than 2,048 UTF-8 bytes, with a message that gives the size sent and the bound.
 `422 VALIDATION_FAILED` for such an `org`, with `field` naming it and the same message.
 `POST /v1/auth/login`, `POST /v1/auth/self-signup` and `POST /v1/auth/agent-signup`
 refuse such an `org` with the body's 422, whose `detail` names `["body", "org"]` and
-gives the same message.
+gives the same message. `POST /oauth/authorize` and `GET /oauth/sso` answer it with
+`400 invalid_request` and the message in `error_description`, and `POST /oauth/device`
+shows its form again with 400 and the message, each before the org is looked up or any
+account is read.
 
 A streamed answer of `POST /v1/assistant/chat/completions` sends one `loom.chart` event
 per chart it declared over the rows of its own queries, after its text and before
