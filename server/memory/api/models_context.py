@@ -285,8 +285,8 @@ class OutOfDateSlot(BaseModel):
     # A request narrowed to one user or session is named no keep operation.
     instruction: str = ""
     # Why out-of-date checks are off or partial and who fixes it: set only when `items` is
-    # empty, coverage is not on, a fix exists, and a memory here names this repository's
-    # PRs or issues or no such ref can exist yet.
+    # empty, coverage is not on, a fix exists, and a memory here the caller reads names
+    # this repository's PRs or issues or no such ref can exist yet.
     gap: OutOfDateGap | None = None
     # The coverage of the header's repository; one the caller may not read reads as one
     # not indexed here.

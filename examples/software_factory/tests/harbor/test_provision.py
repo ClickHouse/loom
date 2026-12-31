@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from examples.software_factory.harbor.build_recipe import PYTHON_IMAGE
 from examples.software_factory.harbor.provision import Provisioner
 
 
@@ -539,6 +540,11 @@ class ProvisioningContracts(unittest.TestCase):
         context = self.provision._build_context()
         dockerfile = (context / "Dockerfile").read_text()
         self.assertIn("FROM py-builder AS local-models\n", dockerfile)
+        # The production builder takes the pinned toolchain image instead of its apt step.
+        builder = dockerfile.split("FROM py-builder AS local-models\n")[0]
+        _, toolchain, steps = builder.partition("FROM " + PYTHON_IMAGE + " AS py-builder\n")
+        self.assertTrue(toolchain)
+        self.assertNotIn("apt-get", steps)
         self.assertIn("FROM local-models AS factory-runtime\n", dockerfile)
         contents = "".join(path.read_text() for path in context.rglob("*") if path.is_file())
         self.assertNotIn("credential-sentinel", contents)
