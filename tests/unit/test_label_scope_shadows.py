@@ -765,10 +765,11 @@ async def test_a_capped_shadow_is_named_and_postgres_binds_its_ids(
 async def test_a_capped_shadow_with_no_set_loaded_stays_capped(
     world: Any, monkeypatch: pytest.MonkeyPatch, check_items: bool
 ) -> None:
-    """A read of several shadows stopped at the first set of this one, which it caps with
-    no set loaded. Fails when the scope drops `capped`, and on ClickHouse `admit`, so that
-    a read serves no row of the shadow and a caller that refuses a capped shadow, such as
-    `namespace.rollback`, runs past the bound."""
+    """A read of several shadows, as the kept count's is, stopped at the first set of this
+    one, which it caps with no set loaded. Fails when the scope drops `capped`, and on
+    ClickHouse `admit`, so that a read serves no row of the shadow and a caller that
+    refuses a capped shadow, such as the kept count, runs past the bound;
+    `namespace.rollback` refuses it too, as a second line of defence."""
     world.sets.held["c~derived"] = ShadowSets(capped=True)
     scope = await namespace_labels._with_shadows(
         ORG, LabelScope(targets=("c",)), check_items=check_items

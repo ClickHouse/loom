@@ -295,9 +295,11 @@ async def test_a_shadow_the_loader_capped_with_no_set_loaded_refuses_the_rollbac
     monkeypatch: pytest.MonkeyPatch, authority: str
 ) -> None:
     """The scope the loader builds (`namespace_labels._with_shadows`) over a shadow that a
-    read of several shadows capped at its first set, as a process can hold it. Fails when
-    that scope drops `capped`, so a dry run or an applied rollback runs past the bound and
-    its pass writes the keys whose head the scope hides."""
+    read of several shadows, as the kept count's is, capped at its first set. No process
+    keeps such a copy and a rollback reads its one shadow alone, so this pins the refusal
+    as a second line of defence. Fails when that scope drops `capped`, so a dry run or an
+    applied rollback runs past the bound and its pass writes the keys whose head the scope
+    hides."""
     from server.auth import authz, namespace_labels
     from server.auth.namespace_labels import (
         LabelSetsPastBound,

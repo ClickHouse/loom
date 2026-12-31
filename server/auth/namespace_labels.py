@@ -179,7 +179,10 @@ class LabelSetsPastBound(LabelStateUnavailable):
     """503: more label sets hold what a read asks for than it takes, or they carry more
     item rows than it loads; or, for a call whose scope must be whole (`namespace.rollback`),
     the org holds more removal entries than `label_removals_max`. Unlike a read that failed,
-    the same read refuses again until fewer sets, items or entries hold it."""
+    a bound on one shadow, on items or on entries refuses again until fewer sets, items or
+    entries hold it. A cut across several shadows is not kept: a later request reads again
+    the cut shadow whose own sets did not fill the read, and every shadow after it
+    (`shadow_sets`), and may load them whole."""
 
 
 class LabelWithheld(reach.AudienceWithheld):
@@ -1438,9 +1441,9 @@ async def shadow_sets(org: str, shadows: Iterable[str]) -> dict[str, ShadowSets]
     A read past `SETS_READ_MAX` rows keeps the first: the shadow it stopped in is capped
     with the sets it read, and the shadows after it are capped with none. The process
     keeps the shadow it stopped in only when that shadow's own sets filled the read, so a
-    copy capped holds more sets than one read loads; a shadow a read of several stopped in,
-    and every shadow after the cut, is not kept, so the next read loads it. Raises what the
-    read raises."""
+    copy capped holds more sets than one read loads; a cut shadow whose own sets did not
+    fill the read, and every shadow after the cut, is not kept, so the next read loads it.
+    Raises what the read raises."""
     out: dict[str, ShadowSets] = {}
     missing = []
     mark = grant_cache.mark(org, SETS)
@@ -1545,7 +1548,8 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     it. `check_items` checks the sets that carry items whatever the mode, for a caller that
     reads only `per_item` (`scope_with_items`): a scope whose shadows hold none is returned
     with no shadow read. A scope with a capped shadow is always built whole, even with no
-    set of it loaded: the shadow's term reads the sets past the cut (`capped`, `admit`)."""
+    set of it loaded: on ClickHouse the shadow's term reads the sets past the cut (`capped`,
+    `admit`)."""
     targets = [t for t in scope.targets or () if not naming.is_reserved_name(t)]
     if not targets:
         return scope

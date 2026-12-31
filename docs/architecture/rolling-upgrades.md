@@ -29252,12 +29252,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback can be refused by an N replica and applied by an N-1 one, and what N-1 wrote
       stays: once the caller's reads are whole again its history lists such a head ending
       with no delete. A scope within every bound is answered alike by both. N's label loader
-      also keeps a capped shadow's flag, and on ClickHouse its subquery term, when no set of
-      that shadow was loaded, where N-1 drops both and serves no row of the shadow, and N
-      keeps a shadow a read stopped in only when that shadow's own sets filled the read,
-      where N-1 keeps it after a read of several shadows too. So while both builds serve, a
-      read of such a shadow can serve its rows past the cut on an N replica and none on an
-      N-1 one, and `namespace.rollback` and the kept count refuse it on N alone. The rows of
+      also builds the whole scope for a capped shadow when no shadow of the scope has a set
+      to read (none loaded, or under the item check none that carries items), where N-1
+      returned the scope without `capped` or `admit`; for a scope of one target, that is a
+      capped shadow with no set loaded. Such a shadow then serves on N, on ClickHouse, its
+      rows past the cut, and on either authority under `admitted`, the versions an open
+      publication request lets the caller read, where N-1 served no row of it. N also keeps
+      a shadow a read stopped in only when that shadow's own sets filled the read, where N-1
+      keeps it after a read of several shadows too. So while both builds serve, a read of
+      such a shadow can serve rows on an N replica and none on an N-1 one, and
+      `namespace.rollback` and the kept count can refuse it on N alone. The rows of
       either build are rows of the other's shape. No operator step is needed; a platform
       admin who raises `LOOM_LABEL_REMOVALS_MAX` above the org's entries lifts that bound
       for N. `tests/unit/test_rollback_removal_entries.py` and
