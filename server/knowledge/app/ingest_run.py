@@ -82,6 +82,7 @@ from server.core.errors import (
     BackendUnavailableError,
     ChecksRequiredError,
     DocumentLockedError,
+    EmbeddingRouteHeld,
     EmbedTimeoutError,
     ErasureUnfinished,
     HoldsUnreadableError,
@@ -186,6 +187,7 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, OlderNotRetired
 from server.knowledge.store.ingestions import Lane
 from server.knowledge.store.pg_documents import HeadMoved
+from server.llm import customer
 from server.memory.domain.provenance import kept_text_class
 from server.observability import metrics
 from server.observability.otel import traced
@@ -2007,6 +2009,16 @@ async def _after_failure(job: dict[str, Any], e: Exception, *, refund: bool = Tr
         return await _run_again(job)
     if isinstance(e, ErasureUnfinished):
         return await _erasure_wait(job, e)
+    if isinstance(e, EmbeddingRouteHeld | customer.SwitchUnread):
+        # The org's embedding route held the call, or a fail-closed copy is unread (the
+        # embedding routes, the model-call switch or the extraction policies): this job
+        # waits, no attempt spent, and no other org's.
+        if isinstance(e, EmbeddingRouteHeld):
+            wait_s = e.hold_s
+        else:
+            wait_s = settings.model_calls_policy_refresh_seconds
+        held = dependency_holds.held_for("embedder", wait_s)
+        return await _hold(job, str(e), held, refund=refund)
     if isinstance(e, _TRANSIENT):
         # A dependency confirmed down holds the job uncharged; one that answers (this
         # job's own input draws the failure) charges it. An extractor is asked, and held,
