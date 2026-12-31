@@ -97,6 +97,28 @@ async def test_a_registry_entry_says_when_each_change_applies(status: Any) -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("indexer", ["local", "external"])
+@pytest.mark.parametrize("excluded", [(), ("python",)], ids=["added", "a-branch-that-inherits"])
+async def test_no_registry_entry_is_told_to_be_added_again_for_its_excluded_tiers(
+    status: Any, excluded: tuple[str, ...], indexer: str
+) -> None:
+    """Neither add takes `scip_excluded_producers` and removing the entry erases its
+    namespace, so adding it again loses the memories and documents and sets nothing."""
+    cfg = _entry(source="registry", scip_excluded_producers=excluded, indexer=indexer)
+    got = (await status(cfg)).settings
+    assert got.scip_excluded_producers == list(excluded)
+    assert got.applies["scip_excluded_producers"] == "never"
+
+
+@pytest.mark.asyncio
+async def test_what_an_add_must_change_is_what_an_add_takes(plane: Any) -> None:  # noqa: F811
+    """`remove_add` for the entry `code.repo.add` stores names only fields its call has."""
+    got = await repo_settings.shown_settings(await _added(plane))
+    named = {f for f, when in got.applies.items() if when == "remove_add"}
+    assert named - {"remote"} <= set(CodeRepoAddInput.model_fields)  # `repo` gives the remote
+
+
+@pytest.mark.asyncio
 async def test_a_restricted_entry_cannot_become_org_readable(status: Any) -> None:
     cfg = _entry(source="registry", classification="restricted")
     shown = (await status(cfg)).settings

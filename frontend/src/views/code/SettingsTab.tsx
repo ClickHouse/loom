@@ -174,6 +174,11 @@ const HEADERS = [{ label: "Setting" }, { label: "Value" }, { label: "A change ap
 
 function timing(field: Field, s: CodeRepoSettings): string {
   if (field === "access_token_stored" && s.applies[field] === "next_pass") return "Live · At the next fetch";
+  // Only an operator's entry names these; a branch takes them with the index it is added from.
+  if (field === "scip_excluded_producers" && s.applies[field] === "never")
+    return s.scip_excluded_producers?.length
+      ? "Inherited from the index it was added from"
+      : "Set only in an operator's entry";
   return APPLIES[s.applies[field]] ?? "";
 }
 

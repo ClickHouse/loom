@@ -88,6 +88,8 @@ def _applies(cfg: RepoConfig, field: str) -> SettingApplies:
         return "never"
     if cfg.source != "registry":
         return "configuration"
+    if field == "scip_excluded_producers":
+        return "never"  # no add takes the list; a branch keeps that of the index it came from
     if field == "forge" and not forge_overrides(cfg.git_remote, cfg.indexer):
         return "never"
     name = "access_token" if field == "access_token_stored" else field

@@ -515,7 +515,10 @@ entry is defined (`config` or `registry`), the settings an add takes, and whethe
 access token is stored. `applies` says for each when a change takes effect: `at_once`,
 `next_pass`, `remove_add`, `configuration` for an operator's entry, or `never` for a setting
 that does not apply. An external index has no local mirror, and a public host decides
-the forge for a registry entry. A restricted entry cannot grant access to the whole org.
+the forge for a registry entry. `scip_excluded_producers` is `never` on every entry added
+here: neither `code.repo.add` nor `code.repo.add_branch` takes it, and a branch keeps the
+list of the index it was added from. Only an operator's entry sets it. A restricted entry
+cannot grant access to the whole org.
 The entry's `git_fetch_pr_heads` is a preference.
 Fetching also requires the deployment to allow it.
 

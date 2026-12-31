@@ -157,7 +157,8 @@ class CodeTierHealth(BaseModel):
 
 # When a change to one setting of a repository entry applies: `at_once`, at the
 # `next_pass` or fetch, only by removing the entry and adding it again (`remove_add`), in
-# the deployment's `configuration`, or `never` (the entry takes no such setting).
+# the deployment's `configuration`, or `never` (the entry takes no such setting, or keeps
+# the one it was added with).
 SettingApplies = Literal["at_once", "next_pass", "remove_add", "configuration", "never"]
 
 
