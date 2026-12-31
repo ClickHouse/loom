@@ -12,7 +12,9 @@ conflict row only when the request reads both of its records, by their own label
 their writers' rows: a reader who lacks the removal, or whose removals could not be read,
 is answered as if the records had never been written, the page, its `truncated` and the
 statements sent alike, with its store figures held back. A reader who holds it is served
-the row as before, with its figures."""
+the row as before, with its figures. A record whose user an erasure's fence holds is one
+no reader reads, as memory.record.query at a past time leaves it out: its conflict rows
+answer as never written to every reader."""
 
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ from typing import Any
 import pytest
 
 from server.core import label_scope, pg, request_work
+from server.core.errors import BackendUnavailableError
 from server.core.label_scope import LabelScope
 from server.memory.api.models_records import (
     MemoryRecordConflictsInput,
@@ -33,6 +36,7 @@ from server.memory.api.models_records import (
     MemoryRecordWriteInput,
     RecordFieldInput,
 )
+from server.memory.app import past_time
 from server.memory.app import records as h
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, view
 
@@ -64,6 +68,16 @@ HOW = {
     "active record's own label": (True, False),
     "superseded record's own label": (False, True),
 }
+# A user an erasure's fence holds, as the ledger names them, lowercased, and as a record
+# of the hidden key stores them; and the users of the hidden key's earlier and later
+# record when one or both are that user's, with nothing else kept from any reader.
+ERASED = "Erased-User"
+FENCE = past_time.Fence(users=frozenset({ERASED.lower()}))
+ERASED_SIDES = {
+    "earlier record": (ERASED, "-"),
+    "later record": ("-", ERASED),
+    "both records": (ERASED, ERASED),
+}
 
 
 def _writer_row(agent: str, key: str, version: int, removals: tuple[str, ...] = ()) -> dict:
@@ -94,11 +108,22 @@ async def _relabel(store: KeptCH, record_id: str) -> None:
 
 
 class _Sent(KeptCH):
-    """A kept store that records each read it is sent, with its parameters."""
+    """A kept store that records each read it is sent, with its parameters, and stands for
+    the erasure ledger: `fences` are the fences its readings answer in turn, the last one
+    again past them and none when empty, and `fence_reads` how many reads the store had
+    been sent at each reading."""
 
     def __init__(self, path: Path, *setup: str) -> None:
         super().__init__(path, *setup)
         self.sent: list[tuple[str, dict[str, Any]]] = []
+        self.fences: list[past_time.Fence] = []
+        self.fence_reads: list[int] = []
+
+    def fence(self) -> past_time.Fence:
+        self.fence_reads.append(len(self.sent))
+        if not self.fences:
+            return past_time.Fence()
+        return self.fences[min(len(self.fence_reads), len(self.fences)) - 1]
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
         self.sent.append((sql, dict(params or {})))
@@ -116,8 +141,12 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Build]:
     """A function that builds a world on clickhouse-local under the ClickHouse authority:
     agent-b's record of the shown key written twice with another city and, with `hidden`
     one of `HOW`, agent-a's of the hidden key written so too, then one of its records kept
-    from a reader who lacks the removal that way. Every read takes the scope `reader[0]`."""
+    from a reader who lacks the removal that way; with `hidden` one of `ERASED_SIDES`,
+    agent-a's records of the hidden key written for those users, and nothing kept from any
+    reader. Every read takes the scope `reader[0]`, and the erasure ledger is the store's
+    (`_Sent.fence`)."""
     reader = [PLAIN]
+    stores: list[_Sent] = []
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return replace(reader[0], targets=targets)
@@ -134,6 +163,11 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Build]:
     monkeypatch.setattr(h, "_schema_by_name", schema_by_name)
     monkeypatch.setattr(h, "_schema_fields", schema_fields)
 
+    async def erasure_fence(org: str, namespace: str, started_s: int) -> past_time.Fence:
+        return stores[-1].fence()
+
+    monkeypatch.setattr(past_time, "_fence", erasure_fence)
+
     async def build(name: str, *, hidden: str) -> World:
         path = tmp_path / name
         path.mkdir()
@@ -148,6 +182,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Build]:
         )
         monkeypatch.setattr(h, "get_client", lambda: store)
         monkeypatch.setattr("server.core.ch.get_client", lambda: store)
+        stores.append(store)
         reader[0] = PLAIN
         await store.insert(
             "loom.memory",
@@ -157,15 +192,16 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Build]:
         await _write("agent-b", SHOWN_KEY, "Bergen")
         records: tuple[str, ...] = ()
         if hidden:
+            users = ERASED_SIDES.get(hidden, ("-", "-"))
             records = (
-                await _write("agent-a", HIDDEN_KEY, "Lima"),
-                await _write("agent-a", HIDDEN_KEY, "Quito"),
+                await _write("agent-a", HIDDEN_KEY, "Lima", user=users[0]),
+                await _write("agent-a", HIDDEN_KEY, "Quito", user=users[1]),
             )
         if hidden == "active record's own label":
             await _relabel(store, records[1])
         elif hidden == "superseded record's own label":
             await _relabel(store, records[0])
-        else:
+        elif hidden not in ERASED_SIDES:
             await store.insert("loom.memory", [_writer_row("agent-a", HIDDEN_KEY, 2, (REMOVAL,))])
         store.sent.clear()
         return store, reader, records
@@ -173,12 +209,18 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Build]:
     yield build
 
 
-async def _write(agent: str, key: str, city: str) -> str:
-    """memory.record.write of `key` by `agent` with `city`: its record id."""
+async def _write(agent: str, key: str, city: str, *, user: str = "-") -> str:
+    """memory.record.write of `key` by `agent` for `user` with `city`: its record id."""
     fields = {"name": RecordFieldInput(value="Ana"), "city": RecordFieldInput(value=city)}
     out = await h.handle_memory_record_write(
         MemoryRecordWriteInput(
-            org=ORG, namespace=NS, schema_name=SCHEMA, memory_key=key, agent=agent, fields=fields
+            org=ORG,
+            namespace=NS,
+            schema_name=SCHEMA,
+            memory_key=key,
+            agent=agent,
+            user_id=user,
+            fields=fields,
         )
     )
     return str(out.record_id)
@@ -313,3 +355,69 @@ async def test_under_postgres_the_conflicts_wait_for_the_writers_rows_first(
     with pytest.raises(ProjectionBehindError):
         await _conflicts(50)
     assert events == [f"barrier {ORG} {[NS]}"] and store.sent == []
+
+
+@pytest.mark.parametrize("scope", [PLAIN, LACKING], ids=["plain", "lacking"])
+@pytest.mark.parametrize("side", list(ERASED_SIDES))
+async def test_a_conflict_of_a_record_whose_user_an_erasure_fences_answers_as_never_written(
+    world: Build, side: str, scope: LabelScope
+) -> None:
+    """agent-a's record of the hidden key folded over its earlier one and recorded the
+    city that changed, one or both of the records written for a user whose erasure is
+    still running. memory.record.query at a past time serves no record of that user
+    (`past_time_records`), and the conflict read answers as in a world where agent-a never
+    wrote the key: the shown key's conflict alone, whole, as a page of one and filtered by
+    schema, by the open ones and by each key, with the same `truncated` and the same
+    statements, to a reader of every row and to one who lacks a removal, whose store
+    figures alone are held back. With no erasure, both are served the hidden key's
+    conflict. Fails when the conflict read serves the row, whose two cities quote the
+    record the erasure is deleting, and which a page of one then holds in place of the
+    shown key's."""
+    answers: dict[str, list[Any]] = {}
+    statements: dict[str, list[Any]] = {}
+    for hidden in (side, ""):
+        store, reader, _ = await world(f"erased-{bool(hidden)}", hidden=hidden)
+        reader[0] = scope
+        if hidden:
+            assert (await _conflicts(50))[0] == BOTH
+        store.fences = [FENCE]
+        store.sent.clear()
+        answers[hidden] = await _answers()
+        statements[hidden] = list(store.sent)
+    shown = (SHOWN, False, scope.narrows)
+    assert answers[side] == answers[""] == [shown, shown, shown, ([], False, scope.narrows), shown]
+    assert statements[side] == statements[""]
+
+
+async def test_the_fence_is_read_after_the_statement_that_it_then_sends_again(
+    world: Build,
+) -> None:
+    """The erasure ledger is read after the conflict statement, so an erasure that started
+    while it ran is seen. With none, one statement is sent and the page is its own. When
+    the ledger holds a user the statement did not leave out, the statement is sent again
+    without that user's records and the ledger read again; a ledger that holds a new user
+    at each of `_PAGE_READINGS_MAX` readings answers 503 with no page, and one holding an
+    erasure of the namespace answers an empty page, as an erased namespace does. Fails when the ledger is
+    not read, or read only before the statement, which then serves a record an erasure
+    that started during it deletes."""
+    store, _, _ = await world("timing", hidden="later record")
+    assert (await _conflicts(50))[0] == BOTH
+    assert store.fence_reads == [1] and len(store.sent) == 1
+    store.sent.clear()
+    store.fence_reads.clear()
+    store.fences = [FENCE]
+    assert (await _conflicts(50))[0] == SHOWN
+    assert store.fence_reads == [1, 2] and len(store.sent) == 2
+    assert [params.get("users") for _, params in store.sent] == [None, [ERASED.lower()]]
+    store.sent.clear()
+    store.fence_reads.clear()
+    readings = range(1, past_time._PAGE_READINGS_MAX + 1)
+    store.fences = [past_time.Fence(users=frozenset(f"u{n}" for n in range(m))) for m in readings]
+    with pytest.raises(BackendUnavailableError):
+        await _conflicts(50)
+    assert store.fence_reads == list(readings)
+    store.sent.clear()
+    store.fence_reads.clear()
+    store.fences = [past_time.Fence(whole=True)]
+    assert await _conflicts(1) == ([], False, False)
+    assert store.fence_reads == [1]

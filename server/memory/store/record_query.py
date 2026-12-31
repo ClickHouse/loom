@@ -3,7 +3,8 @@ predicates over the typed field rows (one row per record), the count of its
 active records, the check of the records whose writer's memory row the request
 may not read, what a read for an audience left out of memory.record.query and
 memory.record.history (`audience_cost`, `history_audience_cost`), and the conflicts
-between the field values of records the request reads (`record_conflicts`)."""
+between the field values of records the request reads (`record_conflicts`). A read that
+an erasure's fence holds users for leaves their records out (`_unfenced`)."""
 
 from __future__ import annotations
 
@@ -535,6 +536,17 @@ def judges_writers(label: label_scope.LabelScope, namespace: str) -> bool:
     return bool(label_scope.removals_and(label, namespace, {}))
 
 
+def _unfenced(fenced_users: Sequence[str], params: dict[str, Any]) -> str:
+    """The term that leaves out of a read of records, or of their versions, the rows of
+    `fenced_users`, the users an erasure's fence holds, lowercased (`past_time.Fence`), as
+    `memory.record.query` at a past time drops a record of theirs, its value bound in
+    `params`; empty for no user, which binds nothing."""
+    if not fenced_users:
+        return ""
+    params["users"] = list(fenced_users)
+    return " AND lower(user_id) NOT IN {users:Array(String)}"
+
+
 async def record_history_start(
     org: str,
     namespace: str,
@@ -557,13 +569,10 @@ async def record_history_start(
     read says where the history it is served starts. It reads the namespace's whole range
     of the history, so a caller reads it only when its answer is needed. `fenced_users`
     are the users an erasure's fence holds, lowercased: their records are left out, as the
-    read drops them."""
+    read drops them (`_unfenced`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    terms = ""
-    if fenced_users:
-        terms = " AND lower(user_id) NOT IN {users:Array(String)}"
-        params["users"] = list(fenced_users)
+    terms = _unfenced(fenced_users, params)
     judged = judges_writers(label, namespace)
     if judged:
         terms += _hidden_by_writer(label, namespace, params)
@@ -681,24 +690,31 @@ ORDER BY detected_at DESC, schema_name, memory_key, field_name
 LIMIT {limit:UInt32}"""
 
 # The records a conflict row may quote to a request whose label scope leaves out rows of
-# the namespace: each record whose own row the condition admits after FINAL (`/*label*/`),
-# less, while it leaves out a removal of the namespace, each active record whose writer's
-# memory row at the key the request may not read (`_HIDDEN_BY_WRITER`), as
-# memory.record.query and memory.record.history leave them out (`hidden_records`).
+# the namespace, or that an erasure's fence holds users for: each record whose own row the
+# condition admits after FINAL (`/*label*/`), less the records of those users
+# (`_unfenced`), and, while the scope leaves out a removal of the namespace, each active
+# record whose writer's memory row at the key the request may not read
+# (`_HIDDEN_BY_WRITER`), as memory.record.query and memory.record.history leave them out
+# (`hidden_records`).
 _QUOTED_RECORDS = (
     "SELECT record_id FROM loom.memory_records FINAL WHERE org = {org:String} AND /*label*/"
 )
 
 
 async def record_conflicts(
-    input: Any, label: label_scope.LabelScope, *, ch: _CHClient | None = None
+    input: Any,
+    label: label_scope.LabelScope,
+    fenced_users: Sequence[str] = (),
+    *,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The conflict rows of memory.record.conflicts, `input.limit` + 1 at most, under
     `label`, the request's label scope of `input.namespace`. A conflict row carries no
     label columns and quotes the values of the two records its fold compared, so while the
-    scope leaves out rows of the namespace (`LabelScope.narrows`) a row is taken only when
-    both are records the request reads (`_QUOTED_RECORDS`), every read of records limited
-    by the request's schema and key filters. The judgement runs before the LIMIT, so the
+    scope leaves out rows of the namespace (`LabelScope.narrows`), or `fenced_users`, the
+    users an erasure's fence holds, lowercased, name any, a row is taken only when both
+    are records the request reads (`_QUOTED_RECORDS`), every read of records limited by
+    the request's schema and key filters. The judgement runs before the LIMIT, so the
     page and whether more follow are those of a namespace that never held a record the
     request may not read. Where it reads the writers' rows it runs as
     `record_history_start` does: a decision statement at sequential consistency, by the
@@ -708,8 +724,8 @@ async def record_conflicts(
     keyed = _record_keys(params, input.schema_name, input.memory_key)
     terms = keyed + (" AND resolved_at IS NULL" if input.open_only else "")
     judged = judges_writers(label, input.namespace)
-    if label.narrows:
-        quoted = _QUOTED_RECORDS + keyed
+    if label.narrows or fenced_users:
+        quoted = _QUOTED_RECORDS + keyed + _unfenced(fenced_users, params)
         if judged:
             quoted += _hidden_by_writer(
                 label,

@@ -1522,7 +1522,10 @@ The other labelled tables follow the same placement:
   `PROJECTION_BEHIND` past the wait. A request whose condition leaves out no row of the
   namespace reads the conflict rows alone and keeps its figures: no conflict row carries
   a label or is stored in a derived shadow, so every viewer of the namespace reads every
-  row that read takes.
+  row that read takes. A record of a user an unfinished erasure names is one no request
+  reads, under any condition: while the erasure ledger holds such a user, the statement
+  judges both records of every row the same way, those of that user left out
+  ([typed records](../features/memory/writing.md#typed-records)).
 - The session brief listing takes each brief's newest version, then the condition on it;
   a get, a delete and a close read a hidden brief as missing. A save reads the newest
   version whatever the caller may see (`held_current`), so it continues the revision

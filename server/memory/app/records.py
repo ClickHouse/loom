@@ -7,6 +7,7 @@ import functools
 import json
 import logging
 import math
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
@@ -24,6 +25,7 @@ from server.core.ch import caller_shaped, decision_reads, get_client, own_write_
 from server.core.datetimes import naive_utc_now, utc_now
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -57,7 +59,7 @@ from server.memory.api.models_records import (
     SchemaFieldOutput,
     SchemaLinkInput,
 )
-from server.memory.app import labels, record_publish
+from server.memory.app import labels, past_time, record_publish
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
 from server.memory.app.read_coverage import present_read_coverage
@@ -2283,16 +2285,18 @@ async def handle_memory_record_conflicts(
     input: MemoryRecordConflictsInput,
 ) -> MemoryRecordConflictsOutput:
     """The namespace's record conflicts the request reads both records of
-    (`record_query.record_conflicts`). Under a label scope that leaves out rows of the
-    namespace the read judges the conflict rows' records in its statement, reading records
-    and writers' rows the request is not served, so the scope holds the request's store
-    figures back before the first statement. Any other read takes the namespace's conflict
-    rows alone, and keeps them: a conflict row carries no label and none is stored in a
-    derived shadow, since a record write that carries a label, or folds over a record that
-    does, records none, so every viewer of the namespace reads every row the read takes. A
-    scope that judges records by their writers' rows reads ClickHouse's copy of those rows,
-    which under the Postgres authority trails their commits: the request first waits at
-    the namespace's delivery barrier, as where a record history starts is read."""
+    (`record_query.record_conflicts`), under the erasure fence (`_unfenced_conflicts`).
+    Under a label scope that leaves out rows of the namespace the read judges the conflict
+    rows' records in its statement, reading records and writers' rows the request is not
+    served, so the scope holds the request's store figures back before the first
+    statement. Any other read takes the namespace's conflict rows alone, and keeps them: a
+    conflict row carries no label and none is stored in a derived shadow, since a record
+    write that carries a label, or folds over a record that does, records none, so every
+    viewer of the namespace reads every row the read takes. A scope that judges records by
+    their writers' rows reads ClickHouse's copy of those rows, which under the Postgres
+    authority trails their commits: the request first waits at the namespace's delivery
+    barrier, as where a record history starts is read."""
+    started_s = int(time.time())
     label = await label_scope.scope(input.org, [input.namespace])
     if label.narrows:
         request_work.withhold_store_parts()
@@ -2300,7 +2304,7 @@ async def handle_memory_record_conflicts(
         from server.memory.app.search import pg_validation
 
         await pg_validation.admit_review_rows(input.org, [input.namespace])
-    rows = await record_query.record_conflicts(input, label, ch=get_client())
+    rows = await _unfenced_conflicts(input, label, started_s)
 
     def _val(raw: Any) -> Any:
         try:
@@ -2327,6 +2331,34 @@ async def handle_memory_record_conflicts(
     ]
     return MemoryRecordConflictsOutput(
         rows=served_conflicts(out), truncated=len(rows) > input.limit
+    )
+
+
+async def _unfenced_conflicts(
+    input: MemoryRecordConflictsInput, label: label_scope.LabelScope, started_s: int
+) -> list[dict[str, Any]]:
+    """The conflict rows of the request (`record_query.record_conflicts`) with no record of
+    a user an erasure's fence holds, as memory.record.query at a past time drops one: the
+    erasures unfinished at `started_s`, the request's start, or finished since
+    (`past_time._fence`). The ledger is read after the statement, so an erasure that
+    started while it ran is seen; when it holds a user the statement did not leave out,
+    the statement runs again without that user's records, so the page and its `truncated`
+    are those of a namespace that never held them. A fence over the namespace answers as
+    an erased namespace, with no row. A ledger that fails fails the request, and one that
+    holds a new user at each of `_PAGE_READINGS_MAX` readings answers 503."""
+    users: frozenset[str] = frozenset()
+    for _ in range(past_time._PAGE_READINGS_MAX):
+        rows = await record_query.record_conflicts(input, label, sorted(users), ch=get_client())
+        fence = await past_time._fence(input.org, input.namespace, started_s)
+        if fence.whole:
+            return []
+        if fence.users <= users:
+            return rows
+        users |= fence.users
+    raise BackendUnavailableError(
+        f"the erasure ledger changed during each of {past_time._PAGE_READINGS_MAX} readings "
+        "of the record conflicts; retry shortly",
+        operation="erasure_ledger",
     )
 
 

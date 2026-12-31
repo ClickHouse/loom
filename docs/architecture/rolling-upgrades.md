@@ -30447,6 +30447,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_record_conflicts_label_scope.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1162. **`memory.record.conflicts` serves no conflict row that quotes a record of a user an
+      unfinished erasure names** (no migration, setting, stored form or wire field;
+      `records._unfenced_conflicts`). N reads the erasure ledger after the conflict
+      statement, as `memory.record.query` at a past time does, and while it names a user
+      whose records the statement did not leave out, sends the statement again with that
+      user's records left out of the records a row may quote, before its `LIMIT`; a
+      ledger that names a new user at each of three readings answers 503
+      `BACKEND_UNAVAILABLE`, and an unfinished erasure of the namespace answers no row.
+      N reads the ledger once a request, and while a user erasure is unfinished sends the
+      statement and reads the ledger a second time. N-1 reads no ledger and serves those rows until the erasure
+      deletes them. While both serve, the page and its `truncated` can differ by the
+      replica that serves it while a user erasure in the org is unfinished. Both builds
+      read and write the same rows, so a rollback needs no step, and the upgrade needs no
+      operator step. `tests/unit/test_record_conflicts_label_scope.py` checks N's side;
+      the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

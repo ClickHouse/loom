@@ -25,7 +25,7 @@ from typing import Any
 
 import server.memory.app.records as h
 from server.memory.api.models_records import MemoryRecordConflictsInput, MemoryRecordHistoryInput
-from server.memory.app import past_time_records
+from server.memory.app import past_time, past_time_records
 from server.memory.domain.decision_people import MINING_PROCESS
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from tests.unit.schema_ddl import column_names, columns, ddl, ttl, view_select
@@ -214,7 +214,11 @@ def test_a_conflict_read_leaves_out_the_extractor_as_maker(monkeypatch) -> None:
         async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
             return rows
 
+    async def no_erasure(*_: Any) -> past_time.Fence:
+        return past_time.Fence()
+
     monkeypatch.setattr(h, "get_client", _Conflicts)
+    monkeypatch.setattr(past_time, "_fence", no_erasure)
     out = asyncio.run(
         h.handle_memory_record_conflicts(MemoryRecordConflictsInput(org="o", namespace="n"))
     )

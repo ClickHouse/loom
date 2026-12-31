@@ -266,7 +266,8 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     alone, and one keyed by the records' schema and keys. Then where the record history
     starts, which leaves out the versions of the active records those rows hide, and the
     record conflicts, whose rows quote only records the request reads, of the namespace
-    and of a schema's key."""
+    and of a schema's key, then with the records of a user an erasure's fence holds left
+    out, under the scope and under one that leaves out no row."""
     from server.memory.api.models_records import MemoryRecordConflictsInput
     from server.memory.store import record_query
 
@@ -280,6 +281,9 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await record_query.record_conflicts(conflicts, label, ch=ch)
     keyed = conflicts.model_copy(update={"schema_name": "vendor", "memory_key": "k1"})
     await record_query.record_conflicts(keyed, label, ch=ch)
+    fenced = ["erased-user"]
+    await record_query.record_conflicts(conflicts, label, fenced, ch=ch)
+    await record_query.record_conflicts(conflicts, LabelScope(targets=(NS,)), fenced, ch=ch)
 
 
 _RECORD_ID = "00000000-0000-4000-8000-000000000002"
