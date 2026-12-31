@@ -4273,14 +4273,17 @@ function AutoResolvedPanel({ active, wholeNamespace }: { active: boolean; wholeN
     [identity.org, identity.namespace, oldest, checkedVersion, wholeNamespace],
   );
 
+  // `memory.statuses` names no successor the reader may not read: a row retired behind one it
+  // cannot tell is taken as still retired behind this memory, which the guarded restore checks.
+  const retiredBehindOther = (r: AutoResolvedRow) =>
+    r.current?.status === "superseded" && r.current.superseded_by !== "" && r.current.superseded_by !== r.superseded_by;
   // A row retired again after an undo is retired, so the undo must be the later event, and
   // the row must no longer be retired behind that memory: an Undo record whose restore
   // failed names a row still retired. With the row's state unknown, Undo is offered: a
   // repeat Undo of a restored row answers restored.
   const undoneBefore = (r: AutoResolvedRow) => {
     const at = undone.get(r.memory_id);
-    const stillRetired =
-      r.current == null || (r.current.status === "superseded" && r.current.superseded_by === r.superseded_by);
+    const stillRetired = r.current == null || (r.current.status === "superseded" && !retiredBehindOther(r));
     return at != null && auditInstant(at) >= auditInstant(r.ts) && !stillRetired;
   };
   const known = (r: AutoResolvedRow) => undoneSince != null && auditInstant(r.ts) >= auditInstant(undoneSince);
@@ -4398,11 +4401,7 @@ function AutoResolvedPanel({ active, wholeNamespace }: { active: boolean; wholeN
     // Without the row it retired behind, an Undo could only be an unguarded restore.
     if (!r.superseded_by) return null;
     // A guarded restore cannot undo a later deletion or a different retirement.
-    if (
-      r.current?.status === "deleted" ||
-      (r.current?.status === "superseded" && r.current.superseded_by !== r.superseded_by)
-    )
-      return "gone";
+    if (r.current?.status === "deleted" || retiredBehindOther(r)) return "gone";
     return !wholeNamespace || known(r) ? "undo" : "checking";
   };
   const opensMemory = (r: AutoResolvedRow) =>

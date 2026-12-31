@@ -136,7 +136,7 @@ async def test_a_restatement_cannot_restore_an_old_timer(
                 existing=read,
                 memory_row=repeated,
                 inserted=False,
-                input=SimpleNamespace(if_match_sha256=""),
+                input=SimpleNamespace(if_match_sha256="", _revises=None),
             )
             await set_commit._land_plain_clickhouse(point, ch, high=False)
     insert.assert_not_awaited()

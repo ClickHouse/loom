@@ -376,10 +376,24 @@ async def flipped_onto(shard: int) -> list[Move]:
     """The flipped moves onto `shard` whose drop no run has claimed (`claim_drop`): until
     the target's next backup holds what they copied, no backup or batch log does, and a
     run claims the drop only once one does."""
+    return await _open_onto(shard, "flipped")
+
+
+async def claimed_onto(shard: int) -> list[Move]:
+    """The open moves onto `shard` whose drop a run claimed (`claim_drop`). A whole restore
+    names those it points at the shard it restores into (`retarget`), read on the lost shard
+    until then and on the new one after. No worker runs a move, so each one's source copy
+    stays, and every erasure batch of its namespace writes it (`draining`), until
+    `loom content move` runs it again."""
+    return await _open_onto(shard, "dropping")
+
+
+async def _open_onto(shard: int, step: str) -> list[Move]:
     rows = await pg.fetch(
         f"SELECT {_COLUMNS} FROM loom.content_moves "
-        "WHERE target = $1 AND ended_at IS NULL AND step = 'flipped' ORDER BY org, namespace",
+        "WHERE target = $1 AND ended_at IS NULL AND step = $2 ORDER BY org, namespace",
         shard,
+        step,
     )
     return [_move(r) for r in rows]
 
@@ -1007,6 +1021,7 @@ __all__ = [
     "check_no_split",
     "check_open",
     "claim_drop",
+    "claimed_onto",
     "copy",
     "copy_postings",
     "copy_term_df",
@@ -1027,6 +1042,7 @@ __all__ = [
     "sending",
     "sending_until",
     "sent",
+    "set_back_flip",
     "source_lost_onto",
     "spans",
     "tables",

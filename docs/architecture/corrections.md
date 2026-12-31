@@ -49,7 +49,10 @@ the content hash.
 
 An identifier is at most 512 characters; a memory's is its id, a report's at most 64
 characters, and a document's is its address whole, colons included. A per-reader copy of
-a connected source is not a reference and reads as absent.
+a connected source is not a reference and reads as absent. For a caller who is no admin
+of the namespace a report reference is read as private work, which no figure of the
+request counts, so another person's report reads as an absent one in the figures too
+([knowledge reports](knowledge-reports.md)).
 
 ## Opening and resuming
 
@@ -97,6 +100,19 @@ served with its `kind`, and a stage's with its `state`, alone: `ref` empty, `rev
 and `sha256` empty. A stage's `outputs` are served as the host gave them to every reader
 of the correction: Loom reads none of them, so one says nothing about whether a record
 exists. A token narrowed to one user's rows reaches no op of the family.
+
+Nor do the request's figures say whether a correction exists. `get`, `cancel`,
+`checkpoint` and `close` decide whether the caller administers the namespace before they
+read the correction by its id, whatever the read finds. For a caller who is no admin that
+read is private work (`ch.uncounted_in_request`): only the stored row says whether they
+opened the correction, and its rows and bytes would tell another person's correction from
+none. It counts in no `ch` or `pg` part of `Server-Timing` and in no statement figure of
+the ledger row, so another person's correction and a missing id give the same answer, the
+same statements and the same figures. An admin reads every correction, so their read
+stays counted. An opener who is no admin loses the figures of that one read; a cancel's
+read under the claim and the rest of their request stay counted. `apply` reads the
+correction only once the caller passed as an admin of the namespace
+([who accepts](#who-accepts)).
 
 `revision_text` carries `revision` as a decimal string: a memory version is above 2^53,
 which a JavaScript number rounds.
@@ -1064,6 +1080,10 @@ review.
 
 A build that does not serve `decision_reason` answers a rejected plan without it; the
 dashboard then shows no reason and `loom corrections show` prints `-`.
+
+A build that counts the first read of a call addressed by a correction's id for every
+caller reports figures that tell another person's correction from a missing id; its
+answers and its writes are the same ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
 A build that does not know the accept has no `knowledge.corrections.apply`, so a plan is
 accepted only through a build that has it. It serves a published row as any row: the

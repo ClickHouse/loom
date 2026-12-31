@@ -2733,6 +2733,41 @@ check does not apply there; a failed read of the cause is a skipped rule and mak
 report incomplete. Each read keeps only the refs of repositories the caller may read,
 before any item is read.
 
+A read of a namespace's refs counts only the refs of memories the caller reads: those
+inside the request's read scope whose head the request's label condition admits
+([labels](labels.md#reading-labelled-rows)). That covers `memory.health`'s count, samples
+and repositories, `namespace.validate`'s `event_stale` and its skip cause, the startup
+slot's list and gap line, and the out-of-date check of an instruction plan. A ref holds no
+label column, so where the condition leaves out rows of the namespace, the read leaves out
+the refs of each memory whose head it leaves out. It does so inside its own WHERE, before
+the 10,000-ref bound, reading those heads under the namespace's own name by the refs'
+identities, a set on `loom.memory`'s sort key (`event_refs._shown`). Past 1,000 identities
+(`sql.FINAL_INDEX_MAX_KEYS`) the set filters without narrowing the index, so the heads read
+covers the namespace's rows: pruning by a larger set costs more than reading them. So,
+wherever a read finishes within its time, whether the gap line shows, which repositories
+are listed, and whether a count is a lower bound depend on no memory hidden from the caller.
+Where the condition leaves out no row of the namespace, the read is of the refs alone and
+reads no head.
+
+Under a condition that leaves rows out, each of these reads grows with the namespace's
+memories, hidden ones included, not with its bound. With 10,000,000 memories in a namespace
+and one in five naming a PR, on an idle ClickHouse, the startup slot's refs read took 0.72 s
+and, where it listed nothing, its gap check 0.54 s more, against the 1.5 s the slot may take
+(`context_pack._START_READ_TIMEOUT_S`) for these and its other reads, while the pack's
+sections run beside it. Near that size, and sooner under load, the slot can run out of time:
+the pack then leaves it out, notes `out_of_date_unread`, and keeps every memory in its
+sections. ClickHouse stops the slot's reads when that cut fires, since the slot runs them
+read-only (`ch.stops_when_cut`), so a slot left out costs no more than its 1.5 s. So whether
+the slot survives the cut depends on how many memories the namespace holds that the caller
+cannot read. No bound on that work could leave them out while the refs hold no label column:
+a cap on refs or heads would include theirs, as the time the cut allows does.
+
+All three reads hold the request's store figures back by the scope before they read, as a
+read at keys does (`request_work.withhold_store_parts_under`): under a scope that reads a
+label column, or in an org that may hold a labelled row. The rows and bytes a read takes
+grow with the refs and heads it leaves out, and a granule at the edge of the namespace's
+refs can hold its derived shadow's.
+
 The refs leg (`server/memory/app/event_refs.py`) runs on every memory `link_memories`
 hands the linker, so it rides the link queue and its backfill. For each head it reads the
 text (`extract` in `server/memory/domain/event_refs.py`): `#4127`, `PR 4127`, `issue#12`,
@@ -3331,11 +3366,12 @@ written with, by its stamp and its text. Every record is stored under the target
 carries no label that names a namespace, and so is the row it is written with.
 `memory.record.write` refuses such a label, and every write of a decision's or another
 kind's row refuses one stored apart (`label_too_wide`, `detail.cause` `record`) before
-anything is stored: a `memory.set` path (`memory.set`, `memory.pin`, `memory.bulk_set`'s
-labelled entries, the kind and decision ops, `decision.review`'s corrections and accepted
-revisions, an accepted user correction's write, a curated document's import, a correction
-plan's item, a kept row's disclosure copy, a `memory.move` whose written row is one, or
-whose source is one while it keeps a redirect), each of which sets
+anything is stored: a `memory.set` path (`memory.set`, `memory.pin`, the labelled entries
+of `memory.bulk_set`, `memory.import` and `memory.set_from_messages` written alone, the
+kind and decision ops, `decision.review`'s corrections and accepted revisions, an accepted
+user correction's write, a curated document's import, a correction plan's item, a kept
+row's disclosure copy, a `memory.move` whose written row is one, or whose source is one
+while it keeps a redirect), each of which sets
 `MemorySetInput._kind_row` (judged again by the type a classify hook gives), whose label,
 joined with that of the version of the key it is served, is stored apart
 (`write._set_fetch_existing`), and again by its final type and tags when a held restatement
@@ -3382,9 +3418,10 @@ text, the record could be either's: it landed after another call's row, or its r
 stamped above a head from a faster clock. A record that no version before it states goes
 with the earliest later version that does. A record whose text no version holds is paired
 with none: a previous build wrote it beside a version it stored in the shadow, and it goes
-only when that version is redacted, which names its text. A record an erasure scrubbed,
-whose texts are emptied, goes with the newest live version at or before its stamp, and so
-does a record that states no text.
+only when that version is redacted, which names its text. A record that states no text goes
+with the newest live version at or before its stamp, and so does a record an erasure
+scrubbed, whose texts are emptied: the erasure writes it again above every version then
+written (`records.restamp_records`), so it goes with the version live when the erasure ran.
 
 A record is deleted when the version it was written with is redacted, by this call (the
 named one or one of its later copies) or by an earlier one, and is not of the run of
@@ -3465,12 +3502,22 @@ undoes the earlier `as_agent` ones of the same actor and content.
   review lease (`decision_review:<org>:<memory_id>`, 15 seconds), read the records and
   the head, write the record, then the projected attestation. A repeat by an actor who
   already stands at the current content, among the records the answer folds (for a
-  decision stored in a derived shadow, those made on a version the caller reads:
-  [labels](labels.md)), writes no record: its `verified_at` moves to the first whole
-  second after the newest record, so an event that made the memory stale reads fresh
-  again. An agent's or a service account's call over a person's own confirmation moves
-  `confirmed_at` instead and leaves `verified_at`. A revoke decides from the records, not
-  from the column, whether anything stands.
+  decision stored in a derived shadow, those made on a version the caller reads that its
+  projection folds too: [labels](labels.md)), writes no record: its `verified_at` moves
+  to the first whole second after the newest record the projection folds, so an event
+  that made the memory stale reads fresh again. An agent's or a service account's call
+  over a person's own confirmation moves `confirmed_at` instead and leaves
+  `verified_at`. A revoke decides from the records, not from the column, whether
+  anything stands, among the records the answer folds. The attestation of a decision
+  stored in a derived shadow is projected from the records every reader of its row
+  reads: those made on the version written over or on a version of its row key under
+  that version's label set that carries no removal entry that version does not
+  ([labels](labels.md)). Past the record limit among every record of its id, such a
+  decision's review writes from those records, `review_history_full` refuses past the
+  limit among the records its caller reads and, past it among every record, a withdraw
+  that would reopen the decision, and the review leg converges it from the same records;
+  neither reopens it or moves an edge of it back to live there, since a mark no reader
+  of its row reads may hold it rejected.
 - **A person's review.** `decision.review` takes the same lease, reads the head, the
   records, the decision's edges, the cited meeting's facts, the caller's verified emails
   and their write and admin roles on the namespace side by side, and decides on the head
@@ -3499,9 +3546,11 @@ undoes the earlier `as_agent` ones of the same actor and content.
   writes only what still differs, in this order: the status `expected_status` asks; the
   edges `edge_moves` names, where a standing mark moves live and kept edges to refused
   and an active decision with no mark moves refused edges back to live; then the
-  attestation (`sync_projection`). An edge that carries a privacy cause is never
-  rewritten: that cause is the cascade's handoff to purge the decision ([decision
-  lineage](decision-lineage.md)). A write still behind is the leg's to finish.
+  attestation (`sync_projection`), from the records every reader of the row reads. A
+  head that moved is read again with the records its writes fold. An edge that carries a
+  privacy cause is never rewritten: that cause is the cascade's handoff to purge the
+  decision ([decision lineage](decision-lineage.md)). A write still behind is the leg's
+  to finish.
 - **Which status the records ask.** `expected_status` decides from the newest reject, or
   withdraw that undoes one, and compares it with the head's `updated_at`, which every
   status write stamps. A standing mark asks `rejected` of a head written before its

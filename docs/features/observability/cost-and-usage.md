@@ -320,8 +320,10 @@ What the measures leave out:
   as `vector.replicas`, for the reads that fill a process cache; `labels.sets_by_id` for a
   label set read by id); the
   [query attribution](../../architecture/clickhouse.md#query-attribution) list names
-  them), a row whose `call_tag` is the zero UUID, which a build that mints no call tag
-  files ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)), and
+  them), the reads of an org's extractor serving index (`knowledge.extractor_serving`),
+  which a request may wait on but which run in no request, a row whose `call_tag` is the
+  zero UUID, which a build that mints no call tag files
+  ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)), and
   statements already rotated out of `system.query_log` count nothing. No caller chooses
   the call tag, so calls sent under one request id (`X-Request-Id`) count apart, each its
   own statements. A [held request](../../guides/debugging.md#1-capture-the-requests-ids),
