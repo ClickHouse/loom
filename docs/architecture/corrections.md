@@ -49,7 +49,10 @@ the content hash.
 
 An identifier is at most 512 characters; a memory's is its id, a report's at most 64
 characters, and a document's is its address whole, colons included. A per-reader copy of
-a connected source is not a reference and reads as absent.
+a connected source is not a reference and reads as absent. For a caller who is no admin
+of the namespace a report reference is read as private work, which no figure of the
+request counts, so another person's report reads as an absent one in the figures too
+([knowledge reports](knowledge-reports.md)).
 
 ## Opening and resuming
 

@@ -23,9 +23,10 @@ from __future__ import annotations
 import asyncio
 from typing import Any, NamedTuple
 
+from server.auth.fail_closed import noting_unverified_private
 from server.core import label_scope
 from server.core.background import gather_or_cancel
-from server.core.ch import own_write_reads
+from server.core.ch import own_write_reads, uncounted_in_request
 from server.knowledge.app import copy_freshness, gaps
 from server.knowledge.domain import corrections as correction_rules
 from server.knowledge.store import documents as documents_store
@@ -267,17 +268,31 @@ async def readable_reports(
     org: str, namespace: str, report_ids: list[str], *, admin: bool, person: str | None
 ) -> dict[str, dict[str, Any]]:
     """The reports among `report_ids` the caller reads, each as it is stored, by id, from
-    one statement; one that is absent and one the caller may not read are both left out."""
-    rows = await reports_store.latest_many(org, namespace, report_ids)
+    one statement; one that is absent and one the caller may not read are both left out.
+    For a caller who is no admin the statement is private work (`ch.uncounted_in_request`):
+    it reads the reports of other people, which no figure of the request may count. A
+    check of the label scope it takes there that cannot be verified still marks the
+    answer the server's (`fail_closed.noting_unverified_private`)."""
+    rows = await noting_unverified_private(
+        reports_store.latest_many(org, namespace, report_ids), uncounted_in_request(not admin)
+    )
     return {str(r["report_id"]): r for r in rows if _reads_report(r, admin=admin, person=person)}
 
 
-async def served_report(org: str, namespace: str, report_id: str) -> dict[str, Any] | None:
+async def served_report(
+    org: str, namespace: str, report_id: str, *, admin: bool
+) -> dict[str, Any] | None:
     """The latest version of one report for a read that serves it: None when it does not
     exist or the request's label scope leaves it out. `reports_store.latest` reads every
-    report, as the writes that share it must."""
-    row = await reports_store.latest(org, namespace, report_id)
-    if row is None or not label_scope.admits(row, await label_scope.scope(org, [namespace])):
+    report, as the writes that share it must. The scope is taken first and counted: it
+    does not depend on the report, and a check of it that cannot be verified marks the
+    answer the server's. For a caller who is no admin (`admin` False) the read is private
+    work (`ch.uncounted_in_request`): only its row says whether the report is the
+    caller's, and its rows and bytes would tell another person's report from none."""
+    scope = await label_scope.scope(org, [namespace])
+    with uncounted_in_request(not admin):
+        row = await reports_store.latest(org, namespace, report_id)
+    if row is None or not label_scope.admits(row, scope):
         return None
     return row
 
@@ -285,8 +300,8 @@ async def served_report(org: str, namespace: str, report_id: str) -> dict[str, A
 async def _read_report(
     org: str, namespace: str, report_id: str, *, admin: bool, person: str | None
 ) -> RefRead | None:
-    """A report as its filer or an admin reads it."""
-    row = await served_report(org, namespace, report_id)
+    """A report as its filer or an admin reads it (`served_report`)."""
+    row = await served_report(org, namespace, report_id, admin=admin)
     if row is None or not _reads_report(row, admin=admin, person=person):
         return None
     return RefRead(int(row["version"]), "", row["reporter"])

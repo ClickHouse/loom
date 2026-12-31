@@ -9,7 +9,6 @@ larger than a client accepts fails it too.
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -19,16 +18,14 @@ import yaml
 
 from scripts.codegen import served_skills as gen
 from scripts.codegen.served_skills import Served, ServedSkillError
+from tests._inner_run import run_inner
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_the_committed_served_skills_are_current() -> None:
-    r = subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / "codegen" / "served_skills.py"), "--check"],
-        capture_output=True,
-        text=True,
-        check=False,
+    r = run_inner(
+        [sys.executable, str(ROOT / "scripts" / "codegen" / "served_skills.py"), "--check"]
     )
     assert r.returncode == 0, r.stderr
 

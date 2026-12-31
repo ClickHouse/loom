@@ -226,6 +226,12 @@ _published: ContextVar[tuple[str, frozenset[str] | None] | None] = ContextVar(
 )
 
 
+# What `published_reads` raises when its wait fails and it was given no `skip`.
+UNPUBLISHED_ERRORS = (
+    ProjectionBehindError,
+    pg.PostgresUnavailableError,
+    pg.PgPoolBusyError,
+)
 _UNPUBLISHED = {
     ProjectionBehindError.code: "ClickHouse has not yet published every write the "
     "namespace committed; the report reads what it holds",
@@ -267,7 +273,7 @@ async def published_reads(
     if not down:
         try:
             sequential = await admit(org, namespaces)
-        except (ProjectionBehindError, pg.PostgresUnavailableError, pg.PgPoolBusyError) as e:
+        except UNPUBLISHED_ERRORS as e:
             if skip is None:
                 raise
             skip(f"{e.code}: {_UNPUBLISHED[e.code]}")
