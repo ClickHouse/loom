@@ -68,9 +68,9 @@ async def _similarities(
     org: str, namespace: str, draft_shown: str, peers: Sequence[ListedSkill]
 ) -> dict[ListedSkill, float] | None:
     """Cosine similarity of `draft_shown` against each peer's listing description, or None
-    if the embedder fails or times out. The peers are `namespace`'s skills and the built-in
-    ones, so an org's embedding route judges the call as text stored in `namespace`, the
-    draft and the built-in descriptions with it."""
+    if the embedder fails or times out. The call carries `namespace`'s skill descriptions,
+    the draft and the public built-in ones, so the org's embedding route judges it as text
+    stored in `namespace`."""
     texts = [draft_shown, *(listing_description(p.description) for p in peers)]
     try:
         with traced("skills.description_embed"), embedding_route.storing(org, namespace):

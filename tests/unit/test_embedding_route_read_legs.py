@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -22,10 +23,13 @@ from server.identity.domain.skill_descriptions import ListedSkill
 from server.llm import embedding_route
 from server.llm.embedding_route import Route
 from server.memory.app import handlers, instructions_plan, pipeline
+from server.memory.app.embedder_calibration import CalibrationResult, derive_thresholds
 from server.memory.app.pipeline_state import WorkflowState
 from server.observability import genai
+from tests.unit import skill_store
 from tests.unit.instructions_world import ORG, RULE, World, mid, plan
 from tests.unit.instructions_world import world as world  # the fixture
+from tests.unit.principals import acting_as, principal
 from tests.unit.switch_state import routes_read_now
 
 SPACE = "space-a"
@@ -215,12 +219,29 @@ async def test_an_attributed_captures_durable_check_is_its_derived_shadows_text(
 async def test_a_routed_orgs_skill_description_check_goes_to_its_route(
     endpoint: _Endpoint, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the check's embed names no namespace: the route holds it, and the check
-    falls back to exact matching alone."""
+    """Fails when the check's embed names no namespace, or one other than the checked
+    namespace: the route holds it, and the check falls back to exact matching alone."""
+    store = skill_store.install(monkeypatch)
+    for seq, act in enumerate(("save", "publish"), start=1):
+        store.add("ship", seq, act, 1, "1" * 64, namespace="P", description="Ship a release.")
+    calibration = replace(
+        derive_thresholds([0.85], [0.5], [0.1], embedder_model="test-model"),
+        instruction_close_threshold=0.9,
+    )
+
+    async def resolve(org: str, namespace: str) -> CalibrationResult:
+        return calibration
+
+    monkeypatch.setattr(skill_descriptions, "resolve_calibration", resolve)
+    monkeypatch.setattr(skill_descriptions, "no_semantic_embedder", lambda: False)
     monkeypatch.setattr(
         skill_descriptions, "get_embedder", lambda: FakeNGramEmbedder(dim=8, space=SPACE)
     )
-    peer = ListedSkill(namespace="P", name="ship", description="Ship a release.")
-    scores = await skill_descriptions._similarities(ORG, "P", "Cut a release.", [peer])
-    assert scores == {peer: pytest.approx(1.0)}  # the route's vectors are equal
-    assert endpoint.calls == [(ORG, ["Cut a release.", "Ship a release."])]
+    builtin = ListedSkill(namespace="", name="notes", description="Write notes.", builtin=True)
+    with acting_as(principal("viewer", namespaces=("P",))):
+        notes = await skill_descriptions.close_description_findings(
+            ORG, "P", "cut", "Cut a release.", listed=True, builtins=[builtin]
+        )
+    # The route's vectors are equal, so both peers are close in meaning.
+    assert [("close in meaning" in n.message) for n in notes] == [True, True]
+    assert endpoint.calls == [(ORG, ["Cut a release.", "Ship a release.", "Write notes."])]
