@@ -2175,21 +2175,28 @@ async def test_a_suite_hold_reads_the_shadow_as_private_work(
 
 
 @_SINCE
+@pytest.mark.parametrize("check", ["suite", "pattern", "deletion"])
 async def test_the_pass_leaves_uncounted_a_key_whose_head_was_written_since_its_page(
-    monkeypatch: pytest.MonkeyPatch, since: Any
+    monkeypatch: pytest.MonkeyPatch, since: Any, check: str
 ) -> None:
-    """The pass's checks of a page under a required suite that holds every text: a key
-    whose head was written since the page read it, under a label the caller does not read
-    or under its own, and a key whose head is the one the page read. Fails when the checks
-    leave the first, which the apply leaves as written since, counting it under `left` or
-    keeping its labels for the pass's audit row, or when they do not leave the second."""
+    """The pass's checks of a page under a required suite that holds every text, a
+    blacklist pattern that matches every value or a deletion that refuses every value: a
+    key whose head was written since the page read it, under a label the caller does not
+    read or under its own, and a key whose head is the one the page read. Fails when the
+    checks leave the first, which the apply leaves as written since, counting it under
+    `left` or keeping its labels for the pass's audit row, or when they do not leave the
+    second."""
     world = _World(monkeypatch, _READS_MINE)
-    world.required = True
+    world.required = check == "suite"
 
-    async def _not_forgotten(ch: object, items: list, rows: list) -> tuple[list, list]:
-        return list(items), []
+    async def _forgotten(ch: object, items: list, rows: list) -> tuple[list, list]:
+        return ([], list(rows)) if check == "deletion" else (list(items), [])
 
-    monkeypatch.setattr(memory_rollback.refusals, "without_forgotten", _not_forgotten)
+    async def _matched(rows: list, **_k: object) -> list:
+        return list(rows) if check == "pattern" else []
+
+    monkeypatch.setattr(memory_rollback.refusals, "without_forgotten", _forgotten)
+    monkeypatch.setattr(blacklist_guard, "matched_rows", _matched)
     plan = svc.RollbackPlan()
     for key, head in ((f"{_PREFIX}moved", 301), (f"{_PREFIX}kept", 300)):
         world.at[_SHADOW, key] = _row(_SHADOW, key, 200, f"{key} then", _OTHER)
@@ -2396,9 +2403,10 @@ async def test_a_batch_refused_at_every_round_answers_503(
 async def test_the_namespaces_own_batches_write_without_the_exact_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The apply of a key to reinstate in the namespace and in its shadow. Fails when the
-    namespace's batch is written with the exact head check, which only the shadow's take,
-    or the shadow's without it."""
+    """The apply of a key to reinstate in the namespace, which the caller reads whole, and
+    in its shadow. Fails when the namespace's batch is written with the exact head check,
+    which only a name whose rows the caller may not read whole takes, or the shadow's
+    without it."""
     world = _Applied(monkeypatch)
     commit = store.insert_versions_over_heads
     exact: dict[str, bool] = {}
