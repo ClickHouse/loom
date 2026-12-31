@@ -997,8 +997,9 @@ def _shown(
     section's order and `section.count` at most: what the answer lists and the scheduled
     pass counts. A fact with no live revision is left out: it changed after the section
     read it. So is a fact the revision names at another key, version or namespace than
-    the section found it at, and a fact whose count is kept by its id (harm reports,
-    days served) where the report reads the id at several keys. The revision read, over
+    the section found it at, except an unpin pin `_pin_copy` judges by its own row, and
+    a fact whose count is kept by its id (harm reports, days served) where the report
+    reads the id at several keys. The revision read, over
     the rows the report reads, decides it: the count of an id's write targets takes only
     the write away (`_apply`) and leaves the fact listed."""
     shown: list[tuple[_Listed, Mapping[str, Any]]] = []
