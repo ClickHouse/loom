@@ -102,7 +102,8 @@ def has_aliases_sql(column: str) -> str:
 # Whether a `loom.namespaces` row's `contact_email` is verified, so another spelling of
 # its owner: an SSO account's (no password) or one linked in `loom.sso_links`. Binds
 # `{org:String}`. Under ClickHouse-only it reads every org's SSO links: `loom.sso_links`
-# sorts by `email` first, so its `org` filter prunes nothing.
+# sorts by `email` first, so its `org` filter prunes nothing. A read that checks a verified
+# email by it takes in every org's links, and is private work inside a request.
 VERIFIED_EMAIL_SQL = (
     "(password_hash = '' OR (org, namespace, contact_email) IN ("
     "SELECT org, namespace, email FROM loom.sso_links FINAL"

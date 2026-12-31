@@ -434,12 +434,12 @@ ORDER BY granted_at DESC, subject DESC
 # spelling (`gate`). `shared` is 1 when two accounts hold the spelling. A verified alias has
 # one holder: the claim check, under the org's alias lease, refuses an address another
 # person holds (`alias_rows.judge`), and `{held}` maps each address to one handle.
-# `grants.list`, its member count and `grants.resolve` fold by this one map. It reads every
-# account of the org, `loom.namespaces` being sorted by `(org, namespace)`, and through its
-# verified-email check every org's SSO links: `loom.sso_links` sorts by `email` first, so
-# its `org` filter prunes nothing. So a statement that folds by it is private work inside a
-# request (`ch.uncounted_in_request`), which counts none of it, as the account registry's
-# other reads for one subject are (`server.auth.aliases._rows`).
+# `grants.list`, its member count and `grants.resolve` fold by this one map. Under
+# ClickHouse-only it reads every account of the org, `loom.namespaces` being sorted by
+# `(org, namespace)`, and through its verified-email check every org's SSO links
+# (`VERIFIED_EMAIL_SQL`). So a statement that folds by it is private work inside a request
+# (`ch.uncounted_in_request`), as the account registry's other reads for one subject are
+# (`server.auth.aliases._rows`), and the request counts none of that statement.
 _PERSON_OF = """
             SELECT spelling, min(via_alias) AS alias_only,
                    alias_only = 1 AND length(spelling) != lengthUTF8(spelling) AS stranded,

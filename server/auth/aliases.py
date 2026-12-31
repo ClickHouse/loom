@@ -338,7 +338,8 @@ async def _rows(
     The read is private work inside a request (`ch.uncounted_in_request`), as the other
     reads of a subject's accounts and aliases are (`_tie_rows`, `account_handles`,
     `alias_rows.admitted`): under ClickHouse-only it takes in every account of the org,
-    `loom.namespaces` being sorted by `(org, namespace)`, and the aliases of every person,
+    `loom.namespaces` being sorted by `(org, namespace)`, every org's SSO links where it
+    checks a verified email (`VERIFIED_EMAIL_SQL`), and the aliases of every person,
     `loom.person_aliases` by `(org, person, address)`, and whether a cached read runs at
     all depends on other principals' changes. So the request counts none of it, whoever
     the subject is. A failure still raises."""
@@ -1107,9 +1108,20 @@ async def held_by_loom_principal(org: str, email: str, *, ch: object | None = No
     other replicas' writes; under the Postgres authority the grants and the accounts with
     their links are read from their heads first (`pg_grants.subject_held`,
     `_account_held`), and the statement reads the ledger alone. Raises when any of it
-    cannot be read, or before the grants' or the links' copy has passed."""
+    cannot be read, or before the grants' or the links' copy has passed.
+
+    The statement reads the org's whole ledger on a false answer, and under ClickHouse-only
+    every account of the org and every org's SSO links (`VERIFIED_EMAIL_SQL`), so inside a
+    request it is private work under either authority and the request counts none of it,
+    the person's own rows included, as with a grant fold."""
     from server.core import pg, pg_grants
-    from server.core.ch import class_timeout_s, get_client, own_write_reads, statement_timeout
+    from server.core.ch import (
+        class_timeout_s,
+        get_client,
+        own_write_reads,
+        statement_timeout,
+        uncounted_in_request,
+    )
     from server.core.event_source import ALL_EVENTS
 
     e = email.lower()
@@ -1131,7 +1143,7 @@ async def held_by_loom_principal(org: str, email: str, *, ch: object | None = No
         """
     # No sort key orders the ledger by subject, so a false answer reads the org's whole
     # ledger: the DDL class's deadline, as an erasure's whole-org count takes.
-    with own_write_reads(), statement_timeout(class_timeout_s("ddl")):
+    with own_write_reads(), statement_timeout(class_timeout_s("ddl")), uncounted_in_request():
         rows = await client.query_all(sql, params={"org": org, "e": e})  # type: ignore[attr-defined]
     return bool(rows)
 

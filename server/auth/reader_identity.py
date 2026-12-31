@@ -188,8 +188,9 @@ _ROWS_MAX: Final = 128
 # verified alias `aliases` matches, a row of its person with no password and no link; at
 # most `limit` rows. The outer SELECT carries the LIMIT: after a bare UNION ALL it binds its
 # last branch. It takes in every account of the org, `loom.namespaces` being sorted by
-# `(org, namespace)`, and every org's SSO links: `loom.sso_links` sorts by `email` first, so
-# its `org` filter prunes nothing. So it is private work inside a request
+# `(org, namespace)`, and every org's SSO links twice: in the verified-email check
+# (`VERIFIED_EMAIL_SQL`) and in the join of the links, whose `org` filter prunes nothing,
+# `loom.sso_links` sorting by `email` first. So it is private work inside a request
 # (`resolve_reader`), and the request counts none of it.
 _CONTACT_ROWS_SQL: Final = """
 SELECT * FROM (

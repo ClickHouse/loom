@@ -289,8 +289,9 @@ What the measures leave out:
   memories it cites, the grant and namespace registry reads of a request's access checks
   and scope, the subject reads of `server.auth.aliases` and every read in
   `server.auth.alias_rows`, the statement that folds a grant listing's, a member count's
-  or a grant resolution's spellings onto their people, a reader's contact rows and the
-  mail guard's person stores
+  or a grant resolution's spellings onto their people, a reader's contact rows, the mail
+  guard's person stores, the addresses an admin mail goes to, the contact rows of
+  `admin.users` and the principal check of `person.export`
   ([sharing](../../architecture/sharing.md#read-cost)),
   `labels.sets_by_id` for a label set read by id)) and statements already rotated out of
   `system.query_log` count nothing. A request id a caller chose (`X-Request-Id`) and

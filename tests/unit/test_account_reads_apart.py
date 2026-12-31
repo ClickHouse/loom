@@ -1,18 +1,22 @@
-"""The reads that take in every account or alias of an org run as private work inside a
-request. Under ClickHouse-only `loom.namespaces` is sorted by `(org, namespace)`,
-`loom.person_aliases` by `(org, person, address)` and `loom.sso_links` by `(email, org,
-namespace)`, so a read of the accounts that hold an address, or of the aliases at an
-address, takes in every such row of the org, a read of an org's links every org's links,
-and a read of one person's aliases the rest of their granules. Those reads are the grant folds of
-`grants.list`, `grants.resolve` and a namespace's member count (the statement that folds
-each granted spelling onto its person), a reader's contact rows
-(`reader_identity.resolve_reader(s)`), the mail guard's person stores
-(`mail_guard.facts_for`) and the alias claim check's reads (`server.auth.alias_rows`). The request counts the same statements, rows and bytes, the
-same `ch` and `pg` parts of `Server-Timing` and the same figures on its ledger row whether
-the org holds other principals' accounts, aliases and links or not, and answers the same.
-Each statement runs on clickhouse-local over the production tables, and its rows read are
-clickhouse-local's own progress; the Postgres authority's reads are checked with reads
-that note what a store's client notes."""
+"""The reads that take in every account or alias of an org, or every org's SSO links, run
+as private work inside a request. Under ClickHouse-only `loom.namespaces` is sorted by
+`(org, namespace)`, `loom.person_aliases` by `(org, person, address)` and `loom.sso_links`
+by `(email, org, namespace)`. So a read of the accounts that hold an address, or of the
+aliases at an address, takes in every such row of the org; a read of an org's links takes
+in every org's links; and a read of one person's aliases takes in the rest of their
+granules. Those reads are the grant folds of `grants.list`, `grants.resolve` and a
+namespace's member count (the statement that folds each granted spelling onto its
+person), a reader's contact rows (`reader_identity.resolve_reader(s)`), the mail guard's
+person stores (`mail_guard.facts_for`), the alias claim check's reads
+(`server.auth.alias_rows`), the admins a join mails (`namespaces.login_emails`), the
+users' contact rows of `admin.users` (`admin_users._contacts`) and the principal check of
+`person.export` (`aliases.held_by_loom_principal`). The request counts the same
+statements, rows and bytes, the same `ch` and `pg` parts of `Server-Timing` and the same
+figures on its ledger row whether the stores hold other principals' accounts, aliases
+and links, and another org's links, or not, and answers the same. Each statement runs on
+clickhouse-local over the production tables, and its rows read are clickhouse-local's
+own progress; the Postgres authority's reads are checked with reads that note what a
+store's client notes."""
 
 from __future__ import annotations
 
@@ -28,8 +32,9 @@ from server.auth import alias_rows, aliases, pg_alias_rows, pg_sso_links, reader
 from server.core import ch, grant_cache, leases, pg, request_work
 from server.erasure.app import speaker_entries
 from server.identity.api.models_grants import GrantsListInput, GrantsResolveInput
-from server.identity.app import grants, namespace_inventory
+from server.identity.app import admin_users, grants, namespace_inventory
 from server.identity.store import grants as grants_repo
+from server.identity.store import namespaces
 from server.knowledge.app import mail_guard, org_identity
 from server.knowledge.store import person_addresses
 from server.observability.event_args import request_work_columns
@@ -39,7 +44,14 @@ from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read, run
 ORG = "o"
 # The query tag of the request, and the op its first word names.
 TAG, OP = "grants.list req-1", "grants.list"
-_TABLES = ("namespace_grants", "namespaces", "sso_links", "person_aliases")
+_TABLES = (
+    "namespace_grants",
+    "namespaces",
+    "sso_links",
+    "person_aliases",
+    "agent_events",
+    "agent_events_private",
+)
 # The namespace's grants, the same in every world: one person under two spellings.
 _GRANTS = """INSERT INTO loom.namespace_grants
 (org, namespace, subject, role, granted_at, granted_by, revoked_at, version, status) VALUES
@@ -71,6 +83,11 @@ _OTHERS = (
     " SELECT 'o', concat('member', toString(number)),"
     " concat('member', toString(number), '@mail.example.com'), 'user', 'verified',"
     " concat('member', toString(number)), 1 FROM numbers(300)",
+    # Another org's links: `loom.sso_links` sorts by email first, so they sort among the
+    # org's own.
+    "INSERT INTO loom.sso_links (email, org, namespace, linked, linked_by, linked_at, version)"
+    " SELECT concat('other', toString(number), '@other.example'), 'p',"
+    " concat('home-other', toString(number)), 1, 'admin', now64(3), 1 FROM numbers(300)",
     # Merged, as a store's parts come to be: a person's rows share granules with others'.
     *(f"OPTIMIZE TABLE loom.{t} FINAL" for t in ("namespaces", "sso_links", "person_aliases")),
 )
@@ -78,7 +95,8 @@ _OTHERS = (
 
 @pytest.fixture(scope="module")
 def worlds(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
-    """Two orgs' stores that differ only in other principals' accounts, links and aliases.
+    """Two stores that differ only in other principals' accounts, links and aliases, and in
+    another org's links.
     The cases on them run real SQL, so they skip without the `clickhouse` binary."""
     if CLICKHOUSE is None:
         pytest.skip("clickhouse binary not installed")
@@ -387,6 +405,50 @@ async def test_an_alias_row_read_counts_no_work_on_the_request(
     assert crowded.comments and set(crowded.comments) == {OP}
 
 
+async def _admins_mailed() -> Any:
+    return await namespaces.login_emails(ORG, ["eve", "pat@example.com", "lee"])
+
+
+async def _users_contacts() -> Any:
+    rows = await admin_users._contacts(ch.get_client(), ORG, ["eve", "pat"])
+    return sorted((r["subject"], r["contact"], r["verified_email"]) for r in rows)
+
+
+async def _principal_check() -> Any:
+    return await aliases.held_by_loom_principal(ORG, "box@example.com")
+
+
+@pytest.mark.parametrize(
+    ("read", "answer"),
+    [
+        (_admins_mailed, ["eve@example.com", "pat@example.com"]),
+        (
+            _users_contacts,
+            [
+                ("eve", "eve@example.com", "eve@example.com"),
+                ("pat", "pat@example.com", "pat@example.com"),
+            ],
+        ),
+        (_principal_check, False),
+    ],
+    ids=["admins mailed", "users' contacts", "principal check"],
+)
+async def test_another_read_of_every_orgs_links_counts_no_work_on_the_request(
+    worlds: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    read: Callable[[], Awaitable[Any]],
+    answer: Any,
+) -> None:
+    """Fails when a statement that checks a verified email counts on the request: under
+    ClickHouse-only it reads every org's SSO links, and every account of the org. They are
+    the admins `namespace.join`, a source's removal and an org deletion mail, the users'
+    contact rows of `admin.users`, and `person.export`'s check of whether an address
+    names a Loom principal, which also reads the org's whole ledger on a false answer."""
+    alone, crowded = await _apart(monkeypatch, worlds, read)
+    assert crowded.answer == answer
+    assert crowded.comments and set(crowded.comments) == {OP}
+
+
 @pytest.fixture
 def other_person_stores(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     """The mail guard's stores beside the account registry and the aliases, each a read
@@ -481,6 +543,7 @@ _HELD, _ACCOUNTS = (pg_alias_rows, "held"), (pg_alias_rows, "accounts")
         ([_ACCOUNTS], _directory_persons),
         ([(pg_alias_rows, "directory_page")], _retirement_page),
         ([_HELD], _retirement_reread),
+        ([(pg, "fetch_rows")], _admins_mailed),
     ],
     ids=[
         "grant fold",
@@ -495,6 +558,7 @@ _HELD, _ACCOUNTS = (pg_alias_rows, "held"), (pg_alias_rows, "accounts")
         "directory persons",
         "retirement page",
         "retirement re-read",
+        "admins mailed",
     ],
 )
 async def test_a_postgres_registry_read_counts_no_work_on_the_request(
@@ -525,24 +589,24 @@ async def test_a_postgres_grant_page_counts_its_grant_reads(
     """Under the Postgres authority the page reads the namespace's grants in statements of
     their own, which read no account (`_granted_subjects`, `_pg_people`), so the request
     counts both; the read of the granted spellings' accounts alone is private work."""
-    sent: list[str] = []
+    bag = request_work.RequestWork()
+    counted: dict[str, bool] = {}
 
     async def fetch_rows(sql: str, *_: Any) -> list[dict[str, Any]]:
         request_work.note_pg_statement(1.0)
         if sql == grants_repo._PG_PERSON_ROWS:
-            sent.append("accounts")
+            counted["accounts"] = request_work.current() is bag
             return []
         if "SELECT DISTINCT subject" in sql:
-            sent.append("subjects")
+            counted["subjects"] = request_work.current() is bag
             return [{"subject": "pat@example.com"}]
-        sent.append("page")
+        counted["page"] = request_work.current() is bag
         return []
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
     monkeypatch.setattr(grants_repo, "_default_client", lambda: None)
-    bag = request_work.RequestWork()
     with request_work.http_owner({}), request_work.bind(bag), ch.query_tag(TAG):
         await grants_repo.people_page(ORG, "mine", after=None, limit=10, held={})
-    assert sent == ["subjects", "accounts", "page"]
+    assert counted == {"subjects": True, "accounts": False, "page": True}
     assert bag.pg_statements == 2

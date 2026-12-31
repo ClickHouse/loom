@@ -1289,6 +1289,13 @@ path, and of whose an address is, do too:
 - the mail guard's person stores (`mail_guard.facts_for`), which a mail source's
   assignment, its preview and a `knowledge.source.update` with mail fields read: each
   holds other people's addresses;
+- the other reads that check a verified email: the addresses of the admins a
+  `namespace.join` request, a source's removal or an org deletion mails
+  (`namespaces.login_emails`), the users' contact rows of `admin.users`
+  (`admin_users._contacts`), and whether an address names a Loom principal for
+  `person.export` (`aliases.held_by_loom_principal`), which also reads the org's whole
+  ledger on a false answer. Under ClickHouse-only each reads every org's SSO links, and
+  the request counts none of it, the org's own rows included;
 - the org's namespace kinds (`namespace_kinds`), which under ClickHouse-only read every
   namespace of the org, and the registry snapshots the Postgres authority keeps of an
   org's kinds and classification (`registry_snapshots.OrgSnapshots`);

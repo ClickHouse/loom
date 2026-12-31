@@ -29497,20 +29497,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_past_time_heads_pg.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1135. **A grant fold, a reader's contact rows and the alias reads count in no request's
-      work** (no migration, no setting, no wire field; no stored row changes shape).
-      Inside an HTTP request, N runs as private work (`ch.uncounted_in_request`) the
-      subject reads of `server.auth.aliases` and every read in `server.auth.alias_rows`,
-      the statement that folds each spelling granted on a namespace, or asked about, onto
-      its person for `grants.list`, `grants.resolve` and a namespace's member count
-      (`grants._PERSON_OF`; under the Postgres authority the read of the spellings'
-      accounts, `grants._person_of`), a reader's contact rows
-      (`reader_identity.resolve_reader` and `resolve_readers`) and the mail guard's person
-      stores (`mail_guard.facts_for`). Under ClickHouse-only those reads take in every
-      account or alias of the org, a grant fold's statement the namespace's grants too,
-      and each that checks a verified email or joins a link every org's SSO links:
-      `loom.sso_links` sorts by `email` first, so its `org` filter prunes nothing. Their
-      statements count in no `ch` or `pg` part of `Server-Timing` and in none of the
+1135. **A grant fold, a reader's contact rows, the alias reads and the other reads of
+      every org's SSO links count in no request's work** (no migration, no setting, no
+      wire field; no stored row changes shape). Inside an HTTP request, N runs as private
+      work (`ch.uncounted_in_request`) the subject reads of `server.auth.aliases` and
+      every read in `server.auth.alias_rows`, the statement that folds each spelling
+      granted on a namespace, or asked about, onto its person for `grants.list`,
+      `grants.resolve` and a namespace's member count (`grants._PERSON_OF`; under the
+      Postgres authority the read of the spellings' accounts, `grants._person_of`), a
+      reader's contact rows (`reader_identity.resolve_reader` and `resolve_readers`), the
+      mail guard's person stores (`mail_guard.facts_for`), the addresses an admin mail
+      goes to (`namespaces.login_emails`), the contact rows of `admin.users`
+      (`admin_users._contacts`) and the principal check of `person.export`
+      (`aliases.held_by_loom_principal`). Under ClickHouse-only those reads take in every
+      account or alias of the org; a grant fold's statement also reads the namespace's
+      grants, and the principal check the org's ledger; and a read that checks a verified
+      email or joins a link reads every org's SSO links (`grant_sql.VERIFIED_EMAIL_SQL`).
+      Their statements count in no `ch` or `pg` part of `Server-Timing` and in none of the
       ledger row's statement figures, and carry the op alone in `log_comment`
       (`ch.op_named`), so `cost.summary`'s compute CPU leaves them out. N-1 counts every
       one of those reads in the request. While both serve, a request's figures and its
