@@ -139,8 +139,8 @@ def test_a_private_pass_records_the_code_and_the_counts_and_nothing_else(
 def test_a_private_pass_that_declares_nothing_records_only_its_interval_as_its_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a private pass with no declared count gains a detail or another field
-    than its interval and wait, or when that wait is the one the loop chose rather than the
+    """Fails when a private pass with no declared count gains a detail or a field other than
+    its interval and wait, or when that wait is the one the loop chose rather than the
     interval: an idle, behind or retry wait would tell how the private work went."""
     with pass_context.ensure_pass(WORKER) as ctx:
         ctx.private_work = True
@@ -167,7 +167,7 @@ def test_a_pass_that_did_no_private_work_keeps_its_counts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a count declared by a pass that touched no private source is lost, or
-    when its row records another wait than the one its loop chose."""
+    when its row records a wait other than the one its loop chose."""
     with pass_context.ensure_pass(WORKER) as ctx:
         ctx.outcome = {"items_done": 2}
         pass_context.public_counts(**COUNTS)

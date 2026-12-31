@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from server.core import instances
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration import _in_process
 from tests.integration._archived import post, served, token  # noqa: F401 — fixture reuse
 from tests.integration._catalog import person, private_channel
@@ -247,9 +248,13 @@ def test_a_namespace_erasure_deletes_its_index_lines(
     assert r.status_code == 200, r.text[:500]
     out = r.json()
     assert out["status"] == "completed", out
-    [step] = [s for s in out["steps"] if s["step"] == "knowledge_catalog_index.delete"]
+    # The answer names the step without its rows; the audit row keeps the counts.
+    erasure_counts.withheld(out)
+    assert "knowledge_catalog_index.delete" in {s["step"] for s in out["steps"]}
+    steps, census = erasure_counts.kept(ch_client, out["erasure_id"])
+    step = steps["knowledge_catalog_index.delete"]
     assert int(step["rows_affected"]) == len(SOURCES) + 1  # the lines and the marker
-    assert out["census"]["loom.knowledge_catalog_index"] == 0
+    assert census["loom.knowledge_catalog_index"] == 0
     count = ch_client.query(
         "SELECT count() FROM loom.knowledge_catalog_index"
         " WHERE org = {org:String} AND namespace = {ns:String}",

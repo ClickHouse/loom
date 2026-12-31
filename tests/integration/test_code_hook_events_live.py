@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.slow  # two erasure sagas
@@ -209,7 +210,8 @@ def test_hook_events_are_stored_once_and_erased_by_poster_and_namespace(
 
     admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
     result = _erase(control_plane_url, admin, org, "user_id", alice)
-    steps = {s["step"]: s for s in result["steps"]}
+    erasure_counts.withheld(result)
+    steps, _ = erasure_counts.kept(ch_client, result["erasure_id"])
     assert steps["code_search_trace.delete"]["rows_affected"] == 3
     left = _rows(ch_client, org, ns, final=False)
     assert [(row[0], row[1], row[-2], row[-1]) for row in left] == [
@@ -222,4 +224,6 @@ def test_hook_events_are_stored_once_and_erased_by_poster_and_namespace(
     assert r.status_code == 200, r.text
     status = r.json()
     assert status["status"] == "completed", status
-    assert status["residue_count"] == 0 and "loom.code_hook_events" not in status["residue"]
+    erasure_counts.withheld(status)
+    census = erasure_counts.ledger_census(ch_client, result["erasure_id"])
+    assert census.get("loom.code_hook_events", 0) == 0 and not any(census.values()), census
