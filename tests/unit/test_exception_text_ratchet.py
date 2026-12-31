@@ -132,6 +132,9 @@ BASELINE = {
     "server/identity/app/collections.py": 1,
     # consent.WrongAccount: its one Loom-written sentence, naming no account.
     "server/identity/app/delegation.py": 1,
+    # RouteFailure.why: Loom-written (a status, a kind, the org admin's own host), never
+    # the endpoint's text.
+    "server/identity/app/embedding_route_verify.py": 1,
     "server/identity/app/history_policy.py": 1,
     "server/identity/app/history_policy_ops.py": 2,
     # absorb_source.BadAddress: Loom-written, it names the address shape it expects and
