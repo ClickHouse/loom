@@ -125,7 +125,9 @@ listed in [system overview](system-overview.md#deployment-topology).
   passes its own token names the row's identity instead, so two writers of one row land it
   once: `conversation.save_message` writes a new transcript row this way. A memory write's
   co-occurrence edges carry a token drawn for that write, and a failure recorded for the
-  projection repair keeps it (`edges_write_token`): the replay sends the same token, so a
+  projection repair keeps it (`edges_write_token`) with the write's time
+  (`edges_written_at`): the replay sends the same token and dates its edges then, in the
+  partition the write's edges went to, since a token is known within one partition only. A
   pair whose edge landed before its key link failed is observed once, for as long as the
   table's deduplication window holds the token. An
   `INSERT … SELECT` whose retry selects again what is left, such as a page of a source's

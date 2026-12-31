@@ -13,14 +13,15 @@ from typing import Any
 
 from server.core import governance_journal, pg
 from server.core.ch import get_client
+from server.core.datetimes import naive_utc_now
 from server.core.repo_base import query_all_sliced
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.app import entity_resolution, graph_holders, projections, set_entities
 from server.memory.app.edge_repair import end_overtaken_edges
 from server.memory.app.projection_errors import (
     EDGES_LINKED_PAIRS,
-    EDGES_WRITE_TOKEN,
     bulk_projection_payload,
+    edges_write_payload,
     record_input_projection_failure,
 )
 from server.memory.app.projection_failures import (
@@ -49,6 +50,7 @@ async def project_memory_set_entities(
     ents: list[str] | None = None,
     content_sha256: str,
     high: bool = False,
+    row: Mapping[str, Any] | None = None,
 ) -> int:
     """Fail-open entity projection for a single `memory.set`.
 
@@ -63,7 +65,8 @@ async def project_memory_set_entities(
     edges if the row changed meanwhile (`end_overtaken_edges`), which can find them
     only once they are flushed (`wait_visible`). A failed read or write of it is recorded
     before it raises, for the projection repair to replay under the same test of the
-    value, but for a 'high' row, whose content no failure payload names.
+    value, but for a 'high' row, whose content no failure payload names. `row`: the
+    `loom.memory` row the write stored, whose entity list that record keeps.
     """
     from server.observability.otel import traced
 
@@ -98,7 +101,7 @@ async def project_memory_set_entities(
     # A revision that ran first closed what it dropped already: this value is not current.
     # A row made 'high' holds these edges only if it still names every entity.
     key = (str(input.agent), str(input.user_id), str(input.session_id), memory_key)
-    write_token = projections.new_write_token()
+    write_token, written_at = projections.new_write_token(), naive_utc_now()
     try:
         if not await graph_holders.rows_holding(
             input.org,
@@ -118,6 +121,7 @@ async def project_memory_set_entities(
                     ch=ch,
                     wait_visible=wait_visible,
                     write_token=write_token,
+                    written_at=written_at,
                 ),
                 entity_resolution.resolve_entities_for_write(
                     input.org, input.namespace, ents, ch=ch
@@ -134,7 +138,7 @@ async def project_memory_set_entities(
                 memory_keys=[memory_key],
                 payload={
                     **bulk_projection_payload(bulk_like, [result], error=e),
-                    EDGES_WRITE_TOKEN: write_token,
+                    **edges_write_payload(write_token, written_at, [row] if row else []),
                 },
                 source_operation="memory.set",
                 source_resource_id=f"memory.set:{memory_id}",
@@ -643,7 +647,7 @@ async def project_revised_edges(
     write = write.model_copy(update={"entries": [entry]})
     version = (results[0].memory_id, entry.memory_key, projections.value_sha256(entry))
     linked: list[tuple[str, str]] = []
-    write_token = projections.new_write_token()
+    write_token, written_at = projections.new_write_token(), naive_utc_now()
     try:
         if same_value:
             linked = await edge_row_links.pairs_at(
@@ -660,6 +664,7 @@ async def project_revised_edges(
                 ch=ch,
                 wait_visible=True,
                 write_token=write_token,
+                written_at=written_at,
                 linked=set(linked),
             ),
             entity_resolution.resolve_entities_for_write(write.org, write.namespace, ents, ch=ch),
@@ -677,7 +682,7 @@ async def project_revised_edges(
             payload={
                 **bulk_projection_payload(write, results, error=e),
                 EDGES_LINKED_PAIRS: [list(pair) for pair in linked],
-                EDGES_WRITE_TOKEN: write_token,
+                **edges_write_payload(write_token, written_at, [row]),
             },
             source_operation=op,
             source_resource_id=f"{op}:{results[0].memory_id}",

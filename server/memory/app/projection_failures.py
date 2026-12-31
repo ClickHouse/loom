@@ -47,8 +47,6 @@ from server.llm.identity import IdentityUnread, reads_writer
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.app import intent_marks
 from server.memory.app.projection_errors import (
-    EDGES_LINKED_PAIRS,
-    EDGES_WRITE_TOKEN,
     LANDED_ENTRIES,
     LANDED_RESULTS,
     TRIPLES_ARRIVED_AT,
@@ -1779,11 +1777,8 @@ async def _retry_graph_projection(
         raise ValueError("graph projection retry requires entries/results payload")
 
     from server.embedding import get_embedder
-    from server.memory.app.projections import (
-        value_sha256,
-        write_entity_edges,
-        write_entity_vectors,
-    )
+    from server.memory.app.edge_replay import replay_edges
+    from server.memory.app.projections import value_sha256, write_entity_vectors
 
     bulk_input = MemoryBulkSetInput(
         org=failure.org,
@@ -1862,12 +1857,8 @@ async def _retry_graph_projection(
         # count its rows again next pass. The failure's id is the dedup token, or for
         # edges the token of the write that failed: one of its inserts may have landed.
         elif failure.projection == "entity_edges":
-            await write_entity_edges(
-                bulk_input,
-                bulk_results,
-                ch=ch,
-                dedup_token=str(failure.payload.get(EDGES_WRITE_TOKEN) or dedup_token),
-                linked={(a, b) for a, b in failure.payload.get(EDGES_LINKED_PAIRS) or ()},
+            await replay_edges(
+                bulk_input, bulk_results, failure.payload, ch=ch, dedup_token=dedup_token
             )
         else:
             await _replay_triples(

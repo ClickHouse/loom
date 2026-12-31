@@ -7,6 +7,7 @@ cluster stays acyclic.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict
 from datetime import datetime
 from typing import Any, NamedTuple
@@ -64,6 +65,38 @@ EDGES_LINKED_PAIRS = "edges_linked_pairs"
 # replay sends the same token, so each table takes the observation once. A failure without
 # it is replayed under its own id.
 EDGES_WRITE_TOKEN = "edges_write_token"
+# When that write observed its pairs. The replay dates its edges then: ClickHouse drops a
+# token within one partition only, and `entity_edges` is partitioned by the month of
+# `last_seen`.
+EDGES_WRITTEN_AT = "edges_written_at"
+# The entities each row stored at that write (`stored_lists`). A later write can declare
+# others for the same text, which the value's hash does not show.
+EDGES_STORED_LISTS = "edges_stored_lists"
+
+
+def stored_lists(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """`EDGES_STORED_LISTS` of the `loom.memory` rows a write stored."""
+    return [
+        {
+            "memory_id": str(row.get("memory_id") or ""),
+            "content_sha256": str(row.get("content_sha256") or ""),
+            "entities": [str(e) for e in row.get("entities") or ()],
+            "updated_at": row["updated_at"].isoformat() if row.get("updated_at") else "",
+        }
+        for row in rows
+    ]
+
+
+def edges_write_payload(
+    token: str, written_at: datetime, rows: Iterable[Mapping[str, Any]]
+) -> dict[str, Any]:
+    """What an `entity_edges` failure says of its write beside the entries: the replay is
+    the same observation, of the pairs its rows still declare."""
+    return {
+        EDGES_WRITE_TOKEN: token,
+        EDGES_WRITTEN_AT: written_at.isoformat(),
+        EDGES_STORED_LISTS: stored_lists(rows),
+    }
 
 
 class TriplesInsertFailed(Exception):

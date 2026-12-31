@@ -15,10 +15,12 @@ replica (`mutations_sync = 2`): its caller reads or writes the links next."""
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
+from datetime import datetime
 from itertools import combinations
 from typing import Any
 
 from server.core.ch_params import chunks
+from server.core.repo_base import query_all_sliced
 
 # (memory_id, content_sha256, entity_a, entity_b)
 Link = tuple[str, str, str, str]
@@ -41,6 +43,43 @@ async def pairs_at(
         params={"org": org, "ns": namespace, "id": memory_id, "sha": content_sha256},
     )
     return sorted((str(r["entity_a"]), str(r["entity_b"])) for r in rows)
+
+
+async def links_seen_after(
+    ch: Any, *, org: str, namespace: str, values: Sequence[Value], after: datetime
+) -> list[Link]:
+    """The links of `values` to a pair their row's key was seen with after the second
+    `after`. For a failed write dated `after`, those are the pairs a later write observed
+    for the value, or a replay did: a replay's key link is seen when it lands, once its
+    edge is in. A key link seen in the second `after` can be the failed write's own."""
+    rows = await query_all_sliced(
+        ch,
+        """
+        WITH linked AS (
+            SELECT memory_id, content_sha256, entity_a, entity_b, memory_key
+            FROM loom.entity_edge_rows
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND (memory_id, content_sha256) IN {values:Array(Tuple(UUID, String))}
+        )
+        SELECT DISTINCT toString(memory_id) AS id, toString(content_sha256) AS sha,
+               entity_a, entity_b
+        FROM linked
+        WHERE (entity_a, entity_b, memory_key) IN (
+            SELECT entity_a, entity_b, memory_key FROM loom.entity_edge_memories
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND (entity_a, entity_b) IN (SELECT entity_a, entity_b FROM linked)
+              AND seen_at > {after:DateTime})
+        SETTINGS select_sequential_consistency = 1
+        """,
+        {
+            "org": org,
+            "ns": namespace,
+            "values": sorted(set(values)),
+            "after": after.replace(microsecond=0),
+        },
+        "values",
+    )
+    return [(str(r["id"]), str(r["sha"]), str(r["entity_a"]), str(r["entity_b"])) for r in rows]
 
 
 async def delete_links(ch: Any, *, org: str, namespace: str, links: Sequence[Link]) -> None:

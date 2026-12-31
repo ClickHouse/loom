@@ -1307,3 +1307,63 @@ async def test_a_retry_that_raises_reports_the_kind_only(monkeypatch) -> None:
     )
     assert result.retried is True and result.resolved is False
     assert result.error == "RuntimeError"
+
+
+async def test_an_edges_replay_dates_its_edges_at_the_write_and_links_them_after(
+    monkeypatch,
+) -> None:
+    # `entity_edges` is partitioned by the month of `last_seen` and knows a token within
+    # one partition. The key links are dated when they land, for the relink sweep, and go
+    # in after the edges: one that is in says that its pair was observed.
+    from datetime import datetime
+
+    from server.memory.app import projections
+    from server.memory.app.projection_errors import edges_write_payload
+
+    written, replayed = datetime(2026, 10, 31, 23, 59, 58), datetime(2026, 11, 1, 0, 5)
+    monkeypatch.setattr(projections, "naive_utc_now", lambda: replayed)
+    seen: list = []
+
+    class _Recording(_GraphCH):
+        async def insert(self, table, rows, settings=None):
+            if table in ("loom.entity_edges", "loom.entity_edge_memories"):
+                seen.append((table, {r.get("last_seen") or r["seen_at"] for r in rows}))
+            await super().insert(table, rows, settings)
+
+    failure = _graph_failure("entity_edges")
+    failure.payload.update(edges_write_payload("t1", written, []))
+    ch = _Recording()
+    assert (await retry_failures([failure], ch=ch))[0].resolved
+    assert seen == [("loom.entity_edges", {written}), ("loom.entity_edge_memories", {replayed})]
+    tokens = {t: s.get("insert_deduplication_token") for t, s in ch.inserts}
+    assert "t1" in tokens["loom.entity_edges"]
+
+
+@pytest.mark.parametrize(
+    ("stored", "now", "edited", "copied", "expected"),
+    [
+        (["a", "b"], ["b", "a"], 5, 5, False),
+        (["a", "b"], ["a"], 5, 5, True),
+        (["a", "b"], ["_none_"], 5, 5, True),
+        # The entity worker filled the empty list in a later copy of the same edit.
+        ([], ["a"], 0, 9, False),
+        # A revision declared a list where the write stored none.
+        ([], ["a"], 5, 5, True),
+        ([], ["_none_"], 0, 0, True),
+    ],
+)
+def test_a_list_is_redeclared_by_a_write_and_not_by_the_entity_worker(
+    stored, now, edited, copied, expected
+) -> None:
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from server.memory.app.edge_replay import redeclared
+
+    wrote = datetime(2026, 10, 31, 12, 0, 0, 250000)
+    head = SimpleNamespace(
+        entities=now,
+        updated_at=wrote + timedelta(seconds=edited),
+        version=int((wrote + timedelta(seconds=copied)).replace(tzinfo=UTC).timestamp()) * 10**9,
+    )
+    assert redeclared({"entities": stored, "updated_at": wrote.isoformat()}, head) is expected

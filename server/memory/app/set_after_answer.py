@@ -263,6 +263,7 @@ async def _tail_before_answer(w: _SetWrite, ch: Any, cfg: Any) -> None:
                     content_sha256=w.new_sha,
                     revised=False,
                     answered_at_commit=_answers_at_commit(w),
+                    row=w.memory_row,
                 )
                 if w.projects_graph and not w.had_existing_row
                 else ()

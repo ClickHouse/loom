@@ -7,7 +7,8 @@ with the first sweep standing at the namespace, and reads `facts.list` and
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -407,76 +408,189 @@ async def test_a_replay_that_names_no_row_links_the_row_its_key_holds(org, ch) -
     assert walked == set() and labeled == set()
 
 
-@pytest.mark.parametrize("path", ["memory.set", "memory.update", "memory.bulk_set"])
-async def test_a_replay_of_a_write_whose_edges_landed_counts_them_once(
-    org, ch, monkeypatch, path: str
-) -> None:
-    # The write's edges land and their key links time out. Fails when the replay inserts
-    # the edges under another token than the write did: ClickHouse then keeps both rows,
-    # and one observation weighs two in the pair's sum and in each entity's degree.
-    from server.core import ch as ch_mod
+async def _entities_written(org: str, path: str, value: str, entities: list[str]) -> None:
+    """`note-1` holding `value` with `entities` and no relation, through one writer."""
     from server.memory.api.models_crud import MemoryUpdateInput
     from server.memory.app import after_write
     from server.memory.app.update import handle_memory_update
-    from tests.integration.same_key._rows import _bulk_in, _recorded_reconcile, _retry_one
+    from tests.integration.same_key._rows import _bulk_in
 
-    if path == "memory.update":
-        await _set(org, "note-1", "Nothing is owned yet.", [], [])
+    if path == "memory.set":
+        await _set(org, "note-1", value, entities, [])
+    elif path == "memory.update":
+        await handle_memory_update(
+            MemoryUpdateInput(
+                org=org, namespace=NS, memory_key="note-1", value=value, entities=entities
+            )
+        )
+        await after_write.drain()
+    else:
+        await _bulk_in(org, "s1", {"memory_key": "note-1", "value": value, "entities": entities})
+
+
+async def _written_but_for(
+    org: str,
+    monkeypatch: pytest.MonkeyPatch,
+    lost: str,
+    path: str = "memory.set",
+    value: str = SAID,
+    entities: Sequence[str] = ENTITIES,
+) -> None:
+    """`_entities_written` while the first insert into `lost` times out. The key links time
+    out once the edges beside them landed."""
+    from server.core import ch as ch_mod
+
     client = ch_mod.get_client()
     insert, landed, failed = client.insert, asyncio.Event(), []
 
-    async def key_links_fail(table: str, rows: Any, **kw: Any) -> Any:
-        if table == "loom.entity_edge_memories" and not failed:
-            await landed.wait()
+    async def one_fails(table: str, rows: Any, **kw: Any) -> Any:
+        if table == lost and not failed:
+            if lost == "loom.entity_edge_memories":
+                await landed.wait()
             failed.append(table)
-            raise TimeoutError("the key links timed out")
+            raise TimeoutError(f"{table} timed out")
         out = await insert(table, rows, **kw)
         if table == "loom.entity_edges":
             landed.set()
         return out
 
-    monkeypatch.setattr(client, "insert", key_links_fail)
-    if path == "memory.set":
-        await _set(org, "note-1", SAID, ENTITIES, [])
-    elif path == "memory.update":
-        await handle_memory_update(
-            MemoryUpdateInput(
-                org=org, namespace=NS, memory_key="note-1", value=SAID, entities=ENTITIES
-            )
-        )
-        await after_write.drain()
-    else:
-        await _bulk_in(org, "s1", {"memory_key": "note-1", "value": SAID, "entities": ENTITIES})
-    monkeypatch.setattr(client, "insert", insert)
+    with monkeypatch.context() as patched:
+        patched.setattr(client, "insert", one_fails)
+        await _entities_written(org, path, value, list(entities))
     assert failed
 
-    async def counted() -> tuple[dict[tuple[str, str], int], dict[str, int], int]:
-        pairs = await ch.query_all(
-            "SELECT entity_a, entity_b, sum(co_occur) AS n FROM loom.entity_edges"
-            " WHERE org = {org:String} GROUP BY entity_a, entity_b"
-            " SETTINGS select_sequential_consistency = 1",
-            {"org": org},
-        )
-        degrees = await ch.query_all(
-            "SELECT entity, sum(degree) AS n FROM loom.entity_degree"
-            " WHERE org = {org:String} GROUP BY entity SETTINGS select_sequential_consistency = 1",
-            {"org": org},
-        )
-        (links,) = await ch.query_all(
-            "SELECT count() AS n FROM loom.entity_edge_memories FINAL WHERE org = {org:String}"
-            " SETTINGS select_sequential_consistency = 1",
-            {"org": org},
-        )
-        return (
-            {(r["entity_a"], r["entity_b"]): int(r["n"]) for r in pairs},
-            {r["entity"]: int(r["n"]) for r in degrees},
-            int(links["n"]),
-        )
 
-    pairs, degrees, links = await counted()
+async def _counted(ch: Any, org: str) -> tuple[dict[tuple[str, str], int], dict[str, int], int]:
+    """Each pair's weight, each entity's degree, and how many key links there are."""
+    pairs = await ch.query_all(
+        "SELECT entity_a, entity_b, sum(co_occur) AS n FROM loom.entity_edges"
+        " WHERE org = {org:String} GROUP BY entity_a, entity_b"
+        " SETTINGS select_sequential_consistency = 1",
+        {"org": org},
+    )
+    degrees = await ch.query_all(
+        "SELECT entity, sum(degree) AS n FROM loom.entity_degree"
+        " WHERE org = {org:String} GROUP BY entity SETTINGS select_sequential_consistency = 1",
+        {"org": org},
+    )
+    (links,) = await ch.query_all(
+        "SELECT count() AS n FROM loom.entity_edge_memories FINAL WHERE org = {org:String}"
+        " SETTINGS select_sequential_consistency = 1",
+        {"org": org},
+    )
+    return (
+        {(r["entity_a"], r["entity_b"]): int(r["n"]) for r in pairs},
+        {r["entity"]: int(r["n"]) for r in degrees},
+        int(links["n"]),
+    )
+
+
+@pytest.mark.parametrize("month_ended", [False, True])
+@pytest.mark.parametrize("path", ["memory.set", "memory.update", "memory.bulk_set"])
+async def test_a_replay_of_a_write_whose_edges_landed_counts_them_once(
+    org, ch, monkeypatch, path: str, month_ended: bool
+) -> None:
+    # The write's edges land and their key links time out. Fails when the replay inserts
+    # the edges under another token than the write did, or dates them at its own clock
+    # once the month ended: that is another partition of `loom.entity_edges`, which does
+    # not know the token. ClickHouse then keeps both rows, and one observation weighs two
+    # in the pair's sum and in each entity's degree.
+    from server.core.datetimes import naive_utc_now
+    from server.memory.app import projections
+    from tests.integration.same_key._rows import _recorded_reconcile, _retry_one
+
+    if path == "memory.update":
+        await _set(org, "note-1", "Nothing is owned yet.", [], [])
+    await _written_but_for(org, monkeypatch, "loom.entity_edge_memories", path)
+
+    pairs, degrees, links = await _counted(ch, org)
     assert len(pairs) == 3 and set(pairs.values()) == {1} and links == 0
     assert set(degrees.values()) == {2}
     failure = await _recorded_reconcile(ch, org, "entity_edges")
     assert failure.source_operation == path
+    if month_ended:
+        later = naive_utc_now() + timedelta(days=31)
+        monkeypatch.setattr(projections, "naive_utc_now", lambda: later)
     assert (await _retry_one(failure, ch)).resolved
-    assert await counted() == (pairs, degrees, 3)
+    assert await _counted(ch, org) == (pairs, degrees, 3)
+
+
+@pytest.mark.parametrize(
+    "lost", ["loom.entity_edge_rows", "loom.entity_edges", "loom.entity_edge_memories"]
+)
+@pytest.mark.parametrize("declared", [[], ["Report-builder", "growth team"]])
+async def test_a_replay_leaves_out_what_a_later_write_of_the_same_text_removed(
+    org, ch, monkeypatch, lost: str, declared: list[str]
+) -> None:
+    # The edges write of three entities fails, before its edges or after them. An update
+    # then declares none or two of them and leaves the text as it is, so the row keeps its
+    # id and its value's hash. Fails when the replay takes that hash for the entities: the
+    # walk then follows pairs the row no longer declares, and the row is linked to them
+    # again. The pair the update kept is observed once, by the update or by the replay.
+    from server.memory.api.models_crud import MemoryUpdateByIdInput
+    from server.memory.app import after_write
+    from server.memory.app.update import handle_memory_update_by_id
+    from tests.integration.same_key._rows import _recorded_reconcile, _retry_one
+
+    await _written_but_for(org, monkeypatch, lost)
+    failure = await _recorded_reconcile(ch, org, "entity_edges")
+    (row,) = await ch.query_all(
+        "SELECT toString(memory_id) AS id FROM loom.memory FINAL WHERE org = {org:String}"
+        " SETTINGS select_sequential_consistency = 1",
+        {"org": org},
+    )
+    await asyncio.sleep(1.1)  # key links are dated to the second
+    await handle_memory_update_by_id(
+        MemoryUpdateByIdInput(org=org, memory_id=row["id"], entities=declared)
+    )
+    await after_write.drain()
+    kept = {"growth team"} if declared else set()
+    kept_pairs = [("growth team", "report-builder")] if declared else []
+
+    for _ in range(2):  # a pass that marks the failure late replays it again
+        assert (await _retry_one(failure, ch)).resolved
+        assert await _walked(org, labeled=False) - {"report-builder"} == kept
+        links = await ch.query_all(
+            "SELECT DISTINCT entity_a, entity_b FROM loom.entity_edge_rows"
+            " WHERE org = {org:String} SETTINGS select_sequential_consistency = 1",
+            {"org": org},
+        )
+        assert [(r["entity_a"], r["entity_b"]) for r in links] == kept_pairs
+        weights, _degrees, _links = await _counted(ch, org)
+        assert set(weights.values()) <= {1} and set(kept_pairs) <= set(weights)
+
+
+async def test_a_replay_keeps_the_pairs_of_a_row_the_entity_worker_tagged(
+    org, ch, monkeypatch
+) -> None:
+    # The write declared no entity and mined its pairs from the text; the worker then
+    # filled the row's list with one name. That is no declaration: fails when the replay
+    # reads it as one and leaves the mined pairs out.
+    from server.memory.store import entities as entity_store
+    from tests.integration.same_key._rows import _recorded_reconcile, _retry_one
+
+    await _written_but_for(
+        org,
+        monkeypatch,
+        "loom.entity_edge_memories",
+        value="Orion ships with Vega and Lyra",
+        entities=[],
+    )
+    failure = await _recorded_reconcile(ch, org, "entity_edges")
+    before, _degrees, links = await _counted(ch, org)
+    assert before and links == 0
+    (head,) = await ch.query_all(
+        "SELECT agent, user_id, session_id, memory_key, version, content_sha256, entities"
+        " FROM loom.memory FINAL WHERE org = {org:String}"
+        " SETTINGS select_sequential_consistency = 1",
+        {"org": org},
+    )
+    assert not head["entities"]
+    await asyncio.sleep(1.1)
+    written = await entity_store.apply_entities_batch(
+        [{**head, "org": org, "namespace": NS, "entities": ["orion"]}], ch=ch
+    )
+    assert written["memory"] == 1
+    assert (await _retry_one(failure, ch)).resolved
+    weights, _degrees, links = await _counted(ch, org)
+    assert weights == before and links == len(before)

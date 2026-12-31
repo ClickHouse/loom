@@ -556,6 +556,7 @@ async def test_set_returns_before_its_entity_projection_lands(post_insert) -> No
         "content_sha256": "sha",
         "high": False,
         "answered_at_commit": False,  # on ClickHouse its row is in before it answers
+        "row": {},  # the stored row, whose entities a failure records; this write has none
     }
     assert seen["project_kw"] == want
     assert "entities" not in seen["order"]
