@@ -772,10 +772,9 @@ async def test_a_move_of_an_ask_whose_set_no_shadow_holds_fails_and_records_noth
     moved: Moved,
 ) -> None:
     """Fails when a move copies an ask whose label set neither the source's shadow nor the
-    target's holds: no label can be recorded for the copy, so a label erasure would miss it
-    and every later move of the decision would fail on it. The move raises
-    LabelStateUnavailable before the copy, which ends it `failed`, records no label and
-    copies no ask."""
+    target's holds: no label can be recorded for the copy, so a label erasure would miss
+    it. The move raises LabelStateUnavailable before the copy, which ends it `failed`,
+    records no label and copies no ask."""
     ch = moved.ch
     row = _ask(COLLECTION, "r1", input_namespaces=["r#5"], label_set_id=R_SET)
     await ch.insert(domain.TABLE, [row])

@@ -33,8 +33,8 @@ own insert, its search documents and chunks through their writers, its proposals
 the rows no other writer owns, each counted against the source's, and, last, its edges
 (`server/memory/store/decision_moves.py`); the label of a change request's labelled ask is
 recorded at the target before the ask is copied, or, for one filed while the copy ran,
-right after the copy wrote it, so an erasure that reaches the label there finds the copy
-as it finds the ask. The lineage link set is then sent under the
+right after the copy wrote it (`_carry_ask_labels`), so an erasure that reaches the label
+there finds the copy as it finds the ask. The lineage link set is then sent under the
 decision's new owner, with the scope links it held, and the decision purge removes every
 row of the key in the source namespace; its deletes run only while the source's head
 stands at the newest version the copy read, checked inside the fence that holds the key's
@@ -935,8 +935,8 @@ async def _copy_keyed(
     whole (`store.copy_rows`): RuntimeError naming what wrote short, so no edge marks the
     copy done. The label of each labelled ask of a change request is recorded under the
     target before the copy (`_carry_ask_labels`). Filing an ask (`memory.suggest_change`)
-    takes no lease, so the asks the copy wrote are read again after it, and the label of
-    one filed since the first read is recorded then."""
+    takes no lease, so the target's labelled asks are read after it, and the label of one
+    filed since the first read is recorded then."""
     with decision_reads(), own_write_reads():
         first = frozenset(await change_requests.labelled_asks(org, from_store, ids))
         await _carry_ask_labels(org, first, from_store=from_store, to_store=to_store)
@@ -945,8 +945,8 @@ async def _copy_keyed(
         )
         if short:
             raise RuntimeError(f"copies written short: {', '.join(short)}")
-        copied = frozenset(await change_requests.labelled_asks(org, to_store, ids))
-        await _carry_ask_labels(org, copied - first, from_store=from_store, to_store=to_store)
+        at_target = frozenset(await change_requests.labelled_asks(org, to_store, ids))
+        await _carry_ask_labels(org, at_target - first, from_store=from_store, to_store=to_store)
         if not await store.copy_edges(
             org, memory_key, from_namespace=from_store, to_namespace=to_store, scope=scope
         ):
