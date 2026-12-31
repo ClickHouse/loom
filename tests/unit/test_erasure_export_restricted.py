@@ -22,6 +22,7 @@ from server.erasure.store import exports as store_exports
 from server.erasure.store.exports import Shown
 from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, ddl, run
+from tests.unit.grant_maps import install_grant_map
 from tests.unit.memory_rows import CONTENT_KEY, sealed
 
 ORG, PRIV, STD = "clickhouse", "tracker-ops-restricted", "support-bot"
@@ -74,6 +75,7 @@ def exports(monkeypatch):
         return grants.get((org, ns, subject))
 
     monkeypatch.setattr(authz, "grant_role_for", _grant)
+    install_grant_map(monkeypatch, grants)
     yield grants
     nc.reset()
     set_current_auth(None)

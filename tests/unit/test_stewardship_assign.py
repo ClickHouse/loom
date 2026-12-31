@@ -994,12 +994,10 @@ class Postgres:
         ids: Sequence[tuple[str, ...]],
         *,
         label: label_scope.LabelScope,
-        include_tombstoned: bool,
         **_: Any,
     ) -> dict[tuple[str, ...], dict[str, Any]]:
         """The live head the test caller can read under either name of the key, under the
         condition rendered on loom.memory."""
-        assert not include_tombstoned
         return {
             k[2:]: {**head, "memory_id": self._row()["id"], "org": org, "memory_key": k[-1]}
             for k, head in self.heads.items()

@@ -221,6 +221,89 @@ async def test_code_result_budget_preserves_whole_evidence_and_discloses_client_
     await agent.close()
 
 
+@pytest.mark.parametrize(
+    "lead", [{"lexical_rank": 1}, {"vector_rank": 1}, {"via": "definition"}, {"via": "symbol"}]
+)
+async def test_code_lookup_keeps_the_check_after_an_oversized_result(lead):
+    first = {"path": "run.py", "body": "    work()\n" * 900, "elided": False}
+    check = {
+        **lead,
+        "symbol": "app::check",
+        "callees": [{"name": "app::check"}],
+        "path": "check.py",
+        "body": "if paused:\n    return False\n",
+    }
+    other = {"path": "other.py", "body": "def check(): pass", "vector_rank": 9}
+    agent, calls = harness({"results": [first, check, other], "partial": True})
+    text = await agent.tools(code_namespace="code-repo").execute(
+        "loom_code_lookup", {"kind": "search", "target": "When does work pause?"}
+    )
+    await agent.close()
+    assert len(calls) == 1
+    out = json.loads(text)
+    assert out["data"] == {
+        "results": [
+            {**first, "body": "", "elided": True},
+            check,
+            dict(other, body="", elided=True),
+        ],
+        "partial": True,
+    }
+    assert out["client_truncation"] == {
+        "reason": "max_result_chars",
+        "insufficient": True,
+        "omitted_bodies": 2,
+        "omitted_rows": {},
+    }
+
+
+def test_lookup_does_not_restore_a_wrapper_alone():
+    target = {"symbol": "pkg.app::run", "body": "pass\n" * 500}
+    wrapper = {
+        "symbol": "pkg.helpers::run",
+        "via": "definition",
+        "body": "return app.run(options)",
+        "callees": [{"name": target["symbol"]}],
+    }
+    reply = {"data": {"results": [target, wrapper]}}
+    out = json.loads(fit_code_result(reply, 480))
+    assert [row["body"] for row in out["data"]["results"]] == ["", ""]
+    assert out["client_truncation"]["omitted_bodies"] == 2
+
+
+def test_code_budget_charges_escaped_bodies_in_rank_order():
+    big = {"path": "base.py", "body": "x" * 1000}
+    second = {"path": "a.py", "lexical_rank": 1, "body": 'return "😀"\n' * 12}
+    last = {"path": "b.py", "vector_rank": 1, "body": "y" * 150, "elided": False}
+    reply = {"data": {"results": [big, second, last]}}
+    wire = json.dumps(reply)
+    expected = {
+        "data": {
+            "results": [
+                dict(big, body="", elided=True),
+                second,
+                dict(last, body="", elided=True),
+            ]
+        },
+        "client_truncation": {
+            "reason": "max_result_chars",
+            "insufficient": True,
+            "omitted_bodies": 2,
+            "omitted_rows": {},
+        },
+    }
+    encoded = json.dumps(expected, ensure_ascii=False, separators=(",", ":"))
+    limit = len(encoded.encode("utf-16-le")) // 2
+    assert json.loads(fit_code_result(reply, limit)) == expected
+    narrow = json.loads(fit_code_result(reply, limit - 1))
+    assert narrow["data"]["results"] == [
+        dict(big, body="", elided=True),
+        dict(second, body="", elided=True),
+        last,
+    ]
+    assert json.dumps(reply) == wire
+
+
 async def test_code_result_budget_drops_whole_rows_or_explicitly_refuses_metadata():
     edge = {
         "path": "src/code.py",

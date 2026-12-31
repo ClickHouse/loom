@@ -42,9 +42,12 @@ def policies_unread() -> None:
 
 
 def routes_read_now(routes: dict[str, embedding_route.Route]) -> None:
-    """Every org's embedding route as this process just read them."""
+    """Every org's embedding route as this process just read them, given by org: each
+    route is kept under its own org and role."""
     embedding_route._routes._reset_for_tests(
-        routes, read_age_s=0.0, due_in_s=settings.model_calls_policy_refresh_seconds
+        {(route.org, route.role): route for route in routes.values()},
+        read_age_s=0.0,
+        due_in_s=settings.model_calls_policy_refresh_seconds,
     )
 
 

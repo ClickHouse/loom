@@ -1177,9 +1177,11 @@ async def _audit_completed(
     census: dict[str, int] | None,
     reach: Sequence[receipts.CopyReached] | None,
 ) -> None:
-    """The durable receipt is safe for the namespace administrator who reads it. The
-    census is in it already, so of the stores reached it adds only those that are no
-    census key: the noncurrent versions, the process caches and the mirrors."""
+    """The durable receipt: written whole (`receipts.audit_subject`) and cut for each
+    caller who reads it (`failure_reason.caller_audit_subject`), since its counts take rows
+    not every reader is served. The census is in it already, so of the stores reached it
+    adds only those that are no census key: the noncurrent versions, the process caches
+    and the mirrors."""
     extra = [
         receipts.reach_entry(r)
         for r in reach or ()
@@ -1198,7 +1200,7 @@ async def _audit_completed(
                 "scope_value": shown_scope(input.scope_type, input.scope_value),
                 "requester": input.requester,
                 "steps": [s.model_dump() for s in steps],
-                # Counts only: a copy of the receipt that outlives the ledger row.
+                # The copy of the receipt's counts that outlives the ledger row.
                 "census": census,
                 "reach_extra": extra,
             },

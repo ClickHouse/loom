@@ -3,21 +3,23 @@
 with it or carrying a removal entry naming it (`labels.label_reached_rows`), and erases
 those its requester may erase.
 
-Who may erase what is decided at request time, under the request's auth
-(`plan_detail`), since a step runs with no token (a resumed saga runs in the recovery
-worker): the plan is stored in the request row's `detail`, which every checkpoint carries
-and Postgres's ledger row keeps for a replay after a restore (`replay.PG_STEPS`). The step
-erases the rows the plan admits with every version, a thread losing its title alone, the
-Postgres heads first, then the ClickHouse rows, then the documents: one whose latest
-version it admits through the document steps, which take every version, and one whose
-latest version stays, or that its page finds written again, by the versions read alone,
-with their vector copies, the rows of the revisions only they hold and the originals only
-they name. A document a hold covers stays, with a `WAIT_SCOPE`
-wait row naming the versions the step would take, which the release leg takes once no
-hold keeps it (`release_reached`); a derived shadow's documents are held by its target's
-holds. It counts the rest into `detail` as `label_outside`, less what the release takes,
-which the receipt answers as `derived_outside_scope`. A rerun recomputes the same rows, so
-it erases nothing twice. A row an earlier erasure left outside its requester's plan is
+Who may erase what is decided at request time, under the request's auth (`plan_detail`),
+since a step runs with no token (a resumed saga runs in the recovery worker): the plan is
+stored in the request row's `detail`, which every checkpoint carries and Postgres's ledger
+row keeps for a replay after a restore (`replay.PG_STEPS`). The step erases the rows the
+plan admits with every version, a thread losing its title alone, the Postgres heads first,
+then the ClickHouse rows, then the documents: one whose latest version it admits through
+the document steps, which take every version, and one whose latest version stays, or that
+its page finds written again, by the versions read alone, with their vector copies, the
+rows of the revisions only they hold and the originals only they name. In a derived shadow
+then go the reached episodes whose label no version left carries, each with its open row
+and every version. A document a hold covers stays, with a `WAIT_SCOPE` wait row naming the
+versions the step would take, which the release leg takes once no hold keeps it
+(`release_reached`); a derived shadow's documents are held by its target's holds, and so
+are the episodes at a held address, which the step neither takes nor counts. It counts the
+rows its plan leaves into `detail` as `label_outside`, less what the release takes, which
+the receipt answers as `derived_outside_scope`. A rerun recomputes the same rows, so it
+erases nothing twice. A row an earlier erasure left outside its requester's plan is
 reached again by a later erasure of the name, since every earlier incarnation is. The
 reads that decide what the step erases and counts are decision statements
 (`ch.decision_reads`).
@@ -45,7 +47,7 @@ from typing import Any, Final
 from server.auth import machines
 from server.core import instances, label_scope, pg
 from server.core.ch import decision_reads
-from server.core.naming import is_reserved_name
+from server.core.naming import is_reserved_name, is_shadow
 from server.core.vectors.index import state as index_state
 from server.erasure.app import hold_waits
 from server.erasure.domain.scopes import ERASURE_ACTOR
@@ -98,15 +100,16 @@ def incarnation_at(seconds: float) -> int:
 async def plan_detail(org: str, names: Sequence[str]) -> str:
     """The request row's `detail` of a namespace erasure of `names`: the current request's
     reach plan (`labels.reach_plan`). A plan that reaches a namespace waits for every live
-    build to run the step, since a saga an older build resumed would complete without it:
-    503 `rollout_incomplete` until then, with nothing written. The reach is read from the
-    label state, which outlives the rows an earlier erasure deleted, so a name whose rows
-    are gone waits too."""
+    build to run the step as this build does, taking a derived shadow's reached episodes
+    (`label_scope.EPISODE_LABEL_MIGRATION`), since a saga an older build resumed would
+    complete without them: 503 `rollout_incomplete` until then, with nothing written. The
+    reach is read from the label state, which outlives the rows an earlier erasure
+    deleted, so a name whose rows are gone waits too."""
     if not (named := label_names(names)):
         return ""
     with decision_reads():
         reached = await labels.label_reached_rows(org, named, before=time.time_ns())
-        if reached and not await instances.fleet_at_cached(label_scope.DERIVED_LABEL_MIGRATION):
+        if reached and not await instances.fleet_at_cached(label_scope.EPISODE_LABEL_MIGRATION):
             raise machines.rollout_refusal()
         return json.dumps(await labels.reach_plan(org, reached))
 
@@ -163,12 +166,13 @@ async def _erase(
     *,
     reference: str,
 ) -> tuple[int, dict[str, tuple[int, ...]]]:
-    """The rows of `n` `r` reaches that `admitted` admits (None: every one), and the
-    documents with an admitted version. The Postgres heads go first: their delete waits
-    out every publisher that may still land a copy, which the ClickHouse deletes after it
-    then find. A held document's wait row carries `reference`. The rows, documents and
-    document versions erased, a held document not one of them, and the versions each held
-    document's wait row names."""
+    """The rows of `n` `r` reaches that `admitted` admits (None: every one), the documents
+    with an admitted version, and in a derived shadow then the reached episodes no version
+    left carries the label of (`_erase_episodes`). The Postgres heads go first: their
+    delete waits out every publisher that may still land a copy, which the ClickHouse
+    deletes after it then find. A held document's wait row carries `reference`. The rows,
+    documents and document versions erased, a held document not one of them, and the
+    versions each held document's wait row names."""
     rows = 0
     if pg.enabled():
         reach = pg_steps.LabelReach(
@@ -183,7 +187,29 @@ async def _erase(
             await index_state.request_purge(spec, org, n, actor=ERASURE_ACTOR)
     docs = await steps_labels.reached_documents(org, n, r.label_set_ids, r.entries, admitted)
     taken, waiting = await _erase_documents(org, erasure_id, n, docs, reference=reference)
+    if is_shadow(n):  # a target's episodes carry no label
+        await _erase_episodes(org, n, r, admitted)
     return rows + taken, waiting
+
+
+async def _erase_episodes(
+    org: str, n: str, r: labels.Reached, admitted: Sequence[int] | None
+) -> None:
+    """In the derived shadow `n`, after its documents: the open row and every version of
+    each episode with a reached version `admitted` admits whose label no version left at
+    its address carries (`steps_labels.reached_episodes`): the step took that version, a
+    tombstone or retired-version purge took it before, or a merge kept a newer one. Each
+    episode version this build writes carries the label of the document version it
+    describes, withheld from every reader when it holds another version's text, so a merge
+    leaves a version that still names it; one an older build wrote carries no label. An
+    episode a version that stays carries stays. An address a hold covers keeps its
+    episodes, uncounted: the requester reaches them, and the release takes them with a
+    document it takes whole, or by the labels of the versions it takes."""
+    found = await steps_labels.reached_episodes(org, n, r.label_set_ids, r.entries, admitted)
+    if not found:
+        return
+    held = await legal_holds.held_documents(org, n, sorted({k[2] for k in found}))
+    await steps_labels.delete_episodes(org, n, [k for k in found if k[2] not in held])
 
 
 @asynccontextmanager
@@ -281,10 +307,12 @@ async def _erase_versions(
     they hold, whose text goes with them (`speaker_documents.purge_revisions`: the parses,
     turn maps, held values, anchors, datasets, audit samples and published copies), and
     last their rows of `loom.documents`, which a rerun reads the versions from again. A
-    version that shares its revision with one that stays holds that one's text, which
-    stays. Versions with vector copies note the document index's rebuild first, so a
-    delete that stops part way still has it asked. The number of versions taken, once
-    every delete returned."""
+    derived shadow's mark episodes go by their own labels: after the step's versions
+    (`_erase_episodes`), and before a release's, whose labels a rerun reads from those rows,
+    and again after them (`release_reached`). A version that shares its revision with one
+    that stays holds that one's text, which stays. Versions with vector copies note the
+    document index's rebuild first, so a delete that stops part way still has it asked. The
+    number of versions taken, once every delete returned."""
     # The knowledge writes it loads import the saga's steps, which import this module.
     from server.knowledge.app import speaker_documents
 
@@ -368,10 +396,21 @@ async def release_reached(
     wait row names, those the step would have taken. Their stored versions are read first:
     a document whose stored versions are all named goes whole through the document steps,
     with any version written after the read; one written again during the hold before the
-    read loses the named versions alone, since the release cannot judge the newer ones.
-    Both note their vector copies for the leg's index rebuild (`hold_waits.note_index_due`),
-    whose rows wait until the copies are gone. ReleaseLeft for those still held or left by
-    a step. Decision statements: a short read erases a document a hold still keeps."""
+    read loses the named versions alone, since the release cannot judge the newer ones. In
+    a derived shadow, before those versions go, go the open row and every version of each
+    episode with a version of a taken version's label that no other version carries
+    (`_sweep`): the labels are read from the rows of `loom.documents` the versions' delete
+    takes last, so a release stopped part way reads them again while one is left. The sweep
+    runs again once the versions went, with the labels read: a wave that read a taken
+    version's label while its row was stored (a pass raising an episode from its parse,
+    still in force) may have written an episode of it since. A wave that read the label
+    before the row went and writes after the second sweep, or one that writes between the
+    rows' delete and a second sweep a failure stopped, leaves its episode, served to no
+    reader. An episode at such an address whose label is none of theirs stays, as one of a
+    label whose version went before the hold. Both note their vector copies for the leg's
+    index rebuild (`hold_waits.note_index_due`), whose rows wait until the copies are gone.
+    ReleaseLeft for those still held or left by a step. Decision statements: a short read
+    erases a document a hold still keeps."""
     named = _named_versions(rows)
     with decision_reads():
         held = await legal_holds.held_documents(org, namespace, docs)
@@ -384,9 +423,28 @@ async def release_reached(
         left = list(held)
         if whole:
             left += await hold_waits.run_page(org, namespace, whole, erasure_id=erasure_id)
+        shadow = is_shadow(namespace) and any(taken.values())
+        labelled = await steps_labels.version_labels(org, namespace, taken) if shadow else []
+        if labelled:
+            await _sweep(org, namespace, labelled, taken)
         await _erase_versions(org, erasure_id, namespace, taken)
+        if labelled:
+            await _sweep(org, namespace, labelled, taken)
     if left:
         raise hold_waits.ReleaseLeft(sorted(left))
+
+
+async def _sweep(
+    org: str,
+    namespace: str,
+    labelled: Sequence[tuple[str, int, Sequence[str]]],
+    taken: Mapping[str, Sequence[int]],
+) -> None:
+    """The open row and every version of each episode of the derived shadow `namespace`
+    with a version of one of the taken versions' labels (`labelled`) that no version but
+    those of `taken` carries (`steps_labels.labelled_episodes`)."""
+    found = await steps_labels.labelled_episodes(org, namespace, labelled, leaving=taken)
+    await steps_labels.delete_episodes(org, namespace, found)
 
 
 hold_waits.RELEASE_RUNNERS[WAIT_SCOPE] = hold_waits.ReleaseRunner(run=release_reached)

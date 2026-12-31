@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "../test/rtl";
+import { cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { useStore } from "../lib/state";
@@ -162,6 +162,40 @@ describe("Recent change-driven refresh", () => {
     await screen.findByText("s2");
     expect(screen.getByText("s1")).toBeInTheDocument();
     expect(screen.getByLabelText("Search and filters")).toHaveTextContent("1–2 of 2");
+  });
+
+  it("takes a row the list dropped off the page and leaves the rows that stay as they are", async () => {
+    const entry = (k: string) => ({ memory_key: k, value: k, tags: [], agent: "a", memory_type: "fact" }) as never;
+    vi.mocked(listMemories)
+      .mockResolvedValueOnce({
+        entries: [entry("k2"), entry("k1"), entry("k0")],
+        truncated: false,
+        total: 3,
+        today: 0,
+        namespace_version: "1",
+      })
+      .mockResolvedValue({
+        entries: [entry("k2"), entry("k0")],
+        truncated: false,
+        total: 2,
+        today: 0,
+        namespace_version: "2",
+      });
+    seed({ ...viewer, roles: ["ADMIN"] }, [row("reporter-public", "admin")]);
+    render(<Recent />);
+    const stays = await screen.findByRole("button", { name: "k0" });
+    // A tick on a row that stays and one on the row that leaves; the focus on one that stays.
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select k0" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select k1" }));
+    stays.focus();
+    await vi.advanceTimersByTimeAsync(8000);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "k1" })).toBeNull());
+    // The same card, not a new one: the focus, and the scroll that rests on it, stay.
+    expect(screen.getByRole("button", { name: "k0" })).toBe(stays);
+    expect(document.activeElement).toBe(stays);
+    expect(screen.getByRole("checkbox", { name: "Select k0" })).toHaveAttribute("aria-checked", "true");
+    // The tick of the row that left went with it: a bulk action acts on rows in view.
+    expect(screen.getByLabelText("Search and filters")).toHaveTextContent("1 selected");
   });
 
   it("drops a new row's 4 s highlight timer when the list unmounts", async () => {

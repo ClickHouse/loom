@@ -21,12 +21,13 @@ person's token, and `as_caller` awaits one as any caller's.
 sensitivity. `auth_on` tells whether the server checks bearers, and
 `require_mirrored_sources` skips a case on a server that takes no new mirrored source.
 `register_rows` writes namespace registry rows where the server keeps them, and
-`seed_namespaces` does so for a sync test seeding an org no server has read. `grant_row`
-builds a live grant row, which `grant_rows` writes on the caller's loop and `seed_grants`
-from a sync helper, for a subject no server has read. `granted_to_everyone` writes
-collections every reader of an org reads. `in_postgres` runs a Postgres call
-from a sync helper. `place_org` has a cell hold a fresh org before an operator's first
-request.
+`seed_namespaces` does so for a sync test seeding an org no server has read.
+`mirror_sender` runs the mirror's sender beside a test under the Postgres authority.
+`grant_row` builds a live grant row, which `grant_rows` writes on the caller's loop and
+`seed_grants` from a sync helper, for a subject no server has read.
+`granted_to_everyone` writes collections every reader of an org reads. `in_postgres` runs
+a Postgres call from a sync helper. `place_org` has a cell hold a fresh org before an
+operator's first request.
 `from_outside` declares a write's content, or each bulk entry's, as from outside Loom.
 `SYNCHRONOUS_INSERTS` are the insert settings of a client whose rows a test reads back.
 `add_insert_settings` adds settings to a client's inserts, such as `compatibility =
@@ -44,8 +45,8 @@ import secrets
 import time
 import typing
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
+from contextlib import asynccontextmanager, contextmanager, suppress
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -405,6 +406,29 @@ async def register_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
         await pg_registry.land(owed)
     else:
         await ch.insert("loom.namespaces", rows)
+
+
+@asynccontextmanager
+async def mirror_sender() -> AsyncIterator[None]:
+    """Under the Postgres authority a write waits for its rows to land in the mirror, and a
+    test's own database has no sender process: one runs beside the block, over every
+    mirrored table. Nothing runs under ClickHouse alone."""
+    from server.core import pg, pg_mirrors
+
+    async def send() -> None:
+        while True:
+            for table in pg_mirrors.tables():
+                await pg_mirrors.send_pass(table)
+            await asyncio.sleep(0.1)
+
+    pump = asyncio.create_task(send()) if pg.enabled() else None
+    try:
+        yield
+    finally:
+        if pump is not None:
+            pump.cancel()
+            with suppress(asyncio.CancelledError):
+                await pump
 
 
 def seed_namespaces(ch_client: Any, rows: list[dict[str, Any]]) -> None:
