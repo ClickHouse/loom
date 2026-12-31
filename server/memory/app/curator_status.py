@@ -1048,9 +1048,10 @@ def _pin_copy(f: _Listed, revision: dict[str, Any] | None, ns: str) -> Mapping[s
         or f.code not in (codes.UNUSED_PIN, codes.OVER_BUDGET_PIN)
         or f.at_key is None
         or not revision.get("ambiguous_id")
+        # The cited copy is judged by its revision, so one revised or unpinned since the
+        # pinned rows were read is left out at its version check.
         or (
             key_in_namespace(revision) == f.at_key
-            and int(revision["version"]) == f.version
             and revision.get("stored_namespace", ns) == f.stored_namespace
         )
     ):

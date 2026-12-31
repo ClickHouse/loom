@@ -3,6 +3,7 @@
 // dialog call it.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
+import type { TuneApply } from "./assistant";
 
 /** The most findings `curator.status` lists a section: the upper bound of its `limit`. */
 export const CURATOR_FINDINGS_MAX = 50;
@@ -89,6 +90,10 @@ export interface CuratorFinding {
    *  names it or the corrections were not read, and absent from a server one release
    *  behind. */
   correction?: CuratorCorrectionLink | null;
+  /** The write that applies the finding, which the tab does not show. Null for an
+   *  `unused_pin` or `over_budget_pin` whose id another copy holds: no write, and no
+   *  read by id, names that pin alone. */
+  apply?: TuneApply | null;
 }
 
 export interface CuratorFindings {

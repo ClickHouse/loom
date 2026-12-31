@@ -719,7 +719,13 @@ describe("CuratorPanel", () => {
 
   it("links a finding to its row and prints no op or role name", async () => {
     // The answer names the write of each finding and the role it needs; the tab shows neither.
-    const apply = { op: "memory.update_by_id", required_role: "admin", args: { memory_id: "id-refund-window" } };
+    const apply = {
+      op: "memory.update_by_id",
+      required_role: "admin",
+      args: { memory_id: "id-refund-window" },
+      args_complete: false,
+      guard: "",
+    };
     // Two people hold a fact under `tone`, and failed runs relied on the key: a finding each.
     const tone = (who: string) =>
       finding("tone", "graded_fails", "Relied on by runs graded fail", {
@@ -1060,6 +1066,32 @@ describe("CuratorPanel", () => {
     await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("tone"));
     expect(useStore.getState().inspectedAgent).toBe("");
     expect(useStore.getState().inspectedScope?.exact).toBe(true);
+  });
+
+  // Fails when a pin whose id another copy holds opens the copy a read by id serves, which
+  // can be the other pin and is unpinned from the drawer, or when a pin the server names a
+  // write for no longer opens.
+  it("opens no pin whose id another copy holds, and says to open it by its key", async () => {
+    const OVER = "Among the least used pins while the pinned facts are over budget";
+    // A person's kept version and the shared row at one key: one id, two pins, no write.
+    const copies = [1, 4].map((count) => finding("tone", "over_budget_pin", OVER, { count, apply: null }));
+    const unpin = { op: "memory.unpin", args: {}, args_complete: true, required_role: "admin", guard: "" };
+    const single = finding("greeting", "unused_pin", "Pinned, with no use labelled in 30 days", { apply: unpin });
+    vi.mocked(getMemoryById).mockResolvedValue(held("id-greeting", "greeting"));
+    await show({ ...FULL, unpin: { items: [...copies, single], unavailable: "" } });
+    const pins = within(card("Pins to remove"));
+    for (const key of pins.getAllByRole("button", { name: "tone" })) {
+      await userEvent.click(key);
+      const row = within(must(key.closest("tr"), "the row of a copy of tone"));
+      expect((await row.findByRole("status")).textContent).toBe(
+        "This pin's ID is held by more than one copy, so it can't be opened from here. Open it by its key in Memories.",
+      );
+    }
+    expect(getMemoryById).not.toHaveBeenCalled();
+    expect(useStore.getState().inspectedMemoryKey).toBeFalsy();
+    await userEvent.click(pins.getByRole("button", { name: "greeting" }));
+    await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("greeting"));
+    expect(vi.mocked(getMemoryById).mock.calls[0]?.slice(0, 2)).toEqual(["acme", "id-greeting"]);
   });
 
   it("says on the row that a finding's fact did not open, and why a read of it failed", async () => {
