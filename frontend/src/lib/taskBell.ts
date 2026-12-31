@@ -1,7 +1,4 @@
-// What the header bell computes from `task.counts`. Its own module so the shell (index
-// chunk) carries these functions and not the board's whole vocabulary in `lib/tasks.ts`.
-// What only the bell's list or the Tasks page reads loads with them: `lib/taskBellList.ts`
-// and `questionCounts` (`lib/questions.ts`).
+// The header bell computes its counts without loading the board or the inbox list.
 // A count row is summed, never keyed: `for_me` splits one inbox × status group into two rows.
 import type { InboxCount, QuestionCountRow } from "../api/tasks";
 

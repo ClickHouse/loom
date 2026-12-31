@@ -23,6 +23,7 @@ from server.core.ch import current_query_tag
 from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain import protection
+from server.memory.domain.admission import judged_heads
 from server.memory.domain.proposal_review import (
     other_name,
     row_field,
@@ -120,13 +121,15 @@ async def refuse_row(
     row: Mapping[str, Any], heads: Sequence[Any], *, ch: _CHClient | None = None
 ) -> None:
     """Refuse `row` over `heads`, its key's live versions, as its commit will
-    (`protection.enforce_protection`), before what its handler writes ahead of it. Reads no
-    rule when nobody stands behind a head."""
+    (`protection.enforce_protection`), before what its handler writes ahead of it: a version
+    the request is not served counts as one of another text here too
+    (`admission.unserved`). Reads no rule when nobody stands behind a head."""
     if not any(map(protection.is_protected, heads)):
         return
     if rule := await of(*rule_scope(row), ch=ch):
+        judged = judged_heads([row], dict(enumerate(heads)))
         async with refusals():
-            protection.enforce_protection([row], dict(enumerate(heads)), protection=rule)
+            protection.enforce_protection([row], judged, protection=rule)
 
 
 async def keys_held_apart(
@@ -172,19 +175,22 @@ async def skipper(
     return leaves
 
 
-async def rejudged[T](write: Callable[[], Awaitable[T]]) -> T:
+async def rejudged[T](
+    write: Callable[[], Awaitable[T]], *, again: tuple[type[Exception], ...] = ()
+) -> T:
     """`write`, one batch of an operation over many memories: it reads its heads and the rule,
     leaves the rows the rule protects and commits the rest whole. A commit refused for a row
-    protected or deleted since runs it again, which leaves that row too, at most
+    protected or deleted since, or with one of `again`, the caller's own refusals that its
+    read leaves the row of, runs it again, which leaves that row too, at most
     LOOM_PG_ADMISSION_ROUNDS times past the first; then 503 ADMISSION_CONTENDED."""
     for _ in range(1 + settings.pg_admission_rounds):
         with (
-            suppress(MemoryProtectedError, pg_memory.SourceDeletedError),
+            suppress(MemoryProtectedError, pg_memory.SourceDeletedError, *again),
             protection.unanswered(),
         ):
             return await write()
     raise pg_memory.AdmissionContendedError(
-        "memories of the batch kept being protected or deleted while they were written"
+        "memories of the batch kept changing while they were written"
     )
 
 
@@ -193,6 +199,7 @@ async def rejudged_apart[T](
     action: Action = "text",
     *,
     ch: _CHClient | None = None,
+    again: tuple[type[Exception], ...] = (),
 ) -> T:
     """`rejudged` for a batch whose rows are served, so that one may take the place of a
     memory its key holds under the other name (`keys_held_apart`). `write` asks the test it
@@ -223,7 +230,7 @@ async def rejudged_apart[T](
             judged = True
             raise
 
-    return await rejudged(once)
+    return await rejudged(once, again=again)
 
 
 def count_skipped(action: Action, n: int = 1) -> None:

@@ -66,7 +66,11 @@ _SOURCE = (
     "wrote, which it keeps or deletes whatever a reader may see"
 )
 _MIRROR = "a read of a source copy at an identity the source's own permission check admitted"
-_HOLD = "a legal hold covers every row of its scope, whatever a reader may see"
+_HOLD = (
+    "a legal hold covers every row of its scope, whatever a reader may see: a count over "
+    "every row goes only to a caller whose labels hide none (`label_scope.keeps_every_row`), "
+    "and a listed document or a per-source count takes the caller's removal condition"
+)
 _SCHEMA = "a schema check, a view definition or a census count"
 _WITHHOLD = (
     "a withhold's decision of the addresses a read leaves out: a row it reads past the "
@@ -1126,6 +1130,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.domain.docset:facet_sql": _FACET_TERM,
     "server.memory.app.evidence_transfer:read_chunks": _BUILDER,
+    "server.memory.store.curator:_read_rows": _BUILDER,
     "server.memory.app.evidence_transfer:read_admitted": (
         "reads the hashes of the chunks at a page's positions under the label condition "
         "the export took from label_scope for its page (`where`); it serves no row, the "

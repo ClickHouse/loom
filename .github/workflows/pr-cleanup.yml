@@ -1,11 +1,11 @@
-name: Cancel unfinished checks on closed pull requests
+name: Cancel obsolete pull request checks
 
 on:
   pull_request:
-    types: [closed]
-  # Catch reruns and checks that entered the queue after the close event.
+    types: [closed, synchronize]
+  # Catch stale fork checks, reruns and late deliveries.
   schedule:
-    - cron: "17,47 * * * *"
+    - cron: "7,17,27,37,47,57 * * * *"
 
 permissions: {}
 
@@ -13,7 +13,7 @@ jobs:
   # Each called workflow takes a PR concurrency group without starting a runner.
   # ci-pr-closed.yml already covers ci. A rerun must leave a reopened PR alone.
   retire:
-    if: github.event_name == 'pull_request' && github.run_attempt == '1'
+    if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.run_attempt == '1'
     strategy:
       fail-fast: false
       matrix:
@@ -59,22 +59,21 @@ jobs:
       prefix: ${{ matrix.prefix }}
 
   cleanup:
-    name: Cancel checks for closed pull requests
+    name: Cancel obsolete checks
     # A second close must take the check groups even while an earlier API job waits.
     concurrency:
       group: pr-cleanup-${{ github.event.number || 'sweep' }}
       cancel-in-progress: false
-    # Forks retire their concurrency groups without a token. The sweep catches
-    # late runs and closures where a merge conflict prevented the event.
+    # Only the scheduled sweep may use the write token for a fork.
     if: >-
       github.repository == 'ClickHouse/loom' &&
       (github.event_name == 'schedule' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
-      actions: write # Cancel unfinished runs after checking that the pull request is still closed.
+      actions: write # Cancel checks after verifying the live pull request.
       contents: read # Check out the cleanup script from main.
-      pull-requests: read # Confirm that the pull request is still closed.
+      pull-requests: read # Check the current head and open state.
     steps:
       # Only the cleanup script on the default branch may use the write token.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -83,7 +82,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: /scripts/ops/pr_cleanup.py
           sparse-checkout-cone-mode: false
-      - name: Cancel runs for pull requests that are still closed
+      - name: Cancel checks for closed pull requests or superseded commits
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I scripts/ops/pr_cleanup.py
