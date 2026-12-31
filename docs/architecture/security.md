@@ -2133,6 +2133,13 @@ another until it refreshes. The memo's version (`search_memo.MEMO_VERSION`) and 
 answer cache's policy (`answers_entry._ANSWER_POLICY`) are in their keys and change with
 these rules, so a row or an entry an earlier build stored is not served.
 
+`code.first_build` takes the repository of the code namespace's PR history. The linked tracker
+must list it in `repos` and, for private builds, in the audience's containers. A PR
+number or commit can occur in several repositories. Both build reads filter by
+repository before counting or limiting runs and include it in the cache key. A source
+without a [repository column](../features/tracker/record-contract.md) cannot serve
+build history.
+
 The bot registry is not a listing of what a namespace holds. `/v1/admin/bots.list`, for a
 token that wields `platform_admin`, shows the bots of the orgs that admit the caller, and
 `loom bot list`, for an operator on the host, the bots of every org. These two show a
@@ -5655,10 +5662,10 @@ memory and not its version, so a profile built from another version of it is scr
 The named version and every profile version reached are scrubbed in one statement per
 version table, so the redaction issues two mutations however many profile versions name
 the memory, and a third when a shared copy promoted from the key holds the text. The
-cached answers and ask precedents whose window held a scrubbed profile key or a shared
-copy's key are deleted with those of the memory's own key. A window records bare keys, and
-every user's profile has the same key, so this reach is org-wide: one redaction clears
-every cached answer and precedent in the org that rendered any user's profile, in every
+cached answers and ask precedents that list a scrubbed profile key or a shared copy's key
+are deleted with those of the memory's own key. A row lists bare keys, and every user's
+profile has the same key, so this reach is org-wide: one redaction clears every cached
+answer and precedent in the org that lists a profile key the redaction reached, in every
 namespace, and each profile key reached adds one deletion per table. A profile version
 whose trace names no memory ids (`profile.fold:<label>` alone, as a build that does not
 record its sources writes it, including an older build during a rolling upgrade) is not

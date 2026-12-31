@@ -1312,16 +1312,17 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
   line of it names the memory, or a session passage whose extraction served that memory
   first. No answer is cached from an entity summary, which restates memories and carries
   none of their keys. A precedent lists the key when a hit of its window had the memory's
-  key, and none is stored for a window that holds an entity summary, or a hit that quotes
-  or names a memory under another key (a chunk with a parent memory, a digest of memories
-  it names, an observation, a derived aggregate, the note on code that moved, changed or
-  went) while no hit of the window has that memory's key. For a profile key it reaches, the
-  deletion is org-wide: every user's profile has the same key, so it clears every cached
-  answer and precedent in the org whose window held that key, in every namespace.
-  `cache_rows_deleted` and `precedent_rows_deleted` count the deleted rows of the memory's
-  own namespace alone (the `memory.ask` answers and precedents asked there and the
-  `code.ask` answers written from its memory): a row of another namespace that listed the
-  key is deleted and not counted.
+  key, or when a ranked row its window leaves out had it or quotes the memory, as a cached
+  answer lists such a row; none is stored for a window that holds an entity summary, or a
+  hit that quotes or names a memory under another key (a chunk with a parent memory, a
+  digest of memories it names, an observation, a derived aggregate, the note on code that
+  moved, changed or went) while no hit of the window has that memory's key. For a profile
+  key it reaches, the deletion is org-wide: every user's profile has the same key, so it
+  clears every cached answer and precedent in the org that lists that key, in every
+  namespace. `cache_rows_deleted` and `precedent_rows_deleted` count the deleted rows of
+  the memory's own namespace alone (the `memory.ask` answers and precedents asked there and
+  the `code.ask` answers written from its memory): a row of another namespace that listed
+  the key is deleted and not counted.
 - The namespace is checked after the fetch, at `ADMIN`, the target's for a version stored
   in its [derived shadow](../../architecture/labels.md#one-current-version-per-key); a
   refusal answers `redacted=false`, not 403.

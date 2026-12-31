@@ -75,6 +75,7 @@ SEED = "docs/seed.md"
 # in for them.
 _READABLE_ROWS = link_targets.readable_rows
 _LABEL_SCOPE = label_scope.scope
+_PREPARE = source_access.prepare
 
 
 @pytest.fixture
@@ -716,13 +717,14 @@ async def test_a_links_read_leaves_no_fact_a_later_read_of_the_request_takes(
 async def test_a_links_read_leaves_no_label_scope_a_later_read_of_the_request_takes(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a links read builds a label scope into the request's memo: the other end
-    of a row the owner check drops is a decision in a second namespace that carries a
-    removal entry, so the decision read takes that namespace's scope, whose build reads the
-    incarnations of the entry's names. A later read of the request that takes the same
-    scope would find it built and send no such statement, where it sends one after a read
-    with no such row. Fails too when a second links read of the request builds the scope
-    again: the links reads of a request share the memos they keep apart."""
+    """Fails when a links read builds a label scope into the request's memo: a row the
+    owner check drops is the lineage of a decision that a second namespace no longer
+    holds, and that namespace carries a removal entry, so the decision read that checks
+    the row takes the namespace's scope, whose build reads the incarnations of the entry's
+    names. A later read of the request that takes the same scope would find it built and
+    send no such statement, where it sends one after a read with no such row. Fails too
+    when a second links read of the request builds the scope again: the links reads of a
+    request share the memos they keep apart."""
     from server.auth import context, namespace_labels
     from server.auth.jwt import AuthInfo
     from server.core.label_scope import Removal
@@ -746,19 +748,18 @@ async def test_a_links_read_leaves_no_label_scope_a_later_read_of_the_request_ta
     resolve = item_links_read.decision_ends.resolve
 
     async def decisions(org: str, namespaces: Any, addresses: Any, **kw: Any) -> Any:
-        # As `active_decision_records` does, a decision is read under its namespace's scope.
-        held = {world.decisions[a][0] for a in addresses if a in world.decisions}
-        for ns in sorted(held & set(namespaces)):
+        # As `active_decision_records` does, a decision is read under its namespace's
+        # scope, whether or not the namespace holds it.
+        named = {r.namespace for a in addresses if (r := parse_decision_address(a)) is not None}
+        for ns in sorted(named & set(namespaces)):
             await label_scope.scope(org, [ns])
         return await resolve(org, namespaces, addresses, **kw)
 
+    # A decision the namespace no longer holds, whose lineage row the owner check drops.
     decision = decision_address("decisions", "db-choice")
     world.reach.add("decisions")
-    world.decisions[decision] = ("decisions", "Use the column store")
     world.doc("docs/a.md")
     world.link(SEED, SEED, "docs/a.md")
-    world.doc("docs/hidden.md")
-    world.withheld.add(("pub", "docs/hidden.md"))
     scope = await item_links_read.scope_for(ORG, "pub")
     monkeypatch.setattr(label_scope, "scope", _LABEL_SCOPE)
     monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
@@ -785,7 +786,8 @@ async def test_a_links_read_leaves_no_label_scope_a_later_read_of_the_request_ta
         return sorted(link.other_address for link in got.links)
 
     readable = await _work_of(read_then_scope())
-    world.link("docs/hidden.md", SEED, decision)
+    world.link(decision, SEED, decision, ns="decisions", relation="decided_in",
+               asserter=LINEAGE_ASSERTER)  # fmt: skip
     refused = await _work_of(read_then_scope())
     assert readable[0] == refused[0] == ["docs/a.md"]
     assert readable[2]["out_ch_statements"] == "2"
@@ -882,12 +884,13 @@ async def _noted(world: LinkWorld) -> dict[str, Any]:
     """What `knowledge.get` of the seed's links serves and leaves on its request: the
     links' targets, what the run's record of its reads takes (`Served`) and what the
     stored answer of an idempotent call keeps (`served_items`, `handler_checks`), the
-    platform grants its audit rows name, and the per-item rows its `include_per_item` entry
-    counts."""
+    platform grants its audit rows name, the per-item rows its `include_per_item` entry
+    counts and the notes its `degraded` names."""
     from server.auth import context
     from server.auth.jwt import AuthInfo
     from server.core import per_item_scope
     from server.core.per_item_scope import Items, PerItemScope, Rows
+    from server.observability import degradations
     from server.operations.base import Role
 
     reader = AuthInfo(
@@ -907,9 +910,11 @@ async def _noted(world: LinkWorld) -> dict[str, Any]:
                 per_item_scope.counting_rows(),
                 request_work.handler_checks_noted(),
                 request_work.collect_served() as served,
+                degradations.scoped(),
             ):
                 graph = await world.get(SEED)
                 entry = per_item_scope.applied_entry()
+                notes = degradations.current()
             return {
                 "targets": targets(graph),
                 "items": request_work.served_items(),
@@ -918,6 +923,7 @@ async def _noted(world: LinkWorld) -> dict[str, Any]:
                 "checks": request_work.handler_checks(),
                 "platform": request_work.take_platform_access(),
                 "left_out": None if entry is None else entry.left_out,
+                "degraded": notes,
             }
         finally:
             context.set_current_auth(None)
@@ -927,16 +933,17 @@ async def test_a_dropped_rows_decision_end_leaves_nothing_on_the_request(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when what a links read leaves on its request depends on a row the reader may
-    not read: rows of an item it may not read link the seed to a per-item decision whose
-    item's list admits the reader and to a decision in a namespace it reads, and the owner
-    check drops both. The answer, the run's record of its reads, the stored answer of an
-    idempotent call (its items and the checks a repeat must pass), the platform grants its
-    audit rows name and its count of per-item rows left out are those of a world without
-    those rows, though resolving their ends admitted the per-item decision and built the
-    label scope of the second namespace. Fails too when an answer that serves a link to
-    the per-item decision does not note its governing item as an item read."""
+    not read: an item it may not read links the seed to a per-item decision whose item's
+    list admits the reader, and a decision that a namespace it reads no longer holds
+    asserts its lineage toward the seed; the owner check drops both rows. The answer, the run's
+    record of its reads, the stored answer of an idempotent call (its items and the checks
+    a repeat must pass), the platform grants its audit rows name and its count of per-item
+    rows left out are those of a world without those rows, though checking the second
+    built the label scope of its namespace. Fails too when the per-item decision is read
+    for the dropped row toward it, or an answer that serves a link to it does not note its
+    governing item as an item read."""
     stored = decision_address(_PER_ITEM_MIRROR, "db-choice")
-    decision = decision_address("decisions", "db-choice")
+    absent = decision_address("decisions", "cache")
     builds = _decisions_read(
         world, monkeypatch, {_PER_ITEM_MIRROR: "db-choice", "decisions": "db-choice"}
     )
@@ -947,10 +954,11 @@ async def test_a_dropped_rows_decision_end_leaves_nothing_on_the_request(
 
     readable = await _noted(world)
     world.link("docs/hidden.md", SEED, stored)
-    world.link("docs/hidden.md", SEED, decision)
+    world.link(absent, SEED, absent, ns="decisions", relation="decided_in",
+               asserter=LINEAGE_ASSERTER)  # fmt: skip
     refused = await _noted(world)
 
-    assert ("decisions",) in builds and (_PER_ITEM_MIRROR,) in builds
+    assert ("decisions",) in builds and (_PER_ITEM_MIRROR,) not in builds
     assert readable["targets"] == ["docs/a.md"]
     assert readable["items"] == [] and readable["admitted"] == {}
     assert readable["checks"] == {} and readable["platform"] == []
@@ -964,13 +972,365 @@ async def test_a_dropped_rows_decision_end_leaves_nothing_on_the_request(
     assert "pub" in served["namespaces"]
 
 
+def _unread(monkeypatch: pytest.MonkeyPatch, kind: str) -> tuple[str, str, str, str]:
+    """The finding records (`record`) or the decisions (`decision`) of `pub` unread, below
+    the real resolver of each: two addresses of that kind in `pub`, the note `degraded`
+    names and the warning the resolver logs while they cannot be read."""
+    from server.knowledge.app import findings
+    from server.knowledge.domain.findings import finding_address
+    from server.memory.app import decision_ends
+    from server.memory.app import records as memory_records
+
+    async def down(*args: Any, **kw: Any) -> Any:
+        raise ConnectionError(f"{kind} store down")
+
+    if kind == "record":
+        monkeypatch.setattr(memory_records, "target_records", down)
+        monkeypatch.setattr(memory_records, "schema_row", down)
+        monkeypatch.setattr(findings, "request_narrowed", lambda: False)
+        return (
+            finding_address("pub", "finding", "k1"),
+            finding_address("pub", "finding", "k2"),
+            "knowledge: finding_records_unread (ConnectionError)",
+            "finding records unread, their links dropped: ConnectionError",
+        )
+
+    async def no_heads(idents: Any) -> dict[Any, Any]:
+        return {}
+
+    async def no_versions(*args: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(item_links_read.decision_ends, "resolve", RESOLVE_DECISIONS)
+    monkeypatch.setattr(decision_ends, "active_decision_records", down)
+    monkeypatch.setattr(decision_ends, "guidance_heads", no_heads)
+    monkeypatch.setattr(decision_ends, "decision_record_versions", no_versions)
+    monkeypatch.setattr(decision_ends, "request_narrowed", lambda: False)
+    return (
+        decision_address("pub", "db-choice"),
+        decision_address("pub", "cache"),
+        "knowledge: decisions_unread (ConnectionError)",
+        "decisions unread, their links dropped: ConnectionError",
+    )
+
+
+async def _unread_answer(
+    world: LinkWorld, caplog: pytest.LogCaptureFixture
+) -> tuple[list[str], list[str], list[str]]:
+    """The targets of the seed's links `knowledge.get` serves in an HTTP request, the notes
+    its `degraded` names and the warnings it logs."""
+    import logging
+
+    from server.observability import degradations
+
+    caplog.clear()
+    with (
+        caplog.at_level(logging.WARNING),
+        request_work.http_owner({}),
+        degradations.scoped(),
+    ):
+        request_work.begin()
+        graph = await world.get(SEED)
+        notes = degradations.current()
+    return targets(graph), notes, [r.getMessage() for r in caplog.records]
+
+
+def _hidden_owner(world: LinkWorld) -> None:
+    """The seed links to `docs/a.md`, and `docs/hidden.md` is a document the reader may
+    not read."""
+    world.doc("docs/a.md")
+    world.link(SEED, SEED, "docs/a.md")
+    world.doc("docs/hidden.md")
+    world.withheld.add(("pub", "docs/hidden.md"))
+
+
+@pytest.mark.parametrize(
+    ("kind", "owner"),
+    [
+        ("record", "docs/hidden.md"),
+        ("decision", "docs/hidden.md"),
+        ("record", decision_address("pub", "unheld")),
+    ],
+)
+async def test_a_dropped_rows_end_that_cannot_be_read_is_noted_nowhere(
+    world: LinkWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    kind: str,
+    owner: str,
+) -> None:
+    """Fails when a links read whose finding records or decisions cannot be read names
+    that in `degraded` or its log for the end of a row the owner check drops: an item the
+    reader may not read (a document, or a decision its namespace does not hold) links the
+    seed to a record or a decision. The answer, its notes and its warnings are those of a
+    read without that row, which reads no record or decision."""
+    end, _, _, _ = _unread(monkeypatch, kind)
+    _hidden_owner(world)
+
+    readable = await _unread_answer(world, caplog)
+    world.link(owner, SEED, end)
+    dropped = await _unread_answer(world, caplog)
+
+    assert readable == (["docs/a.md"], [], [])
+    assert dropped == readable
+
+
+@pytest.mark.parametrize("kind", ["record", "decision"])
+async def test_a_served_rows_end_that_cannot_be_read_is_noted_beside_a_dropped_one(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, kind: str
+) -> None:
+    """Fails when the end of a row the reader is served is no longer noted unread, in
+    `degraded` and the log, once a row the owner check drops names a second end of its
+    kind: the answer, its note and its warning are those of a read without that row."""
+    end, other, note, warning = _unread(monkeypatch, kind)
+    _hidden_owner(world)
+    world.link(SEED, SEED, end)
+
+    served = await _unread_answer(world, caplog)
+    world.link("docs/hidden.md", SEED, other)
+    beside = await _unread_answer(world, caplog)
+
+    assert served == (["docs/a.md"], [note], [warning])
+    assert beside == served
+
+
+async def test_an_owner_that_could_not_be_checked_stays_noted(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a decision that asserts a row of the seed goes unnoted while the
+    decisions cannot be read: the read cannot tell whether that row is one the reader may
+    read, so `degraded` and the log name the failure. Fails too when the record at the
+    row's other end is read: the row is dropped whatever it holds, so the records, unread
+    too, are named nowhere."""
+    record, _, _, _ = _unread(monkeypatch, "record")
+    decision, _, note, warning = _unread(monkeypatch, "decision")
+    _hidden_owner(world)
+    world.link(decision, SEED, record)
+
+    assert await _unread_answer(world, caplog) == (["docs/a.md"], [note], [warning])
+
+
+async def test_the_ends_of_rows_another_readable_item_asserts_are_served(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a record or a decision at the end of a row the owner check keeps goes
+    unread: `docs/b.md`, which the reader may read and the read does not start from,
+    asserts the seed's links to a record and to a decision, which the read resolves once
+    the check has kept those rows, and serves."""
+    from server.knowledge.app import findings
+    from server.knowledge.app.findings import RecordNode
+    from server.knowledge.domain.findings import finding_address, parse_finding_address
+
+    record = finding_address("pub", "finding", "k1")
+    decision = decision_address("pub", "db-choice")
+
+    async def resolve_records(org: str, namespaces: Any, addresses: Any) -> dict[str, Any]:
+        return {
+            a: RecordNode("pub", "The retry loop drops the last page", "") if a == record else None
+            for a in addresses
+            if parse_finding_address(a) is not None
+        }
+
+    monkeypatch.setattr(findings, "resolve_records", resolve_records)
+    world.decisions[decision] = ("pub", "Use the column store")
+    world.doc("docs/b.md")
+    world.link("docs/b.md", SEED, record)
+    world.link("docs/b.md", SEED, decision)
+
+    graph = await world.get(SEED)
+
+    assert targets(graph) == sorted([record, decision])
+    titles = {n["address"]: n["title"] for n in graph["nodes"]}
+    assert (titles[record], titles[decision]) == (
+        "The retry loop drops the last page",
+        "Use the column store",
+    )
+
+
+@pytest.mark.parametrize("kind", ["record", "decision"])
+async def test_the_end_of_a_row_another_readable_item_asserts_is_noted_unread(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, kind: str
+) -> None:
+    """Fails when the end of a row the owner check keeps goes unnoted while it cannot be
+    read: `docs/b.md`, which the reader may read and the read does not start from,
+    asserts the seed's link to a record or a decision, and `degraded` and the log name
+    the failure as for a row the seed asserts."""
+    end, _, note, warning = _unread(monkeypatch, kind)
+    _hidden_owner(world)
+    world.doc("docs/b.md")
+    world.link("docs/b.md", SEED, end)
+
+    assert await _unread_answer(world, caplog) == (["docs/a.md"], [note], [warning])
+
+
+def _decision_statements(
+    monkeypatch: pytest.MonkeyPatch, *, held: bool = True, down: str = ""
+) -> list[str]:
+    """The decision statements below the real resolver: the active records (`records`),
+    the extractor's rows (`rows`) and the versions (`versions`), each named in the list
+    returned as it is sent. Every key named holds an active record unless not `held`, and
+    the statement `down` names raises instead."""
+    from server.memory.app import decision_ends
+
+    sent: list[str] = []
+    body = json.dumps({"outcome": "Use the column store"})
+
+    def send(statement: str) -> None:
+        sent.append(statement)
+        if statement == down:
+            raise ConnectionError(f"{statement} down")
+
+    async def active(org: str, ns: str, keys: list[str], **kw: Any) -> list[DecisionRecord]:
+        send("records")
+        return [DecisionRecord(k, body, AT, False, "v2", EXTRACTOR_WRITER, None, "derived")
+                for k in keys if held]  # fmt: skip
+
+    async def guidance(idents: list[Any]) -> dict[Any, dict[str, Any]]:
+        send("rows")
+        return {i: {"status": "active", "sensitivity": "", "tombstoned_at": None} for i in idents}
+
+    async def versions(org: str, ns: str, named: Any) -> list[DecisionRecord]:
+        if not named:  # the store sends no statement for no version
+            return []
+        send("versions")
+        return [DecisionRecord(k, body, AT, False, v, EXTRACTOR_WRITER, None, "derived")
+                for k, v in named]  # fmt: skip
+
+    monkeypatch.setattr(item_links_read.decision_ends, "resolve", RESOLVE_DECISIONS)
+    monkeypatch.setattr(decision_ends, "active_decision_records", active)
+    monkeypatch.setattr(decision_ends, "guidance_heads", guidance)
+    monkeypatch.setattr(decision_ends, "decision_record_versions", versions)
+    monkeypatch.setattr(decision_ends, "request_narrowed", lambda: False)
+    return sent
+
+
+async def test_a_version_seed_reads_its_decision_and_the_version_before_it_at_once(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read from a decision's version, as the chain reads its why side, reads
+    the version before it apart from the decision that asserts the `supersedes` row
+    between them: that decision's check reads its key, so the version joins that read,
+    which sends three decision statements (the records, the extractor's rows and the
+    versions), not five over two rounds."""
+    sent = _decision_statements(monkeypatch)
+    owner = decision_address("pub", "db-choice")
+    later, earlier = (decision_address("pub", "db-choice", v) for v in ("v2", "v1"))
+    world.link(owner, later, earlier, relation="supersedes", asserter=LINEAGE_ASSERTER)
+    scope = await item_links_read.scope_for(ORG, "pub")
+    seed = item_links_read.SeedRef("pub", later, later, "pub", (key(ORG, later),))
+
+    got = await links_of(scope, seed, 5)
+
+    assert [link.other_address for link in got.links] == [earlier]
+    assert sorted(sent) == ["records", "rows", "versions"]
+
+
+@pytest.mark.parametrize("down", ["records", "versions"])
+async def test_a_version_another_item_links_to_is_not_read_with_its_decision(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, down: str
+) -> None:
+    """Fails when the version of a decision is read with that decision's check though the
+    decision does not assert the row that names it: the decision asserts the seed's
+    `decided_in` row, and `docs/hidden.md`, which the reader may not read, links the seed
+    to a version of it. The answer, its notes and its warnings are those of a read without
+    that row, whether the decision's records cannot be read (its own failure, noted) or
+    only the versions read would fail, which no read sends."""
+    sent = _decision_statements(monkeypatch, down=down)
+    owner = decision_address("pub", "db-choice")
+    _hidden_owner(world)
+    world.link(owner, SEED, owner, relation="decided_in", asserter=LINEAGE_ASSERTER)
+
+    readable = await _unread_answer(world, caplog)
+    world.link("docs/hidden.md", SEED, decision_address("pub", "db-choice", "v0"))
+    dropped = await _unread_answer(world, caplog)
+
+    unread = (
+        ["docs/a.md"],
+        ["knowledge: decisions_unread (ConnectionError)"],
+        ["decisions unread, their links dropped: ConnectionError"],
+    )
+    assert readable == (unread if down == "records" else (sorted(["docs/a.md", owner]), [], []))
+    assert dropped == readable
+    assert "versions" not in sent
+
+
+async def test_a_version_its_dropped_decision_asserts_fails_as_that_decision(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a version of a decision whose row the owner check drops goes unread, or
+    its failure is named more than once: the decision holds no active record, so its
+    `supersedes` row toward the version before it is dropped, and the version, read with
+    the decision's check, fails that check, which `degraded` and the log name once."""
+    import logging
+
+    from server.observability import degradations
+
+    sent = _decision_statements(monkeypatch, held=False, down="versions")
+    owner = decision_address("pub", "db-choice")
+    later, earlier = (decision_address("pub", "db-choice", v) for v in ("v2", "v1"))
+    world.link(owner, later, earlier, relation="supersedes", asserter=LINEAGE_ASSERTER)
+    scope = await item_links_read.scope_for(ORG, "pub")
+    seed = item_links_read.SeedRef("pub", later, later, "pub", (key(ORG, later),))
+
+    with caplog.at_level(logging.WARNING), degradations.scoped():
+        got = await links_of(scope, seed, 5)
+        notes = degradations.current()
+
+    assert got.links == []
+    assert notes == ["knowledge: decisions_unread (ConnectionError)"]
+    assert [r.getMessage() for r in caplog.records] == [
+        "decisions unread, their links dropped: ConnectionError"
+    ]
+    assert sorted(sent) == ["records", "rows", "versions"]
+
+
+async def test_a_dropped_rows_per_item_decision_whose_lists_go_unread_is_noted_nowhere(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the check of a per-item decision at the end of a row the owner check
+    drops names `knowledge: mirror_unread` in `degraded`: the plan the check prepares for
+    the decision's mirror fails at its first read, and the answer and what it leaves on
+    its request are those of a read without that row. A row of the seed's own toward the
+    decision keeps the note."""
+    from dataclasses import replace
+
+    from server.core import per_item_scope
+    from server.memory.app import decision_mirror
+
+    async def down(*args: Any, **kw: Any) -> Any:
+        raise ConnectionError("grants unread")
+
+    async def plan(org: str, collection: str, *, counting: bool) -> Any:
+        # The check's own plan, prepared as `decision_mirror._plan` prepares it.
+        checks = replace(per_item_scope.current(), checks_rows=True)
+        with per_item_scope.bound(checks), private_work():
+            return await _PREPARE(org, [collection])
+
+    stored = decision_address(_PER_ITEM_MIRROR, "db-choice")
+    _decisions_read(world, monkeypatch, {_PER_ITEM_MIRROR: "db-choice"})
+    monkeypatch.setattr(decision_mirror, "_plan", plan)
+    monkeypatch.setattr(source_access, "check_authorized", down)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    _hidden_owner(world)
+
+    readable = await _noted(world)
+    world.link("docs/hidden.md", SEED, stored)
+    dropped = await _noted(world)
+    assert (readable["targets"], readable["degraded"]) == (["docs/a.md"], [])
+    assert dropped == readable
+
+    world.link(SEED, SEED, stored)
+    served = await _noted(world)
+    assert (served["targets"], served["degraded"]) == (["docs/a.md"], ["knowledge: mirror_unread"])
+
+
 @pytest.mark.parametrize("judged_after_a_read", [False, True])
 async def test_a_links_read_loads_and_checks_no_item_the_request_judged(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch, judged_after_a_read: bool
 ) -> None:
-    """Fails when a label scope a links read builds, over the namespaces it reads or for a
-    dropped row's decision end, loads and checks again the items of a set the request's own
-    scope judged, before the request's first links read or after it
+    """Fails when a label scope a links read builds, over the namespaces it reads or for
+    the decision asserting a row it drops, loads and checks again the items of a set the
+    request's own scope judged, before the request's first links read or after it
     (`judged_after_a_read`: a scope of a namespace the first read's did not cover): a check
     that fails the second time, as a plan whose read fails does, would mark the request as
     one that read a mirror, note it degraded, mark its answer the server's and leave its
@@ -1019,19 +1379,18 @@ async def test_a_links_read_loads_and_checks_no_item_the_request_judged(
     resolve = item_links_read.decision_ends.resolve
 
     async def decisions(org: str, namespaces: Any, addresses: Any, **kw: Any) -> Any:
-        # As `active_decision_records` does, a decision is read under its namespace's scope.
-        held = {world.decisions[a][0] for a in addresses if a in world.decisions}
-        for ns in sorted(held & set(namespaces)):
+        # As `active_decision_records` does, a decision is read under its namespace's
+        # scope, whether or not the namespace holds it.
+        named = {r.namespace for a in addresses if (r := parse_decision_address(a)) is not None}
+        for ns in sorted(named & set(namespaces)):
             await label_scope.scope(org, [ns])
         return await resolve(org, namespaces, addresses, **kw)
 
+    # A decision the namespace no longer holds, whose lineage row the owner check drops.
     decision = decision_address("decisions", "db-choice")
     world.reach.add("decisions")
-    world.decisions[decision] = ("decisions", "Use the column store")
     world.doc("docs/a.md")
     world.link(SEED, SEED, "docs/a.md")
-    world.doc("docs/hidden.md")
-    world.withheld.add(("pub", "docs/hidden.md"))
     scope = await item_links_read.scope_for(ORG, "pub")
     monkeypatch.setattr(label_scope, "scope", _LABEL_SCOPE)
     monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
@@ -1092,7 +1451,8 @@ async def test_a_links_read_loads_and_checks_no_item_the_request_judged(
         )
 
     readable = await answered()
-    world.link("docs/hidden.md", SEED, decision)
+    world.link(decision, SEED, decision, ns="decisions", relation="decided_in",
+               asserter=LINEAGE_ASSERTER)  # fmt: skip
     refused = await answered()
     assert readable == (["docs/a.md"], _OWN_TIMING, False, False, False, [])
     assert refused == readable

@@ -44,6 +44,7 @@ from server.knowledge.domain.content_postings import (
     recount_steps,
 )
 from server.knowledge.store import content_metering as metering_store
+from server.knowledge.store import content_moves
 from server.knowledge.store import content_postings as store
 from server.knowledge.store.content_vectors import unembedded_metric
 from server.settings import settings
@@ -164,11 +165,18 @@ class _Step:
 
 
 async def _marked(shard: int, c: ch.ContentShardClient, refused: Collection[str]) -> list[_Marked]:
-    """The shard's marks of `active` namespaces whose org takes work now."""
+    """Marks of `active` namespaces whose org takes work, skipping a namespace whose split
+    off this shard has not dropped yet: its flip took the moved buckets out of the counts,
+    and its drop marks it again."""
     found = [m for m in await store.marks(c) if org_registry.takes_work(m.org, refused)]
+    if not found:
+        return []
+    waiting = await content_moves.undropped_from(shard)
     out: list[_Marked] = []
     for org_id in sorted({m.org_id for m in found}):
-        mine = [m for m in found if m.org_id == org_id]
+        mine = [m for m in found if m.org_id == org_id and (m.org, m.ns_id) not in waiting]
+        if not mine:
+            continue
         placed = await content_placement.rows(c, org_id, [m.ns_id for m in mine])
         for m in mine:
             row = placed.get(m.ns_id)
