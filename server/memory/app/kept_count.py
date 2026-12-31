@@ -50,6 +50,7 @@ from typing import Final
 from urllib.parse import urlencode
 
 from server.auth import authz, namespace_labels, reach
+from server.auth.fail_closed import keeping_unverified
 from server.core import label_scope, naming, per_item_scope
 from server.knowledge.app.drafts import dashboard_origin
 from server.memory.api.models_context import KeptCount
@@ -75,7 +76,8 @@ async def kept_count(org: str) -> KeptCount:
     if not person or reach.narrowed():
         return KeptCount(link=_link(""))
     found = await namespace_labels.kept_sets(org, person)
-    readable = await authz.reach_among(org, map(naming.target_of, found))
+    with keeping_unverified():
+        readable = await authz.reach_among(org, map(naming.target_of, found))
     if readable is None:
         raise namespace_labels.LabelStateUnavailable(_SHORT)
     sets = {s: ids for s, ids in found.items() if naming.target_of(s) in readable}

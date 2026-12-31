@@ -26,7 +26,7 @@ from typing import Any
 
 from server.auth import authz, machines, reach, sharing
 from server.auth import context as auth_context
-from server.auth.fail_closed import note_answered_unverified
+from server.auth.fail_closed import keeping_unverified, note_answered_unverified
 from server.auth.grant_claims import account_change
 from server.code.domain.index.repo_documents import rid_of
 from server.core import ch, label_scope, leases, pg, request_work
@@ -2289,7 +2289,8 @@ async def admin_held_sets(org: str, namespaces: Iterable[str]) -> dict[str, Held
         return {}
     asked = list(dict.fromkeys(namespaces))
     names = list(dict.fromkeys(target_of(ns) for ns in asked))
-    admin = await asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in names))
+    with keeping_unverified():
+        admin = await asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in names))
     mine = [n for n, ok in zip(names, admin, strict=True) if ok]
     if not mine:
         return {}
