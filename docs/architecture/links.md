@@ -1113,6 +1113,34 @@ carries the titles and match context of the items it lists, so the dry run is re
 as a read of each listed item at the revision it read ([read
 receipts](read-receipts.md#what-gets-a-receipt)).
 
+Of a source that is not mirrored, the sample, the head read and the visibility check read
+items the caller may not read before the check drops them. So the dry run first takes the
+caller's link scope and reads what a read of the source's home withholds
+(`copy_freshness.withheld`, its stamps included), whether or not the source holds an
+item, and runs the rest as private work (`source_profile._sampled`, through
+`item_links_read.uncounted`), as an extractor audit's walk does
+([extractor audits](#extractor-audits)). Their statements count in no `ch` or `pg` part
+of `Server-Timing` and in none of the ledger row's statement figures, and carry no
+request id in `log_comment`, so `cost.summary`'s compute CPU leaves them out; the
+request's time still includes them. The withhold state is read in a shared read of its
+own (`NamespaceReads`), which counts in no request. The link scope and the text and head
+reads of the items kept stay counted, so no `ch` or `pg` part of a dry run's
+`Server-Timing` and none of its ledger row's statement figures move whether or not an
+item the caller may not read is sampled, beside the backfill count, which counts every
+live copy. Since the link scope and the withhold state are read for every such dry run,
+the mark of a request whose plan binds a mirror (the reply's `mirrored` flag, which also
+leaves the `ch` and `pg` parts out of `Server-Timing`) and the `degraded` entries the
+scope and the withhold state note (`mirror_unread`, `extractor_links_lead`,
+`copy_stamps_unread`, `source_withhold_unread`) never follow the sample, an empty one
+included. Two tags reads of a native withhold run inside: the sample's, and the
+visibility check's withheld-copies read over the items the label scope and the reach
+check admit (`link_targets.readable_rows`, through `copy_freshness.served`). Each runs
+only for addresses that are no copy address, and the second can fail after the first
+succeeded, so the `source_withhold_unread` entry either notes still follows the sample. A
+check inside that could not verify still marks the answer the server's, and what the
+visibility check notes reaches the request only for an item it keeps. A mirrored
+source's selection runs as private work already (`source_profile._listed`).
+
 **Moves.** When a sync finds an item at a new address, `record_move` writes, before the
 fetch, `moved` aliases from the old address and from each address the old one had moved
 from, under the item's new address, skipping any that already resolves to it. The

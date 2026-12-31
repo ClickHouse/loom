@@ -30408,6 +30408,50 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_legal_hold_refusals.py` and
       `tests/unit/test_hidden_head_write_work.py` check N's side; the mixed-version gate
       does not check this rule.
+1160. **A namespace admin's export of a person finds the person's Loom user ids in the
+      exported namespaces and the account registry alone** (no migration, wire field or
+      stored row changes; `person_export.loom_users`). For a namespace admin's export, N
+      counts the person a Loom user when an account holds the email, or a grant or a
+      request row of the exported namespaces is written under it, and reads the account
+      registry as private work; N-1 asks of a grant or a request row anywhere in the org
+      too, and counts every read on the request. The builds answer alike unless no account
+      holds the email and a grant or a request row under it lies only in another
+      namespace: N-1 then counts the person a Loom user, and its export's `read_receipts`
+      name her by her account's spellings too, while N's do not. The first page resolves
+      the ids and every cursor it issues carries them, so a walk keeps the answer of the
+      build that served its first page whichever build serves its later pages. An org
+      admin's export answers the same on both builds. A rollback needs no step.
+      `tests/unit/test_person_export_loom_users_work.py` and
+      `tests/unit/test_aliases_held_by_principal.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1161. **A source profile preview's sample and its checks count in no request's work** (no
+      migration, no setting, no wire field; no stored row changes shape;
+      `source_profile._readable`, `source_profile._sampled`). Inside an HTTP request, a
+      dry run of a source that is not mirrored on N takes the caller's link scope and
+      reads what a read of the source's home withholds (`copy_freshness.withheld`, its
+      stamps included) whether or not the source holds an item, then runs as private
+      work (`item_links_read.uncounted`) the sample of the source's stored items, the
+      tags reads of a native withhold, the head read and the visibility check, whose reach
+      checks and withheld-copies reads follow items the caller may not read: those
+      statements count in no `ch` or `pg` part of `Server-Timing` and in none of the
+      ledger row's statement figures, and carry no request id in `log_comment`, so
+      `cost.summary`'s compute CPU leaves them out. N-1 counts them in the request. The
+      withhold state is read in a shared read of its own (`NamespaceReads`), which counts
+      in no request on either build; N-1 reads it only when the sample holds an address,
+      the stamps only when it holds a copy address, and takes the link scope only when a
+      read of the namespace serves an item of the sample. So on N-1 alone an item the
+      caller may not read moves those figures, the mark of a request whose plan binds a
+      mirror (the reply's `mirrored` flag, which also leaves the `ch` and `pg` parts out
+      of `Server-Timing`) and the reply's `degraded` entries the scope and the withhold
+      state note (`mirror_unread`, `extractor_links_lead`, `copy_stamps_unread`,
+      `source_withhold_unread`): on N a dry run with an empty sample can carry the flag
+      and those entries where N-1 sent none. The tags reads' `source_withhold_unread`
+      entry follows the sample on both. While both serve, a dry run's figures, compute
+      CPU, mark and those entries follow the build that served it; its answer and its read
+      receipts are the same on both. A rollback needs no step.
+      `tests/unit/test_source_profile.py` checks N's side; the mixed-version gate does not
+      check this rule.
 
 1160. **A read that scans a namespace and can take a row its caller is not served holds
       the request's store figures back** (no migration, no setting, no stored form, no
