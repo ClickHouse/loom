@@ -293,10 +293,11 @@ that row (`pg_records.heads_of_pairs`), and the history read of the versions no 
 serves leaves out each one whose head that row hides, which the history holds active too.
 A decision's view in a knowledge read (`decision_targets.reader_view`) reads no text from
 the history in place of a head the head read left out, as under the ClickHouse authority
-below. The search's records leg judges such a version by its writer's row as the
-projection holds it (`records.writer_hidden`), as under the ClickHouse authority. The
-other reads of the projection (the counts, the history of a record no head holds) judge
-such a version by the label it carries, and the decision reads of the history that take no
+below. The search's records leg, the review queue's record kinds and the insights
+mentor's record count judge such a version by its writer's row as the projection holds it
+(`record_writers.writer_hidden`), as under the ClickHouse authority. The other reads of
+the projection (the other counts, the history of a record no head holds) judge such a
+version by the label it carries, and the decision reads of the history that take no
 `FINAL` (`records._DECISION_HISTORY_VERSIONS`, `_DECISION_RECORD_HISTORY`,
 `_FIRST_VERSIONS`) may judge a version `loom reconcile` or the record relabel sent again
 by the copy sent first until a merge folds the two. A restamp copies the label columns of
@@ -380,18 +381,25 @@ each active record asked, then those rows' label columns, two reads for the whol
 and only for a request whose scope leaves out rows of the namespace. It covers whichever
 write gives the row the removal without that write touching the record: republishing the
 record from each such write would have every memory write path find and rewrite the key's
-active record. The decision reads and the search's records leg judge the key's active
-record by that row too: the active records of a key (`records.active_decision_records`),
-which decision trust, the worklist's people fields, the conflict list's decision people
-and a decision's versions read, an active version read by key and id
-(`records.decision_record_versions`), and the records leg of `memory.search`
-(`side_legs._search_memory_records`) leave out a record whose writer's row, its newest
+active record. The decision reads, the search's records leg, the review queue and the
+insights mentor judge the key's active record by that row too: the active records of a key
+(`records.active_decision_records`), which decision trust, the worklist's people fields,
+the conflict list's decision people and a decision's versions read, an active version read
+by key and id (`records.decision_record_versions`), the records leg of `memory.search`
+(`side_legs._search_memory_records`), the records the review queue's `returned` and
+`people_lead` kinds are read from (`review_queue.queue_keys`, whose page and `total` the
+worklist's decision count reads too) and the mentor's count of a namespace's active
+records (`ProfileReads.active_records`) leave out a record whose writer's row, its newest
 version at the key, of any type and deleted or not, the request's label scope leaves out.
-The term is part of the record statement (`records.writer_hidden`), added only for a
-request whose scope leaves out rows of the namespace, where it reads the namespace's
+The term is part of the record statement (`record_writers.writer_hidden`), added only for
+a request whose scope leaves out rows of the namespace, where it reads the namespace's
 memory rows at the keys once more; the records leg, which names no key, reads every memory
 row under the names it reads within the search's agent, user and session bounds, which the
-writer's row of each record it serves passes. A decision's view in a knowledge read
+writer's row of each record it serves passes, and the review queue's page and the mentor's
+count read every memory row under the names they read, the page at its one key when it
+names one. A record pairs with each row of its writer's identity, under the namespace's
+name or its derived shadow's, in the review queue's page, so without the term the shadow's
+row would wait by a record whose writer's row in the namespace the request does not read. A decision's view in a knowledge read
 (`decision_targets.reader_view`) falls back to the key's record history only when the
 history's newest record is not active: an active one is a record the read of the active
 records left out. The record a decision key is judged by whoever reads
@@ -400,8 +408,8 @@ out when it carries a label, carries its own label columns joined with that row'
 the same statement, since the reads judge it by both: a declassification rewrites the row
 alone, so a record can keep a removal its row lost. A record whose writer has no row at
 the key is judged by its own label. A record a later write superseded is judged by the
-label it was written with, as a closed version is under Postgres, and the counts of the
-records judge a record by its own label.
+label it was written with, as a closed version is under Postgres, and the other counts of
+the records judge a record by its own label.
 `memory.record.conflicts` judges the two records a conflict row quotes the same way under
 either authority, by their own label and by their writers' rows, in its one statement
 (`record_query.record_conflicts`, [reading labelled rows](#reading-labelled-rows)).
@@ -1411,7 +1419,9 @@ read (`curator_citing.stale_citing`) on a call that counts the changed-evidence 
 call cancelled during that read or failing after it holds back what it counted; its ranking
 (`worklist.ranked`), which a `count_only` call reads too, and its served sum
 (`served.read_sum`, under the condition it sums by, with no requested version) decide on
-their own as well. Every vector leg of a search, the main one of each namespace, a
+their own as well. The review queue's key pages (`review_queue.queue_keys` and
+`marked_keys`), which the worklist's decision kind reads too, decide before their
+statement. Every vector leg of a search, the main one of each namespace, a
 sub-query's, a set phrase's and the reads of other namespaces, loads its scope through
 `retrieval.label.labelled`, which decides for each statement of the leg: the fact, chunk,
 lexical, record and recency reads and the index, statistics and count reads beside them. The

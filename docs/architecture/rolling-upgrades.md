@@ -32374,7 +32374,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1231. **A decision's active record is served only to a reader its writer's memory row at
       the key is served to** (no migration, no setting, no stored form, no wire field;
       `records.active_decision_records`, `records.decision_record_versions`,
-      `records.judged_record_labels`, `records.writer_hidden`,
+      `records.judged_record_labels`, `record_writers.writer_hidden`,
       `side_legs._search_memory_records`, `decision_targets.reader_view`). A record
       carries the removals its writer's row had when the record was written, and a
       `memory.set` under the writer's identity can add one to the row without writing the
@@ -33305,6 +33305,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       read, one or two a request. Both builds answer the same body and write the same rows.
       A rollback needs no step. `tests/unit/test_for_file_store_figures.py` checks N's
       side; the mixed-version gate does not check this rule.
+
+1265. **The review queue's record kinds and the mentor's record count take an active
+      record only with its writer's memory row** (no migration, no setting, no stored form,
+      no wire field; `review_queue.queue_keys`, `review_queue.marked_keys`,
+      `mentor.ProfileReads.active_records`, `record_writers.writer_hidden`). On N, under
+      either memory authority, when the caller's label scope leaves out rows of the
+      namespace (a lapsed removal entry it does not hold, or removals it could not read),
+      the records the review queue's `returned` and `people_lead` kinds are read from, and
+      the records the insights mentor counts, leave out an active record whose writer's
+      row at the key, its newest version, of any type and deleted or not, the scope leaves
+      out, as the decision reads judge it (rule 1231). N-1 judges such a record by its own
+      label, so while both serve, a decision whose namespace row took a removal the caller
+      does not hold, and whose derived shadow holds a row of the same identity the caller
+      reads, is listed under those kinds and counted in the queue's `total` and the
+      worklist's decision count by an N-1 replica and not by an N one, and a mentor
+      profile N-1 reads counts the record where one N reads does not. A mentor read is
+      stored for the deployment under its scope, so an N replica can serve one an N-1
+      replica made until it is read again.
+      N also holds a request's store figures back under its label scope before either key
+      page of the review queue, as before any scan of a namespace's rows, where N-1 reports
+      them. Both builds write the same rows and records, so no operator step is needed and
+      a rollback needs none. `tests/unit/test_review_queue_sql.py`,
+      `tests/unit/test_decision_records_writer_row_sql.py` and
+      `tests/unit/test_unkeyed_scan_store_figures.py` check N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 
