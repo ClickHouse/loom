@@ -3889,9 +3889,10 @@ which sets the shadow holds is a fact of its rows. The scope decides for every s
 the namespace, never the row: nothing in it tells whether its document is one the scope
 leaves out. A read of one namespace (`audit.list` with `namespace`, a snapshot's audit
 tail) leaves them out in its statement before any row is read, and `audit.list` then
-answers `documents_withheld: true`; the readers across namespaces (`audit.list` without
-one, the compliance pack's audit section, an `erasure.export` audit section) leave them
-out row by row and say nothing, and the answer takes the scope that let one in again, so
+answers `documents_withheld: true` when its filters admit such a row; `audit.mirror_purges`
+reads only the mirrors whose scope leaves no row out, and says so when it left one out; the
+readers across namespaces (`audit.list` without one, the compliance pack's audit section,
+an `erasure.export` audit section) leave them out row by row and say nothing, and the answer takes the scope that let one in again, so
 what it admitted is noted for the run's record. The document check by day reads no hash
 for such a caller, and the compliance pack's size estimate counts none of them for any
 caller, as it counts no labelled row. A scope whose removals are unread (`summary_unread`:

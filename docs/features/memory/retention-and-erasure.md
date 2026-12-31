@@ -2556,11 +2556,12 @@ label, which can carry a removal. So these rows go only to a reader whose label 
 leaves no row of the namespace out. For any other reader, `audit.list` and its pages across
 the org, the audit tail of `namespace.snapshot` and the audit section of `erasure.export`
 leave them out, a check by `document` matches none of them, and a check by
-`document_source` and `document_day` reads none. An `audit.list` of one namespace that
-leaves them out says so with `documents_withheld: true`, decided from the caller's scope
-before any row is read, and the dashboard and `loom audit document` then say that the
-namespace's deletion rows are not shown rather than that no deletion was recorded (the
-CLI exits 2). While the server cannot read the org's label removals, because the org
+`document_source` and `document_day` reads none. An `audit.list` of one namespace whose
+filters admit such a row says when it left them out with `documents_withheld: true`, and
+`audit.mirror_purges` says so when it left out a mirror's, each decided from the caller's
+scope before any row is read. The dashboard and `loom audit document` then say that some
+of the namespace's deletion rows are not shown rather than that no deletion was recorded
+(the CLI exits 2). While the server cannot read the org's label removals, because the org
 holds more than `label_removals_max` of them or for a poll interval after a failed read,
 every scope leaves rows out: every reader of every namespace, platform admins and
 `audit.mirror_purges` included, is then served none of these rows, and every check

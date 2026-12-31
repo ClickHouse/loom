@@ -23,7 +23,7 @@ export const NOT_YET = "This server can't check documents yet. Try again after t
 export const REFUSED = "Only a namespace admin can check a document.";
 export const NONE = "No deletion recorded for this document.";
 export const WITHHELD =
-  "Deletion rows for this namespace's documents are not shown to you, as some may name a document hidden from you.";
+  "Some deletion rows for this namespace's documents are not shown to you, as they may name a document hidden from you.";
 export const FIRST_100 = "Showing the first 100 transcripts of that day.";
 const DAY_FORMAT = "Enter the day as YYYY-MM-DD.";
 

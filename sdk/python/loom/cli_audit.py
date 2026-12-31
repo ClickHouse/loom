@@ -60,8 +60,8 @@ NOT_YET: Final = "This server can't check documents yet. Try again after the upg
 NONE: Final = "No deletion recorded for this document."
 # `audit.list`'s `documents_withheld`: the rows of single documents were left out.
 WITHHELD: Final = (
-    "Deletion rows for this namespace's documents are not shown to you, as some may name a"
-    " document hidden from you."
+    "Some deletion rows for this namespace's documents are not shown to you, as they may name"
+    " a document hidden from you."
 )
 ZOOM_MISS: Final = (
     "Zoom links can't be matched to a stored transcript. Check by meeting day instead: {command}"

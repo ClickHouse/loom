@@ -334,28 +334,68 @@ async def test_a_platform_admin_reads_the_mirrors_purges_under_the_namespace(
     assert out.documents_withheld is None
 
 
+def _cutting(monkeypatch: pytest.MonkeyPatch, *cut: str) -> None:
+    """The caller's label scope of each mirror of `cut` leaves a row out; of any other
+    namespace, none."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={t: ("e-1",) for t in targets or () if t in cut})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+def _mirrors_read(kept: _Store) -> list[list[str]]:
+    """The mirrors each read of the audit log named."""
+    return [p["mirrors"] for sql, p in kept.read if "loom.audit_log" in sql and "mirrors" in p]
+
+
 @needs_clickhouse
-async def test_a_mirror_the_scope_leaves_a_row_of_out_serves_no_purge_and_says_so(
+async def test_a_mirror_the_scope_leaves_a_row_of_out_is_not_read_and_the_answer_says_so(
     auth_on: None, store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every row here names one document by a keyed hash and carries no label. Fails when a
     purge of a mirror whose rows the caller's label scope leaves some of out is served, as
-    it may name a copy that scope hides, or when the answer does not say the rows were left
-    out (`documents_withheld`), decided from the scope and the mirrors before any row is
-    read. The forgotten mirror, which the scope leaves whole, still serves its purge."""
-
-    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(
-            targets=targets, unheld={MIRROR: ("e-1",)} if targets == (MIRROR,) else {}
-        )
-
-    monkeypatch.setattr(label_scope, "_loader", load)
+    it may name a copy that scope hides, when the read names that mirror at all, or when
+    the answer does not say rows were left out (`documents_withheld`), decided from the
+    scope and the mirrors before any row is read. The forgotten mirror, which the scope
+    leaves whole, still serves its purge."""
+    _cutting(monkeypatch, MIRROR)
+    store.read.clear()
     with acting_as(PLATFORM):
         out = await handler.handle_audit_mirror_purges(
             AuditMirrorPurgesInput(org=ORG, namespace=NS)
         )
     expected = {**_stored(store, FORGOTTEN, OLD_COPY), "namespace": NS, "mirror": True}
     assert (_answered(out), out.documents_withheld) == ([expected], True)
+    assert _mirrors_read(store) and all(m == [FORGOTTEN] for m in _mirrors_read(store))
+
+
+@needs_clickhouse
+async def test_no_mirror_the_scope_leaves_whole_reads_no_row_and_says_so(
+    auth_on: None, store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the call reads the audit log though every mirror is cut, as while the
+    org's label removals are unread, or answers as a namespace with no purges: an empty
+    page with no mark, and with `document` empty hash lists as well."""
+    _cutting(monkeypatch, MIRROR, FORGOTTEN)
+    store.read.clear()
+    with acting_as(PLATFORM):
+        out = await handler.handle_audit_mirror_purges(
+            AuditMirrorPurgesInput(org=ORG, namespace=NS)
+        )
+        checked = await handler.handle_audit_mirror_purges(
+            AuditMirrorPurgesInput(org=ORG, namespace=NS, document=MIRRORED)
+        )
+    assert out == AuditListOutput(rows=[], next_cursor=None, documents_withheld=True)
+    assert checked == AuditListOutput(
+        rows=[],
+        next_cursor=None,
+        document_hmacs=[],
+        document_sha256s=[],
+        document_sha256_of={},
+        documents_withheld=True,
+    )
+    assert _mirrors_read(store) == []
 
 
 @needs_clickhouse

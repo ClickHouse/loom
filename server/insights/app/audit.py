@@ -516,10 +516,20 @@ def list_scope(input: AuditListInput | AuditMirrorPurgesInput, op: str) -> list[
     return audit_pages.scope(op, input.org, filters)
 
 
-def _withheld(per_document: bool) -> bool | None:
-    """`documents_withheld` of an answer that read the rows of one document (`per_document`)
-    or left them out: true when it left them out, null otherwise."""
-    return None if per_document else True
+def _withheld(
+    per_document: bool, input: AuditListInput, term: tuple[str, str | None] | None
+) -> bool | None:
+    """`documents_withheld` of an `audit.list` of one namespace that read its rows of one
+    document (`per_document`) or left them out: true when it left them out and its filters
+    admit such a row, null otherwise. Decided from the input and the scope alone: an
+    `event_type` of another event, `resolver_memory_ids` or a vocabulary `term` admit none,
+    so nothing was left out."""
+    admitted = (
+        (input.event_type is None or input.event_type in audit_repo.PER_DOCUMENT_EVENTS)
+        and input.resolver_memory_ids is None
+        and term is None
+    )
+    return True if admitted and not per_document else None
 
 
 async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
@@ -590,8 +600,9 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         matched = _matched(document)
         if document.empty():
             # No document the day names; after the scope gate, which notes the read.
+            withheld = _withheld(per_document, input, ontology_term)
             return AuditListOutput(
-                rows=[], next_cursor=None, **matched, documents_withheld=_withheld(per_document)
+                rows=[], next_cursor=None, **matched, documents_withheld=withheld
             )
     read = partial(
         audit_repo.list_page,
@@ -629,7 +640,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         rows=rows,
         next_cursor=next_cursor,
         **matched,
-        documents_withheld=_withheld(per_document),
+        documents_withheld=_withheld(per_document, input, ontology_term),
     )
 
 
@@ -639,29 +650,38 @@ async def handle_audit_mirror_purges(input: AuditMirrorPurgesInput) -> AuditList
     op's role says (docs/architecture/document-sources.md, Threat model). It reads none of
     the namespace's own rows, so no namespace gate decides it. With `document`, only the
     rows about that document (`_mirror_match`); a blank one is refused, as `audit.list`
-    refuses it, and the answer names the hashes its rows matched on (`_matched_on`)."""
+    refuses it, and the answer names the hashes its rows matched on (`_matched_on`). A
+    mirror the caller's label scope leaves a row of out is not read, and the answer then
+    says rows were left out (`documents_withheld`)."""
     authz.require_platform_admin(
         "Reading the purges in a namespace's mirrors needs a platform admin."
     )
     if input.document is not None and not input.document.strip():
         raise ValidationError("document: give the document's address or a link to it")
     held = await _mirrors_of(input.org, input.namespace)
+    nothing = audit_repo.DocumentMatch([], [], [], {})
     if not held:
-        nothing = audit_repo.DocumentMatch([], [], [], {})
         matched = _matched(nothing) if input.document is not None else {}
         return AuditListOutput(rows=[], next_cursor=None, **matched)
     # Every row here names one document, so a mirror the caller's label scope leaves a row
-    # of out serves none (`audit_pages.served`): said from the scope and the mirrors alone.
-    served = await audit_label.whole_namespaces(input.org, held) >= set(held)
+    # of out serves none: it is not read, and the answer says rows were left out, decided
+    # from the scope and the mirrors alone. Decided as a page's filter is
+    # (`audit_pages.decided`): the answer notes the scopes of the rows it serves.
+    kept = await audit_pages.decided(audit_label.whole_namespaces(input.org, held))
+    whole = [m for m in held if m in kept]
+    withheld = True if len(whole) < len(held) else None
+    if not whole:
+        matched = _matched(nothing) if input.document is not None else {}
+        return AuditListOutput(rows=[], next_cursor=None, **matched, documents_withheld=True)
     document = None
     if input.document is not None:
-        document = await _mirror_match(input.org, input.namespace, input.document, held)
+        document = await _mirror_match(input.org, input.namespace, input.document, whole)
     read = partial(
         audit_repo.list_page,
         input.org,
         # In the sort key's ranges of (org, mirror, event_type).
         scope_where=" AND namespace IN {mirrors:Array(String)}",
-        scope_params={"mirrors": held},
+        scope_params={"mirrors": whole},
         event_type=PURGED,
         since=input.since,
         until=input.until,
@@ -686,5 +706,5 @@ async def handle_audit_mirror_purges(input: AuditMirrorPurgesInput) -> AuditList
     # Every row is a mirror's, whatever the projection.
     project_rows(rows, AuditListRow, input.fields, always=frozenset({"ts", "mirror"}))
     return AuditListOutput(
-        rows=rows, next_cursor=next_cursor, **matched, documents_withheld=_withheld(served)
+        rows=rows, next_cursor=next_cursor, **matched, documents_withheld=withheld
     )

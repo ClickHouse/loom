@@ -192,6 +192,24 @@ async def test_audit_list_serves_no_document_row_to_a_reader_whose_scope_hides_a
     assert all(_LEFT_OUT in sql for sql in log.statements)
 
 
+async def test_a_cut_listing_whose_filters_admit_no_document_row_is_not_marked(
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a listing of another event type answers `documents_withheld`: its filters
+    admit no row of one document, so none was left out. Decided from the input and the
+    scope, as the mark of a listing that admits them is."""
+    _installed(monkeypatch, await _written(monkeypatch, "hidden"))
+    _scoped(monkeypatch, hides={HOME})
+    other = await handler.handle_audit_list(
+        AuditListInput(org=ORG, namespace=HOME, event_type=EDIT)
+    )
+    removed = await handler.handle_audit_list(
+        AuditListInput(org=ORG, namespace=HOME, event_type=removal_audit.REMOVED)
+    )
+    assert (_events(other.rows), other.documents_withheld) == ([EDIT], None)
+    assert (removed.rows, removed.documents_withheld) == ([], True)
+
+
 async def test_audit_list_serves_document_rows_to_a_reader_served_every_row(
     viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -221,6 +239,36 @@ async def test_the_rows_of_several_namespaces_cut_document_rows_by_the_namespace
         (HOME, EDIT),
         *((r.namespace, r.event_type) for r in other),
     ]
+
+
+@pytest.mark.parametrize("copy", ["absent", "hidden"])
+async def test_an_org_wide_listing_cuts_the_rows_of_the_hiding_namespace_and_says_nothing(
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch, copy: str
+) -> None:
+    """`audit.list` with no namespace, for a caller who reads HOME and OTHER and whose scope
+    of HOME leaves a row out. Fails when the answer serves a row of one document of HOME,
+    cuts OTHER's, or answers `documents_withheld`: across namespaces the mark would come
+    from the rows the page read, and tell that a namespace the caller is cut from holds
+    such rows."""
+    from server.auth import context
+
+    async def both(org: str, **_: Any) -> context.OrgScopeFilter:
+        return context.OrgScopeFilter(
+            accessible=True,
+            where=" AND namespace IN {ns_list:Array(String)}",
+            params={"ns_list": [HOME, OTHER]},
+            names=(HOME, OTHER),
+        )
+
+    monkeypatch.setattr(context, "resolve_org_scope", both)
+    other = await _written(monkeypatch, "absent", OTHER)
+    _installed(monkeypatch, [*await _written(monkeypatch, copy), *other])
+    _scoped(monkeypatch, hides={HOME})
+    out = await handler.handle_audit_list(AuditListInput(org=ORG))
+    assert sorted((r.namespace, r.event_type) for r in out.rows) == sorted(
+        [(HOME, EDIT), *((r.namespace, r.event_type) for r in other)]
+    )
+    assert out.documents_withheld is None
 
 
 async def test_the_answer_notes_the_platform_access_of_the_scopes_that_let_its_rows_in(
