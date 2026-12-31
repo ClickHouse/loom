@@ -2194,11 +2194,12 @@ and Loom Lite have no content shard:
    backup configuration of each ClickHouse Cloud service that may have held the org's rows,
    those of the pooled warehouses and the org's own (another org's dedicated warehouse never
    did), and each dedicated warehouse's caches. Each service of a dedicated warehouse drops
-   its filesystem cache on every replica of `LOOM_CH_CLUSTER` (`ON CLUSTER`) and reads it
-   back from each (`clusterAllReplicas`). A replica that does not answer, or a cluster name
-   the service does not know, fails the read, and the step waits rather than read one
-   replica alone; a ClickHouse Cloud warehouse waits while `LOOM_CH_CLUSTER` is empty, since
-   its endpoint balances over its replicas. Then each dedicated shard's namespaces get
+   its filesystem cache on every replica of `LOOM_CH_CLUSTER` (`ON CLUSTER`), waiting for
+   them at most the pass's time left, and reads it back from each (`clusterAllReplicas`). A
+   replica that does not answer or finish the drop in that time, or a cluster name the
+   service does not know, fails the read, and the step waits rather than read one replica
+   alone; a ClickHouse Cloud warehouse waits while `LOOM_CH_CLUSTER` is empty, since its
+   endpoint balances over its replicas. Then each dedicated shard's namespaces get
    `dropped` rows, ids only and naming the cell, on the cell's first pooled shard, read
    back, so a Postgres restore's reconcile still finds the ids; then its database is dropped
    (`DROP DATABASE … SYNC`) and, where Loom backs it up rather than a ClickHouse Cloud
@@ -2214,15 +2215,15 @@ The org's batch logs on the cell's service go with the job's ClickHouse tables, 
 content id the deletion recorded. Both steps can run again, so a deletion stopped anywhere
 resumes. The key step goes on after the namespace its record keeps; `loom org erase`, which
 runs a deletion again, clears that and starts the step from the first namespace. The shard
-step repeats from the start. A failure runs the deletion's next round; a wait (a key step
-out of time in the pass, the masking pass, a backup, a cache, a Cloud configuration not
-read) counts none, leaves the org for the next pass, is logged, and counts in the
+step repeats from the start. A failure runs the deletion's next round; a wait (a step out
+of time in the pass, the masking pass, a backup, a cache, a Cloud configuration not read)
+counts none, leaves the org for the next pass, is logged, and counts in the
 `loom.org_delete.waiting_orgs` gauge. Once `backups_expire_at` has passed, the
 `deleted_org_warehouses` line of `loom doctor` warns about each dropped dedicated warehouse
-whose services still answer: they hold no database, and are the operator's to delete. A
-pooled shard's backups keep the org's plaintext rows until they expire; its sealed rows
-there cannot be opened from step 1 on. The deletion's [receipt](cells.md#deleting-an-org)
-answers `unreadable_at` and `backups_expire_at`.
+whose services still answer, probing the warehouses side by side: they hold no database,
+and are the operator's to delete. A pooled shard's backups keep the org's plaintext rows
+until they expire; its sealed rows there cannot be opened from step 1 on. The deletion's
+[receipt](cells.md#deleting-an-org) answers `unreadable_at` and `backups_expire_at`.
 
 ## Backups
 

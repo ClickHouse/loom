@@ -94,13 +94,13 @@ async def test_an_org_deletion_drops_its_pooled_namespaces_and_dedicated_databas
 
     # The shard step waits for the masking pass on the pooled shard, and drops nothing.
     record.step = CONTENT_SHARDS
-    assert await org_delete_content.shard_step(record) is False
+    assert await org_delete_content.shard_step(record, _ample) is False
     assert set(shards.databases) <= await _databases(shards)
     result = content_masking.Result()
     await content_masking.mask_shard(shards.pooled[0], result)
     assert await _state(shards.pooled[0], team) == "dropped"
 
-    assert await org_delete_content.shard_step(record) is True
+    assert await org_delete_content.shard_step(record, _ample) is True
     # The dedicated database is gone, and its namespace's id is kept on the pooled shard.
     assert shards.databases[2] not in await _databases(shards)
     assert await _state(shards.pooled[0], ops) == "dropped"
@@ -128,7 +128,7 @@ async def test_an_org_deletion_drops_its_pooled_namespaces_and_dedicated_databas
     # Its backups have not expired: `loom doctor` names nothing yet.
     assert await org_delete_content.findings() == []
     # A run again finds nothing left to do.
-    assert await org_delete_content.shard_step(record) is True
+    assert await org_delete_content.shard_step(record, _ample) is True
 
 
 async def test_a_deletion_stopped_after_its_dedicated_database_dropped_resumes(
@@ -162,7 +162,7 @@ async def test_a_deletion_stopped_after_its_dedicated_database_dropped_resumes(
     monkeypatch.setattr(content_directory, "forget_org", forget_org)
     record.step = CONTENT_SHARDS
     with pytest.raises(RuntimeError):
-        await org_delete_content.shard_step(record)
+        await org_delete_content.shard_step(record, _ample)
     assert shards.databases[2] not in await _databases(shards)
     assert {e.namespace for e in await content_directory.org_entries(org)} == {"team", "ops"}
 
@@ -174,7 +174,7 @@ async def test_a_deletion_stopped_after_its_dedicated_database_dropped_resumes(
     assert await _state(shards.pooled[0], team) == "dropped"
     assert await _state(shards.pooled[0], ops) == "dropped"
     record.step = CONTENT_SHARDS
-    assert await org_delete_content.shard_step(record) is True
+    assert await org_delete_content.shard_step(record, _ample) is True
     assert await content_directory.org_places(org) == (None, {})
     steps = (*org_scope.CONTENT_KEY_TABLES, *org_scope.PG_ORG_CONTENT, "loom.leases")
     found = await org_scope.pg_counts(org)
@@ -200,13 +200,13 @@ async def test_a_cluster_the_service_does_not_know_holds_the_step_before_any_dro
     record.step = CONTENT_SHARDS
     known = settings.ch_cluster
     monkeypatch.setattr(settings, "ch_cluster", "loom_no_such_cluster")
-    assert await org_delete_content.shard_step(record) is False
+    assert await org_delete_content.shard_step(record, _ample) is False
     assert set(shards.databases) <= await _databases(shards)
     assert record.dropped_at is None
     assert {e.namespace for e in await content_directory.org_entries(org)} == {"ops"}
     # With the cluster the services know, the same step finishes.
     monkeypatch.setattr(settings, "ch_cluster", known)
-    assert await org_delete_content.shard_step(record) is True
+    assert await org_delete_content.shard_step(record, _ample) is True
     assert shards.databases[2] not in await _databases(shards)
 
 

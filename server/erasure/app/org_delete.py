@@ -287,17 +287,26 @@ async def _content_keys(work: _Pass) -> int:
 
 async def _content_shards(work: _Pass) -> int:
     """Step 3's content shard step for each org past its batches
-    (`org_delete_content.shard_step`), which moves it to its erase step once done. An org
-    the step waits for (the masking pass, a backup, a cache) is left for a later pass with
-    no round counted; a failure counts a round. Returns the number of orgs left waiting."""
+    (`org_delete_content.shard_step`), which moves it to its erase step once done; its
+    cache drops wait at most the pass's time left. An org the step waits for (the masking
+    pass, a backup, a cache) is left for a later pass with no round counted, and so are the
+    orgs the pass ends before, logged; a failure counts a round. Returns the number of orgs
+    left waiting."""
     from server.erasure.app import org_delete_content
 
+    due = work.due(CONTENT_SHARDS)
     waiting = 0
-    for record in work.due(CONTENT_SHARDS):
+    for i, record in enumerate(due):
         if work.left_s() <= 0:
+            log.info(
+                "org_delete: the content shard step of %d org(s) waits for the next pass: "
+                "the pass's time ran out",
+                len(due) - i,
+            )
+            waiting += len(due) - i
             break
         try:
-            if not await org_delete_content.shard_step(record):
+            if not await org_delete_content.shard_step(record, work.left_s):
                 waiting += 1
                 continue
             record.step = ERASE
@@ -336,15 +345,17 @@ async def _recorded(record: Deletion) -> bool:
 async def _pg_batches(work: _Pass) -> None:
     """Step 3 for each org in it, in bounded transactions, until the pass's time runs out.
     An org asks its workers for an even share of the time left, and at least REVOKE_WAIT_S:
-    a share for each org from it on, and one for the orgs at the content shard, erase and
-    delete steps, counting an org that finished its batches earlier in this pass."""
+    a share for each org from it on, and one for the orgs at the content shard, erase,
+    delete and count steps, counting an org that finished its batches earlier in this
+    pass."""
     limit = settings.org_delete_batch_rows
     due = work.due(PG_BATCHES)
+    steps = (CONTENT_SHARDS, ERASE, DELETE, COUNT)
     for i, record in enumerate(due):
         if work.left_s() <= 0:
             return
         if record.cursor is None:
-            later = 1 if any(work.due(step) for step in (CONTENT_SHARDS, ERASE, DELETE)) else 0
+            later = 1 if any(work.due(step) for step in steps) else 0
             wait_s = max(REVOKE_WAIT_S, work.left_s() / (len(due) - i + later))
             if not await _revoked(record, work, wait_s):
                 continue

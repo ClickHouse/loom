@@ -31,13 +31,28 @@ async def drop_database(c: ch.ContentShardClient, database: str) -> None:
     await c.execute(f"/* content:org_delete_drop */ DROP DATABASE IF EXISTS {database} SYNC")
 
 
-async def drop_cache(c: ch.ContentShardClient) -> None:
+async def drop_cache(c: ch.ContentShardClient, wait_s: float) -> None:
     """Drop the whole filesystem cache of the service behind `c`, on every replica of
     `ch_cluster`, or of the connected server alone with none set. A service that does not
-    know the cluster fails: an erasure does not fall back to one replica."""
+    know the cluster fails: an erasure does not fall back to one replica. On a cluster the
+    drop waits for every replica at most `wait_s`, and at least a second: one that has not
+    finished by then fails it, and the drop stays queued for that replica."""
+    sql = "/* content:org_delete_cache_drop */ SYSTEM DROP FILESYSTEM CACHE"
     cluster = settings.ch_cluster
-    on = f" ON CLUSTER {quote_identifier(cluster)}" if cluster else ""
-    await c.execute(f"/* content:org_delete_cache_drop */ SYSTEM DROP FILESYSTEM CACHE{on}")
+    if not cluster:
+        await c.execute(sql)
+        return
+    seconds = max(1, int(wait_s))
+    await c.execute(
+        f"{sql} ON CLUSTER {quote_identifier(cluster)}",
+        settings={
+            # 'throw', whatever a profile says, so a replica that did not finish fails it
+            "distributed_ddl_output_mode": "throw",
+            "distributed_ddl_task_timeout": seconds,
+            "max_execution_time": seconds,
+            "receive_timeout": seconds,
+        },
+    )
 
 
 async def cached_bytes(c: ch.ContentShardClient) -> tuple[int, int]:
