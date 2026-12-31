@@ -23,7 +23,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from server.auth.context import current_caller
+from server.auth.context import caller_in
 from server.code.app.index import erasing, history_bound, shards, tier_lags, twin_purge
 from server.code.app.index.denylist import scope_at
 from server.code.app.index.entry_lock import entry_fenced, entry_lease_ttl_s, fencing
@@ -318,11 +318,11 @@ async def _plan_entry(cfg: Any, result: CodeIngestResult, budget: PassBudget) ->
     try:
         if await erasing.being_erased(cfg.org, cfg.namespace):
             return None  # no work on it starts: its purge waits for the work on it
-        # Its model calls are the namespace's, and when code.refresh runs the pass,
-        # the caller's (its token's subject), as for any request.
+        # Its model calls are the namespace's. When code.refresh runs the pass, they are
+        # also the caller's, named as in the repository's org (`caller_in`).
         with (
             entry_fenced(cfg.org, cfg.namespace),
-            customer.for_org(cfg.org, namespace=cfg.namespace, subject=current_caller()[0]),
+            customer.for_org(cfg.org, namespace=cfg.namespace, subject=caller_in(cfg.org)),
         ):
             return await _run_repo(cfg, result, budget)
     except customer.HOLDS:
@@ -458,7 +458,7 @@ async def _run_leg(
             with (
                 entry_fenced(plan.cfg.org, plan.cfg.namespace),
                 customer.for_org(
-                    plan.cfg.org, namespace=plan.cfg.namespace, subject=current_caller()[0]
+                    plan.cfg.org, namespace=plan.cfg.namespace, subject=caller_in(plan.cfg.org)
                 ),
             ):
                 await run(plan, result, turn)

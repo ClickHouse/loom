@@ -445,13 +445,14 @@ def test_the_rows_an_operator_writes_or_owns_in_another_org_name_it() -> None:
 
 
 def test_a_cursor_bound_to_its_caller_names_the_operator_in_another_org() -> None:
-    """Fails when the caller a links cursor, an audit page's cursor or a `memory.list`
-    mirror cursor is bound to in another org is the member who shares the operator's
-    handle, so each reads back the other's cursor. At home it is the operator's subject."""
+    """Fails when the caller a links cursor, an audit page's cursor, a `memory.list`
+    mirror cursor or an entity suggestions cursor is bound to in another org is the member
+    who shares the operator's handle, so each reads back the other's cursor. At home it is
+    the operator's subject."""
     from server.insights.app import audit_pages
     from server.knowledge.app import item_links_read
     from server.memory.api.models_crud import MemoryListInput
-    from server.memory.app import query
+    from server.memory.app import entity_suggestions, query
 
     def mirror_caller(org: str) -> str:
         return query._mirror_scope(MemoryListInput(org=org, namespace="team", agent="*"))[1]
@@ -461,6 +462,7 @@ def test_a_cursor_bound_to_its_caller_names_the_operator_in_another_org() -> Non
             lambda org: item_links_read._cursor_scope(org, "team")[-1],
             lambda org: audit_pages.scope("audit.list", org, {})[1],
             mirror_caller,
+            lambda org: entity_suggestions._cursor_scope(org)[-1],
         ):
             assert bound_to(ORG) == AWAY, bound_to
             assert bound_to(OPS) == "kim@example.com", bound_to
@@ -888,10 +890,6 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
     "server/auth/consent.py::verify": (
         2,
         "a delegation token's person, read in the token's own org (`auth.org`)",
-    ),
-    "server/auth/context.py::current_caller": (
-        1,
-        "the token's subject beside its own org (`auth.org`)",
     ),
     "server/auth/context.py::caller_in": (1, WHETHER),
     "server/auth/context.py::caller_org": (1, WHETHER),
@@ -1453,7 +1451,8 @@ def _token_subject(node: ast.expr) -> bool:
 
 
 def _token_attribute(node: ast.AST) -> bool:
-    """`<token>.subject`, `<x>.<token>.subject` or `current_auth().subject` itself."""
+    """`<token>.subject`, `<x>.<token>.subject` or `current_auth().subject` itself, the
+    call bare or module-qualified (`context.current_auth()`)."""
     if not (isinstance(node, ast.Attribute) and node.attr == "subject"):
         return False
     owner = node.value
@@ -1461,10 +1460,9 @@ def _token_attribute(node: ast.AST) -> bool:
         return owner.id in TOKEN_NAMES
     if isinstance(owner, ast.Attribute):
         return owner.attr in TOKEN_NAMES
-    return (
-        isinstance(owner, ast.Call)
-        and isinstance(owner.func, ast.Name)
-        and owner.func.id == "current_auth"
+    func = owner.func if isinstance(owner, ast.Call) else None
+    return (isinstance(func, ast.Name) and func.id == "current_auth") or (
+        isinstance(func, ast.Attribute) and func.attr == "current_auth"
     )
 
 
@@ -1532,6 +1530,7 @@ def _census() -> tuple[list[str], dict[str, int], dict[str, int], dict[str, int]
         ("str(current_auth().subject)", True),
         ('str(person or "")', False),
         ("subject_in(auth, org)", False),
+        ("auth_context.current_auth().subject", True),
     ],
 )
 def test_the_census_sees_a_tokens_subject_however_it_is_wrapped(source: str, seen: bool) -> None:

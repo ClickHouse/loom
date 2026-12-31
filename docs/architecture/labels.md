@@ -1252,7 +1252,19 @@ does. The reads of a namespace's event refs decide the same way
 namespace each leaves out, before its limit, the refs of a memory whose head the condition
 leaves out, read by the refs' identities
 ([memories made stale by an event](memory-architecture.md#memories-made-stale-by-an-event)).
-The namespaces a decision part's bare key is hinted in are found by an org-wide lookup
+The change read of `memory.changes`, and of the counts of a period that
+`namespace.history_coverage` answers (`past_time.changed_keys`, `change_counts`), scans the
+namespace's version range and tests the condition on the rows its granules hold, so the rows
+and bytes it reads grow with another person's kept versions, the rows of a shadow's set its
+caller does not read and the rows that carry a removal its caller does not hold. So do the
+reads of where the namespace's history starts: over its chunks
+(`knowledge.store.past_time.retained_from`), which a document read at a past time and
+`namespace.history_coverage` report, and over its skill acts, which
+`namespace.history_coverage` reads at an instant and for a period (`skills.first_acts`).
+Each decides by the same rule before its first statement, whatever it finds: a
+scope whose condition reads a label column holds the figures back, and the plain
+filter holds them back where the org may hold a labelled row. The namespaces
+a decision part's bare key is hinted in are found by an org-wide lookup
 (`records.namespaces_holding`) that holds nothing back: its statement counts, and the rows
 and bytes it reads grow with the active decision records at the key that the caller's labels
 admit in namespaces the caller does not read. By the same sort as above, a read under the
@@ -1326,6 +1338,29 @@ expiry worker has no caller and sweeps a hidden row on its own pass; a reindex l
 a caller who is served it. `governance.declassify` selects the rows of the target and its
 shadow that carry a dropped entry whatever the caller is served, and passes over the rest,
 so it takes the org check (`withhold_store_parts_in`) before it reads.
+
+An `insights.query` report reads one catalog table of one namespace, never its derived
+shadow: the signed scope names the namespace alone. A report over `memory` or `documents`,
+whose own rows carry the label columns, takes its whole namespace condition from the
+caller's scope over the namespace's own rows (`label_scope.without_shadows`, rendered by
+`namespaces_sql` in `server/insights/store/report.py`). The analyst profile forces `FINAL`,
+so the condition reads each key's newest version: a row a removal hides from the caller
+counts and names nothing, and a key whose newest version it hides is absent, as on every
+read of the heads. The analyst holds a grant on `reach_removed` for this, which no report
+can select. The rows of `memory_usage_totals` and `memory_record_conflicts` carry no label
+column: a usage row is judged by the memory of its id, and a conflict row names a record
+key whose newest record can carry a removal written after the conflict. A report cannot
+test either, so it refuses those two tables to a caller whose scope leaves rows of the
+namespace out, by the scope alone and before any statement, with 422 `VALIDATION_FAILED`,
+`detail.reason` `labels_leave_rows_out` and the `table`. A report over any of the four
+decides its store figures under that scope before its statement
+(`request_work.withhold_store_parts_under`). Two channels still follow a hidden row: the
+response time, and near a cap the refusal for the row, time or memory cap. The analyst's
+`max_rows_to_read` counts the rows a statement reads before its condition, the hidden rows
+and their older versions included, since `reach_removed` is in no sort key, so a report
+close to that cap can be refused with a hidden row and answered without it. A report over
+the request ledger's views loads no scope: the ledger keeps no payload of a request that
+touched a labelled row ([the request ledger](#the-request-ledger-of-labelled-rows)).
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
@@ -2010,31 +2045,31 @@ The other labelled tables follow the same placement:
   form field of sets, how many parameters bind them; a request that reads no set of the
   shadow reads none of its rows and sends no term. The rows a statement reads still
   include the shadow's kept rows, which the term drops after their granules are read.
-  The reads at keys hold the request's store figures back
+  The reads at keys and the change read hold the request's store figures back
   (`request_work.withhold_store_parts_under`), so those bytes grow in the `ch` part of
-  `Server-Timing` only for a statement whose request keeps its figures, such as the
-  change read. On a shadow read whole, and on one read short (`capped`) under the
-  Postgres memory authority, which keeps the sets in Postgres, the term binds the loaded
-  kept sets the request does not read in as many parameters as they take, tested with
-  `has` (`ch_params.one_of_unfolded`), so `label_set_id` is read whether the list is
-  empty or not, and the query condition cache can hold the statement's filter, which it
-  never does for a filter that holds a subquery: a change read that touches few keys
-  reads its range's granules once, not at every run. On a capped shadow whose sets are
-  stored in ClickHouse, a subquery of `loom.label_sets` replaces the bound list, so a
-  kept set the loader did not reach is left out too: it reads the shadow's sets that
-  hold a kept entry and that the shadow's term does not read (removed, carrying items,
-  or holding an entry the request does not hold), less the checked per-item sets that
-  term binds, and binds no other person's set. The condition cache then holds the filter
-  of none of the statements the term is in, so for such a reader a change read reads its
-  whole range at every run. A kept set the term does not name stays among the versions
-  under its name and is judged as any hidden version is, so it still hides the key under
-  that name where it decides: one past a capped shadow's cut under the Postgres memory
-  authority; on a shadow read whole, one stored since the request's copy of the shadow's
-  sets was loaded, until the org's label-set watermark moves or the copy's TTL passes;
-  and on a shadow read whole or a capped one under the Postgres memory authority, a
-  removed kept set, which the loader does not load, where the subquery of a capped
-  shadow under ClickHouse leaves it out. Nothing caches the answers of these reads, so
-  `kept` is no part of `cache_key`.
+  `Server-Timing` only for a statement whose request keeps its figures, such as the as-of
+  set of a search at a past time whose legs rank no key. On a shadow read whole, and on
+  one read short (`capped`) under the Postgres memory authority, which keeps the sets in
+  Postgres, the term binds the loaded kept sets the request does not read in as many
+  parameters as they take, tested with `has` (`ch_params.one_of_unfolded`), so
+  `label_set_id` is read whether the list is empty or not, and the query condition cache
+  can hold the statement's filter, which it never does for a filter that holds a subquery:
+  a change read that touches few keys reads its range's granules once, not at every run.
+  On a capped shadow whose sets are stored in ClickHouse, a subquery of `loom.label_sets`
+  replaces the bound list, so a kept set the loader did not reach is left out too: it
+  reads the shadow's sets that hold a kept entry and that the shadow's term does not read
+  (removed, carrying items, or holding an entry the request does not hold), less the
+  checked per-item sets that term binds, and binds no other person's set. The condition
+  cache then holds the filter of none of the statements the term is in, so for such a
+  reader a change read reads its whole range at every run. A kept set the term does not
+  name stays among the versions under its name and is judged as any hidden version is, so
+  it still hides the key under that name where it decides: one past a capped shadow's cut
+  under the Postgres memory authority; on a shadow read whole, one stored since the
+  request's copy of the shadow's sets was loaded, until the org's label-set watermark
+  moves or the copy's TTL passes; and on a shadow read whole or a capped one under the
+  Postgres memory authority, a removed kept set, which the loader does not load, where the
+  subquery of a capped shadow under ClickHouse leaves it out. Nothing caches the answers
+  of these reads, so `kept` is no part of `cache_key`.
 - A document read at a past record time (`knowledge.get` with `known_as_of` or `revision`,
   and the ingestions `knowledge.search` with `known_as_of` judges its hits by) finds a
   document's newest ingestion live then, or the newest that records the revision asked,

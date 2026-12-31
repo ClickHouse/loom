@@ -10,7 +10,7 @@ import pytest
 
 from server.cli import cell_control
 from server.core import pg
-from tests._inner_run import run_inner
+from tests._inner_run import run_inner_cases
 from tests.unit.test_cell_attach import FakeConn
 
 # Owner closes here run under sub-second budgets: a 0.04 s phase, a 0.2 s exit, a 0.1 s opening.
@@ -178,10 +178,7 @@ async def test_public_close_defers_repeated_signals_until_acknowledged_within_or
         await asyncio.gather(*owned_tasks, return_exceptions=True)
 
 
-@pytest.mark.parametrize("stage", ["opening", "initial", "directory", "transaction", "close"])
-@pytest.mark.parametrize("kind", ["SystemExit", "KeyboardInterrupt"])
-async def test_placement_fatal_stays_inside_owner_until_public_close(stage, kind):
-    import sys
+async def test_placement_fatal_stays_inside_owner_until_public_close():
     import textwrap
 
     program = textwrap.dedent(
@@ -192,70 +189,74 @@ async def test_placement_fatal_stays_inside_owner_until_public_close(stage, kind
         from server.cli import cell_control, cell_place
         from server.core import pg
         from server.settings import settings
+        from tests._inner_run import run_each
         from tests.unit.clock_fake import ManualClock, idle_time
         settings.pg_dsn = "postgres://not-connected"
-        stage, kind = sys.argv[1:]
-        original = (SystemExit if kind == 'SystemExit' else KeyboardInterrupt)('original')
-        events = []
-        class Transaction:
-            async def start(self): pass
-            async def commit(self): events.append('commit')
-        class Connection:
-            def transaction(self): return Transaction()
-            async def execute(self, *args):
-                if stage == 'transaction': raise original
-            async def close(self, **kw):
-                events.append('close')
-                if stage == 'close': raise original
-            def terminate(self): events.append('abort')
-        conn = Connection()
-        async def connect(*args, **kw): return conn
-        async def initialize(c):
-            assert c is conn
-            if stage == 'opening': raise original
-        async def noop(*args): pass
-        async def direct(c, what): return []
-        async def identity(c, name):
-            assert c is conn
-            if stage == 'initial': raise original
-            return 'dep', {}
-        async def directory(*args):
-            if stage == 'directory': raise original
-        async def held(c): return True
-        # The loop and the owner's deadlines on a manual clock that moves only while every
-        # task waits: the interpreter's start and the imports spend none of it, and a wait
-        # for a phase's end or for the exit allowance (6 s and more) moves it there at once.
-        clock = ManualClock(t=1000.0)
-        pg.time = cell_control.time = clock
-        async def main():
-            asyncpg.connect = connect
-            pg._check_deployment = initialize
-            pg.init_connection = noop
-            cell_place.apg.direct_refusals = direct
-            cell_place.apg.take_lock = noop
-            cell_place.apg.lock_held = held
-            cell_place._identity = identity
-            cell_place._directory = directory
-            started = clock()
-            try:
-                await cell_place.place(argparse.Namespace(cell='first', org='acme'), httpx.URL('http://router'))
-            except BaseException as error:
-                assert error is original, (type(error).__name__, events)
-                assert events.count('close') == 1, events
-                assert clock() - started < 5, (clock() - started, events)
-                await asyncio.sleep(0)
-                print('original-after-public-close')
-                return
-            raise AssertionError('fatal became success')
-        async def on_clock():
-            with idle_time(asyncio.get_running_loop(), clock):
-                await main()
-        asyncio.run(on_clock())
+        def one(stage, kind):
+            original = (SystemExit if kind == 'SystemExit' else KeyboardInterrupt)('original')
+            events = []
+            class Transaction:
+                async def start(self): pass
+                async def commit(self): events.append('commit')
+            class Connection:
+                def transaction(self): return Transaction()
+                async def execute(self, *args):
+                    if stage == 'transaction': raise original
+                async def close(self, **kw):
+                    events.append('close')
+                    if stage == 'close': raise original
+                def terminate(self): events.append('abort')
+            conn = Connection()
+            async def connect(*args, **kw): return conn
+            async def initialize(c):
+                assert c is conn
+                if stage == 'opening': raise original
+            async def noop(*args): pass
+            async def direct(c, what): return []
+            async def identity(c, name):
+                assert c is conn
+                if stage == 'initial': raise original
+                return 'dep', {}
+            async def directory(*args):
+                if stage == 'directory': raise original
+            async def held(c): return True
+            # The loop and the owner's deadlines on a manual clock that moves only while
+            # every task waits: the interpreter's start and the imports spend none of it,
+            # and a wait for the opening's bound, a phase's end or the exit allowance (5 s
+            # and more) moves it there at once.
+            clock = ManualClock(t=1000.0)
+            pg.time = cell_control.time = clock
+            async def main():
+                asyncpg.connect = connect
+                pg._check_deployment = initialize
+                pg.init_connection = noop
+                cell_place.apg.direct_refusals = direct
+                cell_place.apg.take_lock = noop
+                cell_place.apg.lock_held = held
+                cell_place._identity = identity
+                cell_place._directory = directory
+                started = clock()
+                try:
+                    await cell_place.place(
+                        argparse.Namespace(cell='first', org='acme'), httpx.URL('http://router')
+                    )
+                except BaseException as error:
+                    assert error is original, (type(error).__name__, events)
+                    assert events.count('close') == 1, events
+                    assert clock() - started < 1, (clock() - started, events)
+                    await asyncio.sleep(0)
+                    return
+                raise AssertionError('fatal became success')
+            async def on_clock():
+                with idle_time(asyncio.get_running_loop(), clock):
+                    await main()
+            asyncio.run(on_clock())
+        run_each(one, sys.argv[1:])
         """
     )
-    result = await asyncio.to_thread(run_inner, [sys.executable, "-c", program, stage, kind])
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "original-after-public-close" in result.stdout
+    stages = ["opening", "initial", "directory", "transaction", "close"]
+    cases = [f"{stage}-{kind}" for stage in stages for kind in ("SystemExit", "KeyboardInterrupt")]
+    await asyncio.to_thread(run_inner_cases, program, cases)
 
 
 async def test_repeated_signals_cannot_extend_an_expired_public_close(monkeypatch, pg_clock):

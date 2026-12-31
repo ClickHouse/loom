@@ -803,10 +803,11 @@ def _asking_org(target_org: str) -> str:
     """The org a `code.ask`'s memory enrichment is charged to: the org the in-flight gate
     charges, which is the verified caller's org, else `target_org` when the token has no
     single org (a wildcard-org token or auth off)."""
-    from server.auth.context import current_caller
+    from server.auth.context import current_auth
     from server.core.naming import present
 
-    caller = present(current_caller()[1])
+    auth = current_auth()
+    caller = present(auth.org if auth is not None else None)
     return target_org if caller in (None, "*") else caller
 
 
