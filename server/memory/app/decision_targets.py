@@ -300,7 +300,10 @@ async def reader_view(
     Each readable view goes to the run's record beside the reply's own rows (`_note`):
     a reply that serves a decision of another namespace, or one stored in a derived
     shadow, takes that namespace and the label of what it serves, whatever rows of its
-    own it noted. A view the reader is not served notes nothing."""
+    own it noted. An unreadable view notes nothing. A caller that reads a view it may not
+    serve, as a page reads the successor a decision part names beside the part's own
+    decision, records that view if readable, which over-records the run's record and never
+    under-records it."""
     wanted = list(dict.fromkeys(refs))
     reader = _caller_scope(scope)
     if reader is None:

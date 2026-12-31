@@ -171,9 +171,13 @@ async def page_decisions(
 ) -> DecisionPage:
     """What the reader may know of the decisions `page_marks`' decision parts name and of
     `extra` (a get's Rests on keys), one `decision_targets.reader_view`; beside it, the
-    state of each of `departed` (Rests on keys that left: how, and their successors,
-    whose views follow). A failed read is degraded (`decisions_unread`) and served as
-    unread."""
+    state of each of `departed` (Rests on keys that left: how, and their successors). The
+    view of a departed key's successor follows unless the key's own view, read in the same
+    round, is unreadable: a Rests on entry serves the successor of a key the reader may
+    read alone, so a decision the reader cannot read puts no successor on the run's
+    record. A key passed in `departed` alone, as a write's `not_live` warning its writer
+    was resolved on, reads its successor. A failed read is degraded (`decisions_unread`)
+    and served as unread."""
     refs = _refs(page_marks, extra)
     gone = list(dict.fromkeys(departed))
     if not refs and not gone:
@@ -183,7 +187,11 @@ async def page_decisions(
             tuple[dict[Ref, ReaderView], dict[Ref, KeyState]],
             await gather_or_cancel(decision_targets.reader_view(org, refs), _key_states(org, gone)),
         )
-        later = {(ns, s.successor_key) for (ns, _), s in states.items() if s.successor_key}
+        later = {
+            (ref[0], s.successor_key)
+            for ref, s in states.items()
+            if s.successor_key and (ref not in views or views[ref].readable)
+        }
         if later := later - views.keys():
             views |= await decision_targets.reader_view(org, sorted(later))
     except Exception as e:  # noqa: BLE001 — a failed decision read serves its parts unread, never fails the marks read

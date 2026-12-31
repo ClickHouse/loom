@@ -463,6 +463,30 @@ async def test_page_decisions_reads_views_and_the_successors_of_departed_keys(
     assert await decision_mark_reads.page_decisions("acme", []) is decision_mark_reads.NO_DECISIONS
 
 
+async def test_a_departed_entry_the_reader_cannot_read_reads_no_successor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A departed key read as a view beside the others reads its successor's view only when
+    its own view is readable: an entry serves the successor of no key its reader cannot
+    read, so that successor's view would go to the run's record unserved. A key passed as
+    departed alone, as a write's warnings pass it, reads its successor (the test above)."""
+    asked: list[list[tuple[str, str]]] = []
+    hidden = split_address(addr("8"))
+
+    async def reader_view(_org: str, refs: Any, **_k: Any) -> dict[Any, ReaderView]:
+        asked.append(list(refs))
+        return {r: ReaderView(r != hidden, scenario=r[1]) for r in refs}
+
+    async def key_states(_org: str, ns: str, keys: Any, **_k: Any) -> dict[str, KeyState]:
+        return {k: left(join_address(ns, k), "superseded", successor=addr("2"))[1] for k in keys}
+
+    monkeypatch.setattr(decision_targets, "reader_view", reader_view)
+    monkeypatch.setattr(decision_targets, "key_states", key_states)
+    page = await decision_mark_reads.page_decisions("acme", [], [hidden], departed=[hidden])
+    assert asked == [[hidden]]
+    assert set(page.views) == {hidden} and page.states[hidden].successor_key
+
+
 async def test_a_failed_hint_read_leaves_the_generic_hint(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fails(*_a: Any, **_k: Any) -> Any:
         raise ConnectionError("clickhouse is away")

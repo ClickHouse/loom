@@ -751,7 +751,10 @@ condition's own places (below).
 A history, and the version chain `memory.backlinks` lists, reads each version under the
 condition, so a hidden version is absent from it; a decision record's history does too,
 and the decision extractors, which continue a record, read every version
-(`held_decision_record_history`). A read at another time (`as_of` or `known_as_of`, as
+(`held_decision_record_history`). Unlike the reads above, a decision record's history
+selects its newest record's label columns under every scope, one with nothing to leave out
+included: the run's record takes them of a record a reader is served
+(`decision_targets.reader_view`). A read at another time (`as_of` or `known_as_of`, as
 `memory.get`, `memory.get_by_id` and `memory.list` take them) reads the version history
 (`server.memory.store.past_time`) under the condition too, as the list below describes.
 

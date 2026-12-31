@@ -523,8 +523,8 @@ class DecisionRecord(NamedTuple):
     version: int = 0
     # Where the record is stored (a derived shadow's name for a labelled one) and its label
     # columns, which the run's record takes of a record a reader is served
-    # (`request_work.note_served_aside`): '' from a read that does not take them, and None
-    # for a column it does not select, as a Postgres head's (`active_decision_records`).
+    # (`request_work.note_served_aside`); a Postgres head's are its writer's memory row's
+    # (`active_decision_records`). '' and None from a read that does not take them.
     namespace: str = ""
     label_set_id: int | None = None
     reach_removed: tuple[str, ...] | None = None
@@ -588,8 +588,8 @@ class RecordHistory(NamedTuple):
     newest_session_id: str
     newest_version: int  # the version that record was first written at
     # Where that record is stored and its label columns, which the run's record takes of a
-    # record a reader is served (`request_work.note_served_aside`); '' and None from a
-    # read that does not take them.
+    # record a reader is served (`request_work.note_served_aside`). Every read selects
+    # them: the defaults serve only a history built by hand, as a test's fake.
     namespace: str = ""
     label_set_id: int | None = None
     reach_removed: tuple[str, ...] | None = None
@@ -613,8 +613,8 @@ class ScopedRow(NamedTuple):
 
 def _label_columns(row: Mapping[str, Any]) -> tuple[int | None, tuple[str, ...] | None]:
     """`label_set_id` and `reach_removed` of a read row, each None when its statement did
-    not select it, as a Postgres head's: the run's record then takes what any row of its
-    namespace could carry."""
+    not select it: the run's record then takes what any row of its namespace could
+    carry."""
     set_id, removed = row.get("label_set_id"), row.get("reach_removed")
     return (
         None if set_id is None else int(set_id),

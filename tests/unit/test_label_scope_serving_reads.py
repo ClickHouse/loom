@@ -374,7 +374,8 @@ async def test_a_postgres_record_head_whose_writer_row_is_hidden_is_left_out(
     sent.clear()
     await reads()
     assert len(sent) == 3
-    assert not any("NOT EXISTS" in sql or "reach_removed" in sql for sql, _ in sent)
+    # `kind_heads` selects its writer row's label columns (`_WRITER_LABEL`) and tests none.
+    assert not any("NOT EXISTS" in sql or "?|" in sql for sql, _ in sent)
 
 
 async def test_the_postgres_heads_the_upstream_ladder_is_checked_against_judge_each_head(

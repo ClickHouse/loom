@@ -29879,9 +29879,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       label columns are those of its writer's memory row, which the head is judged by
       (`pg_records.kind_heads`). A decision the reader cannot read notes nothing of its own,
       and N reads the successor of a departed Rests on key only once that key reads
-      readable; the readable successor of a decision part, read in the same round as the
-      part, is noted whether or not the part's decision is readable, which over-records and
-      never under-records. For a reply that notes a row of its own, as a `knowledge.get`
+      readable, and no state of a kept edge the list does not declare, where N-1 reads both
+      and so sends more statements for such a get; the readable successor of a decision
+      part, read in the same round as the part, is noted whether or not the part's decision
+      is readable, which over-records and never under-records. For a reply that notes a row of its own, as a `knowledge.get`
       notes its document, N-1 records no decision of another namespace its marks or Rests
       on list name, no label set of a decision stored in a derived shadow and no removal its
       rows or record carry, so a write of a run N-1 recorded may lack labels that one N

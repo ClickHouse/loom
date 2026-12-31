@@ -1,16 +1,18 @@
-"""A decision a reader is served goes to the run's record (`decision_targets.reader_view`).
+"""A decision a reader may read goes to the run's record (`decision_targets.reader_view`).
 
 `knowledge.get` serves the scenario, outcome, stage and last writer of each decision its
 document's marks and Rests on list name, a decision of another namespace (`peer/<key>`)
-included. Its record takes the namespace the gate checked and the rows the handler noted,
-its own document among them, so a decision view that noted nothing left the peer off the
-record, and a labelled decision's set with it: the run's next write then landed without
-the label of what it read. Each readable view now notes, beside the reply's own rows, the
-rows in the reader's scope that made it readable and the record whose text it serves,
-each with its label columns (`request_work.note_served_aside`). A view the reader is not
-served notes nothing.
+included, and notes its own document as the reply's row. Each decision view the reader
+may read notes beside it (`request_work.note_served_aside`) the rows in the reader's scope
+that make the decision readable and the record whose text it serves, each under the name
+it is stored in and with its label columns, so the record takes the decision's namespace,
+the set of a row or record in its derived shadow and each removal they carry, with no
+fallback. Under the Postgres authority an active record's label columns are those of its
+writer's memory row (`pg_records.kind_heads`). A decision the reader cannot read notes
+nothing, and the successor of a departed Rests on key it cannot read is not read.
 
-The reads run on clickhouse-local against the tables as schema.sql has them.
+The rows and records are read on clickhouse-local against the tables as schema.sql has
+them; a departed key's state is given.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app import decision_mark_reads
 from server.memory.app import decision_targets
+from server.memory.app.decision_targets import KeyState, Ref
 from server.memory.store import pg_records, records
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -33,6 +36,7 @@ from tests.unit.test_run_reads_record import (
     _CH,
     FALLBACKS,
     SETS,
+    SUMMARY,
     _bot,
     _record,
     _recorded,
@@ -44,46 +48,68 @@ needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse bin
 ORG, NS, PEER = "acme", "team", "peer"
 SHADOW = naming.shadow_of(PEER)
 D = "decision:" + "a" * 16
+LATER = "decision:" + "b" * 16
 GET = OPERATIONS_BY_NAME["knowledge.get"]
 REMOVAL = "fin#3:default_label"
 SCENARIO = "How releases roll out"
 RECORD = json.dumps({"scenario": SCENARIO, "outcome": "Blue-green", "category": "deploy"})
-RID = "00000000-0000-0000-0000-000000000001"
 OWN_ANN = ReadFilters(scope="own_user", user_id="ann", session_id=None)
 
 
+def _rid(key: str) -> str:
+    return f"00000000-0000-0000-0000-00000000000{1 if key == D else 2}"
+
+
 def _memory(
-    namespace: str, user: str, version: int, actor: str, *, set_id: int = 0, removed: bool = False
+    namespace: str,
+    user: str,
+    version: int,
+    actor: str,
+    *,
+    key: str = D,
+    set_id: int = 0,
+    removed: bool = False,
+    deleted: bool = False,
 ) -> str:
     removals = [REMOVAL] if removed else []
+    status, at = ("tombstoned", "'2026-03-02 12:00:00'") if deleted else ("active", "NULL")
     return (
-        f"('{ORG}', '{namespace}', 'a', '{user}', '-', '{D}', 'decision', {version}, "
-        f"'active', '{actor}', {set_id}, {removals!r})"
+        f"('{ORG}', '{namespace}', 'a', '{user}', '-', '{key}', 'decision', {version}, "
+        f"'{status}', {at}, '{actor}', {set_id}, {removals!r})"
     )
 
 
 def _record_row(
-    namespace: str, user: str, *, set_id: int = 0, removed: bool = False, status: str = "active"
+    namespace: str,
+    user: str,
+    *,
+    key: str = D,
+    set_id: int = 0,
+    removed: bool = False,
+    deleted: bool = False,
 ) -> str:
     removals = [REMOVAL] if removed else []
+    status, at = ("tombstoned", "'2026-03-02 12:00:00'") if deleted else ("active", "NULL")
     return (
-        f"('{ORG}', '{namespace}', 'decision', '{D}', '{RID}', 'a', '{user}', '-', "
-        f"'{RECORD}', '{status}', 1, '2026-03-01 12:00:00', {set_id}, {removals!r})"
+        f"('{ORG}', '{namespace}', 'decision', '{key}', '{_rid(key)}', 'a', '{user}', '-', "
+        f"'{RECORD}', '{status}', {at}, 1, '2026-03-01 12:00:00', {set_id}, {removals!r})"
     )
 
 
 MEMORY = (
     "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-    "memory_type, version, status, actor, label_set_id, reach_removed) VALUES "
+    "memory_type, version, status, tombstoned_at, actor, label_set_id, reach_removed) VALUES "
 )
 RECORD_COLUMNS = (
     "(org, namespace, schema_name, memory_key, record_id, identity_agent, user_id, "
-    "session_id, record_json, status, version, created_at, label_set_id, reach_removed)"
+    "session_id, record_json, status, tombstoned_at, version, created_at, label_set_id, "
+    "reach_removed)"
 )
 
 
 def _local(rows: list[str], recs: list[str]) -> LocalCH:
-    """The decision rows `rows` and the records `recs` (active ones and their history)."""
+    """The decision rows `rows` and the records `recs`, each the record's last version
+    and its history."""
     setup = [ddl("memory"), ddl("memory_records"), ddl("memory_record_versions")]
     setup.append(MEMORY + ", ".join(rows))
     if recs:
@@ -116,17 +142,13 @@ def _reading(monkeypatch: pytest.MonkeyPatch, local: LocalCH, *, shadow: bool) -
     monkeypatch.setattr(records, "_default_client", lambda: local)
 
 
-async def _get(scope: ReadFilters | None = None) -> decision_mark_reads.DecisionPage:
+async def _get(**read: Any) -> decision_mark_reads.DecisionPage:
     """A bot's knowledge.get of a document in NS whose Rests on list names PEER's
-    decision, recorded as the transport records it: the handler notes its own document
-    and reads the list's decisions."""
+    decision D, recorded as the transport records it: the handler notes its own document
+    and reads the list's decisions (`page_decisions` with `read`, D alone by default)."""
     with request_work.collect_served() as served:
         request_work.note_served_row(NS, label_set_id=0, reach_removed=())
-        if scope is None:
-            page = await decision_mark_reads.page_decisions(ORG, [], [(PEER, D)])
-        else:
-            views = await decision_targets.reader_view(ORG, [(PEER, D)], scope=scope)
-            page = decision_mark_reads.DecisionPage(views)
+        page = await decision_mark_reads.page_decisions(ORG, [], [(PEER, D)], **read)
     await _record(_bot(), served, namespace=NS, op=GET)
     return page
 
@@ -138,8 +160,8 @@ async def test_a_get_whose_rests_on_names_a_peer_decision_records_the_peer_and_i
     """PEER's decision has ann's row in PEER, carrying a removal of `fin`, and bob's
     labelled row in its shadow under set 41, whose entry names `hr`; the record served is
     stored there under set 42, whose entry names `ops`. The get serves PEER's scenario and
-    bob as its last writer. Fails when the view notes nothing: the record then takes NS
-    alone. Each entry pins one note: `fin` ann's row, `hr` bob's, `ops` the record."""
+    bob as its last writer, and the record takes PEER with each entry, each pinning one
+    note: `fin` ann's row, `hr` bob's, `ops` the record."""
     SETS[SHADOW] = ((41, ("hr#0",)), (42, ("ops#0",)))
     rows = [
         _memory(PEER, "ann", 1, "human:ann", removed=True),
@@ -158,12 +180,14 @@ async def test_a_get_whose_rests_on_names_a_peer_decision_records_the_peer_and_i
 async def test_a_deleted_decision_records_the_removal_of_the_record_it_serves(
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The decision was deleted: no record is active, so the view serves the history's
-    newest record, which carries a removal, under a label scope that reads no label column.
-    Fails when the history read leaves out the record's label columns: the record then
-    takes the target's whole removal summary in its place and counts a fallback."""
-    rows = [_memory(PEER, "-", 1, "human:ann")]
-    recs = [_record_row(PEER, "-", removed=True, status="superseded")]
+    """The decision was deleted: its row and its record are tombstoned, so the view serves
+    the history's newest record, which carries a removal, under a label scope that reads
+    no label column. The record takes that removal and counts no fallback, where a history
+    read without the record's label columns would take the target's whole removal
+    summary."""
+    SUMMARY[PEER] = {("fin", 3), ("legal", 1)}
+    rows = [_memory(PEER, "-", 2, "human:ann", deleted=True)]
+    recs = [_record_row(PEER, "-", removed=True, deleted=True)]
     _reading(monkeypatch, _local(rows, recs), shadow=False)
     page = await _get()
     assert page.decision((PEER, D), NS).scenario == SCENARIO
@@ -176,25 +200,78 @@ async def test_a_view_the_reader_is_not_served_notes_nothing(
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """ann's scope holds her row at the key, but the key's record is the team's, outside
-    her scope, so she is served no text, as when she holds no row there. Fails when such a
-    view notes its rows or the record: the record would then take PEER for a decision it
-    answers as unreadable."""
+    her scope, so she is served no text, as when she holds no row there; the record takes
+    nothing of PEER."""
     rows = [_memory(PEER, "ann", 1, "human:ann")]
     _reading(monkeypatch, _local(rows, [_record_row(PEER, "-")]), shadow=False)
-    page = await _get(OWN_ANN)
+    monkeypatch.setattr(decision_targets, "request_scope", lambda: OWN_ANN)
+    page = await _get()
     assert page.views[(PEER, D)].readable is False
     assert _recorded(store) == [(NS, 0)]
 
 
-async def test_a_postgres_head_is_noted_under_its_namespace_without_label_columns(
-    monkeypatch: pytest.MonkeyPatch,
+@needs_clickhouse
+async def test_an_unreadable_departed_key_reads_no_successor(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Under Postgres a namespace's heads are read without their writer rows' label
-    columns, so each names the namespace it was read in and None for both: the record takes
-    the target's removal summary, which over-records and never under-records."""
+    """The list names D, which left superseded by LATER. D's only row is bob's, outside
+    ann's scope, so its entry is withheld; LATER is ann's, in the shadow under set 41. The
+    entry serves no successor of a key ann cannot read, so the record takes the document
+    alone and no view of LATER is read, though a state read with the whole namespace in
+    scope names it."""
+    SETS[SHADOW] = ((41, ("hr#0",)),)
+    rows = [
+        _memory(PEER, "bob", 1, "human:bob"),
+        _memory(SHADOW, "ann", 2, "human:ann", key=LATER, set_id=41),
+    ]
+    recs = [_record_row(SHADOW, "ann", key=LATER, set_id=41)]
+    _reading(monkeypatch, _local(rows, recs), shadow=True)
+    monkeypatch.setattr(decision_targets, "request_scope", lambda: OWN_ANN)
+
+    async def states(org: str, refs: list[Ref]) -> dict[Ref, KeyState]:
+        return {r: _superseded(r[1], LATER) for r in refs}
+
+    monkeypatch.setattr(decision_mark_reads, "_key_states", states)
+    page = await _get(departed=[(PEER, D)])
+    assert _recorded(store) == [(NS, 0)]
+    assert page.views[(PEER, D)].readable is False
+    assert (PEER, LATER) not in page.views
+
+
+def _superseded(key: str, successor: str) -> KeyState:
+    return KeyState(
+        key=key,
+        exists=True,
+        live=False,
+        stage="",
+        ordinal=1,
+        claims="",
+        outcome="",
+        success=None,
+        team_live=False,
+        last_user_id="bob",
+        departure="superseded",
+        changed_at=None,
+        successor_key=successor,
+        lagging=False,
+        fingerprint="",
+    )
+
+
+@needs_clickhouse
+async def test_a_postgres_head_records_its_writer_rows_removals_with_no_fallback(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under Postgres the active record is the namespace's head, read with its writer's
+    memory row at the key (`_WRITER_LABEL`), whose removal of `fin` the record takes. PEER's
+    removal summary also holds `legal`, which a head read without those columns would
+    record as a fallback."""
+    SUMMARY[PEER] = {("fin", 3), ("legal", 1)}
+    _reading(monkeypatch, _local([_memory(PEER, "-", 1, "human:ann")], []), shadow=False)
+    sent: list[str] = []
     head = {
         "memory_key": D,
-        "rid": RID,
+        "rid": _rid(D),
         "record_json": RECORD,
         "valid_at": None,
         "created_at": None,
@@ -205,11 +282,25 @@ async def test_a_postgres_head_is_noted_under_its_namespace_without_label_column
         "version": 4,
         "proposed": False,
     }
+    # The writer row's columns, which a statement that joins it selects.
+    writer = {
+        "input_namespaces": [],
+        "reach_removed": [REMOVAL],
+        "label_set_id": 0,
+        "derived_from_run": "",
+    }
 
-    async def kind_heads(*_: Any, **__: Any) -> list[dict[str, Any]]:
-        return [head]
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append(sql)
+        return [head | writer if pg_records._WRITER_LABEL in sql else head]
 
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_records, "kind_heads", kind_heads)
-    (found,) = await records.active_decision_records(ORG, PEER, [D])
-    assert (found.namespace, found.label_set_id, found.reach_removed) == (PEER, None, None)
+    with request_work.collect_served() as served:
+        request_work.note_served_row(NS, label_set_id=0, reach_removed=())
+        with monkeypatch.context() as authority:
+            authority.setattr(pg, "enabled", lambda: True)
+            authority.setattr(pg_records.pg, "fetch", fetch)
+            views = await decision_targets.reader_view(ORG, [(PEER, D)])
+    await _record(_bot(), served, namespace=NS, op=GET)
+    assert views[(PEER, D)].scenario == SCENARIO
+    assert (_recorded(store), FALLBACKS) == ([("fin", 3), (PEER, 0), (NS, 0)], [])
+    assert pg_records._WRITER_LABEL in sent[0]
