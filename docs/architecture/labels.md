@@ -4951,6 +4951,21 @@ tombstoned one included.
   against the protected version of its key under either name, hidden or served, since it
   would serve in its place: an agent's is refused 423 `memory_protected`, which names
   nothing of a hidden one ([memory protection](security.md#memory-protection)).
+  `memory.copy_to` and `memory.cross_promote` read the namespace's rules for such a version
+  before they store a labelled copy's label state, and their commit judges the copy by that
+  read (`review_policy.known`), so a protected version, hidden or served, costs no read of
+  its own.
+- **Another text.** The commit lets a row through that keeps the text of the head it lands
+  over, under the row's name or the other one, whoever may read that head. So the commit of
+  `memory.set`, `memory.update`, `memory.update_by_id`, `memory.amend`, `memory.copy_to` and
+  `memory.cross_promote` judges each version of the key the request is not served as one of
+  another text than a row that repeats it (`admission.unserved`), as does the protection
+  check a labelled write makes before its label state. A write that repeats such a
+  version's text is answered as any other text is, and it reads nothing more than the
+  commit reads for any write: the statements it sends, the figures it counts and the time
+  it takes do not tell whether a hidden version holds its text. A head that is not the
+  version the request was not served, the request's own row written since among them, is
+  judged as it is.
 - **Union.** A keyed write stores its own label with the served version's entries and
   removals added (`labels.stored_label`), so a revision reaches no reader the text it
   replaces did not; a write that computes no label (a server-internal one) stores the
@@ -5490,7 +5505,7 @@ tombstoned one included.
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any
   other text is when the caller is not served that version, and so is a correction's
-  ([required suites](regression-suites.md#every-write-of-a-memory-row)).
+  (**Another text**; [required suites](regression-suites.md#every-write-of-a-memory-row)).
 - **Promote.** `memory.promote` refuses a labelled source row with 422
   `LABELLED_COPY_REFUSED`, as a move to a team does: `loom.shared` carries no label column,
   so the copy would reach readers the label excludes.

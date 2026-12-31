@@ -37,8 +37,8 @@ from server.memory.api.models_lifecycle import (
 )
 from server.memory.app import after_write, labels, pin_guard
 from server.memory.app.provenance import acting_actor
+from server.memory.domain import admission, lock, protection, review_policy, trust
 from server.memory.domain import labels as label_rules
-from server.memory.domain import lock, protection, trust
 from server.memory.domain.copy_outcome import (
     Outcome,
     deciding_copy,
@@ -50,7 +50,7 @@ from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.record_kinds import CLEAN_UP, PRIVATE_TO
-from server.memory.store import early_admission, protection_gate
+from server.memory.store import pg_memory, protection_gate
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import ROW_SIGNALS, next_version, search_document_row, version_over
 from server.settings import settings
@@ -202,21 +202,31 @@ async def search_document(row: dict[str, Any], value: Any) -> dict[str, Any] | N
     return {**document, **{c: row[c] for c in ("created_at", *ROW_SIGNALS)}}
 
 
-async def _write_copy(row: dict[str, Any], value: Any, *, ch: Any) -> bool:
+async def _write_copy(
+    row: dict[str, Any],
+    value: Any,
+    *,
+    ch: Any,
+    policy: Mapping[tuple[str, str], int] | None = None,
+) -> bool:
     """Store a copy a person asked for with its search document (`search_document`), so a
     search finds it as soon as the call answers, as one memory.set wrote; a copy that has
     none is stored alone. Whether it reached ClickHouse: False while its publication is
-    pending under the Postgres authority, which the caller answers after its audit."""
+    pending under the Postgres authority, which the caller answers after its audit.
+    `policy`: the policy generations the copy captured before it read a rule its commit
+    takes (the Postgres authority), so a rule changed since refuses the commit."""
     import server.memory.store as memory_repo
 
     document = await search_document(row, value)
     if document is None:
         try:
-            await memory_repo.insert_memory_versions([row], ch=ch)
+            await memory_repo.insert_memory_versions([row], ch=ch, policy=policy)
         except pg_lease.PublicationPending:
             return False
         return True
-    published = await memory_repo.insert_documented_versions([row], [document], ch=ch)
+    published = await memory_repo.insert_documented_versions(
+        [row], [document], ch=ch, policy=policy
+    )
     # Its version was drawn before the embedding call: a slow one indexes its own BM25
     # stats, as memory.set's does (under Postgres the lane that sends it does).
     if not pg.enabled():
@@ -443,7 +453,7 @@ async def handle_memory_cross_promote(
 
     # A full version row through the builder: the copy keeps the source's facets and
     # attestation and resets its lifecycle.
-    row, superseded = await _shared_row(
+    row, published = await _stored_copy(
         src,
         label,
         user,
@@ -460,8 +470,6 @@ async def handle_memory_cross_promote(
         op="memory.cross_promote",
         ch=ch,
     )
-    published = await _write_copy(row, src.value, ch=ch)
-    await labels.supersede_other_name(superseded, "memory.cross_promote")
     # A copied hypothesis holds status tags set against the source namespace's evidence.
     await hear_new_rows([row])
 
@@ -570,7 +578,7 @@ async def handle_memory_copy_to(
     )
 
     # A full version row through the builder.
-    row, superseded = await _shared_row(
+    row, published = await _stored_copy(
         src,
         label,
         user,
@@ -587,8 +595,6 @@ async def handle_memory_copy_to(
         op="memory.copy_to",
         ch=ch,
     )
-    published = await _write_copy(row, src.value, ch=ch)
-    await labels.supersede_other_name(superseded, "memory.copy_to")
     # A copied hypothesis holds status tags set against the source namespace's evidence.
     await hear_new_rows([row])
 
@@ -637,6 +643,46 @@ async def _shared_label(
     return label, await labels.person_user(ctx, label, "-") or "-"
 
 
+async def _stored_copy(
+    src: MemoryRow,
+    label: LabelSet | None,
+    user: str,
+    *,
+    org: str,
+    op: str,
+    ch: Any,
+    **fields: Any,
+) -> tuple[dict[str, Any], bool]:
+    """The copy `_shared_row` builds, stored by `_write_copy` (whether it reached ClickHouse),
+    then the versions of its key under the other name tombstoned. One pass of the
+    namespace's rules (`review_policy.known`): the rule `_shared_row` reads where a version
+    of the key is protected is the one the commit judges the copy by, so such a version,
+    served or not, costs no read of its own. Under the Postgres authority the policy
+    generations are taken before that read, which the commit would take before its own, so
+    a rule changed since refuses the commit with 503 `ADMISSION_CONTENDED`. The commit
+    judges a version the request is not served as one of another text
+    (`admission.unserved`), so the copy sends the same statements whether or not such a
+    version holds its text."""
+    policy = await pg_memory.policy_generations(org) if pg.enabled() else None
+    with review_policy.known():
+        row, superseded, unserved = await _shared_row(
+            src, label, user, org=org, op=op, ch=ch, **fields
+        )
+        with admission.unserved(unserved):
+            published = await _write_copy(row, src.value, ch=ch, policy=policy)
+    await labels.supersede_other_name(superseded, op)
+    return row, published
+
+
+class _Shared(NamedTuple):
+    """A copy's row (`_shared_row`), the live versions of its key under the other name it
+    supersedes once it is in, and the versions of its key the request is not served."""
+
+    row: dict[str, Any]
+    superseded: list[MemoryRow]
+    unserved: tuple[MemoryRow, ...]
+
+
 async def _shared_row(
     src: MemoryRow,
     label: LabelSet | None,
@@ -650,19 +696,19 @@ async def _shared_row(
     op: str,
     ch: Any,
     **fields: Any,
-) -> tuple[dict[str, Any], list[MemoryRow]]:
+) -> _Shared:
     """The row `copied_memory_row` builds of `src` and `fields` for a copy into `namespace`
     the caller asked for by `op`, stored in the namespace's derived shadow with its label
     columns when `label` names a namespace, with its label's removals otherwise, and filed
     under `user`. Also the live versions of its key under the other name, which the write
     supersedes once the row is in: none for a kept copy, and never a kept version
-    (`Pair.others`). A copy whose row would land on a version of its row key it does not
-    revise, a kept copy over the shared version or a copy over a kept one, is refused
-    (`labels.refuse_over_other_side`). The versions it replaces or supersedes are judged
-    first (`_refuse_held`, then for a labelled copy the namespace's protection, which
-    judges any other at its commit, then the commit's admission where a version the
-    request is not served has the copy's text), then a labelled label's set and removal
-    entries are written (`labels.record_write`)."""
+    (`Pair.others`), and the versions the request is not served. A copy whose row would
+    land on a version of its row key it does not revise, a kept copy over the shared version
+    or a copy over a kept one, is refused (`labels.refuse_over_other_side`). The versions it
+    replaces or supersedes are judged first (`_refuse_held`, then for a labelled copy the
+    namespace's protection, which judges any other at its commit and a version the request
+    is not served as one of another text, as the commit does), then a labelled label's set
+    and removal entries are written (`labels.record_write`)."""
     import server.memory.store as memory_repo
 
     stored, columns = namespace, None
@@ -687,13 +733,11 @@ async def _shared_row(
         **fields,
     )
     await _refuse_held(row, pair, [r for r in (under, *superseded) if r is not None], op, ch=ch)
-    if label is not None:
-        if carried := labels.carries_label(label):
+    if label is not None and labels.carries_label(label):
+        with admission.unserved(pair.hidden):
             await protection_gate.refuse_row(row, pair.live, ch=ch)
-        await early_admission.refuse_hidden_text(row, pair, ch=ch)
-        if carried:
-            await labels.record_write(org, namespace, label, actor=actor)
-    return row, superseded
+        await labels.record_write(org, namespace, label, actor=actor)
+    return _Shared(row, superseded, pair.hidden)
 
 
 def _superseded(label: LabelSet | None, other: MemoryRow | None) -> list[MemoryRow]:
