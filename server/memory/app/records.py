@@ -25,7 +25,6 @@ from server.core.ch import caller_shaped, decision_reads, get_client, own_write_
 from server.core.datetimes import naive_utc_now, utc_now
 from server.core.errors import (
     AuthInsufficientError,
-    BackendUnavailableError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -2467,32 +2466,21 @@ async def _unfenced_conflicts(
     (`past_time.Fence.drops_writer`): a record of a user a user erasure names, and under
     an erasure of a person's words whose decisions reach the namespace a record the
     decision extractor wrote, which that erasure purges where its decision quotes the
-    person. The fence is that of the erasures unfinished at `started_s`, the request's
-    start, or finished since (`past_time._fence`). The ledger is read after the statement,
-    so an erasure that started while it ran is seen; when it holds a user or the extractor
-    the statement did not leave out, the statement runs again without their records, so
-    the page and its `truncated` are those of a namespace that never held them. A fence
-    over the namespace answers as an erased namespace, with no row. A ledger that fails
-    fails the request, and one that holds something new at each of `_PAGE_READINGS_MAX`
-    readings answers 503."""
-    users: frozenset[str] = frozenset()
-    extractor = False
-    for _ in range(past_time._PAGE_READINGS_MAX):
-        rows = await record_query.record_conflicts(
-            input, label, sorted(users), fenced_extractor=extractor, ch=get_client()
+    person. The statement leaves them out before its `LIMIT`, sent again while the ledger
+    read after it holds one it did not leave out (`past_time.unfenced_read`, from
+    `started_s`, the request's start), so the page and its `truncated` are those of a
+    namespace that never held them. A fence over the namespace answers as an erased
+    namespace, with no row."""
+
+    async def read(users: list[str], extractor: bool) -> list[dict[str, Any]]:
+        return await record_query.record_conflicts(
+            input, label, users, fenced_extractor=extractor, ch=get_client()
         )
-        fence = await past_time._fence(input.org, input.namespace, started_s)
-        if fence.whole:
-            return []
-        if fence.users <= users and (extractor or not fence.extractor):
-            return rows
-        users |= fence.users
-        extractor |= fence.extractor
-    raise BackendUnavailableError(
-        f"the erasure ledger changed during each of {past_time._PAGE_READINGS_MAX} readings "
-        "of the record conflicts; retry shortly",
-        operation="erasure_ledger",
+
+    rows, _ = await past_time.unfenced_read(
+        input.org, input.namespace, started_s, read, what="the record conflicts"
     )
+    return rows or []
 
 
 async def record_tally(org: str, namespace: str) -> tuple[int, datetime | None]:

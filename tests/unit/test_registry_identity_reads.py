@@ -92,7 +92,7 @@ def quiet(monkeypatch: pytest.MonkeyPatch) -> None:
     """What the reads call beside the registry: no password hash, claim, link or data, and
     a caller of the sharing summary."""
     monkeypatch.setattr(login, "verify_as_unknown", _nothing)
-    monkeypatch.setattr(me_callers, "caller_identity", _caller)
+    monkeypatch.setattr(me_callers, "whole_namespace_caller", _caller)
     monkeypatch.setattr(me_callers, "lowered_grant_aliases", _spellings)
     monkeypatch.setattr(served_reads, "served_7d_by_namespace", _none_served)
     monkeypatch.setattr(jit, "holds_state", _refused)

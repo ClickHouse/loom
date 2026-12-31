@@ -2,7 +2,8 @@
 
 These endpoints authenticate here, not through the operation registry's
 role gate: `require_authed_caller` verifies the bearer, `caller_identity`
-tolerates dev mode, and `caller_role_on` / `caller_admin_of` read the
+tolerates dev mode, `whole_namespace_caller` also refuses a token that reads
+below the whole namespace, and `caller_role_on` / `caller_admin_of` read the
 caller's live grants under every spelling the directory ties to them that
 holds a grant of theirs (`lowered_grant_aliases`).
 """
@@ -11,7 +12,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 
 from server.auth.aliases import grant_spellings, lowered
 from server.core import pg, pg_grants
@@ -197,6 +198,39 @@ async def lowered_grant_aliases(org: str, subject: str) -> list[str]:
 
 async def caller_identity(request: Request) -> tuple[str, str]:
     """The supplied bearer's identity, or the deliberate no-bearer dev identity."""
+    _, subject, org = await _verified_caller(request)
+    return subject, org
+
+
+async def whole_namespace_caller(request: Request) -> tuple[str, str]:
+    """`caller_identity` for a route whose answer counts every user's and session's rows
+    of the caller's namespaces. A token that reads below the whole namespace (pinned to a
+    user, or narrowed to its user or session; one whose scope does not resolve counts:
+    `request_read_narrowed`) is refused before any statement of the route. The op gate
+    refuses such a token the ops that count those rows (`namespace.summary`,
+    `agents.connected`); this route answers 403 `AUTH_INSUFFICIENT` with
+    `reason: narrowed`, as the assistant does, so a client words it as a refusal of the
+    token, not of a role."""
+    info, subject, org = await _verified_caller(request)
+    if request_read_narrowed(info):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "AUTH_INSUFFICIENT",
+                "reason": "narrowed",
+                "message": (
+                    "this route counts every user's and session's activity in a namespace; "
+                    "call it with a token that reads the whole namespace (no read_scope or "
+                    "read_user_id)"
+                ),
+            },
+        )
+    return subject, org
+
+
+async def _verified_caller(request: Request) -> tuple[AuthInfo | None, str, str]:
+    """The verified token (None for the no-bearer dev identity), its subject and the org
+    it acts in, recorded for the route's ledger row and `Server-Timing`."""
     from server.auth.bearer import missing_bearer, verify_request_bearer
 
     info = await verify_request_bearer(request, fallback_org=settings.self_signup_org)
@@ -204,10 +238,10 @@ async def caller_identity(request: Request) -> tuple[str, str]:
         if settings.auth_actually_required():
             raise missing_bearer()
         remember_read_scope(request, None)
-        return "you", settings.self_signup_org
+        return None, "you", settings.self_signup_org
     org = info.org if info.org and info.org != "*" else settings.self_signup_org
     remember_caller(request, info, org)
-    return info.subject, org
+    return info, info.subject, org
 
 
 __all__ = [
@@ -224,4 +258,5 @@ __all__ = [
     "route_operation",
     "subject_aliases_of",
     "tag_route",
+    "whole_namespace_caller",
 ]

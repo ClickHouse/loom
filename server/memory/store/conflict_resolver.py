@@ -228,23 +228,28 @@ async def unjudged_conflicted_rows(
 
 async def under_erasure(org: str, *, ch: _CHClient | None = None) -> bool:
     """Whether `org` has an erasure the queue leaves it out for: read again right
-    before each write, since one can be requested while a row's call is in flight."""
+    before each write, since one can be requested while a row's call is in flight. A
+    decision statement."""
     ch = ch or _default_client()
-    rows = await ch.query_all(
-        f"SELECT count() AS n FROM ({ERASING_ORGS_SQL}) WHERE org = {{org:String}}"
-        " SETTINGS select_sequential_consistency = 1",
-        {"org": org},
-    )
+    with decision_reads():
+        rows = await ch.query_all(
+            f"SELECT count() AS n FROM ({ERASING_ORGS_SQL}) WHERE org = {{org:String}}"
+            " SETTINGS select_sequential_consistency = 1",
+            {"org": org},
+        )
     return bool(rows and int(rows[0]["n"]))
 
 
 async def erasing_orgs(*, ch: _CHClient | None = None) -> list[str]:
-    """The orgs `under_erasure` finds erasing, read once for a pass that leaves them out."""
+    """The orgs `under_erasure` finds erasing, read once for a pass that leaves them out. A
+    decision statement."""
     ch = ch or _default_client()
-    rows = await ch.query_all(
-        f"SELECT DISTINCT org FROM ({ERASING_ORGS_SQL}) SETTINGS select_sequential_consistency = 1",
-        {},
-    )
+    with decision_reads():
+        rows = await ch.query_all(
+            f"SELECT DISTINCT org FROM ({ERASING_ORGS_SQL}) "
+            "SETTINGS select_sequential_consistency = 1",
+            {},
+        )
     return sorted(str(r["org"]) for r in rows)
 
 

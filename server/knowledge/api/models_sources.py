@@ -2538,9 +2538,11 @@ class KnowledgeSourceSync(BaseModel):
         default=None,
         description="How many credential-shaped values the source's documents hold aside "
         "(`hold` secret policy), counted to 201: `knowledge.source.held` lists them. "
-        "`knowledge.source.list` fills it; null there for a source whose copies are in a "
-        "mirror, whose list leaves out the documents a reader may not read, and when the "
-        "count could not be read (noted in `degraded`); null on every other read.",
+        "`knowledge.source.list` fills it for a namespace admin whose read no audience "
+        "narrows, who alone may list them; null there for any other caller, for a source "
+        "whose copies are in a mirror, whose list leaves out the documents a reader may not "
+        "read, and when the count could not be read (noted in `degraded`); null on every "
+        "other read.",
     )
     dependency_hold: DependencyHoldOut | None = Field(
         default=None,

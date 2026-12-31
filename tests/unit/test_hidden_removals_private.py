@@ -93,11 +93,16 @@ class _Lines(logging.Handler):
 
 
 async def _call(
-    running: _Running, call: Callable[[], Awaitable[Any]], caplog: pytest.LogCaptureFixture
+    running: _Running,
+    call: Callable[[], Awaitable[Any]],
+    caplog: pytest.LogCaptureFixture,
+    *,
+    marked: bool = False,
 ) -> _World:
     """`call()` in a task of its own, inside an HTTP request whose bag counts its
-    statements and whose request id its log lines carry, once every earlier task ended;
-    then every task it left. Returns its world."""
+    statements and whose request id its log lines carry, which a mirror leg marked first
+    when `marked`, once every earlier task ended; then every task it left. Returns its
+    world."""
     world = running.world = _World()
     await after_write.drain()
     lines = _Lines()
@@ -111,6 +116,7 @@ async def _call(
         token = request_id_var.set("req-1")
         try:
             with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+                assert not marked or request_work.mark_mirrored()
                 degradations.begin()
                 world.answer = await call()
                 world.notes = list(degradations.current())
@@ -391,14 +397,20 @@ async def test_a_failed_removal_of_a_hidden_version_is_logged_from_no_request(
     assert hidden.apart == ["memory.delete: 1 row(s) the request is not served stay: RuntimeError"]
 
 
+@pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "marked"])
 async def test_a_failed_summary_read_after_a_hidden_versions_removal_is_logged_as_unjudged(
-    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    marked: bool,
 ) -> None:
     """Fails when a delete of a key whose only version the caller is not served, whose read
     of the summaries that cite the key fails once the version's tombstone landed, logs that
     a row stays, logs nothing, or answers, counts, notes or logs under its request id
     otherwise than the delete of a missing key: the version went, and the summaries went
-    unjudged, which the operator is told from no request."""
+    unjudged, which the operator is told from no request. In a request a mirror leg marked,
+    whose diagnostics withhold lines, it fails when the line names the op, the error or its
+    type: there it is the fixed text alone."""
     caplog.set_level(logging.WARNING)
     _scope(monkeypatch, served=True)
     await mem.handle_memory_set(_body("built from r1", label=LABELLED))
@@ -411,14 +423,17 @@ async def test_a_failed_summary_read_after_a_hidden_versions_removal_is_logged_a
         raise RuntimeError("the summaries are unread")
 
     monkeypatch.setattr(mr, "downgrade_consolidated_dependents", unread)
-    hidden = await _call(running, _delete(KEY), caplog)
-    none = await _call(running, _delete("never"), caplog)
+    hidden = await _call(running, _delete(KEY), caplog, marked=marked)
+    none = await _call(running, _delete("never"), caplog, marked=marked)
     assert hidden.answer == none.answer and hidden.answer["tombstoned"] is False
     _same_request(hidden, none)
     assert _live(store) == {} and ("summaries unread", False) in hidden.sent
-    assert hidden.apart == [
-        "memory.delete: summaries of versions the caller is not served unjudged: RuntimeError"
-    ]
+    line = (
+        "summaries of versions a request is not served were left unjudged"
+        if marked
+        else "memory.delete: summaries of versions the caller is not served unjudged: RuntimeError"
+    )
+    assert hidden.apart == [line]
 
 
 async def test_a_failed_retire_of_a_hidden_versions_vectors_is_logged_from_no_request(
@@ -693,14 +708,16 @@ async def test_a_share_over_a_hidden_version_under_the_other_name_counts_as_one_
 # ---------------------------------------------------------------------- the private work
 
 
-async def _in_request(call: Callable[[], Awaitable[Any]]) -> Any:
+async def _in_request(call: Callable[[], Awaitable[Any]], *, marked: bool = False) -> Any:
     """`call()` in a task of its own, inside an HTTP request of `memory.delete` whose query
-    tag carries its request id, as the transport tags it."""
+    tag carries its request id, as the transport tags it, which a mirror leg marked first
+    when `marked`."""
 
     async def run() -> Any:
         ch.set_query_tag("memory.delete req-1")
         request_id_var.set("req-1")
         with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+            assert not marked or request_work.mark_mirrored()
             degradations.begin()
             return await call()
 
@@ -751,12 +768,15 @@ async def test_a_removals_memos_stay_its_own() -> None:
     assert await _in_request(call) == {}
 
 
+@pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "marked"])
 async def test_a_failed_judging_of_summaries_is_logged_as_unjudged(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, marked: bool
 ) -> None:
     """Fails when the private judging of the summaries that versions the caller is not
     served left fails and is logged as rows that stay, or with the request id: no row
-    stayed, and the summaries went unjudged."""
+    stayed, and the summaries went unjudged. In a request a mirror leg marked, whose
+    diagnostics withhold lines, it fails when the line names the op, the error or its
+    type."""
 
     async def judge(_row: Any) -> None:
         raise RuntimeError("the summaries are unread")
@@ -765,12 +785,12 @@ async def test_a_failed_judging_of_summaries_is_logged_as_unjudged(
     lines = _Lines()
     logging.getLogger().addHandler(lines)
     try:
-        await _in_request(lambda: mem._judge_unserved_apart(object()))
+        await _in_request(lambda: mem._judge_unserved_apart(object()), marked=marked)
     finally:
         logging.getLogger().removeHandler(lines)
-    assert lines.lines == [
-        (
-            "memory.delete: summaries of versions the caller is not served unjudged: RuntimeError",
-            None,
-        )
-    ]
+    line = (
+        "summaries of versions a request is not served were left unjudged"
+        if marked
+        else "memory.delete: summaries of versions the caller is not served unjudged: RuntimeError"
+    )
+    assert lines.lines == [(line, None)]
