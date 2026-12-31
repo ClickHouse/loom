@@ -331,6 +331,7 @@ describe("Check a folder", () => {
     expect(Object.keys(FINDING_DOCS).sort()).toEqual([
       "builtin_name",
       "builtin_text",
+      "description_close",
       "literal_namespace",
       "unknown_argument",
     ]);
@@ -403,6 +404,33 @@ describe("Check a folder", () => {
     expect(within(items[0]).getByRole("link", { name: /^What to do/ })).toHaveAttribute("href", section);
     expect(items[1]).toHaveTextContent("`loom-memory` are repeated here. builtin_text");
     expect(within(items[1]).getByRole("link", { name: /^What to do/ })).toHaveAttribute("href", section);
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  // Fails if `description_close` is drawn without its link to the listing section.
+  it("links description_close to the listing section", async () => {
+    vi.mocked(checkSkill).mockResolvedValue({
+      ...ACCEPTED,
+      findings: [
+        {
+          code: "description_close",
+          path: "SKILL.md",
+          line: 0,
+          message:
+            "SKILL.md: The first 96 characters of `description` match skill `team/deploy-notes`; the two only differ after the 96-character listing cut, so a session sees the same listing line.",
+        },
+      ],
+    });
+    render(<CheckFolder />);
+    pick([picked("deploy-checklist/SKILL.md")]);
+    const dialog = await screen.findByRole("dialog", { name: "Check a folder" });
+    const items = within(await within(dialog).findByRole("list", { name: "Worth a look" })).getAllByRole("listitem");
+    expect(items).toHaveLength(1);
+    expect(items[0]).toHaveTextContent("only differ after the 96-character listing cut");
+    expect(within(items[0]).getByRole("link", { name: /^What to do/ })).toHaveAttribute(
+      "href",
+      "https://loom.clickhouse.com/docs/features/skills#tell-two-skills-apart-in-the-listing",
+    );
     expect(await axeViolations(dialog)).toEqual([]);
   });
 

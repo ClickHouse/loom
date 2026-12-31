@@ -33,14 +33,16 @@ from server.settings import settings
 
 
 async def revised_namespaces(links: list[LinkRow]) -> set[tuple[str, str]]:
-    """The (org, namespace) pairs among `links`' memories whose policy is `revise`."""
+    """The (org, namespace) pairs among `links`' memories whose policy is `revise`, each
+    under the name its memory is stored under: a labelled memory's in its target's derived
+    shadow, ruled by the target's policy (`code_change.policy_for`)."""
     by_org: dict[str, set[str]] = defaultdict(set)
     for a in links:
         by_org[a["org"]].add(a["namespace"])
     out: set[tuple[str, str]] = set()
     for org, nss in by_org.items():
-        policies = await store.code_change_policies(org, sorted(nss))
-        out |= {(org, ns) for ns in nss if code_change.policy_of(policies.get(ns, "")) == REVISE}
+        policies = await store.code_change_policies(org, code_change.policy_namespaces(nss))
+        out |= {(org, ns) for ns in nss if code_change.policy_for(policies, ns) == REVISE}
     return out
 
 
@@ -104,7 +106,7 @@ async def apply_policies(
         (pending if a["state"] == "pending" else links)[a["memory_id"]].append(a)
     heads, ambiguous = _policy_heads(await store.memory_heads(org, due), links, pending)
     policies = await store.code_change_policies(
-        org, sorted({h["namespace"] for h in heads.values()})
+        org, code_change.policy_namespaces(h["namespace"] for h in heads.values())
     )
     rows: list[LinkRow] = []  # settled without a judgement: written once, at the end
     for mid in due:
@@ -149,7 +151,7 @@ async def apply_policies(
                     result.renamed += 1
                     continue  # linked again from its new text: read by the next pass
             if mine:
-                policy = code_change.policy_of(policies.get(str(row["namespace"]), ""))
+                policy = code_change.policy_for(policies, str(row["namespace"]))
                 spent = budget.judgements
                 out = await _revise(org, row, mine, policy, head, files, budget, result)
                 if out is not None and budget.judgements < spent:

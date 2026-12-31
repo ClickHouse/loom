@@ -485,7 +485,9 @@ async def test_a_restated_landing_keeps_the_merge_peers_on_the_merging_entry() -
     peer_t = ConflictPeer(
         memory_id="T", memory_key="t", similarity=0.95, pinned=False, canonical=""
     )
-    merge = ConflictResult(verdict="merge", peers=[peer_t], existing_memory_id="T")
+    merge = ConflictResult(
+        verdict="merge", peers=[peer_t], existing_memory_id="T", existing_namespace="n"
+    )
     state = _stored(t=("T", "berlin"))
     _entry(state, "a", "A1", "berlin")
     _entry(state, "t", "T", "bike")

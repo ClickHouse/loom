@@ -51,6 +51,7 @@ from server.cli._transcript_exports import ExportTurn
 from server.cli._transcripts import CLIENT_IDS
 from server.cli._transcripts.model import turn_msg_ids
 from server.core.http_redirects import drop_location
+from server.knowledge.domain.data_uris import SensitivityChange, elide_data_uris
 
 # Skipped namespaces named one to a line; the rest are counted.
 _SKIPPED_NAMED = 20
@@ -612,12 +613,27 @@ def _ingest_export_zip(args: argparse.Namespace, src: Path, token: str) -> int:
         )
         return 4
 
+    # The preview and the import read the same prepared turns, so they skip alike.
+    prepared = []
+    for c in picked:
+        try:
+            redacted = [
+                ExportTurn(t.role, redact_head(t.content, token=token), t.msg_id, t.ts)
+                for t in c.turns
+            ]
+        except SensitivityChange as exc:
+            print(f"{sanitize_display_title(c.conv_id)}: skipped: {exc}", file=sys.stderr)
+            continue
+        prepared.append((c, redacted))
+    if not prepared:
+        return 3
+
     if args.dry_run:
-        total_turns = sum(len(c.turns) for c in picked)
-        print(f"would ingest {total_turns} turns across {len(picked)} {fmt} conversation(s)")
-        for c in picked:
+        total_turns = sum(len(turns) for _, turns in prepared)
+        print(f"would ingest {total_turns} turns across {len(prepared)} {fmt} conversation(s)")
+        for c, turns in prepared:
             tid = sanitize_display_title(args.thread_id or c.conv_id)
-            print(f"  {tid} ({len(c.turns)} turns): {sanitize_display_title(c.title)}")
+            print(f"  {tid} ({len(turns)} turns): {sanitize_display_title(c.title)}")
         return 0
 
     target = import_target(args, token, new_batch_id())
@@ -626,11 +642,7 @@ def _ingest_export_zip(args: argparse.Namespace, src: Path, token: str) -> int:
         return cap_code
     tally = Tally()
     try:
-        for c in picked:
-            redacted = [
-                ExportTurn(t.role, redact_head(t.content, token=token), t.msg_id, t.ts)
-                for t in c.turns
-            ]
+        for c, redacted in prepared:
             import_turns(
                 target,
                 thread_id=args.thread_id or c.conv_id,
@@ -644,7 +656,7 @@ def _ingest_export_zip(args: argparse.Namespace, src: Path, token: str) -> int:
     except KeyboardInterrupt:
         return interrupted(target, tally)
     done = (
-        f"✓ ingested {tally.written} turns across {len(picked)} {fmt} conversation(s) "
+        f"✓ ingested {tally.written} turns across {len(prepared)} {fmt} conversation(s) "
         f"on {target.namespace} ({tally.duplicate + tally.deleted} skipped)"
     )
     return finish_import(target, tally, done, use_import=True)
@@ -750,19 +762,20 @@ def _ingest_file(args: argparse.Namespace) -> int:
     turns, parse_rc = _parse_file_turns(src)
     if parse_rc != 0:
         return parse_rc
+    ids = turn_msg_ids([(t["role"], t["content"]) for t in turns])
+    export = [
+        ExportTurn(t["role"], elide_data_uris(t["content"]), mid, None)
+        for t, mid in zip(turns, ids, strict=True)
+    ]
     if args.dry_run:
         # Counts and sizes only: the transcript text stays out of the terminal
         # and whatever log captures it.
-        print(f"would ingest {len(turns)} turns into thread {thread_id}")
-        for i, t in enumerate(turns):
-            print(f"  [{i}] {len(t['content'].encode('utf-8'))} bytes")
+        print(f"would ingest {len(export)} turns into thread {thread_id}")
+        for i, t in enumerate(export):
+            print(f"  [{i}] {len(t.content.encode('utf-8'))} bytes")
         return 0
 
     target = import_target(args, token, new_batch_id())
-    ids = turn_msg_ids([(t["role"], t["content"]) for t in turns])
-    export = [
-        ExportTurn(t["role"], t["content"], mid, None) for t, mid in zip(turns, ids, strict=True)
-    ]
     # No source times in these formats: conversation.append stamps each turn now.
     tally = Tally()
     try:
@@ -800,7 +813,11 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
         return run_sessions(
             args, home=_home(), env=os.environ, platform=sys.platform, cwd=Path.cwd()
         )
-    return _ingest_file(args)
+    try:
+        return _ingest_file(args)
+    except SensitivityChange as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
 
 
 def _cmd_set_host(args: argparse.Namespace) -> int:

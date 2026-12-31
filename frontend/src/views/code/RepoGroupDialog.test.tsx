@@ -105,7 +105,7 @@ describe("creating a group", () => {
     expect(screen.getByText("15 / 280")).toBeInTheDocument();
     await user.click(box("acme/web @ main"));
     await user.click(box("acme/app @ main"));
-    expect(screen.getByText("2 of 16 chosen")).toBeInTheDocument();
+    expect(screen.getByText("2 of 64 chosen")).toBeInTheDocument();
     expect(await axeViolations(baseElement)).toEqual([]);
     await user.click(screen.getByRole("button", { name: "Create group" }));
     await waitFor(() =>
@@ -139,15 +139,17 @@ describe("creating a group", () => {
     expect(onRequestMaintainer).toHaveBeenCalledWith(REPOS[3]);
   });
 
-  it("holds Save back over sixteen branches", async () => {
-    const many = Array.from({ length: 17 }, (_, i) => row(`code-s${i}`, `acme/s${String(i).padStart(2, "0")}`, "main"));
+  it("holds Save back over sixty-four branches", async () => {
+    const many = Array.from({ length: 65 }, (_, i) => row(`code-s${i}`, `acme/s${String(i).padStart(2, "0")}`, "main"));
     const user = userEvent.setup();
     open({ repos: many });
     await user.type(nameField(), "everything");
-    for (const r of many) await user.click(box(`${r.repo} @ main`));
-    expect(screen.getByText("17 of 16 chosen")).toBeInTheDocument();
+    const branches = screen.getAllByRole("checkbox", { name: /^acme\/s\d+ @ main$/ });
+    expect(branches).toHaveLength(65);
+    for (const branch of branches) await user.click(branch);
+    expect(screen.getByText("65 of 64 chosen")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create group" })).toHaveAccessibleDescription(
-      "A group holds at most 16 branches; 17 are chosen.",
+      "A group holds at most 64 branches; 65 are chosen.",
     );
   });
 

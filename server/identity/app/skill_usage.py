@@ -100,10 +100,12 @@ def _usage(
     unknown: set[str],
     fork: str,
     evidence_gone: bool,
+    published_changed: tuple[int, list[int]],
     window: int,
     cut: bool,
     now: datetime,
 ) -> SkillUsage:
+    changed_count, changed_positions = published_changed
     fetches = usage.counts(groups, revisions, INSPECTOR_CONSUMERS)
     codes = usage.stale_codes(
         state,
@@ -112,6 +114,7 @@ def _usage(
         now=now,
         fork=fork,
         evidence_gone=evidence_gone,
+        published_evidence_changed=changed_count > 0,
     )
     who = usage.subjects(groups, revisions) if input.by_subject else []
     return SkillUsage(
@@ -121,8 +124,17 @@ def _usage(
         published_at=state.served.row["at"] if state.served else None,
         fetches=[SkillFetches(**f._asdict()) for f in fetches],
         stale=codes,
+        published_evidence_changed_count=changed_count,
+        published_evidence_changed_positions=changed_positions,
         # A cut read hides no fetch of a skill that never published: it asked for none.
-        statement=usage.skill_statement(fetches, codes, window, cut=cut and bool(revisions)),
+        statement=usage.skill_statement(
+            fetches,
+            codes,
+            window,
+            cut=cut and bool(revisions),
+            published_changed_count=changed_count,
+            published_changed_positions=changed_positions,
+        ),
         subjects=[SkillFetchSubject(**s._asdict()) for s in who],
     )
 
@@ -167,6 +179,18 @@ def _draft_pairs(reported: Mapping[str, SkillState]) -> dict[str, _Pair]:
     }
 
 
+def _served_pairs(reported: Mapping[str, SkillState]) -> dict[str, _Pair]:
+    """The `save` row of each reported skill's served revision, by the skill's name."""
+    pairs: dict[str, _Pair] = {}
+    for name, state in reported.items():
+        if state.served is None:
+            continue
+        saved = state.revisions.get(state.served.revision)
+        if saved is not None:
+            pairs[name] = (name, int(saved.row["seq"]))
+    return pairs
+
+
 async def _origins(org: str, namespace: str, pairs: Iterable[_Pair]) -> dict[_Pair, str]:
     """The `origin` of the rows `pairs` names. A fold holds no `origin`, so one read by
     key answers it for every row a report asks about, and none runs for a report that
@@ -181,24 +205,70 @@ async def _origins(org: str, namespace: str, pairs: Iterable[_Pair]) -> dict[_Pa
     return {(str(row["name"]), int(row["seq"])): str(row["origin"]) for row in rows}
 
 
-async def _evidence_gone(
-    org: str, drafts: Mapping[str, _Pair], origins: Mapping[_Pair, str]
-) -> tuple[set[str], int]:
-    """The names of the skills whose open draft names a row that no longer exists, and
-    how many drafts with evidence were not checked (`usage.drafts_checked`).
+class _EvidenceChecks(NamedTuple):
+    draft_gone: set[str]
+    draft_unchecked: int
+    published_changed: dict[str, tuple[int, list[int]]]
+    published_unchecked: int
 
-    The entries of the drafts checked, each once, go to one call of the reader
-    (`skill_evidence.available`), so the reads are bounded whatever the number of
-    drafts, and none runs when no draft names evidence. They are not sequential: the
-    code is a hint, and the publish reads again. A read that fails raises: a draft is
-    never answered without the code as if nothing were gone."""
-    cited = {name: evidence_of(origins.get(pair, "")) for name, pair in drafts.items()}
-    taken, unchecked = usage.drafts_checked(cited)
-    entries = list(dict.fromkeys(entry for name in taken for entry in cited[name]))
-    if not entries:
-        return set(), unchecked
-    exists = await skill_evidence.available(org, entries, strong=False)
-    return {name for name in taken if not all(exists[e] for e in cited[name])}, unchecked
+
+async def _evidence_checks(
+    org: str,
+    drafts: Mapping[str, _Pair],
+    served: Mapping[str, _Pair],
+    origins: Mapping[_Pair, str],
+) -> _EvidenceChecks:
+    """Evaluate open-draft (`draft_evidence_gone`) and published-revision
+    (`published_evidence_changed`) evidence under the shared `EVIDENCE_CHECKS_MAX` cap.
+
+    Drafts keep their existing liveness check (`skill_evidence.available`); published
+    revisions check full per-entry states (`skill_evidence.states`). For published skills
+    with changed evidence, caller reach gates which 1-based positions are reported; the
+    total count is always reported and no namespace or id ever appears in the answer.
+    """
+    draft_cited = {name: evidence_of(origins.get(pair, "")) for name, pair in drafts.items()}
+    pub_cited = {name: evidence_of(origins.get(pair, "")) for name, pair in served.items()}
+    taken_pub, unchecked_pub, taken_drafts, unchecked_drafts = usage.evidence_checked(
+        draft_cited, pub_cited
+    )
+    pub_entries = list(dict.fromkeys(e for name in taken_pub for e in pub_cited[name]))
+    draft_entries = list(dict.fromkeys(e for name in taken_drafts for e in draft_cited[name]))
+
+    pub_states = await skill_evidence.states(org, pub_entries, strong=False) if pub_entries else {}
+    remaining_draft = [e for e in draft_entries if e not in pub_states]
+    draft_avail = (
+        await skill_evidence.available(org, remaining_draft, strong=False)
+        if remaining_draft
+        else {}
+    )
+    exists = {
+        **{e: st != skill_evidence.GONE for e, st in pub_states.items()},
+        **draft_avail,
+    }
+    draft_gone = {name for name in taken_drafts if not all(exists[e] for e in draft_cited[name])}
+
+    changed_by_skill: dict[str, list[tuple[int, tuple[str, str, str]]]] = {}
+    for name in taken_pub:
+        changed = [
+            (pos, entry)
+            for pos, entry in enumerate(pub_cited[name], 1)
+            if pub_states[entry] != skill_evidence.AVAILABLE
+        ]
+        if changed:
+            changed_by_skill[name] = changed
+    if not changed_by_skill:
+        return _EvidenceChecks(draft_gone, unchecked_drafts, {}, unchecked_pub)
+
+    cited_namespaces = list(
+        dict.fromkeys(entry[1] for items in changed_by_skill.values() for _, entry in items)
+    )
+    readable_ns, _, _ = await skills.reach(org, cited_namespaces, hides_answer=False)
+    readable_set = set(readable_ns)
+    published_changed = {
+        name: (len(items), [pos for pos, entry in items if entry[1] in readable_set])
+        for name, items in changed_by_skill.items()
+    }
+    return _EvidenceChecks(draft_gone, unchecked_drafts, published_changed, unchecked_pub)
 
 
 async def _fork_codes(
@@ -293,9 +363,12 @@ async def handle_skill_usage(input: SkillUsageInput) -> SkillUsageOutput:
     imports = _import_pairs(states)
     # A draft is its writers' to read: for any other caller no draft's row is asked for.
     drafts = _draft_pairs(states) if writer else {}
-    origins = await _origins(input.org, input.namespace, [*imports.values(), *drafts.values()])
+    served = _served_pairs(states)
+    origins = await _origins(
+        input.org, input.namespace, [*imports.values(), *drafts.values(), *served.values()]
+    )
     forks = await _fork_codes(input.org, states, imports, origins)
-    gone, unchecked = await _evidence_gone(input.org, drafts, origins)
+    ev = await _evidence_checks(input.org, drafts, served, origins)
     # One more than a report folds, so a read the limit cut is told from a whole one.
     found = await skill_fetches.fetch_groups(
         input.org,
@@ -316,7 +389,8 @@ async def handle_skill_usage(input: SkillUsageInput) -> SkillUsageOutput:
             cut=cut,
             forks_unreadable=forks.unreadable,
             forks_over_cap=forks.over_cap,
-            evidence_unchecked=unchecked,
+            evidence_unchecked=ev.draft_unchecked,
+            published_evidence_unchecked=ev.published_unchecked,
         ),
         skills=[
             _usage(
@@ -327,7 +401,8 @@ async def handle_skill_usage(input: SkillUsageInput) -> SkillUsageOutput:
                 writer=writer,
                 unknown=unknown,
                 fork=forks.codes.get(name, ""),
-                evidence_gone=name in gone,
+                evidence_gone=name in ev.draft_gone,
+                published_changed=ev.published_changed.get(name, (0, [])),
                 window=window,
                 cut=cut,
                 now=now,

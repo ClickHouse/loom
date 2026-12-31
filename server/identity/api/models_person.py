@@ -56,9 +56,9 @@ class PersonRemoveOutput(BaseModel):
         "cleared and the row deactivated, so the name stays taken."
     )
     erased_namespaces: list[str] = Field(
-        description="The person's own namespaces the first erasure covers: the account "
-        "namespace named after them, the namespace Loom provisioned for them (`personal-…`) "
-        "and the one single sign-on gave them (`u-…`)."
+        description="The person's own namespaces erased: the account namespace named after "
+        "them, the namespace Loom provisioned for them (`personal-…`), the one single sign-on "
+        "gave them (`u-…`) and any made for them while the call ran."
     )
     shared_owned: list[str] = Field(
         description="The shared namespaces the person owns, which stay the org's under their "
@@ -68,8 +68,8 @@ class PersonRemoveOutput(BaseModel):
     erasure_ids: list[str] = Field(
         description="One erasure per saga, each completed, with its own receipt "
         "(erasure.status): the person's own namespaces when they held any, then, with "
-        "erase_rows, the rows filed under their user id. A saga that did not complete "
-        "answers 503, reason erasure_unfinished."
+        "erase_rows, the rows filed under their user id, then any own namespaces made while "
+        "the call ran. A saga that did not complete answers 503, reason erasure_unfinished."
     )
     memories_written_left: list[MemoriesWrittenLeft] | None = Field(
         default=None,

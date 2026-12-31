@@ -28,6 +28,7 @@ import pytest
 from server.auth import namespace_labels
 from server.auth.namespace_labels import ShadowSet, ShadowSets
 from server.core import label_scope, per_item_scope, request_work
+from server.core.diagnostics import private_work
 from server.core.label_scope import ItemRef, LabelScope
 from server.core.naming import shadow_of
 from server.core.per_item_scope import (
@@ -417,6 +418,36 @@ async def test_a_failed_read_of_the_limits_leaves_out_other_writers_sections_unc
     assert out.labels == ["notes", "persona", "style"]
     assert entry is not None and (entry.setting, entry.left_out) == (None, None)
     assert unverified == [True] and len(asked) == 1
+
+
+@pytest.mark.parametrize("layer", ["stack", "pack"])
+async def test_a_failed_read_of_the_limits_marks_a_render_run_in_private_work(
+    monkeypatch: pytest.MonkeyPatch, layer: str
+) -> None:
+    """`memory.stack` and `context.pack` run their profile render as private work under a
+    plan that binds a mirror (`run_checked_stack`, `run_checked_pack`). Fails when that
+    private work drops the mark of a failed read of the collection limits
+    (`profile._refused_sets`): the render leaves out another writer's section of a set
+    that carries items, so the answer is the server's."""
+
+    async def unread(org: str, names: Any) -> dict:
+        raise RuntimeError("the limits are unread")
+
+    _store(monkeypatch, lambda *_: list(ROWS))
+    monkeypatch.setattr(per_item_limits, "limits_for", unread)
+    bag = request_work.RequestWork()
+    with request_work.bind(bag), per_item_scope.bound(RECALL_CLAMPED), private_work():
+        if layer == "stack":
+            fill = stack._StackFill(budget=10_000)
+            await stack._stack_profile(MemoryStackInput(org=ORG, namespace=NS, agent="bot"), fill)
+            (entry,) = fill.entries
+            served = entry.value
+        else:
+            pack = context_pack._PackState(ContextPackInput(org=ORG, namespace=NS, agent="bot"), {})
+            await context_pack._pack_profile(pack)
+            served = pack.sections["profile"]
+    assert "persona" in served and "launch" not in served
+    assert bag.answered_unverified
 
 
 async def test_the_label_scope_is_loaded_for_every_row_with_no_limit(

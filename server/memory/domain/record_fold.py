@@ -18,8 +18,10 @@ agreed, or the write would not be a supersession. The loser of rule 5
 stays queryable through memory.record.history (the superseded row keeps
 its record_json) and through loom.memory_record_conflicts.
 
-`restate` is the decision schema's rule: the incoming record is the whole record, and
-agreed, added and changed fields are still reported.
+`restate` keeps nothing of `prior`: a kind's record, any write over another user's
+record (`records._kept_from`), and, under Postgres, a write over another writer's head
+whose row carries a label (`records._foreign_label`). The incoming record is the whole
+record, and agreed, added and changed fields are still reported.
 """
 
 from __future__ import annotations
