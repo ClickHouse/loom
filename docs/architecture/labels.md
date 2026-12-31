@@ -1137,19 +1137,6 @@ there of a neighbouring namespace (`team-eu` beside `team`), which the caller ma
 In an org that may hold a labelled row the org check holds the read's figures back anyway;
 in an org that holds none, nothing holds them back for those rows.
 
-`namespace.audit` reads the namespace and its derived shadow under the request's scope. Its
-reads of `loom.memory`, `loom.memory_versions` and `loom.memory_embeddings` prune by the
-names alone and apply the condition after the merge, so the rows and bytes they read grow
-with rows the condition leaves out, such as another writer's versions under a set the
-caller reads on its own rows alone. Its counts cover only the rows the condition admits:
-under such a set, `version_churn` counts the versions the caller wrote, each judged by the
-writer it names. The report decides by the rule of the reads at keys
-(`request_work.withhold_store_parts_under`) before its first read, so the answer carries no
-`ch` or `pg` part in `Server-Timing`, and its ledger row no statement figures, whenever the
-condition reads a label column or the org may hold a labelled row. The reports that run its
-checks (`namespace.tune`, `knowledge.inspect`, a context pack's namespace health) hold the
-figures back the same way.
-
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
 namespace, which `id_namespace.namespace_for_id` and `namespaces_for_ids` resolve an op
@@ -1286,6 +1273,36 @@ the plain filter where the org may hold a labelled row. `loom.documents` sorts b
 name, so a granule at the edge of the target's rows can hold rows of a derived shadow
 sorted beside it, which the target's read takes too. The shadow's own read runs uncounted
 ([one current version per key](#one-current-version-per-key)).
+
+A report or a pass that scans a namespace decides the same way before its first statement,
+whatever its reads find. `memory.inspect`'s views, `memory.outline`'s rows by type, digests
+and profile, and the rule scans of `namespace.audit` and `namespace.validate` read a scope's
+names and apply its condition to the rows those names prune to, so they decide by the
+request's scope and the org (`request_work.withhold_store_parts_under`): a scope whose
+condition reads a label column holds the figures back, and the plain filter holds them back
+where the org may hold a labelled row, since a granule at the edge of a namespace's rows can
+hold its shadow's. Their answers count only the rows the condition admits. The audit's
+scan-ceiling check counts every vector row of the namespace, as the write's flag does, so
+under a scope that leaves rows of the namespace out it does not run and is named in
+`skipped` as `label_scoped`. `memory.sweep_expired` and `memory.reindex` read the
+namespace's own rows by its name alone, never its shadow's, under the caller's removal term
+(`label_scope.removals_and`), and decide by the scope and the org too. A row a removal hides
+from the caller is then no candidate of a sweep, takes no slot of its batch and is named in
+no sample, and under the Postgres authority neither is a candidate whose head there is a
+newer version the scope leaves out. A reindex walks no hidden row: the set of rows it walks
+is the same with and without one. Under the Postgres authority, though, it reads
+ClickHouse's rows, so while a newer head that carries a removal the caller lacks waits for
+its publication, the walk can still take the key's earlier version, as it would had that
+head never been written. Its page boundaries and `next_cursor` can also follow a vector row
+of a hidden key that does not carry the key's removal. The second part reads its vectors a
+window at a time: the window's end, read without `FINAL`, counts an older version of such a
+key until its merge, and a head vector without the removal takes a place among the excerpts,
+read under `FINAL` with the page's limit, so a full page can end at the hidden key, which
+`_document_rows` then leaves out. The expiry worker has no caller and sweeps a hidden row on
+its own pass; a reindex leaves it to a caller who is served it. `governance.declassify`
+selects the rows of the target and its shadow that carry a dropped entry whatever the caller
+is served, and passes over the rest, so it takes the org check (`withhold_store_parts_in`)
+before it reads.
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only

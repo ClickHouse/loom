@@ -27,6 +27,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from server.core import label_scope, request_work
 from server.core.datetimes import naive_utc_now
 from server.identity.api.models_namespace_catalog import NamespaceListCategoriesInput
 from server.identity.api.models_namespace_guide import NamespaceGuideGetInput
@@ -296,6 +297,11 @@ def _record_exposure(input: MemoryInspectInput, keys: list[str]) -> None:
 
 async def handle_memory_inspect(input: MemoryInspectInput) -> MemoryInspectOutput:
     run = _Inspect(input)
+    # Each view prunes by the names and applies the label condition to the rows they read:
+    # the scope and the org decide the store figures before the first read.
+    await request_work.withhold_store_parts_under(
+        input.org, await label_scope.scope(input.org, [input.namespace])
+    )
     async with pg_validation.published_reads(input.org, [input.namespace], run.unpublished):
         return await _inspect(input, run)
 

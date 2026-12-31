@@ -475,6 +475,9 @@ async def handle_governance_declassify(
     org, target = input.org, input.namespace
     if input.reviewed:
         return await _reviewed(input)
+    # The selection reads the target's and its shadow's rows whatever the caller is served,
+    # and the rows it passes over count in its figures: decide by the org first.
+    await request_work.withhold_store_parts_in(org)
     drop, lapsed = await _drop_set(input)
     if not drop:
         # A lapsed filter with no role to drop on answers as an empty selection: the answer
