@@ -3915,10 +3915,11 @@ list that names it do, and no caller is an administrator of a mirrored source (e
 administrator: an update answers a chat source's channels and items as a list does, as to
 a reader who is no administrator, a confirmation names in `confirmed` and
 `proposed_channels` the channels that view shows, its audit row names no other channel,
-and a refusal of the update names a channel only by the id the call sent
-([reading for an audience](sharing.md#reading-for-an-audience)). An agent that calls these
-ops through `loom_op` gets the answer the same caller gets over HTTP: the handlers apply
-the view, and the transport adds and removes nothing.
+and a refusal of the update names a channel only by the id the call sent; an update of a
+tracker source in the mirror answers no team item in `items`, `added` or `removed`, and
+its audit row names none ([reading for an audience](sharing.md#reading-for-an-audience)).
+An agent that calls these ops through `loom_op` gets the answer the same caller gets over
+HTTP: the handlers apply the view, and the transport adds and removes nothing.
 
 ### The mirror
 
