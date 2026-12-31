@@ -1138,20 +1138,25 @@ after it tells nothing either. Those are a symbol's lessons and a code answer's 
 and the out-of-date memories that `namespace.validate`, `memory.health`, a session start's
 slot and an instructions plan list (`event_ref_reads.marked_memories`). The link read of a
 search hit's annotation, of the hits a session start lists and of `memory.ask`'s code
-grounding (`code_links.live_links`, through `code_link_reads._hit_links`) runs before any
-hold. It reads at the identities of served hits, so it takes no row a label hides, but the
-links it finds into repositories the caller may not read, and those of another memory id at
-the same identity, which the answer leaves out, decide whether `served_heads` runs after it:
-where `served_heads` holds the request's figures back, the answer's `Server-Timing` and
-ledger row tell such a link from none. The namespaces a decision part's bare key is hinted
-in are found by an org-wide lookup (`records.namespaces_holding`) that holds nothing back:
-its statement counts, and the rows and bytes it reads grow with the active decision records
-at the key that the caller's labels admit in namespaces the caller does not read. By the
-same sort as above, a read under the plain filter at a key in a granule at the edge of its
-namespace's rows reads the rows there of a neighbouring namespace (`team-eu` beside `team`),
-which the caller may not reach. In an org that may hold a labelled row the org check holds
-the read's figures back anyway; in an org that holds none, nothing holds them back for those
-rows.
+grounding (`code_links.live_links`, through `code_link_reads._hit_links`) decides the same
+way, by the scope of the hits' targets and the org, before it reads. The link table carries
+no label column, and the read finds the links at the hits' keys through the key's index in
+every namespace and repository, a derived shadow's among them, before the hits' identities
+narrow them: the rows and bytes it reads grow with links of memories the caller is not
+served. The links it keeps that the answer leaves out, those into repositories the caller
+may not read and those of another memory id at the same identity, decide whether
+`served_heads` runs after it. Reading links only into repositories the caller may read would
+leave the first cause as it is, so the read keeps every repository and holds instead. In an
+org that holds no labelled row nothing is held back, and whether `served_heads` runs still
+tells a served memory's link into a repository the caller may not read from none. The
+namespaces a decision part's bare key is hinted in are found by an org-wide lookup
+(`records.namespaces_holding`) that holds nothing back: its statement counts, and the rows
+and bytes it reads grow with the active decision records at the key that the caller's labels
+admit in namespaces the caller does not read. By the same sort as above, a read under the
+plain filter at a key in a granule at the edge of its namespace's rows reads the rows there
+of a neighbouring namespace (`team-eu` beside `team`), which the caller may not reach. In an
+org that may hold a labelled row the org check holds the read's figures back anyway; in an
+org that holds none, nothing holds them back for those rows.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no

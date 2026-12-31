@@ -30297,6 +30297,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       same rows. A rollback needs no step. `tests/unit/test_code_link_heads_store_figures.py`
       checks N's side; the mixed-version gate does not check this rule.
 
+1159. **The link read of the hits a search annotates, a session start lists and
+      `memory.ask` grounds holds the request's store figures back where a link it reads may
+      be one the answer leaves out** (no migration, no setting, no stored form, no wire
+      field; `code_links.live_links` calls `request_work.withhold_store_parts_under` with
+      the scope of the hits' targets before it reads). N holds back the statement count,
+      rows and bytes read of a request that annotates a hit read from a memory's own row
+      while a repository is configured, under a scope whose condition reads a label
+      column, or under the plain filter in an org that may hold a labelled row:
+      `memory.search`, `context.pack` and `memory.ask` among them, whether or not a hit
+      holds a code link. Its `Server-Timing` carries no `ch` or `pg` part and its ledger row
+      no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1
+      counts them, so while both builds serve, the figures N-1 reports for such a request,
+      and whether it reports any, still follow a shadow memory's link at a hit's key, a link
+      of a hit's memory into a repository the caller may not read and the link of another
+      memory at a hit's identity. Both builds answer the same body and write the same rows.
+      A rollback needs no step.
+      `tests/unit/test_code_link_heads_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
