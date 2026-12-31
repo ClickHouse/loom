@@ -43,7 +43,8 @@ class MemoryProposalsInput(ReplyResume, PerItemInput, AudienceInput):
     namespace: str
     # Narrow the listing: a key prefix (`lesson_`), any-match tags.
     prefix: str = Field(default="", max_length=256)
-    # Only proposals carrying any of these tags; empty = no tag filter.
+    # Only proposals carrying any of these tags, and no `high` one when one of them is a
+    # `decision:owner:` or `decision:maker:` tag; empty = no tag filter.
     tags: list[str] = Field(default_factory=list, max_length=20)
     # Only pending proposals under these keys, cut by `limit` like any listing; empty lists
     # every proposal.
@@ -220,6 +221,7 @@ class MemoryProposal(BaseModel):
     value_preview: Annotated[str, CONTENT] = ""
     # Sensitivity tier ('' | low | medium | high).
     sensitivity: str = ""
+    # Its tags; a `high` row's without its `decision:owner:` and `decision:maker:` tags.
     tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     created_at: str = ""
     # Graded runs that used its current text (run.complete memories_used +
@@ -283,7 +285,8 @@ class MemoryProposal(BaseModel):
     # How many other keys hold the same text, also past the five listed.
     same_text_total: int = 0
     # With mine: the tags a keep of it stores, and an edit of it should send (its tags
-    # without decision:proposed, its roles joined with the user's).
+    # without decision:proposed, its roles joined with the user's). A `high` row's leave
+    # out its `decision:owner:` and `decision:maker:` tags, which every write keeps.
     kept_tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # On a session memory, in a namespace that is the caller's own: the live memories its
     # writer wrote under the key it was captured over (or a sibling of it) that keeping
