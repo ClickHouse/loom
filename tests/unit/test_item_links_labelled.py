@@ -273,10 +273,11 @@ async def test_a_row_the_label_scope_drops_asks_no_reach_of_its_namespace(
     got = await read()
 
     assert edges(got.graph) == [(Q, SEED)]
+    # `pub` is read in the owners' round and again once their check kept the row.
     assert (got.audit, got.checks, got.withheld_reads) == (
         [(ORG, "pub")],
         _checked("pub"),
-        ["pub"],
+        ["pub", "pub"],
     )
     assert got == without
 

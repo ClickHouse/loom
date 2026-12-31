@@ -607,24 +607,44 @@ def _store(
 
     async def unpinned_ids(
         org: str, ns: str, ids: list[str], *, statuses: tuple[str, ...], **_: Any
-    ) -> set[str]:
+    ) -> set[tuple[str, str]]:
         held = {_id(n) for n, _ in pins}
         return {
-            r["id"]
+            (NS, r["id"])
             for r in live
             if r["id"] in ids and r["status"] in statuses and r["id"] not in held
         }
 
     async def served_days(
-        org: str, ns: str, *, window_days: int, min_days: int, limit: int, **_: Any
+        org: str,
+        ns: str,
+        *,
+        window_days: int,
+        min_days: int,
+        statuses: tuple[str, ...],
+        limit: int,
+        **_: Any,
     ) -> list[dict[str, Any]]:
+        # As the statement answers: the candidates alone, live, unpinned and served.
         assert (window_days, min_days) == (7, 3)
-        return [{"id": _id(n), "days": d} for n, d in (served or []) if d >= min_days][:limit]
+        candidates = {
+            i
+            for _name, i in await unpinned_ids(
+                org, ns, [_id(n) for n, _ in served or []], statuses=statuses
+            )
+        }
+        return [
+            {"id": _id(n), "days": d}
+            for n, d in (served or [])
+            if d >= min_days and _id(n) in candidates
+        ][:limit]
 
     async def served_days_of(
-        org: str, ns: str, ids: list[str], *, window_days: int, **_: Any
+        org: str, rows: list[tuple[str, str]], *, window_days: int, **_: Any
     ) -> dict[str, int]:
-        assert window_days == 7 and len(ids) <= store.SCAN_CAP
+        assert window_days == 7 and len(rows) <= store.SCAN_CAP
+        assert {name for name, _ in rows} <= {NS}
+        ids = {i for _, i in rows}
         return {_id(n): d for n, d in (served or []) if _id(n) in ids and d > 0}
 
     async def broad_readers(
@@ -643,9 +663,11 @@ def _store(
     async def usage_labelled(org: str, ns: str, **_: Any) -> bool:
         return labelled
 
-    async def used_since(org: str, ns: str, ids: list[str], *, days: int, **_: Any) -> dict:
-        assert days == 30
-        return {_id(n): uses for n, uses in (used or {}).items() if _id(n) in ids and uses > 0}
+    async def used_since(org: str, pins: list[tuple[str, str]], *, days: int, **_: Any) -> dict:
+        assert days == 30 and {ns for ns, _ in pins} == {NS}
+        return {
+            (NS, _id(n)): uses for n, uses in (used or {}).items() if (NS, _id(n)) in pins and uses
+        }
 
     async def current_guide(org: str, ns: str) -> NamespaceGuideGetOutput:
         return guide or NamespaceGuideGetOutput(found=False)
@@ -779,12 +801,23 @@ def _store(
     monkeypatch.setattr(curator_citing.decision_sources, "kept_edges", kept_edges)
 
     async def revisions_for(
-        org: str, ns: str, samples: list[dict[str, Any]], *, scope: Any, for_update: bool = False
+        org: str,
+        ns: str,
+        samples: list[dict[str, Any]],
+        *,
+        scope: Any,
+        for_update: bool = False,
+        hashes: bool = True,
     ) -> dict[str, dict[str, Any]]:
-        """The live revision of each row asked for by id, as `live_revisions` answers."""
+        """The live revision of each row asked for by id, as `live_revisions` answers,
+        with no hash when none was asked for."""
         assert scope == WHOLE_NAMESPACE
         asked = {s["memory_id"] for s in samples}
-        return {r["id"]: _revision(r) for r in live if r["id"] in asked}
+        return {
+            r["id"]: _revision(r) | ({} if hashes else {"content_sha256": ""})
+            for r in live
+            if r["id"] in asked
+        }
 
     for name, fn in (
         ("proposal_queue", proposal_queue),
@@ -2302,6 +2335,27 @@ async def test_unpin_without_usage_labels_is_unavailable(
     assert [(i.code, i.memory_key, i.count) for i in labelled.items] == [("unused_pin", "a", 0)]
 
 
+async def test_a_pins_label_computes_the_section_without_the_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `used` label on a pin says that callers label what they use here, so the section
+    is computed and the namespace is not probed. Fails when the probe is sent, or when its
+    answer, false here, decides the section."""
+    live = [_row(1, "a"), _row(2, "b")]
+    _store(monkeypatch, rows=live, pinned=[(1, 40), (2, 40)], used={2: 1}, labelled=False)
+    probed: list[str] = []
+
+    async def usage_labelled(org: str, ns: str, **_: Any) -> bool:
+        probed.append(ns)
+        return False
+
+    monkeypatch.setattr(store, "usage_labelled", usage_labelled)
+    unpin = (await _status(sections=["unpin"])).unpin
+    assert unpin is not None and unpin.unavailable == ""
+    assert [(i.code, i.memory_key, i.count) for i in unpin.items] == [("unused_pin", "a", 0)]
+    assert probed == []
+
+
 @pytest.mark.parametrize("version", [2, 3])
 async def test_a_pin_budget_names_the_copy_it_selected(
     monkeypatch: pytest.MonkeyPatch, version: int
@@ -2392,24 +2446,16 @@ async def test_the_usage_probe_reads_the_totals_table() -> None:
     probe reads the totals, one row a memory, and the read of the events is bounded to
     the pins and the window."""
     ch = _Statements()
+    pin = (f"{NS}~derived", _id(1))
     assert await store.usage_labelled(ORG, NS, ch=ch) is False  # type: ignore[arg-type]
-    assert await store.used_since(ORG, NS, [_id(1)], days=30, ch=ch) == {}  # type: ignore[arg-type]
-    (probe, probe_params), (window, window_params) = ch.sent
+    assert await store.used_since(ORG, [pin], days=30, ch=ch) == {}  # type: ignore[arg-type]
+    (probe, _probe_params), (window, window_params) = ch.sent
     assert "loom.memory_usage_totals" in probe and "memory_usage_events" not in probe
     assert "used_count != 0" in probe and "LIMIT 1" in probe
-    assert probe_params == {"org": ORG, "nss": [NS, f"{NS}~derived"]}
-    assert "FROM loom.memory_usage_events" in window
-    assert "ts >= now() - toIntervalDay({days:UInt32})" in window
-    assert "memory_id IN {ids:Array(UUID)}" in window and "LIMIT" in window
-    assert window_params == {
-        "org": ORG,
-        "nss": [NS, f"{NS}~derived"],
-        "ids": [_id(1)],
-        "days": 30,
-        "lim": 1,
-    }
+    assert "{pins:Array(Tuple(String, UUID))}" in window and "LIMIT" in window
+    assert window_params == {"org": ORG, "pins": [pin], "days": 30, "lim": 1}
     # No pin: no statement at all.
-    assert await store.used_since(ORG, NS, [], days=30, ch=ch) == {}  # type: ignore[arg-type]
+    assert await store.used_since(ORG, [], days=30, ch=ch) == {}  # type: ignore[arg-type]
     assert len(ch.sent) == 2
 
 
@@ -3529,6 +3575,193 @@ async def test_copies_outside_the_report_cannot_receive_an_id_edit(
     assert seen == ["human:reader"]
 
 
+def _one_id_at_two_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A harm report and a pin candidate on an id the report reads at two keys, beside a
+    fact of each at one key."""
+    first, other, single = _row(1, "first"), _row(1, "other") | {"version": 2}, _row(2, "single")
+    _store(
+        monkeypatch,
+        rows=[first, other, single],
+        harmed=[(1, 5), (2, 1)],
+        served=[(1, 6), (2, 4)],
+    )
+
+    async def revisions(*args: Any, **kwargs: Any) -> dict[str, dict[str, Any]]:
+        return {_id(1): _revision(other) | {"ambiguous_id": True}, _id(2): _revision(single)}
+
+    monkeypatch.setattr(curator_status, "revisions_for", revisions)
+
+
+def _reported_restored_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A report on a row whose id a read by id answers at another user's restored copy."""
+    row = _row(1, "refund-window")
+    _store(
+        monkeypatch,
+        rows=[row, row | {"user_id": "private"}],
+        open_reports=(0, 1, 0),
+        targets=[_reported("refund-window", 1, "r-1")],
+    )
+
+
+def _failed_restored_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed run on a key whose id a read by id answers at a restored copy."""
+    row = _row(1, "refund-window")
+    other = row | {"user_id": "another", "status": "duplicate", "sha": _sha(2)}
+    _store(monkeypatch, rows=[row, other], failed=[("refund-window", 1)])
+
+
+def _pinned_restored_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two unused pins that share an id, of which a read by id answers the second."""
+    first, second = _row(1, "a"), _row(1, "b")
+    _store(monkeypatch, rows=[first, second], used={})
+
+    async def pinned_rows(org: str, ns: str, **_: Any) -> list[dict[str, Any]]:
+        return [first | {"namespace": ns}, second | {"namespace": ns}]
+
+    async def shown_chars(org: str, ns: str, rows: list[dict[str, Any]], **_: Any) -> dict:
+        return {store.citation_key(r): 40 for r in rows}
+
+    monkeypatch.setattr(store, "pinned_rows", pinned_rows)
+    monkeypatch.setattr(store, "shown_chars", shown_chars)
+
+
+def _failed_kept_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed run on a key whose row the reader reads under the namespace and, as a
+    person's kept version, under its shadow: one fact, at one identity."""
+    row = _row(1, "refund-window")
+    _store(
+        monkeypatch,
+        rows=[row, row | {"namespace": naming.shadow_of(NS)}],
+        failed=[("refund-window", 2)],
+    )
+
+
+def _tagged_older_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fact tagged as having a changed source at a version since revised."""
+    row = _row(1, "a")
+    _store(monkeypatch, rows=[row | {"version": 2}], tagged=[row])
+
+
+def _read_by_many_kept_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fact read by many readers, served on one day, whose key the reader reads under
+    the namespace and, as a person's kept version, under its shadow: one fact."""
+    row = _row(1, "a")
+    _store(
+        monkeypatch,
+        rows=[row, row | {"namespace": naming.shadow_of(NS)}],
+        served=[(1, 1)],
+        broad=[("a", 4, 3)],
+    )
+
+
+@pytest.mark.parametrize(
+    ("world", "section", "keys"),
+    [
+        (_one_id_at_two_keys, "flagged", ["single"]),
+        (_one_id_at_two_keys, "pin", ["single"]),
+        (_reported_restored_copy, "flagged", []),
+        (_failed_restored_copy, "flagged", []),
+        (_pinned_restored_copy, "unpin", ["b"]),
+        (_failed_kept_version, "flagged", ["refund-window"]),
+        (_tagged_older_version, "stale", []),
+        (_read_by_many_kept_version, "pin", ["a"]),
+    ],
+)
+async def test_the_pass_counts_the_findings_the_status_lists(
+    monkeypatch: pytest.MonkeyPatch, world: Any, section: str, keys: list[str]
+) -> None:
+    """Fails when the scheduled pass counts a fact the answer leaves out because its id
+    is read at another key than the one the section found it at: the stored count of a
+    section would then disagree with its list."""
+    world(monkeypatch)
+    listed = getattr(await _status(sections=[section]), section)
+    assert listed is not None and [i.memory_key for i in listed.items] == keys
+    counted = await curator_status.count_sections(ORG, NS, [section], 20)
+    assert counted == {section: (len(keys), "")}
+
+
+async def test_a_step_whose_sections_list_nothing_sends_no_revision_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the pass sends a statement to read revisions for a step whose sections
+    list no fact, or more than the one statement for a step that lists one: the pass
+    reads neither a hash nor the write targets of an id."""
+    from tests.unit.ch_fake import RecordingCH
+
+    ch = RecordingCH(strict=False)
+
+    def real_reads() -> None:
+        # `_store` answers the revision read from its lists; this test sends it.
+        monkeypatch.setattr(curator_status, "revisions_for", finding_evidence.revisions_for)
+        monkeypatch.setattr(reads, "_default_client", lambda: ch)
+
+    _store(monkeypatch, pinned=[(1, 40)], used={1: 1}, labelled=True)
+    real_reads()
+    counted: dict[str, tuple[int, str]] = {}
+    for sections in codes.PASS_STEPS:
+        counted |= await curator_status.count_sections(ORG, NS, sections, 20)
+    assert {name: counted[name] for name in ("flagged", "stale", "pin", "unpin")} == {
+        "flagged": (0, ""),
+        "stale": (0, ""),
+        "pin": (0, ""),
+        "unpin": (0, ""),
+    }
+    assert ch.calls == []
+
+    _store(monkeypatch, rows=[_row(1, "harmful")], harmed=[(1, 2)])
+    real_reads()
+    # The recording client holds no row, so the harm report is no longer live.
+    assert await curator_status.count_sections(ORG, NS, ("flagged",), 20) == {"flagged": (0, "")}
+    (sent,) = ch.calls
+    assert "FROM loom.memory FINAL" in sent.sql and sent.params["ids"] == [_id(1)]
+
+
+async def test_a_copy_the_report_does_not_read_neither_hides_nor_counts_a_fact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a harm report or a pin candidate is left out of the answer, or out of
+    the pass's count, because its id has a second write target that the report does not
+    read: the writer's own labelled copy. Such a fact is listed once, with no write. The
+    pass, which offers no write, reads neither the write targets nor a hash."""
+    from server.memory.app import provenance
+    from server.memory.store.rows import IdHead
+
+    visible = _row(1, "listed")
+    _store(monkeypatch, rows=[visible], harmed=[(1, 5)], served=[(1, 6)])
+    reads_made: list[str] = []
+
+    async def revisions(*args: Any, hash_max_bytes: int, **kwargs: Any) -> list[dict[str, Any]]:
+        reads_made.append(f"revisions:{hash_max_bytes}")
+        return [_revision(visible)]
+
+    async def targets(org: str, ids: list[str], *args: Any, **kwargs: Any) -> list[IdHead]:
+        reads_made.append("targets")
+        return [
+            IdHead(NS, ids[0], None, "active", False),
+            IdHead(naming.shadow_of(NS), ids[0], None, "active", False),
+        ]
+
+    monkeypatch.setattr(curator_status, "revisions_for", finding_evidence.revisions_for)
+    monkeypatch.setattr(finding_evidence, "live_revisions", revisions)
+    monkeypatch.setattr(provenance, "writer_actor", lambda: "human:reader")
+    monkeypatch.setattr(reads, "live_heads", targets)
+    out = await _status(sections=["flagged", "pin"])
+    assert out.flagged is not None and out.pin is not None
+    assert [(i.memory_key, i.code, i.apply) for i in out.flagged.items] == [
+        ("listed", "harm_reported", None)
+    ]
+    assert [(i.memory_key, i.code, i.apply) for i in out.pin.items] == [
+        ("listed", "served_often", None)
+    ]
+    hashed = f"revisions:{settings.namespace_report_hash_max_bytes}"
+    assert reads_made == [hashed, "targets"]
+    reads_made.clear()
+    for section in ("flagged", "pin"):
+        counted = await curator_status.count_sections(ORG, NS, [section], 20)
+        assert counted == {section: (1, "")}
+    assert reads_made == ["revisions:0", "revisions:0"]
+
+
 async def test_a_failed_head_read_is_not_nothing_stale(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails unless a head read that raises is served as `citing_unavailable:
     unavailable`, the two existing kinds keep their items and the failure is noted."""
@@ -3853,11 +4086,11 @@ async def test_the_pin_sections_at_their_scan_cap_say_too_large(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(store, "SCAN_CAP", 2)
-    live = [_row(n, key) for n, key in enumerate("abcd", start=1)]
+    live = [_row(n, key) for n, key in enumerate("abcdef", start=1)]
     _store(
         monkeypatch,
         rows=live,
-        served=[(1, 5), (2, 4), (3, 3)],
+        served=[(1, 5), (5, 4), (6, 3)],
         pinned=[(2, 40), (3, 40), (4, 40)],
         used={2: 1},
         guide=NamespaceGuideGetOutput(
@@ -3866,7 +4099,7 @@ async def test_the_pin_sections_at_their_scan_cap_say_too_large(
     )
     out = await _status(sections=["primer", "pin", "unpin"])
     assert out.primer is not None and out.pin is not None and out.unpin is not None
-    # Three served rows and three pins against a cap of two: a part of either list
+    # Three served candidates and three pins against a cap of two: a part of either list
     # would read as the whole, and the tokens of a part are not the primer's.
     assert (out.pin.unavailable, out.pin.items, out.pin.partial) == ("too_large", [], None)
     assert (out.unpin.unavailable, out.unpin.items) == ("too_large", [])
@@ -4111,7 +4344,13 @@ async def test_the_queue_counts_pending_filed_and_decided_from_the_rows() -> Non
 @needs_clickhouse
 async def test_harm_reports_are_read_most_first_and_a_retracted_one_is_not_read() -> None:
     ch = LocalCH(
+        *MEMORY,
         ddl("memory_usage_totals"),
+        *(_fact(n, f"k{n}") for n in range(1, 5)),
+        _fact(5, "k5", ns="other"),
+        # A report of a memory the namespace no longer holds live is not read.
+        _fact(6, "k6", deleted=True),
+        _usage(6, 4),
         _usage(1, 1),
         _usage(1, 2),
         _usage(2, 5),
@@ -4195,7 +4434,9 @@ async def test_rows_are_read_by_key_and_tag_inside_the_namespace_and_the_statuse
 @needs_clickhouse
 async def test_served_days_are_counted_over_days_and_not_over_agent_labels() -> None:
     ch = LocalCH(
+        *MEMORY,
         ddl("memory_served_daily"),
+        *[_fact(n, f"k{n}") for n in range(1, 5)],
         # Three days of the window, one of them under two agent labels.
         _served_on(1, 0),
         _served_on(1, 0, agent="other-reader"),
@@ -4213,7 +4454,9 @@ async def test_served_days_are_counted_over_days_and_not_over_agent_labels() -> 
     )
 
     async def served(limit: int) -> list[tuple[str, int]]:
-        rows = await store.served_days(ORG, NS, window_days=7, min_days=3, limit=limit, ch=ch)
+        rows = await store.served_days(
+            ORG, NS, window_days=7, min_days=3, statuses=("active",), limit=limit, ch=ch
+        )
         return [(r["id"], int(r["days"])) for r in rows]
 
     assert await served(10) == [(_id(4), 4), (_id(1), 3)]
@@ -4234,9 +4477,9 @@ async def test_served_days_of_counts_the_days_of_the_named_ids() -> None:
         # Asked for, and served in another namespace alone.
         _served_on(3, 0, ns="other"),
     )
-    days = await store.served_days_of(ORG, NS, [_id(1), _id(3), _id(4)], window_days=7, ch=ch)
-    assert days == {_id(1): 2}
-    assert await store.served_days_of(ORG, NS, [], window_days=7, ch=ch) == {}
+    rows = [(NS, _id(1)), (NS, _id(3)), (NS, _id(4))]
+    assert await store.served_days_of(ORG, rows, window_days=7, ch=ch) == {_id(1): 2}
+    assert await store.served_days_of(ORG, [], window_days=7, ch=ch) == {}
 
 
 def _receipt(key: str, actor: str, days_ago: int = 0, **kw: str) -> str:
@@ -4336,6 +4579,7 @@ async def test_pins_and_pin_candidates_are_live_served_rows_of_the_namespace() -
     ]
     assert all(
         set(r) == {"id", "version", "namespace", "agent", "user_id", "session_id", "memory_key"}
+        and r["namespace"] == NS
         for r in pins
     )
     assert len(await store.pinned_rows(ORG, NS, statuses=served, limit=1, ch=ch)) == 1
@@ -4346,12 +4590,20 @@ async def test_pins_and_pin_candidates_are_live_served_rows_of_the_namespace() -
         store.citation_key(pin): len(value)
         for pin, value in zip(pins, [VALUE, VALUE, CYRILLIC, STORED_OBJECT, ROCKET], strict=True)
     }
-    # A version the table does not hold is not measured, and no row asks nothing.
-    gone = [pins[1] | {"version": 7}, pins[1] | {"id": _id(13)}]
+    # A version the table does not hold is not measured, nor one under another name, and
+    # no row asks nothing.
+    gone = [
+        pins[1] | {"version": 7},
+        pins[1] | {"id": _id(13)},
+        pins[0] | {"namespace": f"{NS}~derived"},
+    ]
     assert await store.shown_chars(ORG, NS, gone, ch=ch) == {}
     assert await store.shown_chars(ORG, NS, [], ch=ch) == {}
     ids = [_id(n) for n in range(1, 10)]
-    assert await store.unpinned_ids(ORG, NS, ids, statuses=served, ch=ch) == {_id(5), _id(6)}
+    assert await store.unpinned_ids(ORG, NS, ids, statuses=served, ch=ch) == {
+        (NS, _id(5)),
+        (NS, _id(6)),
+    }
     assert await store.unpinned_ids(ORG, NS, [], statuses=served, ch=ch) == set()
 
 
@@ -4360,8 +4612,11 @@ USAGE = (ddl("memory_usage_events"), ddl("memory_usage_totals"), view("memory_us
 
 @needs_clickhouse
 async def test_used_labels_are_read_inside_the_window_and_the_probe_reads_any() -> None:
+    facts = (*(_fact(n, f"k{n}") for n in range(1, 5)), _fact(5, "k5", ns="other"))
     ch = LocalCH(
+        *MEMORY,
         *USAGE,
+        *facts,
         _event(1, "used", 2, 1),
         _event(1, "used", 1, 29),
         # Labelled before the window only.
@@ -4373,12 +4628,16 @@ async def test_used_labels_are_read_inside_the_window_and_the_probe_reads_any() 
         _event(4, "used", -1, 1),
         _event(5, "used", 3, 1, ns="other"),
     )
-    ids = [_id(n) for n in range(1, 6)]
-    assert await store.used_since(ORG, NS, ids, days=30, ch=ch) == {_id(1): 3}
-    assert await store.used_since(ORG, NS, ids[1:], days=30, ch=ch) == {}
+    # A pin's labels are read under the name it is stored in: id 5's, recorded under
+    # another namespace, count for no pin of this one.
+    pins = [(NS, _id(n)) for n in range(1, 6)]
+    assert await store.used_since(ORG, pins, days=30, ch=ch) == {(NS, _id(1)): 3}
+    assert await store.used_since(ORG, pins[1:], days=30, ch=ch) == {}
     # Row 2's old label still says that somebody labels usage here.
     assert await store.usage_labelled(ORG, NS, ch=ch) is True
-    quiet = LocalCH(*USAGE, _event(3, "recall", 9, 1), _event(5, "used", 3, 1, ns="other"))
+    quiet = LocalCH(
+        *MEMORY, *USAGE, *facts, _event(3, "recall", 9, 1), _event(5, "used", 3, 1, ns="other")
+    )
     assert await store.usage_labelled(ORG, NS, ch=quiet) is False
 
 

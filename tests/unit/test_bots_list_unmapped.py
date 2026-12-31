@@ -17,6 +17,7 @@ from server.auth.jwt import mint_token
 from server.identity.store import bot_activity
 from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH, Statement
+from tests.unit.grant_maps import install_grant_map
 from tests.unit.test_bot_listing_registered_roles import _listing, _platform_admin, _row
 from tests.unit.test_bot_listing_registered_roles import registry as registry  # the fixture
 
@@ -44,6 +45,7 @@ def _answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
 
 @pytest.fixture
 def ledger(registry: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Iterator[RecordingCH]:
+    install_grant_map(monkeypatch, registry["grants"])
     ch = RecordingCH().on("loom.agent_events", _answer)
     monkeypatch.setattr(bot_activity, "_default_client", lambda: ch)
     _ROWS.clear()

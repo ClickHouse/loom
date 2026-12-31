@@ -723,7 +723,7 @@ async def test_a_reopen_failed_in_the_marks_second_is_finished_by_its_repeat_or_
     # The head's rejection is the withdrawn mark's own, written in the withdraw's second.
     assert m.op.head.rejection_reason == reject_reason_text(mark.review_id)
     head, records = await dr._reread("o", "ns", MID)
-    assert head is not None and dr._disagrees(head, records, m.edges)
+    assert head is not None and dr._disagrees(head, dr._WriteFold(records, records, False), m.edges)
     assert await dr._repair("o", "ns", MID) == 1 and m.op.head.status == "active"
     again = await _review(BEN, "withdraw")
     assert (again.changed, again.reopened, again.status) == (False, True, "active")
@@ -801,7 +801,8 @@ async def test_the_leg_takes_no_lease_for_a_rejected_decision_whose_edges_all_ca
     m.edge_writes.clear()
     _as(BEN)
     head, records = await dr._reread("o", "ns", MID)
-    assert head is not None and not dr._disagrees(head, records, m.edges)
+    fold = dr._WriteFold(records, records, False)
+    assert head is not None and not dr._disagrees(head, fold, m.edges)
     assert m.op.world.leases == [] and m.edge_writes == []
 
 

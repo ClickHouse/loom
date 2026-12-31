@@ -72,7 +72,7 @@ async def _page_reads(org: str, edges: Sequence[LinkRow]) -> _PageReads:
     )
     targets = {_target(e) for e in edges if e["target_key"] and e["kind"] in BOTH_KINDS}
     live = set(await link_targets.document_heads(org, declaring))
-    replaced = await document_links.replaced(org, pages) if pages else set()
+    replaced = await link_targets.replaced(org, pages, judged=False) if pages else set()
     heads = await link_targets.heads(org, targets) if targets else {}
     indexed = await document_links.indexed_keys(org, edges)
     named = sorted(
@@ -144,7 +144,9 @@ def _count(result: AnchorPassResult, checked: int, r: link_effects.EffectsResult
 async def _verify(org: str, edges: Sequence[LinkRow], result: AnchorPassResult) -> int:
     """Write what `edges` ask for; the documents written."""
     effects = await _page_effects(org, edges)
-    r = await link_effects.write_effects(org, effects, limit=None, actor=marks.WORKER_ACTOR)
+    r = await link_effects.write_effects(
+        org, effects, limit=None, actor=marks.WORKER_ACTOR, judged=False
+    )
     _count(result, len(edges), r)
     return r.written
 

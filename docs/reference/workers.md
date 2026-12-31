@@ -44,20 +44,23 @@ starts one asyncio task per enabled spec and owns its loop:
   and records the one before it, since a held worker reads no last pass at
   start. A wait no longer than the interval the pass ran with counts at most the
   current interval, and a longer one at most the current idle interval (for a
-  worker with none, its interval or behind wait, whichever is longer), so an
-  interval or idle interval lowered before the restart applies to the first
-  pass. Any other lowered setting (a behind wait, the failed leg retry, the
-  backoff), and any raised one, applies from the pass after it. The last pass is
-  the newest any process of this deployment ran; a sharded worker on a workers
-  pod takes its own pod's when it has one. A pass an operator ran
+  worker with none, its interval or behind wait, whichever is longer). A setting
+  changed before the restart reaches the first pass only through that bound, so
+  a changed failed leg retry or backoff applies from the pass after it. The last
+  pass is the newest any process of this deployment ran; a sharded worker on a
+  workers pod takes its own pod's when it has one. A pass an operator ran
   (`trigger = 'manual'`) sets no due time.
 - **A pass a stop cut.** Its row records no wait, so the next pass is due at
   once, plus the same name phase, and resumes from its cursor; a sharded worker
-  on a workers pod with no cursor of its own starts over. When a stop cuts that
-  rerun too, its row records its interval, so a pass that keeps losing the
-  workers lease does not stop the workers every few minutes. A pass that did
-  work in a private source scope records only `ok` or `failed`, at its start,
-  with its interval as its wait, so it waits its interval from that start.
+  on a workers pod with no cursor of its own starts over. A rerun a stop cuts
+  again is due at once too, unless a lapse of the workers lease cut it when a
+  hold of the event loop may have caused the lapse: then it records its
+  interval. A pass a lapse cuts shortly after it held the loop itself is
+  recorded `failed` with `LoopHeld` and waits at least its interval
+  ([background workers](../architecture/failure-and-recovery.md#background-workers)
+  gives the rule). A pass that did work in a private source scope records only
+  `ok` or `failed`, at its start, with its interval as its wait, so it waits its
+  interval from that start.
 - **Boot stagger.** A worker with no recorded pass waits
   `crc32(name) % interval` seconds, a hash stable across processes and
   restarts, so the workers do not all query ClickHouse in the same boot tick. A

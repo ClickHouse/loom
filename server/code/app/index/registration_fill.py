@@ -14,6 +14,7 @@ import logging
 import time
 from typing import Any
 
+from server.code.app.index import orphans
 from server.code.app.index.gitrepo import read_blobs
 from server.code.app.index.ingest_parse import parse_for_ingest
 from server.code.app.index.ingest_reconcile import read_registrations, registration_rows
@@ -38,8 +39,6 @@ _FILES_PER_PASS = 2_000  # not a setting: the pass budget is the operator's boun
 # not a setting: seconds between two looks at a filled namespace, and between two tries of a
 # file that could not be read
 _LOOK_EVERY_S = 24 * 3600
-# not a setting: seconds a path's rows are kept without a file row, which the ingest writes last
-_ORPHAN_GRACE_S = 3600
 
 
 def _due(filled: str) -> bool:
@@ -76,7 +75,19 @@ async def fill_registrations(
                     org, ns, FACT_LANGS, FACTS_VERSION, after, _BATCH, _LOOK_EVERY_S
                 )
                 if not files:
-                    if await _retire_orphans(repo, org, ns, result):
+                    # the rows of paths without a live file row: a build that has no such
+                    # table deleted the file, or the facts were off when it went
+                    retired, done = await orphans.retire_orphan_rows(
+                        repo, org, ns, ("code_registrations",), limit=_FILES_PER_PASS
+                    )
+                    if retired:
+                        logger.info(
+                            "code_ingest: %s: retired the registration facts of %d path(s) "
+                            "with no file row",
+                            cfg.label,
+                            retired,
+                        )
+                    if done:
                         now = int(time.time())
                         await repo.set_state(org, ns, STATE_KEY, f"{FACTS_VERSION}:{now}")
                     return
@@ -131,16 +142,3 @@ async def _read(path: str, source: bytes | None) -> tuple[list[Registration], in
     if pf is None:
         return [], UNREAD
     return await read_registrations(pf, path, len(source), parsed=not error)
-
-
-async def _retire_orphans(repo: Any, org: str, ns: str, result: CodeIngestResult) -> bool:
-    """Tombstone the rows of paths without a live file row, of at most `_FILES_PER_PASS`
-    paths, and say whether that was all: a build that has no such table deleted the file,
-    or the facts were off when it went."""
-    paths = await repo.orphan_registration_paths(org, ns, _ORPHAN_GRACE_S, _FILES_PER_PASS)
-    for start in range(0, len(paths), _BATCH):
-        live = await repo.live_registrations_for_paths(org, ns, paths[start : start + _BATCH])
-        gone = [repo.tombstone_of("code_registrations", r) for held in live.values() for r in held]
-        await repo.insert_rows("code_registrations", gone)
-        result.registration_rows += len(gone)
-    return len(paths) < _FILES_PER_PASS
