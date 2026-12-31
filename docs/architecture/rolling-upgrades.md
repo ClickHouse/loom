@@ -30301,26 +30301,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1159. **A narrowing judges a part's earlier copy by its records before any row's
       citation** (no migration, no setting, no wire field; no stored row changes shape;
-      `decision_narrowing._mined`, `_waits`, `_told_apart`). For a decision no widening
-      moved, N takes a key whose first records copy the part's first versions as the
-      copy unless the first memory version stating one of them cites the mirror's
-      document, which it reads (`key_citations`) only while the key serves no row or its
-      row or an edge names the mirror. N-1 takes such a key for a mined decision as soon
-      as its row or an edge cites the mirror. So over a copy a mining revised since, N-1
-      copies the part a second time beside it, or moves a decision nothing stays of whole
-      beside it, its edit unread, where N leaves the decision `unrecorded`, or `edited`
-      when its split would lose a writer's own edit. N also waits (`unrecorded`) on a
-      record past the copy's, where N-1 refuses the copy (`refused`), and on a row citing
-      the mirror's document over the copy. For a decision a widening moved into the
+      `decision_narrowing._mined`, `_copied`, `_waits`, `_told_apart`). For a decision no
+      widening moved, N takes a key whose first records copy the part's first versions
+      as the copy unless the first memory version stating its first record cites the
+      mirror's document, which it reads (`key_citations`) only while the key serves no
+      row or its row or an edge names the mirror, and takes a later record a mining
+      wrote as past the copy's. N-1 takes such a key for a mined decision as soon as its
+      row or an edge cites the mirror. So over a copy a mining revised since, N-1 copies
+      the part a second time beside it, or moves a decision nothing stays of whole beside
+      it, its edit unread, where N leaves the decision `unrecorded` while the mining's
+      row has no record, `refused` once it has, or `edited` when its split would lose a
+      writer's own edit. A copy holding a record past the copy's that no mining wrote N
+      refuses (`refused`), reading a keeper's edit first, where N-1 refuses a part's copy
+      and passes a keeper's over. N also waits (`unrecorded`) on a row citing the
+      mirror's document over the copy. For a decision a widening moved into the
       collection whose keeping part's earlier copy holds none of the part's edges, N
       leaves a lost edit `unrecorded`, not named, where N-1 leaves it `edited` and names
       it. While both serve, the switch's `decisions_left` note and the retirement worker's
       counts for such a decision differ by the build that ran the split, and a copy N-1
       made beside a revised copy stays in the mirror. Under the Postgres authority, a
-      version of such a key in the journal that ClickHouse lacks leaves the decision
-      `busy` on N. Nothing is stored that the other build reads otherwise, so a rollback
-      needs no step. `tests/unit/test_decision_narrowing.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      version of such a key in the journal that ClickHouse lacks, older than the first
+      version stating one of the copy's records or any while none states one, leaves the
+      decision `busy` on N. Nothing is stored that the other build reads otherwise, so a
+      rollback needs no step. `tests/unit/test_decision_narrowing.py` checks N's side;
+      the mixed-version gate does not check this rule.
 
 ## What checks them
 

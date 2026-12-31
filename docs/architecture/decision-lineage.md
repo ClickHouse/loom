@@ -2323,8 +2323,8 @@ reader still reads, so it is split by version rather than moved whole.
   whose first records copy the part's first versions in order is the copy, at either
   form, and is taken before a row no record states, and such a row at the form the mark
   names before one at the other. Records past those copies (a mining's revision of the
-  copy, or a version the part no longer holds) leave the copy `unrecorded`, nothing
-  written over them. A key, in either form, may serve a row whose text
+  copy, or a version the part no longer holds), which no run removes, leave the decision
+  `refused`, nothing written over them. A key, in either form, may serve a row whose text
   no record ClickHouse holds there states: a mining and a copy each write a row before
   its record (`_write_decision`, for every version), and under Postgres a record whose
   send to ClickHouse failed lands later, with the publish loop. Under ClickHouse alone a
@@ -2363,14 +2363,14 @@ reader still reads, so it is split by version rather than moved whole.
   the next pass, whose record, which takes no precondition, states the row when that
   mining derives the same key. These do not: a mining's row whose record never lands,
   its tries given up (`failures.GIVE_UP_PASSES`) or its next mining deriving another
-  key; a row that states none of the part's versions at a copy that is not whole; a
-  record or a row a mining's revision wrote over a copy that is not whole, or a record
-  of a version the part no longer holds; and
+  key; a row that states none of the part's versions at a copy that is not whole; and
   the first copy of a decision a widening moved into the collection whose record write
   failed after its row. No column of the row can name the narrowing that wrote it
   without a reader seeing it, so the run cannot take that last row for its own. Each
   leaves its decision `unrecorded` at every run, readable to the whole collection, until
-  a mining of the mirror records a decision at that key. A switch of the source back to
+  a mining of the mirror records a decision at that key: past a copy's records that
+  record leaves the decision `refused`, and at a key that holds no copy the mined
+  decision is judged as below. A switch of the source back to
   be read by the whole collection ends the owed split, with its count, and leaves the
   row: the widening moves back the mirror's decisions that hold an edge from the
   source's documents, which none of these rows holds, and no token opens the mirror, so
@@ -2386,15 +2386,21 @@ reader still reads, so it is split by version rather than moved whole.
   mining writes with its first row, before its record and its edge there. For a
   decision no widening moved, a copy's rows cite what the decision cites, so a key whose
   first records copy the part's first versions is mined only when the first memory
-  version stating one of those records cites a document of the mirror, or no version
-  ClickHouse holds states it (`decision_narrowing._mining_wrote`): a mined decision
-  revised since stays mined, and a copy a mining revised since, whose row, record and
-  edge now name the mirror's document, stays the copy, which waits. Those versions are
-  read (`decision_moves` store `key_citations`, one keyed read of
-  `loom.memory_versions`) only while the key bears a mark a mining leaves: it serves no
-  row, or its row or an edge there names a document of the mirror. Under Postgres, while
-  the authority's journal holds a version of the key ClickHouse lacks, the decision is
-  left `busy`. Any other key that names a document of the mirror, by an edge there that
+  version stating its first record cites a document of the mirror, or no version
+  ClickHouse holds states it (`decision_narrowing._mining_wrote`): whoever wrote that
+  record holds the key, and a later record a mining wrote is past the copy's. So a mined
+  decision revised since stays mined, and a copy a mining revised since, whose row,
+  record and edge now name the mirror's document, stays the copy, which waits on the
+  mining's row and is `refused` once its record lands, even when that record states the
+  part's next version said when it was. Those versions are read (`decision_moves` store
+  `key_citations`, one keyed read of `loom.memory_versions`) only while the key bears a
+  mark a mining leaves: it serves no row, or its row or an edge there names a document
+  of the mirror. Under Postgres the decision is left `busy` while the authority's
+  journal holds a version of the key ClickHouse lacks that may have written one of
+  those records: one older than the first version stating it, or any while no version
+  ClickHouse holds states it. A later version, such as a mining's revision not
+  delivered yet, changes no judgment, so the writer's own edit is read first. Any other
+  key that names a document of the mirror, by an edge there that
   is not deleted or by its row's citation, is mined. A copy's rows cite what the
   collection decision's head cites, a document of the mirror for a decision a widening
   moved into the collection: for that one the citations tell nothing, so an edge at a
@@ -2580,7 +2586,7 @@ reader still reads, so it is split by version rather than moved whole.
   copy of a decision no widening moved, or the key holds no record and the collection's
   decision cites the mirror, or, under Postgres, a record the authority holds at the key
   and ClickHouse lacks states the row), or holding a record past the part's copies
-  (`unrecorded`), whose purge was not
+  (`refused`), whose purge was not
   confirmed, whose writer's own edit the split would lose (`edited`, or `unrecorded` for
   a keeping part's copy only texts and times tell, above), that a person
   stands behind and whose versions read none, the extractor holding no active record of
@@ -2642,10 +2648,10 @@ reader still reads, so it is split by version rather than moved whole.
   citations, so a mining's revision of its keeping part's earlier copy leaves it
   `edited`, as a run without that revision does. A decision is left `refused` for what
   the mirror holds at the key its part's copy or its move goes to (another decision's
-  rows, records or blacklist, or a write made there since), such as a decision mined
-  from an item's copy, which that item's list alone reads
+  rows, records or blacklist, a record past its copy's, or a write made there since),
+  such as a decision mined from an item's copy, which that item's list alone reads
   ([labels](labels.md#mined-decisions)), and `unrecorded` for a row no record states at
-  a part's key, or a record past its copy's. An answer must not depend on a row its caller
+  a part's key. An answer must not depend on a row its caller
   cannot read
   ([access follows the source](document-sources.md#access-follows-the-source)). The
   refusal itself stands, whoever made the switch: a copy written over another decision
