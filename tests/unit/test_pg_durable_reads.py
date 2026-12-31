@@ -163,6 +163,8 @@ _CALLERS = {
     "holds and sends nothing",
     "server/memory/app/consolidate.py": "a comparison still owed keeps both its rows out of a "
     "merge; the merge commits",
+    "server/memory/app/copy_ops.py": "a copy's policy generations, taken again after a "
+    "contended commit; the commit rechecks them",
     "server/memory/app/curation.py": "scrubs delete; a row kept for a head a failover "
     "loses is residue the reconcile removes; the versions a history lists answer the "
     "caller and send nothing",
