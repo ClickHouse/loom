@@ -191,6 +191,8 @@ class SupervisorLease:
         # A Keeper key lost between the thread's renewal and the round that stops the
         # workers: latched so no round takes a new term until this one's workers stopped.
         self._loss_latched = False
+        # When the lease loop ended, on the election's clock (`renewals_ended`).
+        self._renewals_ended: float | None = None
 
     def step(self) -> None:
         """Acquire when free, renew when held. Blocking: run it in a thread."""
@@ -328,12 +330,21 @@ class SupervisorLease:
 
     def renewals_overdue(self) -> bool:
         """Whether the election's renewals have gone unanswered for `lose_after`: a lapse. A
-        shutdown or a hand-over stops the workers while they are current. False outside
-        `auto` and with no election open."""
+        hand-over stops the workers while they are current. A shutdown ends the lease loop
+        before it stops them, so they are judged as they stood when the loop ended
+        (`renewals_ended`). False outside `auto` and with no election open."""
         lock = self._lock
         if self.mode != "auto" or lock is None:
             return False
-        return lock.clock() - lock.last_renew >= lock.cfg.lose_after
+        now = lock.clock() if self._renewals_ended is None else self._renewals_ended
+        return now - lock.last_renew >= lock.cfg.lose_after
+
+    def renewals_ended(self) -> None:
+        """The lease loop ended: a shutdown cancels it before it stops the workers, so the
+        time the rest of the shutdown takes is no lapse (`renewals_overdue`)."""
+        lock = self._lock
+        if lock is not None:
+            self._renewals_ended = lock.clock()
 
     @property
     def token(self) -> int | None:
@@ -675,6 +686,7 @@ async def keep_lease(
     finally:
         stop.set()
         watch.set()
+        lease.renewals_ended()
 
 
 def _watch_loop(lease: SupervisorLease) -> threading.Event:

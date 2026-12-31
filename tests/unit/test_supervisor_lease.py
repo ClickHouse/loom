@@ -1681,6 +1681,61 @@ async def test_a_lapse_is_renewals_overdue_and_never_a_shutdown_or_a_hand_over(
     assert not leader.lease_lapsed()
 
 
+async def _held_lease(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> tuple[SupervisorLease, Callable[[float], None]]:
+    """A held `auto` lease and a call that moves its election's clock forward: a Keeper
+    lock under ClickHouse-only, a `RowElection` under Postgres."""
+    from server.core import pg
+
+    if mode == "postgres":
+        postgres: _Postgres = request.getfixturevalue("postgres")
+        lease = postgres.lease()
+        await postgres.step(lease)
+        return lease, postgres.rows.advance
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    offset = [0.0]
+    lock = _Lock([True])
+    lock.clock = lambda: time.monotonic() + offset[0]
+    lease = _auto(lock)
+    lease.step()
+
+    def advance(s: float) -> None:
+        offset[0] += s
+
+    return lease, advance
+
+
+async def _no_stop() -> None:
+    return None
+
+
+@pytest.mark.parametrize("mode", ["clickhouse-only", "postgres"])
+@pytest.mark.parametrize("stalled", [False, True], ids=["renewals-current", "renewals-overdue"])
+async def test_a_shutdown_slower_than_lose_after_is_no_lapse(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, mode: str, stalled: bool
+) -> None:
+    """A shutdown cancels the lease loop first, then stops the listeners and writes the
+    instance row's stop before it stops the workers. Fails when the time that takes reads
+    as a lapse, or when renewals already `lose_after` overdue as the loop ended do not."""
+    lease, advance = await _held_lease(request, monkeypatch, mode)
+    assert lease.held
+    lock = lease._lock
+    assert lock is not None
+    monkeypatch.setattr(leader, "_CURRENT", lease)
+    if stalled:
+        # The renewals stopped landing before the shutdown: a hold lapsed the lease.
+        monkeypatch.setattr(lock, "renew_if_due", lambda: None)
+        lock.last_renew -= lock.cfg.lose_after
+    task = asyncio.create_task(keep_lease(lease, lambda: None, _no_stop))
+    await _real_sleep(0)  # keep_lease runs up to its first wait
+    task.cancel()  # as the lifespan's shutdown cancels every producer
+    await asyncio.gather(task, return_exceptions=True)
+    assert leader.lease_lapsed() is stalled
+    advance(lock.cfg.lose_after)  # the listeners' stops and the stop write
+    assert leader.lease_lapsed() is stalled
+
+
 class _StatusCH:
     """loom.worker_status as the supervisor writes it; `last_passes` reads the newest row
     of a worker as LAST_PASSES_SQL does."""
@@ -1834,3 +1889,50 @@ async def test_a_holder_no_lapse_cuts_lapses_the_lease_at_most_twice_for_the_oth
         ("cancelled", "", 0, "boot", 0.0),
         ("cancelled", "", 0, "rerun", 3600.0),
     ]
+
+
+@pytest.mark.parametrize("mode", ["clickhouse-only", "postgres"])
+async def test_a_rerun_a_slow_shutdown_cuts_reruns_at_once(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """In-process workers: a shutdown that ends the lease loop and stops the workers
+    `lose_after` later cuts a rerun, which runs again at once after the restart. Fails when
+    the rerun records its interval: the time the shutdown took read as a lapse, and a daily
+    worker would then wait a day."""
+    from unittest.mock import AsyncMock
+
+    from server.settings import settings
+    from server.workers import loop_hold, status_store
+    from server.workers import supervisor as sup
+    from server.workers.registry import WorkerSpec
+
+    monkeypatch.setattr(settings, "workers_process", "inline")
+    monkeypatch.setattr(loop_hold, "_watching", None)  # no watch has run, as at boot
+    lease, advance = await _held_lease(request, monkeypatch, mode)
+    assert lease.held and lease._lock is not None
+    monkeypatch.setattr(leader, "_CURRENT", lease)
+    store = _StatusCH()
+    status_store.reset_for_tests(client=store)
+    running = asyncio.Event()
+
+    async def rerun() -> None:
+        running.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(sup, "enabled_workers", lambda: [WorkerSpec("w", 3600.0, rerun)])
+    first = (0.0, sup.LoopState(trigger="rerun"))
+    monkeypatch.setattr(sup, "_begin_loop", AsyncMock(return_value=first))
+    supervisor = sup.WorkerSupervisor()
+    supervisor.start_all()  # as the lifespan does for a holder at boot
+    task = asyncio.create_task(keep_lease(lease, supervisor.start_all, supervisor.stop_all))
+    try:
+        await asyncio.wait_for(running.wait(), timeout=5)
+        task.cancel()  # the lifespan's shutdown ends the lease loop first
+        await asyncio.gather(task, return_exceptions=True)
+        advance(lease._lock.cfg.lose_after)
+        await supervisor.stop_all(drain_timeout_s=0.5)
+    finally:
+        await supervisor.stop_all(drain_timeout_s=0.5)
+        status_store.reset_for_tests()
+    (cut,) = store.of("w")
+    assert tuple(cut[f] for f in _FIELDS) == ("cancelled", "", 0, "rerun", 0.0)

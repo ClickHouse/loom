@@ -977,10 +977,13 @@ thread's stack ([a pass holds the workers' event
 loop](../operations/troubleshooting.md#a-pass-holds-the-workers-event-loop)). A hold that
 stops the thread too (a step that keeps the GIL) is logged once over, with no stack.
 
-A stop with the renewals current (a shutdown, a hand-over) is not a lapse, and its cut
-passes run again at once after a restart, reruns included. A workers child reads no lapse
-either: its passes run in a process of their own and cannot hold the loop or the GIL its
-parent renews on. When a lapse cuts a pass:
+A hand-over stops the workers with the renewals current and is not a lapse. A shutdown ends
+the lease loop's renewals before it stops the workers (after the listeners and the instance
+row's stop write), so a lapse is judged as the renewals stood when the loop ended: the time
+the shutdown then takes does not count. The passes either one cuts run again at once after a
+restart, reruns included. A workers child reads no lapse either: its passes run in a process
+of their own and cannot hold the loop or the GIL its parent renews on. When a lapse cuts a
+pass:
 
 - a pass whose own hold ended within T/2 before the cut is recorded `failed` with `LoopHeld`
   and waits at least its interval, so it lapses the lease once a run while the passes cut
