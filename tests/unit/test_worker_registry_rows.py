@@ -23,6 +23,7 @@ from typing import Literal
 
 import pytest
 
+from server.core.sentence_cut import first_sentence
 from server.settings import Settings
 from server.workers import registry
 
@@ -321,10 +322,9 @@ def _docstring(row: registry._Worker, shared: set[str]) -> str | None:
 
 def test_every_worker_has_a_description_and_it_is_the_generators_sentence() -> None:
     """Fails when a worker has no sentence, or when the registry cuts a docstring by
-    another rule than the documentation generator's: the status route and the workers
-    reference would then describe one worker in two ways."""
-    from scripts.codegen.page_summary import first_sentence
-
+    another rule than the documentation generator's (`sentence_cut.first_sentence`, at its
+    own length): the status route and the workers reference would then describe one worker
+    in two ways."""
     shared = {m for m, n in Counter(w.module for w in _ROWS).items() if n > 1}
     described = registry.worker_descriptions()
     assert list(described) == [w.name for w in _ROWS]
@@ -338,41 +338,11 @@ def test_every_worker_has_a_description_and_it_is_the_generators_sentence() -> N
     assert 0 < cut < len(_ROWS)
 
 
-def test_a_description_cut_inside_a_code_span_ends_before_the_span() -> None:
-    """Fails when the registry's cut at 200 characters keeps half a code span, whose
-    backtick the workers reference pairs with the next one on the page, or when the
-    registry cuts such a docstring by another rule than the documentation generator's."""
-    from scripts.codegen.page_summary import first_sentence
-
-    lead = "Sweeps " + "row " * 44 + "under"
-    doc = lead + " (`reason: too_many_rows`) and stops"
-    assert registry._first_sentence(doc) == first_sentence(doc) == lead + "…"
-
-
-def test_a_description_cut_after_a_full_stop_ends_without_the_stop() -> None:
-    """Fails when the registry's cut at 200 characters keeps a full stop before the "…"
-    or an "e.g." that introduces nothing, or when the registry cuts such a docstring by
-    another rule than the documentation generator's."""
-    from scripts.codegen.page_summary import first_sentence
-
-    rows = "Sweeps " + "row " * 46
-    cases = [
-        (rows + "row row. the oldest first, and stops", rows + "row row…"),
-        (rows + "row e.g. the oldest first, and stops", rows + "row…"),
-        (rows + "of (e.g. the oldest first) and stops", rows + "of…"),
-    ]
-    for doc, cut in cases:
-        assert doc[198] == "."  # the last character the cut can keep
-        assert registry._first_sentence(doc) == first_sentence(doc) == cut
-
-
 def test_two_rows_of_one_module_have_their_own_descriptions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the second row of a module answers the first row's sentence, or when a
     pass function the file does not define raises instead of giving no description."""
-    from scripts.codegen.page_summary import first_sentence
-
     described = registry.worker_descriptions()
     follow, reconcile = _row("code_doc_anchors"), _row("code_doc_anchors_reconcile")
     assert follow.module == reconcile.module

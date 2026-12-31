@@ -630,7 +630,7 @@ def _storing(
                 None,
                 None,
                 built_from="",
-                row=writes._RowSent(),
+                row=writes.RowSent(),
                 held=held,
             )
             return
@@ -643,7 +643,7 @@ def _storing(
             {},
             {_URI: None},
             held,
-            row=writes._RowSent(),
+            row=writes.RowSent(),
         )
 
     return seen, store
@@ -846,7 +846,7 @@ async def test_a_bulk_write_settles_on_its_last_insert_alone(
             {},
             {_URI: None, _OTHER: None},
             held,
-            row=writes._RowSent(),
+            row=writes.RowSent(),
         )
     assert sends == [{_URI, _OTHER}, {_OTHER}]
     assert seen == [("insert", ["h1", "h2"]), _DROPPED, _TAKEN_BACK]

@@ -9926,6 +9926,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "namespace.worklist": {"upstream_key": "", "reply_offset": "", "audience": "audience"},
     "ops.capabilities": {"cursor": ""},
+    "org.set_embedding_endpoint": {"expected_generation": "generation", "audience": "audience"},
     "procedure.match": {"page": "", "audience": "audience"},
     "question.ask": {"per_item_outcome": "", "audience": "audience"},
     "question.answer": {"per_item_outcome": "", "dry_run": "dry_run", "audience": "audience"},
@@ -10325,7 +10326,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "org.plan_ontology": {"audience": "audience"},
     "org.public_grants": {"audience": "audience"},
     "org.register_ontology": {"audience": "audience"},
-    "org.set_embedding_endpoint": {"audience": "audience"},
     "org.set_inherited_ontology": {"audience": "audience"},
     "org.set_model_calls": {"audience": "audience"},
     "org.set_public_grants": {"audience": "audience"},
@@ -48028,6 +48028,7 @@ class OrgEmbeddingEndpointOutput(TypedDict, total=False):
     admitted_host: NotRequired[str]
     admitted_private: NotRequired[bool]
     note: NotRequired[str]
+    generation: NotRequired[int]
     updated_by: NotRequired[str]
     updated_at: NotRequired[Optional[str]]
 
@@ -48649,6 +48650,7 @@ class OrgSetEmbeddingEndpointInput(TypedDict, total=False):
     api_key: NotRequired[Optional[str]]
     fallback_to_deployment: NotRequired[bool]
     concurrency: NotRequired[int]
+    expected_generation: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -48660,6 +48662,7 @@ class OrgSetEmbeddingEndpointBody(TypedDict, total=False):
     api_key: NotRequired[Optional[str]]
     fallback_to_deployment: NotRequired[bool]
     concurrency: NotRequired[int]
+    expected_generation: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

@@ -35,6 +35,10 @@ export interface OrgEmbeddingEndpoint {
   admitted_private: boolean;
   /** What the route moves: embedding calls only, in the server's words. */
   note: string;
+  /** Moves when the route's URL, key or verified spaces change, when it is cleared and when
+   *  a recheck stores a new failure: a save sends it back as `expected_generation`. */
+  generation: number;
+  /** The org admin who last set or cleared the route, and when. */
   updated_by: string;
   updated_at: string | null;
 }
@@ -46,6 +50,8 @@ export interface EmbeddingEndpointChange {
   api_key?: string;
   fallback_to_deployment?: boolean;
   concurrency?: number;
+  /** The `generation` the panel read: a route changed since refuses the save (409). */
+  expected_generation?: number;
 }
 
 export function getOrgEmbeddingEndpoint(
