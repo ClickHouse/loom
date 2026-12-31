@@ -280,8 +280,9 @@ def test_a_cut_pack_leaves_the_shared_audit_to_the_others(monkeypatch: pytest.Mo
 
 def test_the_audit_runs_outside_the_packs_context(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every pack of the namespace reads the audit's answer: it carries its own tag, the
-    org's quota key and no pack's deadline."""
+    org's quota key and tenant key, and no pack's deadline."""
     from server.core import ch as ch_mod
+    from server.core import tenant_pool
 
     seen: dict[str, Any] = {}
 
@@ -289,6 +290,7 @@ def test_the_audit_runs_outside_the_packs_context(monkeypatch: pytest.MonkeyPatc
         async def query_all(self, sql: str, params: dict[str, Any] | None = None):
             seen.update(
                 quota=ch_mod.quota_key_var.get(),
+                tenant=tenant_pool.current_key(),
                 tag=ch_mod.current_query_tag(),
                 timeout=ch_mod.statement_timeout_var.get(),
             )
@@ -305,7 +307,12 @@ def test_the_audit_runs_outside_the_packs_context(monkeypatch: pytest.MonkeyPatc
         return ch_mod.current_query_tag()
 
     assert asyncio.run(pack()) == "context.pack req-1"
-    assert seen == {"quota": "o:", "tag": "memory.namespace_health", "timeout": 0.0}
+    assert seen == {
+        "quota": "o:",
+        "tenant": "o",
+        "tag": "memory.namespace_health",
+        "timeout": 0.0,
+    }
 
 
 def test_first_packs_at_once_share_one_audit(monkeypatch: pytest.MonkeyPatch) -> None:

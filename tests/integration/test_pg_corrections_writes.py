@@ -587,6 +587,8 @@ _FILTERS: list[dict[str, Any]] = [
     {},
     {"opener": "human:op-1"},
     {"opener": "human:op-2", "states": ["open"]},
+    # An opener's page by report walks the opener's index.
+    {"opener": "human:op-1", "report_id": "r1"},
     {"states": ["open"]},
     {"states": ["open"], "interrupted": True},
     {"interrupted": False},

@@ -764,8 +764,7 @@ async def test_spend_is_recorded_for_the_namespace_under_the_curator_operation(
         daily_cost_cap_usd=cap,
     )
     await org.call("namespace.guide_set", namespace=team, content=GUIDE, expected_revision=0)
-    for i in range(filed):
-        await _propose(org, team, f"rule-{i}", f"Rule {i} of the deploy checklist.")
+    await _proposed(org, team, "rule", filed)
 
     await get_emitter().start()
     try:
@@ -777,7 +776,7 @@ async def test_spend_is_recorded_for_the_namespace_under_the_curator_operation(
     # The share ends the model work and leaves the pass completed.
     assert (row["status"], meta["outcome"], meta["model"]) == ("completed", "ok", "over_cap")
     calls = meta["llm_calls"]
-    assert calls == len(model.prompts) == len(meta["opinions"]) < filed
+    assert calls == len(_sent(model, team)) == len(meta["opinions"]) < filed
     # The calls stop at the first read that finds the share spent: at most one call past it.
     assert share * cap <= calls * per_call < share * cap + per_call + 1e-9
     assert meta["spend_usd"] == pytest.approx(calls * per_call)

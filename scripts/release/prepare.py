@@ -27,7 +27,6 @@ import re
 import subprocess
 import sys
 from collections.abc import Iterable
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -73,7 +72,9 @@ FOLLOWERS = [
     Pin("pyproject.toml", _PROJECT),
     Pin("uv.lock", r'^name = "clickhouse-loom-server"\nversion = "(?P<v>[^"]+)"$'),
     Pin("server.json", TOP_JSON),
+    Pin("docs/lib/site-identity.mjs", r'^export const softwareVersion = "(?P<v>[^"]+)";$'),
     Pin("sdk/python/pyproject.toml", _PROJECT),
+    Pin("chat_app/uv.lock", r'^name = "clickhouse-loom"\nversion = "(?P<v>[^"]+)"$'),
     # Loom Lite's package and the server release it installs.
     Pin("lite/pyproject.toml", _PROJECT),
     Pin("lite/npm/package.json", TOP_JSON),
@@ -509,13 +510,9 @@ def changelog(body: str) -> tuple[str, str, str]:
     return category, "" if entry in ("", "...") else entry, _operator_steps(body)
 
 
-def squash_merges(previous_tag: str, root: Path = ROOT) -> dict[int, int]:
-    """Pull request number to squash-merge author time, oldest first, for the
-    merges since `previous_tag`; the release pull request's own merge (the one
-    that moves `__version__`) is left out."""
-    # The author date: a commit cherry-picked onto an older line keeps it, and gets a
-    # new committer date after the pull request's merge.
-    log = _git(root, "log", "--reverse", "--format=%H %at %s", f"{previous_tag}..HEAD")
+def squash_merges(previous_tag: str, root: Path = ROOT) -> dict[int, str]:
+    """Pull request numbers and titles in merge order, excluding the version bumps."""
+    log = _git(root, "log", "--reverse", "--format=%H %s", f"{previous_tag}..HEAD")
     bumps = _git(
         root,
         "log",
@@ -527,11 +524,11 @@ def squash_merges(previous_tag: str, root: Path = ROOT) -> dict[int, int]:
         SERVER.path,
     )
     releases = set(bumps.stdout.split())
-    merged: dict[int, int] = {}
+    merged: dict[int, str] = {}
     for line in log.stdout.splitlines():
-        sha, authored, subject = line.split(" ", 2)
+        sha, subject = line.split(" ", 1)
         if sha not in releases and (m := re.search(r"\(#(\d+)\)$", subject)):
-            merged[int(m.group(1))] = int(authored)
+            merged[int(m.group(1))] = subject[: m.start()].rstrip()
     return merged
 
 
@@ -565,26 +562,36 @@ def notes(version: str, previous: str, pulls: list[dict[str, Any]], wire: str) -
     return "\n".join(out)
 
 
-def pull_requests(merged: dict[int, int]) -> list[dict[str, Any]]:
-    """The merged pull requests' number, title and body, in `merged`'s order,
-    from one `gh pr list` call."""
-    if not merged:
-        return []
-    # gh's `merged:` takes a date: a day of slack before the earliest merge.
-    since = datetime.fromtimestamp(min(merged.values()), UTC) - timedelta(days=1)
-    listed = subprocess.run(
-        ["gh", "pr", "list", "-R", REPOSITORY, "--state", "merged",
-         "--search", f"merged:>={since.date().isoformat()}", "--limit", "1000",
-         "--json", "number,title,body"],
-        check=True,
-        stdout=subprocess.PIPE,  # its error reaches the terminal
-        text=True,
-    ).stdout  # fmt: skip
-    by_number = {pull["number"]: pull for pull in json.loads(listed)}
-    missing = ", ".join(f"#{n}" for n in merged if n not in by_number)
-    if missing:
-        raise ValueError(f"gh pr list did not return the merged pull requests {missing}")
-    return [by_number[n] for n in merged]
+def pull_requests(merged: dict[int, str]) -> list[dict[str, Any]]:
+    """Read the exact merges by number. GitHub search stops at 1,000 results."""
+    owner, repo = REPOSITORY.split("/")
+    pulls = []
+    numbers = list(merged)
+    for start in range(0, len(numbers), 50):
+        batch = numbers[start : start + 50]
+        fields = " ".join(f"p{n}:pullRequest(number:{n}){{number state title body}}" for n in batch)
+        query = f'{{repository(owner:"{owner}",name:"{repo}"){{{fields}}}}}'
+        listed = subprocess.run(
+            ["gh", "api", "graphql", "-f", f"query={query}"],
+            check=True,
+            stdout=subprocess.PIPE,
+            text=True,
+        ).stdout
+        rows = json.loads(listed)["data"]["repository"]
+        # A squash applied directly can leave the PR closed. The commit in the
+        # release must name both its number and its exact title in that case.
+        missing = []
+        for n in batch:
+            pr = rows.get(f"p{n}")
+            if pr and (
+                pr["state"] == "MERGED" or (pr["state"] == "CLOSED" and pr["title"] == merged[n])
+            ):
+                pulls.append(pr)
+            else:
+                missing.append(f"#{n}")
+        if missing:
+            raise ValueError(f"gh did not return the merged pull requests {', '.join(missing)}")
+    return pulls
 
 
 def release_notes(version: str, previous: str, root: Path = ROOT) -> str:

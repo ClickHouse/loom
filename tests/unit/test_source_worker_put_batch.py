@@ -1490,6 +1490,46 @@ def test_a_derived_sources_undeclared_entry_ends_the_batch_before_it_is_read(
     assert audit["subject"]["labels"][address_sha256(uri)]["declaration"] == "external"
 
 
+@pytest.mark.parametrize(
+    ("lost", "answered"),
+    [
+        ("", ("VALIDATION_FAILED", "derived_from_mirror", "input", False, 0)),
+        ("run", ("VALIDATION_FAILED", "derived_from_mirror", "input", False, 0)),
+        ("identity", ("BACKEND_UNAVAILABLE", "derivation_pending", "dependency", True, None)),
+    ],
+)
+def test_an_entry_drawn_from_items_ends_the_batch_with_no_copy(
+    world: ops._World,
+    lane: ops._Library,
+    monkeypatch: pytest.MonkeyPatch,
+    lost: str,
+    answered: tuple[str, str, str, bool, int | None],
+) -> None:
+    """Fails when an entry the worker's per-item reads attribute, or may, is stored or
+    audited, when an entry after it is written, or when it is answered in another class
+    than its put: one they attribute, or whose run lost item reads, which no resend passes,
+    is refused as that one document, so the worker counts it and goes on; one its writer
+    identity's lost reads hold waits for them to leave the window, as every upload of that
+    writer does, retryable after that time."""
+    src = world.assign()
+    claim = ops._claim().claim
+    ops.worker_reads(monkeypatch, lost=lost)
+    answer = _batch(claim, _entry("page-1"), _entry("page-2"))
+    assert _statuses(answer) == ["failed", "not_attempted"]
+    failed = answer.results[0]
+    code, reason, category, retryable, wait = answered
+    assert (failed.error_code, failed.reason, failed.category, failed.retryable) == (
+        code,
+        reason,
+        category,
+        retryable,
+    )
+    window = int(settings.labels_token_run_window_s)
+    assert failed.retry_after_s == (window if wait is None else wait)
+    assert lane.copies(src.source_id) == []
+    assert [a for a in lane.audits if a["event_type"] == PUT_BATCH] == []
+
+
 def test_each_entrys_own_label_reaches_its_row(
     world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:

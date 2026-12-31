@@ -273,12 +273,11 @@ async def transfer(run: _Run, *, dry: bool) -> None:
     if run.bundle.manifest.get("version") in MIRRORED_VERSIONS:
         from server.auth import machines
         from server.core import label_scope
+        from server.knowledge.app import mirror_readiness
 
         if run.bundle.rows("mirrored_turns"):
-            if (
-                not settings.knowledge_mirrored_sources_enabled
-                or not settings.auth_actually_required()
-            ):
+            # The offline importer checks the destination fleet on its own connection.
+            if not mirror_readiness.asked() or not settings.auth_actually_required():
                 raise TransferRefused(
                     "mirrored turns require authentication and enabled mirrored sources"
                 )
