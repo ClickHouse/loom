@@ -35,16 +35,22 @@ change by the source that speaks for it, the one the handler serves it by.
 No statement aliases anything `AS memory_id`: the alias would shadow the UUID column in
 WHERE, ORDER BY and LIMIT BY. The id is served as `mid`.
 
-S-Q1 reads the decision rows of `loom.memory` and the records of `loom.memory_records`
-under the request's namespace condition (`label_scope`) alone, after the merge: a row the
-request may not read waits for no one there, and a row of the namespace's derived shadow
-it reads is listed, as the worklist counts it. The record fields that name a lead only
-select records among those, and the edge, proposal, review and turn tables hold no label
-column. A review record counts for a decision row stored under the record's own name, the
-name decision.review records it under (the namespace or its derived shadow), as every
-other reader of the records takes it; the records are read under the request's names
-alone (`label_scope.key_sql`), and one of the derived shadow only where made on a version of
-its row the request's namespace condition reads in `loom.memory_versions` (`_counted`), as
+S-Q1 reads the decision rows of `loom.memory` and the records of `loom.memory_records` under
+the request's namespace condition (`label_scope`), after the merge: a row the request may
+not read waits for no one there, and a row of the namespace's derived shadow it reads is
+listed, as the worklist counts it. The active records the `returned` and `people_lead` kinds
+are read from are judged by their writer's memory row at the key too (`writer_hidden`), as
+the handler's read of the active records judges them (`records.active_decision_records`): a
+record pairs with each row of its writer's identity, under either name, so the shadow's row
+would otherwise wait by a record whose writer's row in the namespace the request does not
+read. That term reads every memory row under the request's names, and only while its scope
+leaves rows of the namespace out. The record fields that name a lead only select records
+among those, and the edge, proposal, review and turn tables hold no label column. A review
+record counts for a decision row stored under the record's own name, the name
+decision.review records it under (the namespace or its derived shadow), as every other
+reader of the records takes it; the records are read under the request's names alone
+(`label_scope.key_sql`), and one of the derived shadow only where made on a version of its
+row the request's namespace condition reads in `loom.memory_versions` (`_counted`), as
 `decision_reviews.records_of` reads them, so no filter or count rests on a record of a
 version the request may not read. S-Q2 lists a decision only while the request's namespace
 condition keeps its rejected row, so its count names no row the request may not read.
@@ -52,6 +58,11 @@ condition keeps its rejected row, so its count names no row the request may not 
 S-Q1 ignores `loom.memory`'s `memory_key_ngram` index: `m` reads its rows by key prefix,
 which the index never narrows, while checking each key of `n` against each granule's
 ngram filter cost seconds for tens of thousands of keys.
+
+Both statements apply the request's label condition after they read, so the rows and bytes
+they read grow with a row the request is not served: each holds the request's store figures
+back under its scope before it is sent, S-Q1 through `request_work.decided_scope`, whose
+scope its writer term reads, and S-Q2 through `request_work.decided_terms`.
 """
 
 from __future__ import annotations
@@ -61,7 +72,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.naming import shadow_of
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.removals import PRIVACY_CAUSES
@@ -69,6 +80,7 @@ from server.memory.domain.decision_filters import not_proposal_sql
 from server.memory.domain.decision_people import UNCONFIRMED_BASES
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.domain.record_writers import writer_hidden
 from server.memory.domain.review_state import REVIEW_KINDS
 from server.memory.store import decision_rederivations
 from server.memory.store.decision_owners import SAID_AT, open_owned_sql
@@ -106,6 +118,9 @@ _WINDOW: Final = "({{all:UInt8}} OR {at} >= {{since:DateTime64(3, 'UTC')}})"
 _SOURCE: Final = " AND doc_namespace = {ns:String} AND source_name = {source:String}"
 # Where the request's names alone go: a read of the review records (`label_scope.key_sql`).
 _KEY_NAMES: Final = "/*key_names*/"
+# Where a read of the active records takes the term that judges a record by its writer's
+# memory row at the key (`writer_hidden`), when the request's scope renders one.
+_WRITER_HIDDEN: Final = "/*writer_hidden*/"
 
 
 def _counted(where: str, narrow: str) -> str:
@@ -216,7 +231,7 @@ _X_ARMS: Final = {
           SELECT identity_agent, user_id, session_id, memory_key
           FROM loom.memory_records FINAL
           WHERE org = {{org:String}} AND /*names*/ AND schema_name = '{SCHEMA_NAME}'
-            AND status = 'active' AND tombstoned_at IS NULL
+            AND status = 'active' AND tombstoned_at IS NULL{_WRITER_HIDDEN}
             AND (identity_agent, user_id, session_id, memory_key, record_id)
                 IN ({decision_rederivations.RETURNED_SQL})
       )""",
@@ -224,7 +239,8 @@ _X_ARMS: Final = {
            '' AS mid, 'people_lead' AS kind, {SAID_AT} AS at
     FROM loom.memory_records FINAL
     WHERE org = {{org:String}} AND /*names*/ AND schema_name = '{SCHEMA_NAME}'{_KEY_AT}
-      AND status = 'active' AND tombstoned_at IS NULL AND {_WINDOW.format(at=SAID_AT)}
+      AND status = 'active' AND tombstoned_at IS NULL{_WRITER_HIDDEN}
+      AND {_WINDOW.format(at=SAID_AT)}
       AND record_id IN (
           SELECT record_id FROM loom.memory_record_fields FINAL
           WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -452,6 +468,7 @@ def queue_keys_sql(
     after: bool,
     params: dict[str, Any] | None = None,
     owner_tags: Sequence[str] = (),
+    writer_term: str = "",
 ) -> str:
     """S-Q1 for `f`, over the decision rows and records the namespace condition `names`
     keeps and the review records of the names `key_names` holds (`label_scope.key_sql`), each
@@ -462,7 +479,9 @@ def queue_keys_sql(
     a decision's owner left, and a review queue row serves no people of a `high`
     decision. The `owner_unadmitted` kind lists the decisions whose ids `params` binds as
     `unadmitted`. The decisions the caller confirmed are theirs when `params` names a
-    caller."""
+    caller. `writer_term`, the request's `writer_hidden` term ('' for none), leaves out of
+    the `returned` and `people_lead` kinds an active record whose writer's memory row the
+    request does not read."""
     params = {} if params is None else params
     narrow = (_URI if f.source_uri else "") + (_KEY if f.memory_key else "")
     flags = {None: "", True: " AND has_flags", False: " AND NOT has_flags"}
@@ -505,7 +524,12 @@ QUALIFY 1{_AFTER if after else ""}
 ORDER BY item_time DESC, memory_key ASC, mid ASC
 LIMIT {{limit_plus_one:UInt32}}
 {_SETTINGS}"""
-    return sql.replace("/*names*/", names).replace(_KEY_NAMES, key_names)
+    hidden = f" AND {writer_term}" if writer_term else ""
+    return (
+        sql.replace(_WRITER_HIDDEN, hidden)
+        .replace("/*names*/", names)
+        .replace(_KEY_NAMES, key_names)
+    )
 
 
 def queue_keys_params(
@@ -571,7 +595,9 @@ async def queue_keys(
     (whose items), `people_tags` (whose owned or decided decisions) and `caller` (whose
     confirmations, '' for no caller) are what `participant_mine` keeps; `owner_tags` the
     departed owners' tags the `owner_inactive` kind matches, and `unadmitted` the ids of
-    the decisions the `owner_unadmitted` kind lists."""
+    the decisions the `owner_unadmitted` kind lists. The statement applies the request's
+    label scope after it reads, so the request's store figures are held back under that
+    scope before it (`request_work.decided_scope`)."""
     params = queue_keys_params(
         org,
         namespace,
@@ -585,9 +611,19 @@ async def queue_keys(
     )
     if "owner_unadmitted" in f.kinds:
         params["unadmitted"] = list(unadmitted) or [""]
-    names, key_names = await label_scope.terms(params, org=org, targets=[namespace])
+    scope = await request_work.decided_scope(org, [namespace])
+    names = label_scope.namespaces_sql(scope, params)
+    key_names = label_scope.key_sql(scope, params)
+    # The writers' rows of the records the page reads, at its one key when it names one.
+    at_key = ("memory_key = {memory_key:String}",) if f.memory_key else ()
     sql = queue_keys_sql(
-        f, names, key_names, after=after is not None, params=params, owner_tags=owner_tags
+        f,
+        names,
+        key_names,
+        after=after is not None,
+        params=params,
+        owner_tags=owner_tags,
+        writer_term=writer_hidden(scope, params, keyed=False, row_terms=at_key),
     )
     rows = await (ch or _default_client()).query_all(sql, params)
     keys = [
@@ -654,7 +690,8 @@ async def marked_keys(
     ch: _CHClient | None = None,
 ) -> MarkedPage:
     """One page of S-Q2 after the `(marked_at, mid)` position `after`; `total` covers
-    every page, and a page with no row counts nothing."""
+    every page, and a page with no row counts nothing. The request's store figures are held
+    back under its label scope before the statement, as for S-Q1."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -665,7 +702,7 @@ async def marked_keys(
         params["memory_key"] = memory_key
     if after is not None:
         params["ct"], params["ck"] = after
-    names, key_names = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key_names = await request_work.decided_terms(params, org=org, targets=[namespace])
     sql = marked_keys_sql(names, key_names, memory_key=bool(memory_key), after=after is not None)
     rows = await (ch or _default_client()).query_all(sql, params)
     marked = [MarkedKey(str(r["mid"]), r["marked_at"]) for r in rows]

@@ -14,7 +14,9 @@ reads by that scope:
 - `memory.bulk_set`'s read of the keepers an entry folds into (`bulk_set._bulk_identity_dupes`);
 - a page of session digests (`summary_pages.verified_summary_page`);
 - a report's citations and a stewardship item's heads (`reads.live_revisions`);
-- the stewardship items a list derives (`stewardship.attention`), before its first read.
+- the stewardship items a list derives (`stewardship.attention`), before its first read;
+- the one target `stewardship.get`, `stewardship.assign` and `stewardship.review` address
+  (`stewardship._target_events`), before its rows are read.
 
 A scope whose condition reads a label column holds the figures back whatever this replica
 knows yet of the org's labels; the plain filter holds them back where the org may hold a
@@ -73,6 +75,7 @@ from server.memory.store import (
     summary_pages,
 )
 from server.memory.store import decision_moves as decision_moves_store
+from server.memory.store import stewardship as stewardship_store
 from server.transport.http import server_timing_header
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, ddl_less_vector_codec, rows_read
@@ -655,6 +658,11 @@ async def _attention() -> Any:
     return await stewardship.attention(ORG, NS, datetime(2026, 1, 5))
 
 
+async def _target_read() -> Any:
+    """`stewardship.get`'s read of one target's rows of NS."""
+    return await stewardship._target_events(ORG, NS, ("memory", "k", "a"), 1)
+
+
 def _preview_input(**kw: Any) -> ErasureSpeakerPreviewInput:
     return ErasureSpeakerPreviewInput(
         org=ORG, namespaces=[NS], identifiers=SpeakerIdentifiersInput(emails=["p@x.io"]), **kw
@@ -665,6 +673,7 @@ def _preview_input(**kw: Any) -> ErasureSpeakerPreviewInput:
 # name of that read, and whether it judges what it serves by the request's scope.
 FIRST_READS: dict[str, tuple[Callable[[], Awaitable[Any]], Any, str, bool]] = {
     "stewardship.attention": (_attention, stewardship.store, "namespace_state", True),
+    "stewardship._target_events": (_target_read, stewardship_store, "target_events", True),
     "speaker_preview, a first page": (
         lambda: speaker_preview.speaker_preview(_preview_input(), caller=None),
         speaker_preview,

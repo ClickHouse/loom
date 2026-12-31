@@ -226,12 +226,25 @@ class Reader:
         return self._scopes[target]
 
     async def _labels_admit(self, row: store.Selected | store.Head) -> bool:
+        """Whether the caller's label scope of the row's target admits `row`, judged by its
+        label set, its entries (a capped shadow's sets are judged by them) and its
+        removals. A memory row, listed or a declared write's head, is judged with its writer
+        on the memory rows' terms, so the caller reads a row it wrote under a set it reads
+        on its own rows alone (`LabelScope.own_only`), and no version an open publication
+        request lets in, as the cited memories' heads are read
+        (`labelled_list._memory_heads`); a document names no writer."""
         scope = await self.scope(naming.target_of(row.namespace))
         cols = {
             "namespace": row.namespace,
             "label_set_id": row.label_set_id,
+            "input_namespaces": row.input_namespaces,
             "reach_removed": row.reach_removed,
         }
+        if row.table == "loom.memory":
+            cols["actor"] = row.writer
+            return label_scope.admits(
+                cols, label_scope.without_requested(scope), table="loom.memory"
+            )
         return label_scope.admits(cols, scope)
 
     async def served(self, rows: Iterable[store.Selected | store.Head]) -> None:

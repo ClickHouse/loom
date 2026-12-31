@@ -1102,7 +1102,7 @@ def test_the_stored_read_shape_is_pinned_to_its_kind(monkeypatch: pytest.MonkeyP
     body, whole = _plain_read()
     assert whole
     assert (m.KIND, sorted(body), sorted(body["facts"])) == (
-        "mentor_read/2",
+        "mentor_read/3",
         ["facts", "sessions", "skipped", "usage"],
         [
             "abstains",
@@ -1548,6 +1548,29 @@ def test_a_reader_is_never_told_a_read_stored_under_another_scope(
     stored_reads.rows.clear()
     stored_reads.put(dataclasses.replace(_READ_KEY, scope=_HIDDEN.digest), 0, told)
     assert _profile_as(PLAIN).facts == plain
+
+
+def test_a_read_the_earlier_build_stored_under_its_kind_is_never_served(
+    monkeypatch: pytest.MonkeyPatch, stored_reads: StoredAdvice
+) -> None:
+    """Fails when `m.KIND` is `mentor_read/2`, the kind of a build that counts an active
+    record by its own label alone, so a record whose writer's row a hidden reader does not
+    read: the reader would be told that build's stored count under the same scope digest
+    for up to two TTLs. This build reads the agent itself and stores its own read under its
+    own kind beside the earlier one, which that build still reads alone."""
+    _labels(monkeypatch)
+    _labelled_store(monkeypatch)
+    hidden = _profile_as(HIDDEN_A).facts
+    body, _ = _plain_read()
+    told = {**body, "facts": {**body["facts"], "records": 99}}
+    earlier = dataclasses.replace(_READ_KEY, kind="mentor_read/2", scope=_HIDDEN.digest)
+    m.reset_cache()  # another process, which finds only the earlier build's read stored
+    stored_reads.rows.clear()
+    stored_reads.put(earlier, 0, told)
+    assert _profile_as(HIDDEN_A).facts == hidden
+    own = dataclasses.replace(_READ_KEY, scope=_HIDDEN.digest)
+    assert set(stored_reads.rows) == {earlier, own}
+    assert stored_reads.rows[earlier][1] == told
 
 
 @pytest.mark.parametrize("caller", ["unresolved", "removals_past_max"])

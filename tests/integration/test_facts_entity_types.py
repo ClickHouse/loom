@@ -571,13 +571,18 @@ async def test_a_typed_search_reads_the_type_rows_of_its_own_user_alone() -> Non
     ]
 
 
-async def test_a_name_typed_only_through_its_cluster_is_found_by_the_facts_reads_alone() -> None:
+async def test_a_name_typed_only_through_its_cluster_is_found_by_the_facts_reads_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # Fails when the search widens its type set to identity clusters, or when the facts
     # reads stop typing a name by the votes of its cluster: the docs promise both.
     from server.memory.api.models_entity import EntityDecideInput
     from server.memory.app import after_write
     from server.memory.app.entity_decide import handle_entity_decide
+    from server.settings import settings
 
+    # A cluster not read within its slice leaves the names as written.
+    monkeypatch.setattr(settings, "latency_budget_multiplier", 100.0)
     org = unique_org("search-type-cluster")
     ns = f"cluster-{uuid.uuid4().hex[:8]}"
     await _register(org, ns, "entity_type", "account")

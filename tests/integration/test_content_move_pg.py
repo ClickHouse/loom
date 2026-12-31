@@ -11,27 +11,28 @@ step; a flip cut short before its commit leaves the namespace serving from the s
 one cut short after it is finished by the next run while erasures wait for it; queue rows
 parked at the epoch or stamped ahead of the source's clock reach the target; a namespace
 erasure before the flip aborts the move and drops what the target holds, whenever it read
-the namespace's row, and one after the flip drops both copies; a held erasure and the
-hold's release after the flip end versions on both copies, the hold's kept key on both; an
-org deletion's key step aborts an unflipped move, and its shard step waits for the target
-copy's drop; a move does not start under an erasure's key step; a restore of the target
-before the drop sets the namespace back on its source copy with what it took since,
-whether or not the flip's `draining` row landed there, and a restore of the org that held
-only that namespace there restores no backup; a move's drop and a set-back never both take
-the source copy, whichever comes first; the drop waits while a restore of the target runs,
-and a restore after the drop's claim refuses a backup older than the flip; a move does not
-flip onto a target a restore runs on, or that is not `active`; a foreign target is
-refused; and a namespace spreads over three shards by writer-bucket range, two splits and a
-change of bucket count apart, each shard holding the documents of its buckets alone and
-every read serving each document once, between a split's flip and its drop too, the shards'
-counts summing to the namespace's and a search ranking as on one shard; a split cut short
-goes on while its kept buckets take writes, its originals go with the documents that name
-them, a narrowed document admits the same callers on the target, and once its drop was
-claimed a restore of the target does not set it back; each shard a split spans comes back
-from its backup with its buckets alone; an erasure of a spread namespace reaches every shard
-it spans; and a user erasure between a split's flip and its drop, and the release leg's run
-of its waits, decide each moved document on the target, a step that read the directory
-before the flip by running again
+the namespace's row, and one after the flip drops both copies; a held erasure and the hold's
+release after the flip end versions on both copies, the hold's kept key on both, and one in
+a split's window reads each document's missing kept keys on its bucket's shard; an org
+deletion's key step aborts an unflipped move, and its shard step waits for the target copy's
+drop; a move does not start under an erasure's key step; a restore of the target before the
+drop sets the namespace back on its source copy with what it took since, whether or not the
+flip's `draining` row landed there, and a restore of the org that held only that namespace
+there restores no backup; a move's drop and a set-back never both take the source copy,
+whichever comes first; the drop waits while a restore of the target runs, and a restore
+after the drop's claim refuses a backup older than the flip; a move does not flip onto a
+target a restore runs on, or that is not `active`; a foreign target is refused; and a
+namespace spreads over three shards by writer-bucket range, two splits and a change of
+bucket count apart, each shard holding the documents of its buckets alone and every read
+serving each document once, between a split's flip and its drop too, the shards' counts
+summing to the namespace's and a search ranking as on one shard; a split cut short goes on
+while its kept buckets take writes, its originals go with the documents that name them, a
+narrowed document admits the same callers on the target, and once its drop was claimed a
+restore of the target does not set it back; each shard a split spans comes back from its
+backup with its buckets alone; an erasure of a spread namespace reaches every shard it
+spans; and a user erasure between a split's flip and its drop, and the release leg's run of
+its waits, decide each moved document on the target, a step that read the directory before
+the flip by running again
 (docs/architecture/content-shards.md#a-namespace-larger-than-a-shard)."""
 
 from __future__ import annotations
@@ -78,7 +79,7 @@ from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.legal_holds import Target
 from server.knowledge.domain.segments import Segment
 from server.knowledge.domain.sources import source_tag
-from server.knowledge.store import content_moves, content_postings, shard_writes
+from server.knowledge.store import content_moves, content_postings, shard_holds, shard_writes
 from server.knowledge.store import content_restores as restore_store
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
@@ -106,9 +107,11 @@ async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
 
         monkeypatch.setattr(writer_client, "ask_hand_over", ask_hand_over)
         monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
-        # The drop's fence: the directory caches' bound and the longest read.
+        # The drop's fence: the directory caches' bound and the longest read. The read bound
+        # stays high enough for the clock read before each leased write
+        # (`rmt_carry.measure_send_clock`) on a loaded runner.
         monkeypatch.setattr(settings, "acl_watermark_max_stale_seconds", 0.2)
-        monkeypatch.setattr(settings, "ch_timeout_read_s", 0.2)
+        monkeypatch.setattr(settings, "ch_timeout_read_s", 1.0)
         # A day's range would hold every row: a minute's makes the copy take several, and
         # a few postings a term range several of those.
         monkeypatch.setattr(settings, "content_move_range_seconds", 60)
@@ -635,6 +638,51 @@ async def test_a_held_erasure_and_its_release_after_the_flip_end_versions_on_bot
     assert released.holds == 1
     for shard in (target, source):
         assert await _newest_state(shard, after, FIRST) == "erased"
+
+
+async def test_a_held_erasure_in_a_splits_window_reads_each_documents_versions_on_its_shard(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """From a split's flip to its drop the source copy keeps the moved bucket's rows as they
+    were at the flip. A namespace erasure under a document hold reads the versions that lack
+    a kept key on the shard of each document's bucket alone, and the writer still puts a
+    moved document's kept key on the source copy; the version no hold keeps ends on both
+    copies."""
+    org = unique_org("cm-split-held")
+    source, target = shards.pooled
+    await directory_cases.place(org, "docs", source)
+    await cw.change_buckets(org, "docs", 2)
+    entry = await _now(org, "docs")
+    [kept] = _in_bucket(0, 2, "kept", 1)
+    held, free = _in_bucket(1, 2, "moved", 2)
+    writes = [_write(entry, u, f"notes {u}") for u in (kept, held, free)]
+    assert await cw.submit(entry, writes) == [None] * 3
+
+    async def pending(_run: Any, _backup: str) -> str:
+        return "a complete backup of the target shard that started after the flip"
+
+    monkeypatch.setattr(content_move, "_backed_up", pending)
+    assert (await content_move.move(org, "docs", target, buckets=(1, 1))).step == "flipped"
+    await _place(org, 1, Target("document", kept), Target("document", held))
+    shard_of = {id(await content_directory.writer_client(s)): s for s in (source, target)}
+    asked: list[tuple[int, list[bytes]]] = []
+    lacking = shard_holds.lacking
+
+    async def spy(c: Any, org_id: int, ns_id: int, holds: Any) -> list[shard_holds.Lacking]:
+        asked.append((shard_of[id(c)], sorted(k for k, _ in holds.docs)))
+        return await lacking(c, org_id, ns_id, holds)
+
+    monkeypatch.setattr(shard_holds, "lacking", spy)
+    assert await content_erasure.drop_namespaces(org, ["docs"], mark=_mark, saga="") == 1
+    assert sorted(asked) == sorted([(source, [doc_address(kept)]), (target, [doc_address(held)])])
+    after = await _now(org, "docs")
+    assert (after.ns_id, after.state) == (entry.ns_id, "active")
+    assert await _held_keys(source, after, kept) == [1]
+    assert await _newest_state(source, after, kept) == "live"
+    for shard in (target, source):
+        assert await _held_keys(shard, after, held) == [1]
+        assert await _newest_state(shard, after, held) == "live"
+        assert await _newest_state(shard, after, free) == "erased"
 
 
 @pytest.mark.parametrize("drained", [True, False], ids=["draining", "drain_not_landed"])
