@@ -34593,6 +34593,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       side; the mixed-version gate does not check this rule ([scrubbing
       history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
 
+1313. **Under the Postgres memory authority the link read of the hits a search annotates,
+      a session start lists and `memory.ask` grounds takes the ids of the memories served
+      at the hits' identities from the authority's heads** (no migration, no setting, no
+      stored form, no wire field; `code_links.live_links` reads them with
+      `pg_memory.served_ids_at` under the request's label scope, in place of a FINAL read
+      of `loom.memory` in ClickHouse, and reads their links through the `memory_id` index
+      as before). Both builds read N's schema and write the same rows. N-1's read takes
+      the ids from ClickHouse's copy of the heads, which follows the authority's, so the
+      two builds can answer the link of a memory differently until ClickHouse has applied
+      the memory's last write. The rows and bytes N reports for ClickHouse in
+      `Server-Timing` and in the ledger row (`out_ch_read_rows`, `out_ch_read_bytes`) no
+      longer hold a read of `loom.memory`, and its Postgres figures hold one statement for
+      each slice of the identities. Under ClickHouse alone both builds send the same
+      statements. A rollback needs no step. `tests/unit/test_code_link_reads_by_key.py`
+      and `tests/unit/test_pg_memory_reads.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
