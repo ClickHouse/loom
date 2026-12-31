@@ -31988,7 +31988,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_snapshot.py` and `tests/unit/test_label_scope.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1139. **A links read asks no reach for a row its label scope drops and keeps a check's
+1217. **A links read asks no reach for a row its label scope drops and keeps a check's
       notes only for a row it keeps, and an issue's keys take the aliases of the item at
       its address only where the caller may read it** (no migration, no setting, no wire
       field; no stored row changes shape; `item_links_read.visible`,
@@ -32030,7 +32030,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_bisect_causes.py` and `tests/unit/test_code_closing.py` check N's
       side; the mixed-version gate does not check this rule.
 
-1141. **A write in a request counts a live replaces edge only when the caller's label
+1218. **A write in a request counts a live replaces edge only when the caller's label
       scope admits its declaring document** (no migration, no setting, no stored form, no
       wire field; `link_targets.replacing`, `namespace_labels.each_scope_apart`,
       `document_links.declaring_namespaces`, `document_links.naming` with
@@ -32053,7 +32053,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_replacers_the_writer_reads.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1142. **A `replaced` close names its writer only to a reader of the replacer, and the
+1219. **A `replaced` close names its writer only to a reader of the replacer, and the
       document check counts it under no closer** (no migration, no setting, no stored
       form, no wire field, no statement; `marks_read._names_closer`,
       `check_rules.precision`). N serves a `replaced` close's `by`, `by_kind` and
