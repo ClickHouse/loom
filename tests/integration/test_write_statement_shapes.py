@@ -1028,7 +1028,17 @@ async def _sent_once(
     ) -> dict[str, Any]:
         request_id = secrets.token_hex(8)
         judged_as[request_id] = case or name
-        return dict((await post(name, body, request_id, headers)).json())
+        started = time.time()
+        answer = await post(name, body, request_id, headers)
+        # The setup and measured texts share names. Under Postgres the write can
+        # answer before it maps them, changing how many the next write has to map.
+        if (
+            authority == "postgres"
+            and op in {"memory.set", "knowledge.corrections.apply"}
+            and name in {"memory.set", op}
+        ):
+            await _logged(ch_client, f"{name} {request_id}", started, time.time())
+        return dict(answer.json())
 
     fills_caches, read = await _BODIES[op](call, ident)
     if authority == "postgres" and op in READS:
