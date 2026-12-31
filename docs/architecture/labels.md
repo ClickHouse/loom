@@ -402,6 +402,9 @@ alone, so a record can keep a removal its row lost. A record whose writer has no
 the key is judged by its own label. A record a later write superseded is judged by the
 label it was written with, as a closed version is under Postgres, and the counts of the
 records judge a record by its own label.
+`memory.record.conflicts` judges the two records a conflict row quotes the same way under
+either authority, by their own label and by their writers' rows, in its one statement
+(`record_query.record_conflicts`, [reading labelled rows](#reading-labelled-rows)).
 
 The head-state hash leaves the columns out, so it reads the same on builds with and
 without them. A namespace snapshot and an instance export carry a memory's entries and
@@ -1954,6 +1957,24 @@ The other labelled tables follow the same placement:
   record history serve nothing of one whose writer's newest `loom.memory` row there,
   deleted or not, carries an entry the request does not hold
   (`record_query.hidden_records`, [columns](#every-rewrite-carries-them)).
+- A record conflict row carries no label columns and quotes the values of the two
+  records its fold compared. While the condition leaves out rows of the namespace,
+  `memory.record.conflicts` takes a row only when both of its records are records of the
+  namespace whose own row the condition admits after `FINAL`, neither of them an active
+  record whose writer's memory row at the key carries an entry the request does not hold
+  (`record_query.record_conflicts`, which reads those rows as where a record history
+  starts reads them). The judgement runs before the page's `LIMIT`, so
+  the page and its `truncated` are those of a namespace that never held a record the
+  request may not read, and the request's store figures are held back before the
+  statement (`request_work.withhold_store_parts`). The statement then reads the
+  namespace's records and its writers' memory rows, once for both records of every row,
+  each read of records limited by the request's schema and key filters. Under the
+  Postgres authority ClickHouse's copy of the writers' rows trails their commits, so such
+  a request first waits at the namespace's delivery barrier, and answers 503
+  `PROJECTION_BEHIND` past the wait. A request whose condition leaves out no row of the
+  namespace reads the conflict rows alone and keeps its figures: no conflict row carries
+  a label or is stored in a derived shadow, so every viewer of the namespace reads every
+  row that read takes.
 - The session brief listing takes each brief's newest version, then the condition on it;
   a get, a delete and a close read a hidden brief as missing. A save reads the newest
   version whatever the caller may see (`held_current`), so it continues the revision
@@ -3078,9 +3099,30 @@ the request recorded a read: a bot that read nothing is not refused `derivation_
 and its text takes the row's label alone. It is refused as `memory.set` is, 503
 `derivation_pending` when a run record, a grant or the label state cannot be read, and 422
 `label_too_wide` or `per_item_label_over_limit`. A revision that sends no content (a
-`char_limit`, a revival) reads no run and keeps the row's label. An in-process revision
-the server makes (a fact scope's tags, the decision miner's, an accepted change request)
-computes none either.
+`char_limit`, a revival) reads no run and keeps the row's label.
+
+An accepted change request (`memory.change_request_decide`) writes the text an agent asked
+for as the accepting person's revision, labelled as their `memory.update_by_id` of that
+text (`update.revise_fetched_row`): their label is joined with the row's as below, and the
+accept is refused, and counted under its own op, as `memory.update_by_id` is. Over a row
+of the target whose joined label only the derived shadow carries, it is `memory.set`'s
+write there under the row's memory id, held to the version the person read: a write or
+delete since, of the tags or the pin alone included, refuses it 503
+(`write._refuse_moved_revision`), which the accept answers as `MEMORY_MOVED` with the
+memory as it is now, or not found for a memory deleted since; a 503 over the version they
+read is passed on, for a resend to read again. What the requesting agent's run read is not
+in the label. `memory.apply_everywhere`, its undo included, writes the row's tags less or
+plus its scope and adds no text of its own: as `memory.lock` does, it keeps the row's
+label where the row is stored and reads no run. The decision miner's tag writes (a
+`source-changed` flag, the repository's tag, a rolling copy's window tag) are revisions
+the server makes for no request: they read no run of a request the miner runs in, and
+carry the label the miner derives for the rows it writes (`labels.derive_label`): the
+document's, which the tags are drawn from, joined for a candidate's row with that of the
+decisions its placement showed the model, as the miner's `decision.record` of the row
+carries it. That label is joined with the row's as below, so a tag write narrows the row's
+readers by a removal the document passes on and never widens them; a document that drops
+nothing leaves the row's label as it is, and a label the row cannot carry refuses the
+write, which the run reports, with nothing written.
 
 The writer's label is joined with the label of the head the version is written over
 (`write.revised_label`): the head a conditional revision re-reads under the key's lock,
@@ -3289,8 +3331,9 @@ account of its label:
   turn (`stores_turns`) with the per-item outcome alone, it stores content without a
   computed label yet (one of these marked `per_item_only` still takes the outcome its
   item reads settle, [outcomes](#outcomes)), it rewrites a row it read with the content
-  it sends under the writer's label joined with the row's (`REVISES`: `memory.update`,
-  `memory.update_by_id`, `memory.amend` and `memory.move`, [revisions](#revisions)), it
+  it sends, or a change request's text it accepts, under the writer's label joined with
+  the row's (`REVISES`: `memory.update`, `memory.update_by_id`, `memory.amend`,
+  `memory.move` and `memory.change_request_decide`, [revisions](#revisions)), it
   computes a label and stores its row in the namespace itself, refusing a label that names
   a namespace (`IN_NAMESPACE`: `memory.record.write`, [typed records](#typed-records)), or
   it stores content a client carries in, labelled from what its caller's runs read and
@@ -3299,8 +3342,9 @@ account of its label:
   field a tag or name rule calls content (`content_fields`), a string field no rule
   classifies (`unclassified`: input models need not classify their fields, so a text field
   under any other name counts), or when a hook sends it session text (`session_content`).
-  An op that takes no content and stores rows built from rows it
-  read (a copy, a merge, a promotion) is listed in `DERIVES` with whether its rows carry
+  An op that takes no content and stores rows built from rows it read (a copy, a merge, a
+  promotion, `memory.apply_everywhere`'s revision) is listed in `DERIVES` with whether its
+  rows carry
   their sources' labels or are stored unlabelled; no check finds such an op, so the list
   is kept by review. An op sets at most one mark, and every marked op has an integration
   case (`tests/integration/label_store_cases.py`). An ingest op that names a source
@@ -3386,7 +3430,8 @@ person. Who reads such a decision is the current list of the item it governs fro
   before a decision's current one stores the removals of the decision's row on its
   closed record. A record write that carries a label, or folds over a record that does,
   writes no conflict row: `loom.memory_record_conflicts` has no label columns, and
-  `memory.record.conflicts` serves it to every viewer of the namespace.
+  `memory.record.conflicts` serves a row to every viewer of the namespace who reads both
+  of its records ([reading labelled rows](#reading-labelled-rows)).
 - **Postgres record heads.** Under the Postgres memory authority, whatever label a record
   head stores, a live record read judges a record by its writer's row (`pg_records`), and
   a record write judges the head it replaces by that row too. It folds onto the head only
@@ -3450,6 +3495,23 @@ person. Who reads such a decision is the current list of the item it governs fro
   nothing is mined and the run reports why: a decision's record is kept only beside its
   writer's row in the namespace itself, so a decision stored in the derived shadow would
   lose its record.
+- **Documents stored apart.** A document whose own label names a namespace or a person,
+  or carries items, is stored in the namespace's derived shadow, and no run mines it. A
+  run has no caller, so it is served the namespace's own document alone; it reads the
+  shadow's head, without its text, only to say why. `loom decisions extract` of an
+  address whose only live document is there exits 1 before any chunk read or model call,
+  and its error says the document is stored apart, naming the address it was given and
+  nothing of the label (`document_reads.stored_apart`). An address with no live document
+  under either name answers `no live document`, and so does a copy of an assigned source
+  nobody verified within the bound, which no read serves: its shadow is not read. The
+  `decision_mining` worker's scan and backfills read each home's derived shadow beside
+  the home and give such a document no mining row (`decision_mining._stored_apart`). The
+  pass's outcome in `loom.worker_status` counts in `stored_apart` the documents of its
+  sources the pass found there with no live document at their address in the home, and
+  names none of them. A document beside a live one in the home, such as a person's kept
+  version, is not counted, since the home's document is mined. A pass counts each such
+  document it reads, so one the next scan reads again (written within the scan's clock
+  margin, or written again) counts in both.
 - **Waits.** A label that cannot be stored yet (`rollout_incomplete`) or read
   (`derivation_pending`) stops the run too, as a wait (`ExtractReport.label_wait`), and so
   do removals until every live build keeps them on a decision's record

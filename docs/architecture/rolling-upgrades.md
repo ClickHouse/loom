@@ -32015,42 +32015,48 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1218. **A revision that sends content stores the writer's label joined with its row's**
       (no migration, setting or wire field; the label a revised row stores, where it is
       stored, the audit receipt and the refusals of `memory.update`,
-      `memory.update_by_id`, `memory.amend` and `memory.move` differ by build). On N a
-      revision that sends content, and an amend's correction, is labelled as `memory.set`
-      labels a write: the writer's label, computed from what the request's runs read, on
-      an implicit `labels: []` when they recorded none, joined with the row's and settled
-      for the outcome the row holds (`write.revised_label`). It is refused, with nothing
-      stored, where it would change the row's kept entries or the user a person entry
-      files it under (422 `renamed_readers`, or `person_entry_user` over another user's
-      row), where a kind's or a decision's row of the namespace, or one the revision tags
-      a decision, cannot carry it (422 `label_too_wide` with `cause` `record`), and as
-      `memory.set` refuses a label (503 `derivation_pending`). Over a row of the target
-      whose label only the derived shadow carries, `memory.update` and
+      `memory.update_by_id`, `memory.amend`, `memory.move`, an accept of
+      `memory.change_request_decide` and the decision miner's tag writes differ by build).
+      On N a revision that sends content, and an amend's correction, is labelled as
+      `memory.set` labels a write: the writer's label, computed from what the request's
+      runs read, on an implicit `labels: []` when they recorded none, joined with the
+      row's and settled for the outcome the row holds (`write.revised_label`). It is
+      refused, with nothing stored, where it would change the row's kept entries or the
+      user a person entry files it under (422 `renamed_readers`, or `person_entry_user`
+      over another user's row), where a kind's or a decision's row of the namespace, or
+      one the revision tags a decision, cannot carry it (422 `label_too_wide` with `cause`
+      `record`), and as `memory.set` refuses a label (503 `derivation_pending`). Over a
+      row of the target whose label only the derived shadow carries, `memory.update` and
       `memory.update_by_id` hand the revision to `memory.set`, held from its read to its
       commit to the heads the revision read (503 `ADMISSION_CONTENDED` over another
       version), which stores it in the shadow under the row's memory id, supersedes the
       row, records the request's idempotency key on the version (`client_op_id`) and,
       under Postgres, commits the key in its own commit; `memory.amend` refuses it (422
-      `amend_stored_apart`). Under Postgres a revision commits its key with no fleet
-      gate, in place or through `memory.set` (rule 517). A move that overrides `tags` or
-      `entities` without a `value` takes the mover's label and refusals as one with a
-      `value` does (rule 1157), and a move's dry run answers the label and redirect
-      refusals its move would give. N-1 stores no label of the writer's reads for these:
-      beside N, a revision or such a move that N-1 serves stores the writer's text under
-      the row's label in place, and N-1's dry run previews a move N refuses, as before
-      the upgrade. A keyed resend that N-1 serves after N handed the revision to
-      `memory.set` reads the shadow version as the head and answers it from the key that
-      version records, and under Postgres answers a `memory.update` from the committed
-      key, as N does. Under Postgres N answers a committed `memory.update_by_id` key
-      whose revision a derived shadow holds on the shadow's target, the namespace its
-      handler admits the caller on (`idempotency._committed_hit`). N-1 answers it on the
-      shadow's name, which no caller holds a role on, so a resend N-1 serves after the
-      stored answer was lost runs as a call sent with no key and writes the revision
-      again, as N-1 does for a revision in place of a row a shadow holds. Either build
-      reads the rows the other stores as the labelled rows they are, so a rollback needs
-      no step and a row N stored keeps its label on N-1; no operator step is needed.
-      `tests/unit/test_labelled_row_rewrites.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      `amend_stored_apart`). An accept of a change request is labelled, refused and handed
+      to `memory.set` as the accepting person's `memory.update_by_id` of its text, and
+      answers `MEMORY_MOVED` for a memory changed since their read, or not found for one
+      deleted, whichever way it is stored; the decision miner's tag writes carry the label
+      it derives for the rows it writes (`labels.derive_label`), joined with the row's.
+      Under Postgres a revision commits its key with no fleet gate, in place or through
+      `memory.set` (rule 517). A move that overrides `tags` or `entities` without a
+      `value` takes the mover's label and refusals as one with a `value` does (rule 1157),
+      and a move's dry run answers the label and redirect refusals its move would give.
+      N-1 stores no label of the writer's reads for these: beside N, a revision, an accept
+      or such a move that N-1 serves stores the writer's text under the row's label in
+      place, a miner's tag write N-1 makes keeps the row's label, and N-1's dry run
+      previews a move N refuses, as before the upgrade. A keyed resend that N-1 serves
+      after N handed the revision to `memory.set` reads the shadow version as the head and
+      answers it from the key that version records, and under Postgres answers a
+      `memory.update` from the committed key, as N does. Under Postgres N answers a
+      committed `memory.update_by_id` key whose revision a derived shadow holds on the
+      shadow's target, the namespace its handler admits the caller on
+      (`idempotency._committed_hit`). N-1 answers it on the shadow's name, which no caller
+      holds a role on, so a resend N-1 serves after the stored answer was lost runs as a
+      call sent with no key and writes the revision again, as N-1 does for a revision in
+      place of a row a shadow holds. Either build reads the rows the other stores as the
+      labelled rows they are, so a rollback needs no step and a row N stored keeps its
+      label on N-1; no operator step is needed. `tests/unit/test_labelled_row_rewrites.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 1219. **A shadow-stored decision's review projects and decides from the records its readers
       read** (no migration, no setting, no stored form, no wire field;
@@ -33054,7 +33060,65 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_head_draft_work.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1257. **`memory.list`, `memory.proposals` and `memory.history` serve a `high` decision
+1257. **A links read checks no item at the end of a row its owner check drops** (no
+      migration, no setting, no wire field; no stored row changes shape). N reads and
+      checks a page's aliases and heads in rounds (`item_links_read._end_heads`): the
+      owners, with what the ends of rows an item the read already admitted asserts are
+      found by; then what the other ends the check kept a row toward are found by; then
+      the item an alias names whose owner was still unchecked, once its check admits that
+      owner. N-1 reads every alias and head the page's rows name and checks them in one
+      call before the check drops rows, so a copy at a dropped row's end that the plan's
+      confirmation withholds is counted into the answer's coverage, a check that fails
+      there fails the read's plan and every search plan that follows it, a source is asked
+      about the copy, and the reach check of its namespace leaves its notes. While both
+      serve, a search whose link filter reads such a row may count a copy more, or serve
+      no mirrored copy after such a failed check, on N-1 and not on N, and after such a
+      failed check N-1 also leaves out the links of readable copies from `knowledge.get`
+      with `links` and from a search's link expansion, which N serves. After a failed
+      check at the end copy of a row the check kept, N still serves the links of the copy
+      owners its first round admitted, to ordinary items and to copies that round
+      admitted, which N-1 drops with the failed check. N rechecks a copy past its age in a
+      later round in what the earlier rounds' asks left of
+      `knowledge_live_search_timeout_s`: an end's copy after the owners', and a copy an
+      alias names after its asserter's, in a link audit's resolve
+      (`link_audits._readable`) too. So N may withhold such a copy as
+      `recheck_unavailable` and drop a link N-1 serves, and a later search plan starts
+      from the larger summed wait. On N a row only items already admitted assert takes up
+      to two rounds, and a row an owner checked on the page asserts up to three. A link
+      audit's resolve may so make a second head read per namespace and a second check,
+      which it runs as private work, so they count in no `ch` or `pg` part and in none of
+      the ledger row's statement figures. For
+      the reads rule 1125 (a links read counts in no request's work) lists, the `ch` and
+      `pg` parts of `Server-Timing` do not change; on any request the `app`, `handler`
+      and `provider` parts and the ledger row's latency may grow. A rollback needs no
+      step. `tests/unit/test_link_filters.py`, `tests/unit/test_item_links_read.py` and
+      `tests/unit/test_links_expand.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1258. **`memory.record.conflicts` serves a conflict row only to a request that reads both
+      of its records** (no migration, setting, stored form or wire field;
+      `record_query.record_conflicts`). Under a label scope that leaves out rows of the
+      namespace, N takes a conflict row only when both records it quotes are records of
+      the namespace whose own row the scope admits, neither of them an active record whose
+      writer's memory row at the key carries a removal the request does not hold, as
+      `memory.record.query` judges them (`record_query.hidden_records`). It judges them in
+      the conflict statement before its `LIMIT`, which then reads the namespace's records
+      and its writers' memory rows, limited by the request's schema and key filters, and
+      under the Postgres authority such a request first waits at the namespace's delivery
+      barrier for memory rows and answers 503 `PROJECTION_BEHIND` past it. N holds such a
+      request's store figures back before the statement
+      (`request_work.withhold_store_parts`), so its `Server-Timing` carries no `ch` part
+      and its ledger row no `out_ch_*`. Any other request reads the conflict rows alone on
+      both builds and keeps its figures. N-1 serves every conflict row of the namespace to
+      every viewer and keeps its figures. While both serve, a reader who lacks a removal is
+      served by N-1 the conflict rows, both values included, of a record N leaves out, and
+      the page and its `truncated` can differ by the replica that serves it. Both builds
+      read and write the same rows, so a rollback needs no step, and the upgrade needs no
+      operator step.
+      `tests/unit/test_record_conflicts_label_scope.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1259. **`memory.list`, `memory.proposals` and `memory.history` serve a `high` decision
       without its people tags, and the filters, tag counts and reports named here keep it
       under no person** (`548_sql_views_high_row_tags.sql`, which replaces two views and
       stores nothing; no setting; no wire field added or removed; no stored row changes

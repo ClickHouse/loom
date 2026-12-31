@@ -1767,7 +1767,7 @@ it resolves on the next read, with no job:
 - an entity address is a node of state `unresolved`, with the entity's kind;
 - a board address, `github://<owner>/projects/<n>`, is a node of state `unresolved` and
   kind `board`, since no item is stored at it (`github_boards.board_at`);
-- otherwise one alias read by key over the owner namespaces picks the alias of each key:
+- otherwise an alias read by key over the owner namespaces picks the alias of each key:
   a move before a lookup form before an external key, then the newest, then the first by
   namespace, address and asserting item. An alias counts only when the reader may read
   the item that asserts it, as a link's owner; in a mirror, whose source mappings name no
@@ -1781,10 +1781,27 @@ it resolves on the next read, with no job:
   the documents of the namespace it is shown in, and a link toward a labelled document's
   address finds it. An item the reader cannot read never decides where an end is found,
   so it never makes a readable link appear;
-- one head read per namespace answers the candidates, the aliases' owners and the new
-  link owners together; the first live head the reader may read wins, else a deleted one
-  (`gone`), else the row is dropped, as one that names nothing. A move names the end's
-  own address in `moved_from` only when the item it names is the one found;
+- the heads are read in rounds, one head read per namespace in each, and each round's
+  heads are checked before the next. The first reads the new link owners, with the
+  candidates and aliases' owners of the ends whose rows an item the read already
+  admitted asserts (the seed, an owner an earlier page admitted, or a finding's record
+  or a decision that owns the row and resolved). The next reads the candidates and
+  aliases' owners of the other ends the owner check kept a row toward, their aliases
+  read first. The item an alias names is read in the round of the alias's end when the
+  alias is a source's own mapping or its owner is one the read already admitted; only
+  an alias whose owner is still unchecked waits for the round after that check. The
+  read stops at a round that adds no head (`_end_heads`), so a row only items the read
+  already admitted assert takes up to two rounds, and a row an owner checked on the
+  page asserts up to three. No alias, head or check at the end of a row the owner
+  check drops is read or run. Each round's mirrored copies past their age are
+  rechecked in a call of their own after the earlier rounds', and the plan's asks
+  share one `knowledge_live_search_timeout_s` (`ReadPlan.confirm`): a copy waits only
+  what the earlier rounds' asks left, one no answer reaches in that time is withheld
+  as `recheck_unavailable`, which can drop its link, and a later plan of the request
+  starts from the summed wait (`ReadPlan.follow`). The first live head the reader may
+  read wins, else a deleted one (`gone`), else the row is dropped, as one that names
+  nothing. A move names the end's own address in `moved_from` only when the item it
+  names is the one found;
 - two links to one address asserted in different namespaces may so find different
   items, but an edge names its ends by address alone: among the links one read keeps,
   an address names the first live item a link toward it finds in key order, else the
@@ -1792,15 +1809,16 @@ it resolves on the next read, with no job:
   keeping the proofs its own end rests on. The `revision` a link names marks the node
   `revised` only when that link's own end found the item the node shows.
 
-The same alias read and head reads also look for the item each namespace asserting a link
-stores at the address the link's rows are read from, by that address's key and stored
-forms. It decides no end: the link's edge is masked under it
+The same alias and head reads also look for the item each namespace asserting a link
+stores at the address the link's rows are read from, by that address's stored forms
+and the aliases of its key that namespace holds, once the owner check kept a row of the
+link. It decides no end: the link's edge is masked under it
 ([field classes](sharing.md#field-classes)) when the reader may read it and an item of
-its namespace that asserts the link. A row the item read itself asserts names its address
-for this lookup only where a row of the same relation, direction and other end key
-carries an attribute: an edge with none holds no text to mask. Nothing is looked for at
-the address of an entity, a board, a finding's record or a decision. A page whose ends
-are no items makes the two reads for it.
+its namespace that asserts the link. A row the item read itself asserts names its
+address for this lookup only where a row of the same relation, direction and other end
+key carries an attribute: an edge with none holds no text to mask. Nothing is looked for
+at the address of an entity, a board, a finding's record or a decision. A page whose
+ends are no items makes the two reads for it.
 
 Each end key is bound as one parameter of its arm, 128 arms to a statement. The alias
 keys and a namespace's head addresses are cut to what one form field carries
@@ -1834,13 +1852,16 @@ copy is never read. A mirrored copy the caller did not name is readable, as the 
 of a link or as the item that asserts a link or an alias, only where search and listing
 also show it to the caller ([who discovers a copy](access-lists.md#who-discovers-a-copy),
 `ReadPlan.discoverable`); the item a read starts from is found by its address, by the
-read check alone. A row is kept only when its owner is live and readable and its other
-end resolved, and only then is it joined into a link and counted: `degree`, a cut's
-`remaining` and every cursor count readable links alone. A decision address resolves to
-no head and its owner has none, so a lineage row is dropped and counted nowhere. A node
-shows the namespace a reader reads an item in, a mirrored copy's registration rather than
-its mirror, and never a copy's suffix, and the kind of source that wrote it, read once
-for the seed and the nodes an answer serves.
+read check alone. Since the end of a row the owner check drops is never read or checked,
+no copy withheld there is counted into an answer's coverage, no failed check of it fails
+the plan, no source is asked about it and no note of its namespace's reach reaches the
+request: those follow the rows the reader may read alone. A row is kept only when its
+owner is live and readable and its other end resolved, and only then is it joined into a
+link and counted: `degree`, a cut's `remaining` and every cursor count readable links
+alone. A decision address resolves to no head and its owner has none, so a lineage row is
+dropped and counted nowhere. A node shows the namespace a reader reads an item in, a
+mirrored copy's registration rather than its mirror, and never a copy's suffix, and the
+kind of source that wrote it, read once for the seed and the nodes an answer serves.
 
 A mirrored copy an answer serves, as a node, as the copy whose alias named a node, or
 as the item asserting a served link, keeps the admission its check returned. A link
@@ -2370,7 +2391,11 @@ counts' leg reads `sources_unread`, and a listing page's `set_changed` reads unk
 where its scope digests as on the first page and no document of the namespaces' own was
 written since, named `search.query: set_changed_unread (mirror_unread)`, as under any
 failed plan. The asks of the search's plan wait what the filters' plans left of
-`knowledge_live_search_timeout_s`: its waited time starts at the sum of theirs.
+`knowledge_live_search_timeout_s`: its waited time starts at the sum of theirs. A
+filter's links read reads and checks no item at the end of a row its owner check drops
+([resolution](#resolution-and-visibility)), so the copies it counts into the search's
+coverage and the state of the plans it hands on are the same whether or not a row the
+reader may not read names a copy.
 
 Every refusal names the field and the narrowing to send; one past a count also names the
 count, and the setting that holds it when one does. `search.query` compiles the filters
