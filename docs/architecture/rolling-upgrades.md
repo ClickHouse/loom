@@ -34149,7 +34149,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_unkeyed_scan_store_figures.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1267. **`memory.record.query` judges a record by its writer's memory row before its
+1298. **`memory.record.query` judges a record by its writer's memory row before its
       `LIMIT`** (no migration, setting, stored form or wire field;
       `record_query._build_record_query`, `_build_record_query_at`,
       `record_history_start`). Under a label scope that leaves out a removal of the
