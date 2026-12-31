@@ -1090,14 +1090,15 @@ the reads built from its locate (`head_versions_by_keys`, `label_heads_by_keys`)
 `statuses_by_ids`, `versions_by_ids`, `heads_by_ids` and its read of a namespace's own rows
 (`own_heads_by_ids`, which reads no shadow, so only the removed rows its scope leaves out
 count), and `live_heads` over named namespaces, which `served_heads_by_ids` finds the pair
-of `memory.dedup_resolve` by, hold the request's store figures back (`request_work.withhold_store_parts`) when the scope they
-read under can leave such a row out: its condition reads a label column
-(`LabelScope.reads_labels`), or it is the scope of a derived shadow's own name, which keeps
-every row there. Under either memory authority such a `memory.get`, `memory.get_by_id`,
-`memory.bulk_get`, `memory.statuses` or `memory.dedup_resolve` carries no `ch` or `pg` part
-in `Server-Timing`, and its ledger row no statement count, rows or bytes read. The scope
-decides before the read, whatever it finds. A read under the plain filter names no shadow
-and leaves out no row of its target, so it keeps them.
+of `memory.dedup_resolve` by, hold the request's store figures back
+(`request_work.withhold_store_parts`) when the scope they read under can leave such a row
+out: its condition reads a label column (`LabelScope.reads_labels`), or it is the scope of
+a derived shadow's own name, which keeps every row there. Under either memory authority
+such a `memory.get`, `memory.get_by_id`, `memory.bulk_get`, `memory.statuses` or
+`memory.dedup_resolve` carries no `ch` or `pg` part in `Server-Timing`, and its ledger row
+no statement count, rows or bytes read. The scope decides before the read, whatever it
+finds. A read under the plain filter names no shadow and leaves out no row of its target,
+so it keeps them.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
@@ -1185,20 +1186,23 @@ and a share read the row they revise by), the read of a key's versions under bot
 `memory.update_by_id`, `memory.unpin` and `memory.delete` alike;
 `label_heads_by_identity_keys`, which `labels.key_pairs` reads for `memory.bulk_set`;
 `records.active_records_of_key`; `settling_heads_by_ids`, the shared heads of ids a change
-request is filed and decided on) and a Postgres `memory.record.write` of a key, whose
-transaction reads the key's head. What the write does next follows a version its caller is
-not served too. Under ClickHouse a record read under a scope that leaves removed rows out
-judges each record by its writer's row through `label_heads_by_identity_keys`
+request is filed and decided on, which also settle the open requests
+`memory.change_requests` lists, its open total and the `change_request` kind of
+`namespace.worklist`) and a Postgres `memory.record.write` of a key, whose transaction
+reads the key's head. What the write does next follows a version its caller is not served
+too. Under ClickHouse a record read under a scope that leaves removed rows out judges each
+record by its writer's row through `label_heads_by_identity_keys`
 (`record_query.hidden_records`), so it holds them back as well; under Postgres
-`pg_records.hidden_heads` judges the records inside its one statement, which runs whether or
-not it hides one, and holds nothing back. In an org with no label set and no removal entry
-no row is hidden from any reader, and those requests keep their figures. Whether a write's
-answer carries them then tells one fact of the org, that it has held a labelled row, which
-does not clear, as a keyed call's ledger row arguments tell it (`gates.note_key_org`).
-Another replica learns of the org's first label set or removal entry when it sees the org's
-watermark move, up to `acl_watermark_poll_seconds` after the write that stored it
-(`grant_cache.org_value`); until then that replica's answers keep their figures, as for an
-org with no labelled row. Private work counts no statement and holds nothing back.
+`pg_records.hidden_heads` judges the records inside its one statement, which runs whether
+or not it hides one, and holds nothing back. In an org with no label set and no removal
+entry no row is hidden from any reader, and those requests keep their figures. Whether a
+write's answer carries them then tells one fact of the org, that it has held a labelled
+row, which does not clear, as a keyed call's ledger row arguments tell it
+(`gates.note_key_org`). Another replica learns of the org's first label set or removal
+entry when it sees the org's watermark move, up to `acl_watermark_poll_seconds` after the
+write that stored it (`grant_cache.org_value`); until then that replica's answers keep
+their figures, as for an org with no labelled row. Private work counts no statement and
+holds nothing back.
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only

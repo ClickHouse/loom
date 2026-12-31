@@ -587,6 +587,7 @@ Loom omits the database details from `Server-Timing` if the request:
 - sweeps with a blacklist pattern (`blacklist.sweep`, or `blacklist.add` with `sweep`);
 - reads memory by key or id under a label scope that can leave out a version at the key;
 - or, in an org that may hold a labelled row, reads a key's head or versions for a write
+  or a change request's settling
   ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 
 The ledger row of a request keeps the store figures `Server-Timing` leaves out for a
