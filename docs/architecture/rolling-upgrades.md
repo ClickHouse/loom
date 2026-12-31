@@ -29814,22 +29814,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       delivery once an operator releases or deletes it). Operator step: once N serves alone,
       run again with N each user erasure that completed while an N-1 replica served since N
       first served, a rollback's included, so that no such delivery or marker keeps the
-      user's name; a user erasure requested again also erases what the user wrote since. On
-      N a read of ClickHouse that waits for publication for a caller (`memory.list`, a
-      past-time read, `memory.definitions.disputes`, the namespace inventory and the other
-      callers that pass `scope`) waits, in the derived shadow of each target whose label
-      sets its scope reads on `loom.memory` and that it does not list, for the owed
-      deliveries and markers whose writer is its caller's token actor, reading at most 1,000
-      of each kind in a name and reading again while a name holds more of the caller's own,
-      so a read right after the caller's labelled write, stored in the shadow, lists it or
-      answers 503 `PROJECTION_BEHIND` past the wait. Another writer's revision there holds
-      no N read, counts toward no bound and names no parked write. A delivery or marker N-1
-      wrote names no writer, so N does not wait for it, as N-1 does not: a labelled write
-      N-1 committed can be left out of an N read right after it. N-1 waits for the names it
-      lists alone, so its read can answer before ClickHouse holds such a write and leave it
-      out. While both builds serve, a read right after a labelled write can list it or leave
-      it out, or answer 503, by the replicas that committed and served it. A rollback leaves
-      the columns and the indexes, which N-1 ignores.
+      user's name ([upgrade procedure](../operations/upgrades.md#upgrade-procedure),
+      step 28); a user erasure requested again also erases what the user wrote since. On N a
+      read of ClickHouse that waits for publication for a caller (`memory.list`, a past-time
+      read, `memory.definitions.disputes`, the namespace inventory and the other callers
+      that pass `scope`) waits, in the derived shadow of each target whose label sets its
+      scope reads on `loom.memory` and that it does not list, for the owed deliveries and
+      markers whose writer is its caller's token actor, reading at most 1,000 of each kind
+      in a name and reading again while a name holds more of the caller's own, so a read
+      right after the caller's labelled write, stored in the shadow, lists it or answers 503
+      `PROJECTION_BEHIND` past the wait. Another writer's revision there holds no N read,
+      counts toward no bound and names no parked write. A delivery or marker N-1 wrote names
+      no writer, so N does not wait for it, as N-1 does not: a labelled write N-1 committed
+      can be left out of an N read right after it. N-1 waits for the names it lists alone,
+      so its read can answer before ClickHouse holds such a write and leave it out. While
+      both builds serve, a read right after a labelled write can list it or leave it out, or
+      answer 503, by the replicas that committed and served it. A rollback leaves the
+      columns and the indexes, which N-1 ignores.
       `tests/unit/test_reads_wait_for_readable_revisions.py` checks N's side, and the
       `integration-postgres` job runs N's statement
       (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not

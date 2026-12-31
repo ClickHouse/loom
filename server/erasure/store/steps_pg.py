@@ -3286,7 +3286,7 @@ async def scrub_pg_principals(
     rewrite after this finds every copy. A page holds its heads' locks to its commit, so a
     commit of one of them waits for one page, not the whole rewrite. Before the pages, it
     writes `<erased>` in the writer of each delivery and delivery marker of the org that
-    names the user, with `before` of one committed before that time (`_rewrite_writers`).
+    names the user, with `before`, only those committed before it (`_rewrite_writers`).
     Only the last page marks the step, so a Postgres restore to a point between two pages
     leaves it unmarked and the replay runs it again. The heads and journal rows rewritten,
     not the deliveries and markers (`_rewrite_writers`); nothing without the Postgres

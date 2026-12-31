@@ -3097,6 +3097,27 @@ Upgrading to the first release after 1.4 does not roll: it is
     `stale_term` worklist kind. Until every live replica runs the migration, a register
     that sends `code_refs` answers 503 `rollout_incomplete`
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 588).
+28. A deployment of the Postgres authority that moves to a build naming who committed each
+    revision in its memory delivery and delivery marker (`212_delivery_writer.sql`), a roll
+    forward after a rollback included: once the newer build serves alone, run again each
+    user erasure that completed while a replica of an older build served since the newer
+    build first served. An older build's saga does not read the `actor` column of
+    `loom.memory_deliveries` and `loom.memory_unconfirmed`, and its census does not count
+    it, so it verifies clean while a delivery or marker the newer build wrote keeps the
+    user's name there until the delivery lands, the marker is confirmed, or an operator
+    releases or deletes a parked delivery
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1141). As in step 10, a
+    user erasure requested again also erases what the user wrote since. These are the user
+    erasures completed since `<start>`, the time in UTC the newer build first served (the
+    `user_id` rows of `loom.erasure_requests`, kept 90 days). A row does not name the build
+    that ran its saga, so the list can also hold erasures the newer build completed, which
+    need no second run:
+
+    ```sql
+    SELECT id, org, scope_value, completed_at FROM loom.erasure_requests FINAL
+    WHERE scope_type = 'user_id' AND status = 'completed' AND completed_at >= '<start>'
+    ORDER BY completed_at
+    ```
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
@@ -4363,6 +4384,11 @@ fed; request again each one run without `purge` once the newer build serves, as 
 An erasure the previous build runs leaves the user's principal and run on the usage
 labels, or the namespace's usage events; run it again once the newer build serves, as in
 step 19 (rule 72).
+
+Under the Postgres authority, a user erasure the previous build runs leaves the user's
+name as who committed the revisions of the memory deliveries and delivery markers the
+newer build wrote; run it again once the newer build serves alone, as in step 28
+(rule 1141).
 
 An erasure the previous build completes once entity types exist leaves the type rows in
 its scope, which hold entity names from the erased memories; once the newer build serves

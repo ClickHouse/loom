@@ -446,8 +446,8 @@ async def test_the_postgres_scrub_rewrites_the_writer_each_delivery_and_marker_n
     there and its earlier writer in its journal row, so the commits a page rewrites by the
     journal miss it. Fails too when it rewrites them after the pages, or the markers
     before the deliveries, whose clear writes a marker with the delivery's writer; when it
-    locks them out of a clear's order; or when a bound repair dates them by other than the
-    commit."""
+    locks them out of a clear's order; or when a bound repair dates them by other than
+    their `committed_at`."""
     conn = _ScrubConn()
     _scrubbing(monkeypatch, conn)
     assert await steps_pg.scrub_pg_principals("o", ["bo"]) == 0

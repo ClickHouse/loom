@@ -625,8 +625,8 @@ async def _commit_as(key: str, earlier: str, writer: str) -> tuple[str, str, int
         protection=frozenset(),
         follow_ups=True,
     )
-    [seq] = committed.seqs
-    return seq
+    [key] = committed.seqs
+    return key
 
 
 async def test_a_commits_delivery_and_its_marker_name_who_committed_it(
@@ -716,9 +716,10 @@ async def test_a_user_erasure_rewrites_the_writer_their_deliveries_and_markers_n
     whole, which leaves its marker; another person, `human:JOSÈ@x.io`, committed the same.
     In a database of the C locale, where Postgres keeps the `É` a fold leaves, the user
     erasure's census counts the user's delivery and marker for `josé@x.io`, its principal
-    step writes `<erased>` in both, and the census then counts none. Fails when the
-    erasure widens the spellings by the heads' and journal's values alone and misses
-    them, when it rewrites the other person's, or when the census misses either table."""
+    step writes `<erased>` in both, every other column and row of both tables read back
+    as it was, and the census then counts none. Fails when the erasure widens the
+    spellings by the heads' and journal's values alone and misses them, when it rewrites
+    the other person's or any other column, or when the census misses either table."""
     from server.erasure.domain.scopes import ERASED, WRITER
     from server.erasure.store import memory_names, steps_pg
 
@@ -748,27 +749,34 @@ async def test_a_user_erasure_rewrites_the_writer_their_deliveries_and_markers_n
             await pg_memory.complete_each(
                 [pg_memory.Clear(cleared, pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW)]
             )
-        written = (
-            "SELECT 'delivery' AS kind, actor FROM loom.memory_deliveries WHERE org = $1 "
-            "UNION ALL SELECT 'marker', actor FROM loom.memory_unconfirmed WHERE org = $1"
+        # Every column of every delivery and marker of the org (namespace "n"), in key order.
+        tables = {
+            "delivery": "SELECT * FROM loom.memory_deliveries WHERE org = $1 ORDER BY seq",
+            "marker": "SELECT * FROM loom.memory_unconfirmed WHERE org = $1 ORDER BY id",
+        }
+
+        async def written() -> dict[str, list[dict[str, Any]]]:
+            out: dict[str, list[dict[str, Any]]] = {}
+            for kind, sql in tables.items():
+                out[kind] = [dict(r) for r in await pg.fetch(sql, ORG)]
+            return out
+
+        before = await written()
+        stored = sorted((kind, r["actor"]) for kind, rows in before.items() for r in rows)
+        assert stored == sorted(
+            [("delivery", user), ("delivery", other), ("marker", user), ("marker", other)]
         )
-        stored = sorted((r["kind"], r["actor"]) for r in await pg.fetch(written, ORG))
-        assert stored == [
-            ("delivery", user),
-            ("delivery", other),
-            ("marker", user),
-            ("marker", other),
-        ]
 
         residue = await steps_pg.pg_residue(ORG, "user_id", "u", spellings=[spelling])
         assert {k: residue[k] for k in census} == dict.fromkeys(census, 1)
         # The user wrote no head or journal row: the step counts the memory rows alone.
         assert await steps_pg.scrub_pg_principals(ORG, [spelling]) == 0
-        stored = sorted((r["kind"], r["actor"]) for r in await pg.fetch(written, ORG))
+        # Each row as it was, but for the user's writer.
         erased = f"human:{ERASED}"
-        assert stored == sorted(
-            [("delivery", erased), ("delivery", other), ("marker", erased), ("marker", other)]
-        )
+        assert await written() == {
+            kind: [{**r, "actor": erased} if r["actor"] == user else r for r in rows]
+            for kind, rows in before.items()
+        }
         # The journal rows keep their writer.
         journal = await pg.fetch("SELECT actor FROM loom.memory_journal WHERE org = $1", ORG)
         assert {r["actor"] for r in journal} == {ann}
