@@ -304,7 +304,8 @@ class _Deleting(_Suspending):
     """The router's routes, with org.delete as the router answers it (`router.orgs.delete`):
     one call suspends the org and schedules its deletion, `immediate` or a call past its
     `delete_after` moves it to `deleting`, a resend answers the row as it is, a reissue
-    replaces only the receipt's hash, and a reactivation cancels the schedule."""
+    replaces only the receipt's hash, a call that would write a row at another version
+    than the one it names is refused, and a reactivation cancels the schedule."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -338,12 +339,17 @@ class _Deleting(_Suspending):
             past = row["state"] == "suspended" and after is not None
             past = past and datetime.fromisoformat(after) <= datetime.now(UTC)
             retired = row["state"] in ("deleting", "deleted")
+            stale = body["version"] not in (None, row["version"])
             if body["reissue"]:
+                if stale:
+                    raise PreconditionFailedError("stale", reason="version")
                 row["delete_receipt_sha256"] = body["delete_receipt_sha256"]
                 row["version"] += 1
                 return self._answer(row)
             if not past and (retired or body["due"] or (after and not body["immediate"])):
                 return self._answer(row)
+            if stale:
+                raise PreconditionFailedError("stale", reason="version")
             if after is None:
                 row.update(
                     delete_requested_by=body["actor"],
@@ -412,6 +418,7 @@ async def test_org_delete_asks_the_router_with_the_grace_and_the_reason(
             "delete_receipt_sha256": sent["delete_receipt_sha256"],
             "due": False,
             "reissue": False,
+            "version": None,
         }
         assert sent["delete_receipt_sha256"] == hashlib.sha256(row.receipt.encode()).hexdigest()
         # A resend answers the deletion under way with no receipt: the first one stays.
@@ -488,10 +495,22 @@ def test_the_router_routes_of_a_deletion_check_their_bodies() -> None:
         "delete_receipt_sha256": "",
         "due": False,
         "reissue": False,
+        "version": None,
     }
     url = "/cells/v1/cells/eu-1/orgs"
     r = client.post(f"{url}/delete", json={k: v for k, v in body.items() if k != "reason"})
     assert r.status_code == 400 and "reason" in r.json()["error"]
+    # The version is always sent: null, or the version the caller read.
+    r = client.post(f"{url}/delete", json={k: v for k, v in body.items() if k != "version"})
+    assert (r.status_code, r.json()["error"]) == (
+        400,
+        "a delete names actor, delete_receipt_sha256, due, grace_s, immediate, name, reason, "
+        "reissue, version",
+    )
+    refusal = (400, "a delete's version is null or a positive integer")
+    for bad in (0, "2", 1.5, True):
+        r = client.post(f"{url}/delete", json={**body, "version": bad})
+        assert (r.status_code, r.json()["error"]) == refusal, bad
     r = client.post(f"{url}/delete", json={**body, "grace_s": 1.5})
     assert r.status_code == 400 and "grace_s" in r.json()["error"]
     r = client.post(f"{url}/delete", json={**body, "due": "yes"})
@@ -586,6 +605,36 @@ async def test_with_no_router_an_immediate_delete_moves_an_active_org_to_deletin
     deleting.row.update(state="suspended", delete_after=local_orgs._now() + timedelta(days=9))
     row = await local_orgs.delete("acme", "admin", grace_s=86400, immediate=True, reason="y")
     assert row["state"] == "deleting"
+
+
+async def test_with_no_router_a_delete_naming_another_version_writes_nothing(
+    deleting: _Table,
+) -> None:
+    """A platform admin's start of an org another reactivated since its read is refused,
+    as org.update is; a call that would change nothing answers the row as it is."""
+    with pytest.raises(PreconditionFailedError) as refused:
+        await local_orgs.delete(
+            "acme", "admin", grace_s=86400, immediate=True, reason="x", version=2
+        )
+    assert refused.value.extra["reason"] == "version"
+    assert "at version 1, not 2" in str(refused.value)
+    assert (deleting.row["state"], deleting.row["version"], deleting.audited) == ("active", 1, [])
+    row = await local_orgs.delete(
+        "acme", "admin", grace_s=86400, immediate=True, reason="x", version=1
+    )
+    assert (row["state"], row["version"]) == ("deleting", 2)
+    # A resend of the call that landed answers the deletion under way.
+    again = await local_orgs.delete(
+        "acme", "admin", grace_s=86400, immediate=True, reason="x", version=1
+    )
+    assert (again["state"], again["version"]) == ("deleting", 2)
+    # A reissue writes, so it checks the version too.
+    with pytest.raises(PreconditionFailedError) as refused:
+        await local_orgs.delete(
+            "acme", "admin", grace_s=0, receipt_sha256="cd" * 32, reissue=True, version=1
+        )
+    assert refused.value.extra["reason"] == "version"
+    assert deleting.row["version"] == 2
 
 
 async def test_with_no_router_a_reactivation_cancels_the_schedule(deleting: _Table) -> None:
