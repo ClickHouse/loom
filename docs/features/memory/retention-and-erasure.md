@@ -2725,8 +2725,8 @@ it would have taken, never a version written during the hold. A labelled documen
 by every hold of the namespace it is stored under a label for, and counts under that
 namespace ([labels](../../architecture/labels.md#erasure)). An agent's draft of a document
 of another namespace with a version that carries a removal of an erased name goes whole,
-every version; one at an address a hold covers stays, neither counted nor served to any
-reader, and a later erasure of the name takes it. A hold's `waiting_erasures`
+every version; one at an address a hold covers stays, served to no reader, counts there as
+a document the hold keeps, and the hold's release takes it. A hold's `waiting_erasures`
 names the erasures waiting on it, each by its id and the reference its waiting rows carry,
 and a document's `waiting_erasure` in `get` is that reference, or the erasure's id when
 the rows carry none; a release's `would_run.erasures` names those it lets finish.

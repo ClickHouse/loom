@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal
 
+from server.core import label_scope
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
@@ -41,19 +42,24 @@ class Rejection:
     by: str  # decided_by, the person's actor
     at: datetime  # decided_at, UTC
     note: str  # the reject note
-    digest: str  # the rejected draft's CodeDocMeta.digest; "" when its metadata is malformed
 
 
+# What to write is decided over every code draft of the address, whoever may read it, as a
+# write decides over the rows it would write over; what the answer names of a draft
+# (`waiting`, `rejected`) comes from those the requester is served alone.
 @dataclass(frozen=True, slots=True)
 class CodeDraftState:
     source_uri: str
     open_digests: frozenset[str]  # digests of every effective-open code draft of the address
     own_open: DraftRow | None  # the requester's newest effective-open code draft
-    waiting: DraftRow | None  # the newest effective-open code draft by anyone
+    waiting: DraftRow | None  # the newest effective-open code draft the requester is served
     live_revision: int  # 0 when nothing is live
     live_meta: CodeDocMeta | None  # the live document's `loom_code_doc`
     live_is_drafted: bool  # the live text is the text last drafted (its hash is the meta's)
-    rejected: Rejection | None  # the newest decided code draft of the keep window, if rejected
+    # The CodeDocMeta.digest of the newest decided code draft of the keep window when a
+    # person rejected it; "" for none, or when its metadata is malformed.
+    rejected_digest: str
+    rejected: Rejection | None  # that rejection, when the requester is served its draft
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,8 +171,12 @@ async def code_draft_states(
     newest waiting one, the live document's revision and code metadata, whether its live
     text is the drafted text, and the newest decided code draft when it was rejected. Two
     reads whatever the count, each seeing the caller's own writes: the drafts of the keep
-    window and the live documents."""
+    window and the live documents. The waiting draft and the rejection are those the
+    requester is served (`_state`): both reads take every row at an address whatever
+    label columns it carries, so the request holds its store figures back by the target's
+    scope and the org before them (`documents.judged_scope`)."""
     since = naive_utc_now_ms() - timedelta(days=drafts.DRAFT_KEEP_DAYS)
+    scope = await documents_repo.judged_scope(org, namespace)
     with own_write_reads():
         rows, heads = await asyncio.gather(
             draft_store.of_documents(org, namespace, source_uris, since=since),
@@ -176,7 +186,10 @@ async def code_draft_states(
     for r in rows:  # newest first, as read
         if drafts.drafted_from(r) == "code":
             by_uri.setdefault(r.source_uri, []).append(r)
-    return {uri: _state(uri, by_uri.get(uri, []), heads.get(uri), requester) for uri in source_uris}
+    return {
+        uri: _state(uri, by_uri.get(uri, []), heads.get(uri), requester, scope)
+        for uri in source_uris
+    }
 
 
 async def purpose_lines(
@@ -237,24 +250,41 @@ def _purpose_line(meta: CodeDocMeta | None, source_class: str) -> PurposeLine:
 
 
 def _state(
-    uri: str, rows: list[DraftRow], head: drafts_app.LiveHead | None, requester: str
+    uri: str,
+    rows: list[DraftRow],
+    head: drafts_app.LiveHead | None,
+    requester: str,
+    scope: label_scope.LabelScope,
 ) -> CodeDraftState:
+    """The address's state from its code drafts `rows`, newest first, and its live `head`.
+    A draft is answered (`waiting`, `rejected`) only when the requester is served it: its
+    label (`drafts.label_served`), at an address whose live row their condition keeps, as
+    `knowledge.get` serves the address."""
     live = head.live if head is not None else Live(False, 0)
+    head_served = head is None or label_scope.admits(head.row, scope)
+
+    def served(r: DraftRow) -> bool:
+        return head_served and drafts.label_served(r, live, scope)
+
     open_ = [r for r in rows if drafts.effective_state(r, live) == "open"]
     decided = [r for r in rows if r.state in ("published", "rejected")]
     last = max(decided, key=lambda r: r.decided_at or r.updated_at, default=None)
+    rejected = last if last is not None and last.state == "rejected" else None
     meta = code_doc_meta.meta_of(head.metadata) if head is not None else None
     return CodeDraftState(
         source_uri=uri,
         open_digests=frozenset(m.digest for r in open_ if (m := _draft_meta(r)) is not None),
         own_open=next((r for r in open_ if r.actor == requester), None),
-        waiting=open_[0] if open_ else None,
+        waiting=next((r for r in open_ if served(r)), None),
         live_revision=live.revision,
         live_meta=meta,
         live_is_drafted=(
             head is not None and meta is not None and head.content_sha256 == meta.drafted_sha256
         ),
-        rejected=_rejection(last) if last is not None and last.state == "rejected" else None,
+        rejected_digest=(
+            m.digest if rejected is not None and (m := _draft_meta(rejected)) is not None else ""
+        ),
+        rejected=_rejection(rejected) if rejected is not None and served(rejected) else None,
     )
 
 
@@ -263,10 +293,4 @@ def _draft_meta(row: DraftRow) -> CodeDocMeta | None:
 
 
 def _rejection(row: DraftRow) -> Rejection:
-    meta = _draft_meta(row)
-    return Rejection(
-        by=row.decided_by,
-        at=row.decided_at or row.updated_at,
-        note=row.state_note,
-        digest=meta.digest if meta is not None else "",
-    )
+    return Rejection(by=row.decided_by, at=row.decided_at or row.updated_at, note=row.state_note)

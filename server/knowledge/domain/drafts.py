@@ -281,8 +281,14 @@ def label_served(row: DraftRow, live: Live, scope: label_scope.LabelScope) -> bo
     of the row it was written over, so it is served only to a reader whose scope leaves out
     no row of its namespace."""
     if row.label_recorded == "computed":
-        return label_scope.admits(row, scope)
+        return recorded_served(row, scope)
     return holds_base(row, live) or not scope.leaves_out(row.namespace)
+
+
+def recorded_served(row: DraftRow, scope: label_scope.LabelScope) -> bool:
+    """Whether the label `row` records, when it records one (`computed`), leaves a reader
+    under `scope` served it: what `label_served` judges without the head."""
+    return row.label_recorded != "computed" or label_scope.admits(row, scope)
 
 
 def outdated_note(live: Live) -> str:

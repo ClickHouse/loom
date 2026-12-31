@@ -82,6 +82,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
                 live_revision=0,
                 live_meta=None,
                 live_is_drafted=False,
+                rejected_digest="",
                 rejected=None,
             )
             for uri in uris

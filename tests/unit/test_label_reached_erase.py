@@ -544,13 +544,16 @@ async def test_a_shadows_episodes_go_after_its_documents_and_a_held_addresss_sta
     assert detail["label_outside"] == 0
 
 
-async def test_each_reached_draft_goes_whole_but_at_a_held_address_and_is_counted_erased(
+async def test_each_reached_draft_goes_whole_and_a_held_ones_wait_row_names_it(
     erased: dict[str, Any],
 ) -> None:
-    """A draft with a reached version goes whole, by its id, in every reached namespace,
-    after the head and derived rows and before the documents; one at an address a hold
-    covers stays and is not counted erased. Fails when the step leaves a reached draft,
-    whose text and the erased incarnation's removal its publish would store."""
+    """A draft with a reached version goes whole, by its id, after the head and derived
+    rows of its namespace; one at an address a hold covers stays, not counted erased, and
+    its address's wait row names it for the release (`DRAFT_KEY`), on a row of its own
+    scope type, as no document of the step's is held there. A derived shadow stores no
+    draft, and none is read there. Fails when the step leaves a reached draft, whose text
+    and the erased incarnation's removal its publish would store, or names a held one on
+    no wait row, which no release would then take."""
     erased["held"] = {"doc-held": (3,), "held.md": (1,)}
     erased["drafts"] = {"d": {"a.md": ["d-1", "d-2"], "held.md": ["d-3"]}}
     n, _detail = await _step("org")
@@ -558,10 +561,12 @@ async def test_each_reached_draft_goes_whole_but_at_a_held_address_and_is_counte
     by_id = f"{steps_labels.NS_EQ} AND draft_id IN {{ids:Array(UUID)}}"
     assert drafts == [(by_id, {"ns": "d", "ids": ["d-1", "d-2"]})]
     assert erased["hold_reads"][-1] == ["a.md", "held.md"]
+    wait = ("d", label_reach.DRAFT_WAIT_SCOPE, {"held.md": (1,)}, {"held.md": ["draft:d-3"]})
+    assert (*wait, "req-made-up-1") in erased["waits"]
     order = erased["order"]
-    first_reach = min(i for i, t in enumerate(order) if t in steps_labels.REACH_TABLES)
-    assert first_reach < order.index("drafts:c~derived") < order.index("documents")
-    assert order.index("documents") < order.index("drafts:d")
+    assert "drafts:c~derived" not in order
+    of_d = order[order.index("episodes:c~derived") : order.index("drafts:d")]
+    assert set(steps_labels.REACH_TABLES) <= set(of_d)
     # the reached rows of every table and the documents, as without drafts, and one delete
     assert n == 2 * len(steps_labels.REACH_TABLES) + 2 + 1
 
@@ -1545,9 +1550,8 @@ async def test_the_postgres_heads_go_before_the_clickhouse_rows_and_the_document
     monkeypatch.setattr(steps_pg, "delete_pg_reached", delete_pg_reached)
     await _step({"c~derived": [7]})
     order = erased["order"]
-    assert order[0] == "pg:c~derived"
-    assert order[-3:] == ["drafts:c~derived", "documents", "episodes:c~derived"]
-    assert set(order[1:-3]) == set(steps_labels.REACH_TABLES)
+    assert order[0] == "pg:c~derived" and order[-2:] == ["documents", "episodes:c~derived"]
+    assert set(order[1:-2]) == set(steps_labels.REACH_TABLES)
 
 
 def _sort_keys() -> dict[str, list[str]]:
@@ -1766,10 +1770,22 @@ async def test_the_reads_that_decide_what_the_step_takes_are_sequential(
 def released(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The release runner over fakes: the stored versions of each document, the holds, and
     what it runs and deletes."""
-    seen: dict[str, Any] = {"held": {}, "stored": {}, "docs": [], "versions": [], "order": []}
+    seen: dict[str, Any] = {
+        "held": {},
+        "stored": {},
+        "docs": [],
+        "versions": [],
+        "order": [],
+        "drafts": [],
+    }
 
     async def held_documents(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
         return {u: seen["held"][u] for u in uris if u in seen["held"]}
+
+    async def delete_drafts(org: str, ns: str, ids: Any) -> int:
+        seen["drafts"].append((ns, list(ids)))
+        seen["order"].append("drafts")
+        return len(ids)
 
     async def stored_versions(org: str, ns: str, uris: Any) -> dict[str, frozenset[int]]:
         return {u: frozenset(seen["stored"][u]) for u in uris if u in seen["stored"]}
@@ -1806,6 +1822,7 @@ def released(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(steps_labels, "labelled_episodes", labelled_episodes)
     monkeypatch.setattr(steps_labels, "delete_episodes", delete_episodes)
     monkeypatch.setattr(label_reach, "_erase_versions", erase_versions)
+    monkeypatch.setattr(steps_labels, "delete_drafts", delete_drafts)
     monkeypatch.setattr(hold_waits, "run_page", run_page)
     return seen
 
@@ -1846,6 +1863,34 @@ async def test_a_release_takes_the_versions_its_wait_row_names_and_never_a_newer
     with pytest.raises(hold_waits.ReleaseLeft):
         await label_reach.release_reached("acme", "c", docs, erasure_id="e", rows=rows)
     assert released["order"] == ["versions"]  # a target's episodes carry no label
+
+
+async def test_a_release_takes_each_draft_its_wait_row_names_and_runs_no_document_step_for_it(
+    released: dict[str, Any],
+) -> None:
+    """A wait row names the reached drafts the step left at a held address (`DRAFT_KEY`),
+    beside the versions of a held document or alone. Once no hold keeps the address each
+    named draft goes whole, by its id, before the documents. Fails when a named draft
+    stays, so its text and the erased incarnation's removal outlive the hold, or when an
+    address whose row names no version goes through the document steps, which would take
+    every other draft there and a document the step never reached."""
+    released["stored"] = {"same": {1}, "kept": {3}}
+    released["held"] = {"held": (9,)}
+    named = {
+        "same": [*label_reach.version_keys([1]), *label_reach.draft_keys(["d-1"])],
+        "new.md": label_reach.draft_keys(["d-3", "d-2"]),
+        "kept": label_reach.draft_keys(["d-4"]),
+        "held": label_reach.draft_keys(["d-5"]),
+    }
+    rows = [{"source_uri": uri, "decision_keys": keys} for uri, keys in named.items()]
+    with pytest.raises(hold_waits.ReleaseLeft) as left:
+        await label_reach.release_reached("acme", "c", list(named), erasure_id="e", rows=rows)
+    assert left.value.left == ("held",)
+    assert released["drafts"] == [("c", ["d-1", "d-2", "d-3", "d-4"])]
+    assert released["docs"] == [["same"]]
+    assert released["order"] == ["drafts", "versions"] and released["versions"] == [{}]
+    for scope_type in (label_reach.WAIT_SCOPE, label_reach.DRAFT_WAIT_SCOPE):
+        assert hold_waits.RELEASE_RUNNERS[scope_type].run is label_reach.release_reached
 
 
 async def test_a_release_stopped_once_its_versions_began_to_go_has_taken_their_episodes(

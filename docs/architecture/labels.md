@@ -3618,13 +3618,21 @@ drafts (`document_drafts.open_counts`, the worklist, the review queue and the na
 badges) and their listing (`open_rows`) leave it out, and `knowledge.draft_decide` answers
 it as a missing draft, before it decides anything and again under the claim
 (`drafts._hidden_from`), as it answers a draft at an address whose live row the reader is
-not served. Each statement leaves such a draft out itself (`document_drafts._served`,
-`_RECORDED`), so it takes no place under a limit, and a request that may leave one out
-holds its store figures back (`request_work.withhold_store_parts_under`). A deleted row at
-the address is not judged by a decision: its publish decides over it as the person's own
-write would (`writes._publish_under_claim`). The counts a write charges its draft limits
-with, and the drafts a write builds on or outdates, read every draft, as the write reads
-every row it replaces.
+not served; a publish's `outdated_drafts` names none of it. `code.draft_targets` and
+`code.draft_doc` answer no such code draft as waiting and no rejection of one
+(`code_drafts.code_draft_states`), nor any draft at an address whose live row the reader
+is not served, and an index page states no purpose from one (`purpose_lines`). What the
+code drafter writes is still decided over every code draft, as a write decides over every
+row it replaces: a call at the inputs of a draft it is not served, open or rejected,
+answers `unchanged`. Each statement leaves such a draft out itself
+(`document_drafts._served`, `_RECORDED`), so it takes no place under a limit, and a
+request that may leave one out holds its store figures back before it reads
+(`request_work.withhold_store_parts_under`); a decision then reads the same rows for a
+hidden draft as for an id no draft holds. A deleted row at the address is not judged by a
+decision: its publish decides over it as the person's own write would
+(`writes._publish_under_claim`). The counts a write charges its draft limits with, and the
+drafts a write builds on or outdates, read every draft, as the write reads every row it
+replaces.
 
 ### Reading a shadow
 
@@ -7206,9 +7214,14 @@ version alone would serve an older one again. Each document draft with an admitt
 goes whole, every version (`steps_labels.reached_drafts`, `delete_drafts`), since a draft's
 next version keeps the removals of the one it builds on, as its text keeps what that
 version drew on, and its publish would store the erased incarnation's removal on a
-document. A draft at an address a hold covers stays, neither taken nor counted, as a held
-document keeps its drafts: the entry it carries names an erased incarnation, which lapsed
-for every reader, so no read serves it, and a later erasure of the name takes it. A skill, whose reads fold every act and hide the
+document. A derived shadow stores no draft, so none is read there. A draft at an address a
+hold covers stays, outside `label_outside`, and its address's wait row names it
+(`label_reach.DRAFT_KEY`); the release takes it by its id once no hold covers the address
+(`release_reached`). Meanwhile no read serves it: the entry it carries names an erased
+incarnation, which lapsed for every reader. A wait row that names drafts and no document
+has a scope type of its own (`DRAFT_WAIT_SCOPE`), so a build whose release knows no draft
+leaves it waiting, where its release of a document's row would run the document steps at
+the address and take every draft there. A skill, whose reads fold every act and hide the
 skill while one act is hidden, goes whole once the plan admits one of its acts and leaves
 none of those the erasure reaches. A key whose latest version the plan leaves keeps it:
 its admitted older versions go from ClickHouse, while a Postgres head keeps every
@@ -7268,11 +7281,12 @@ stopped. None of them is served. A namespace erasure, a whole privacy purge of t
 and a user erasure of the user one of its rows or its open mark names take each of them,
 and an erasure of the label a row carries takes it too. A document a hold covers stays,
 with a `label_reached` wait row of the erasure that carries the erasure's reference and
-whose `decision_keys` name the versions the step would take (`version:<n>`; such a row
-names no decision). A derived shadow holds no hold of its own: every target of its
-target's holds keeps its documents, here as in the target's own erasure
-([legal holds](legal-holds.md)). Once no hold keeps the document, the release leg reads
-its stored versions and takes the named ones (`label_reach.release_reached`): the whole
+whose `decision_keys` name the versions the step would take (`version:<n>`) and the drafts
+it holds at the address (`draft:<id>`; such a row names no decision). A derived shadow
+holds no hold of its own: every target of its target's holds keeps its documents, here as
+in the target's own erasure ([legal holds](legal-holds.md)). Once no hold keeps the
+document, the release leg takes each draft its row names, by its id, then reads the stored
+versions and takes the named ones (`label_reach.release_reached`): the whole
 document when no other version is stored, and the named versions alone when it was written
 again during the hold, since the release cannot judge a version the step never read; a
 version written after the release's read goes with a whole document. A document it takes
@@ -7287,7 +7301,7 @@ label neither a stored version nor a taken one carries stays. Their vector copie
 the leg's index rebuild, which keeps the row waiting until they are gone, as for every
 other runner. Meanwhile the receipt counts the document in `held_skipped` and
 `waiting_on_holds` for a caller who reads the holds of its namespace, a shadow's document
-under its target. The memory index of each namespace that lost a row, and the document
+under its target, and an address whose wait row names drafts alone as one document. The memory index of each namespace that lost a row, and the document
 index of each that lost a document or version with vector copies, are built again at their
 next audit; the document index's rebuild is asked for once the documents are gone, also
 when the step stopped part way, since a rerun no longer finds them. A page of whole

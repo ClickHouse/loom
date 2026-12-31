@@ -110,11 +110,13 @@ def live_of(prior: DocumentRow | None) -> Live:
 @dataclass(frozen=True)
 class LiveHead:
     """A live document as its drafts' writer compares it: its head, its metadata and the
-    hash of its title and text."""
+    hash of its title and text, and the row read, which a reader's label condition judges
+    (`label_scope.admits`)."""
 
     live: Live
     metadata: dict[str, Any]
     content_sha256: str
+    row: DocumentRow
 
 
 async def live_heads(org: str, namespace: str, source_uris: Sequence[str]) -> dict[str, LiveHead]:
@@ -124,7 +126,7 @@ async def live_heads(org: str, namespace: str, source_uris: Sequence[str]) -> di
     # not served: a code draft compares the live text's hash; no text leaves
     rows = await documents_repo.get_many_by_uris(org, namespace, list(source_uris), own_write=True)
     return {
-        r.source_uri: LiveHead(live_of(r), json.loads(r.metadata or "{}"), r.content_sha256)
+        r.source_uri: LiveHead(live_of(r), json.loads(r.metadata or "{}"), r.content_sha256, r)
         for r in rows
     }
 
@@ -969,8 +971,9 @@ async def get_reads(
     native source's past its deletion bound, and a document whose newest row the label
     condition leaves out (`documents.label_hidden`), have none of their drafts read: the
     address answers as one that holds none. A draft whose recorded label the condition
-    leaves out is dropped as read, before the caller's own drafts' texts are read, and
-    every other is judged against the head when it is served (`GetReads.served_rows`). A
+    leaves out is left out by the drafts' read itself, before its limit
+    (`store.of_document`), and the named one as read (`drafts.recorded_served`); every
+    other is judged against the head when it is served (`GetReads.served_rows`). A
     writer check that could not be read leaves out what a writer alone reads of the
     drafts: the other authors' drafts, the marks an open draft clears and what publishing
     the named draft does. It marks the request the server's where it alone withholds the
@@ -991,13 +994,12 @@ async def get_reads(
         writer = await authz.row_reach(org, namespace, authz.Role.WRITER)
         return GetReads(actor, bool(writer), [], None, [], now, scope)
     with own_write_reads():  # a get right after a write held as a draft must see it
-        writer, read, named = await asyncio.gather(
+        writer, rows, named = await asyncio.gather(
             authz.row_reach(org, namespace, authz.Role.WRITER),
-            store.of_document(org, namespace, source_uri, since=now - _KEEP),
+            store.of_document(org, namespace, source_uri, since=now - _KEEP, scope=scope),
             store.get(org, namespace, source_uri, draft_id) if draft_id else _none(),
         )
-        rows = [r for r in read if _recorded_served(r, scope)]
-        asked = named if named is not None and _recorded_served(named, scope) else None
+        asked = named if named is not None and drafts.recorded_served(named, scope) else None
         own = [r for r in rows if r.actor == actor and r.state == "open"] if mine else []
         texts = await store.full_rows(org, [(r.namespace, r.source_uri, r.draft_id) for r in own])
     trunk = False
@@ -1011,12 +1013,6 @@ async def get_reads(
         if (writer is None and not trunk) or unread:
             note_answered_unverified()  # the named draft answers as an unknown id
     return GetReads(actor, bool(writer), rows, asked, texts, now, scope, trunk=trunk)
-
-
-def _recorded_served(row: DraftRow, scope: label_scope.LabelScope) -> bool:
-    """Whether the label `row` records, when it records one (`computed`), leaves a reader
-    under `scope` served it: what `drafts.label_served` judges without the head."""
-    return row.label_recorded != "computed" or label_scope.admits(row, scope)
 
 
 async def _none() -> None:
@@ -1423,24 +1419,17 @@ async def handle_knowledge_draft_decide(
     person, with the decision's audit row written first; a reject stores the draft
     `rejected` with the note. A repeat of a decision that landed answers it again. A draft
     the person is not served, by its address's row or by its label (`_hidden_from`),
-    answers as a missing one, before anything is decided and again under the claim. The
-    answer is masked for the person's field classes, as a fetch of the draft's address
-    masks the draft, and whole where they cannot be read (`field_masking.mask_decision`)."""
+    answers as a missing one, before anything is decided and again under the claim: the
+    store figures are held back first and the same reads run for it as for an id no draft
+    holds (`_draft_read`). The answer is masked for the person's field classes, as a
+    fetch of the draft's address masks the draft, and whole where they cannot be read
+    (`field_masking.mask_decision`)."""
     _refuse_fields(input)
     publisher = provenance.deciding_actor()
     document_rules.require_person("draft", actor=publisher)
     channel = client_channel.resolve(input.client_channel, actor=publisher)
     with own_write_reads():
-        draft = await store.get(input.org, input.namespace, input.source_uri, input.draft_id)
-    if draft is None:
-        raise NotFoundError("no such draft")
-    if (scope := await _narrowed(input)) is not None:
-        # not served: the address's newest row, judged by the person's label condition
-        prior = await documents_repo.get_one(
-            input.org, input.namespace, input.source_uri, include_superseded=True
-        )
-        if _hidden_from(scope, draft, prior):
-            raise NotFoundError("no such draft")
+        draft = await _draft_read(input)
     if input.decision == "reject":
         out = await _reject(input, publisher, channel)
     else:
@@ -1600,14 +1589,36 @@ def _hidden_from(scope: label_scope.LabelScope, draft: DraftRow, prior: Document
     return not drafts.label_served(draft, live_of(prior), scope)
 
 
+async def _draft_read(input: KnowledgeDraftDecideInput) -> DraftRow:
+    """The draft, read beside the address's newest row when the person's scope leaves a
+    row of the namespace out (`_narrowed`, which holds the store figures back first),
+    whatever the draft read finds. A draft the document does not hold, or one the person
+    is not served there (`_hidden_from`), answers as a missing one after the same
+    statements."""
+    org, ns, uri = input.org, input.namespace, input.source_uri
+    scope = await _narrowed(input)
+    draft, prior = await asyncio.gather(
+        store.get(org, ns, uri, input.draft_id),
+        # not served: the address's newest row, judged by the person's label condition
+        documents_repo.get_one(org, ns, uri, include_superseded=True)
+        if scope is not None
+        else _none(),
+    )
+    if draft is None or (scope is not None and _hidden_from(scope, draft, prior)):
+        raise NotFoundError("no such draft")
+    return draft
+
+
 async def _claimed_reads(
     input: KnowledgeDraftDecideInput,
-) -> tuple[DraftRow, DocumentRow | None, list[DraftRow]]:
-    """Under the claim: the draft, the document's newest row and its drafts. A draft
-    erased since the read before the claim, or one the person is no longer served there
-    (`_hidden_from`: a new version of it, or a new row at its address, with another
-    label), answers as a missing one."""
+) -> tuple[DraftRow, DocumentRow | None, list[DraftRow], label_scope.LabelScope | None]:
+    """Under the claim: the draft, the document's newest row, its drafts and the person's
+    scope when it leaves a row of the namespace out (`_narrowed`, which holds the store
+    figures back first). A draft erased since the read before the claim, or one the
+    person is no longer served there (`_hidden_from`: a new version of it, or a new row at
+    its address, with another label), answers as a missing one."""
     org, ns, uri = input.org, input.namespace, input.source_uri
+    scope = await _narrowed(input)
     with sequential_reads():
         draft = await store.get(org, ns, uri, input.draft_id)
         # not served: the prior row gives the live revision and whether the draft landed
@@ -1615,9 +1626,9 @@ async def _claimed_reads(
         rows = await store.of_document(org, ns, uri, since=naive_utc_now_ms() - _KEEP)
     if draft is None:  # erased since the read before the claim
         raise NotFoundError("no such draft")
-    if (scope := await _narrowed(input)) is not None and _hidden_from(scope, draft, prior):
+    if scope is not None and _hidden_from(scope, draft, prior):
         raise NotFoundError("no such draft")
-    return draft, prior, rows
+    return draft, prior, rows, scope
 
 
 def _answer(
@@ -1649,7 +1660,7 @@ async def _reject(
     `loom.documents` keeps a document's newest version alone, so no read is sure to find
     that revision's row, and the audit row leaves out the draft's hash."""
     async with source_claims.holding_source(input.org, input.namespace, input.source_uri):
-        draft, prior, rows = await _claimed_reads(input)
+        draft, prior, rows, _ = await _claimed_reads(input)
         live = live_of(prior)
         if draft.state == "rejected":
             return _answer("rejected", draft, live)
@@ -1845,7 +1856,7 @@ async def _publish_claimed(
     write, and the draft's `published` version."""
     from server.knowledge.app import writes
 
-    draft, prior, rows = await _claimed_reads(input)
+    draft, prior, rows, scope = await _claimed_reads(input)
     live = live_of(prior)
     at = naive_utc_now_ms()
     if _landed(draft, prior, rows):
@@ -1892,10 +1903,14 @@ async def _publish_claimed(
     await _record_label(draft, columns, publisher)
     label = _published_columns(columns, prior, publish)
     await _record(input, draft, publisher, channel, label)
+    # The publish outdates every other open draft; the answer names those the person is
+    # served, as their review of the publish lists them (`_others_open`).
     outdates = [
         r.draft_id
         for r in rows
-        if r.draft_id != draft.draft_id and drafts.effective_state(r, live) == "open"
+        if r.draft_id != draft.draft_id
+        and drafts.effective_state(r, live) == "open"
+        and (scope is None or drafts.label_served(r, live, scope))
     ]
     unpublished: PublicationPending | None = None
     try:

@@ -496,8 +496,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.document_rules.judge_scope_change": "writer",
     # a write's review of the documents its `replaces` names, which `link_targets` served
     "knowledge.app.document_rules._protections": "writer",
-    # a draft's decision reads its own document's head under the document's claim, and
-    # the drafts listed read the revision of each one's document
+    # a draft's decision reads its own document's head before and under the document's
+    # claim, and the drafts listed read the revision of each one's document
+    "knowledge.app.drafts._draft_read": "writer",
     "knowledge.app.drafts._claimed_reads": "writer",
     "knowledge.app.drafts._lives": "count",
     # a code draft's write reads the live head of its own document to decide what it writes

@@ -55,6 +55,7 @@ from server.core.ch import sequential_reads
 from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now_seconds
+from server.core.naming import is_shadow
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import DOC_FILTER_KINDS, delete_scoped
 from server.erasure.store.predicates import MIRROR_NS_EQ, NS_EQ
@@ -154,9 +155,9 @@ DRAFTS: Final = "loom.document_drafts"
 THREADS: Final = "loom.conversation_threads"
 EPISODES: Final = "loom.document_marks"
 OPEN_MARKS: Final = "loom.document_open_marks"
-# The head and derived tables `count_outside` counts, with the document drafts: the link
-# ends are the links again, by end, written by their view, so each link is counted once,
-# in `item_links`.
+# The head and derived tables `count_outside` counts, with the document drafts, which a
+# derived shadow stores none of: the link ends are the links again, by end, written by
+# their view, so each link is counted once, in `item_links`.
 _OUTSIDE_TABLES: Final = tuple(
     sorted({*label_scope.LABELLED_TABLES, *label_scope.CARRYING_DERIVED, DRAFTS} - {ENDS_TABLE})
 )
@@ -809,6 +810,8 @@ async def count_outside(
     outside = f"org = {{org:String}} AND {NS_EQ} AND {_REACHED} AND NOT {_ADMITTED}"
     n = 0
     for table in _OUTSIDE_TABLES:
+        if table == DRAFTS and is_shadow(namespace):
+            continue
         n += await _count(client, f"SELECT count() AS n FROM {table} WHERE {outside}", query)
     for part in chunks(_version_pairs(waiting or {})):
         n -= await _count(

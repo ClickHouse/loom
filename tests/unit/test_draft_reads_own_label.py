@@ -25,13 +25,15 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.core import label_scope
+from server.core import label_scope, naming, request_work
 from server.core.errors import NotFoundError
 from server.core.label_scope import LabelScope
+from server.erasure.store import steps_labels
 from server.knowledge.api.models_drafts import KnowledgeDraftDecideInput
 from server.knowledge.app import copy_freshness, document_rules, field_masking
 from server.knowledge.app import drafts as app
@@ -40,7 +42,7 @@ from server.knowledge.store import document_drafts as store
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import provenance
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec
 
 ORG, NS = "o", "ns"
 ENTRY = "r#0:default_label"  # the removal the reader may not hold
@@ -460,8 +462,181 @@ async def test_under_the_claim_a_draft_whose_new_version_its_label_hides_answers
         with pytest.raises(NotFoundError, match="no such draft"):
             await app._claimed_reads(_decide("reject"))
     else:
-        draft, prior, _ = await app._claimed_reads(_decide("reject"))
-        assert (draft.version, prior) == (2, _row())
+        draft, prior, _, scope = await app._claimed_reads(_decide("reject"))
+        assert (draft.version, prior, scope) == (2, _row(), None)
+
+
+def _deciding(monkeypatch: pytest.MonkeyPatch, decided: list[str]) -> None:
+    """PERSON decides; a publish or reject that gets past the reads is noted in `decided`
+    and answers nothing more."""
+
+    async def act(input: KnowledgeDraftDecideInput, *_a: Any) -> str:
+        decided.append(input.decision)
+        return "decided"
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(provenance, "deciding_actor", lambda: PERSON)
+    monkeypatch.setattr(document_rules, "require_person", lambda *_a, **_k: None)
+    monkeypatch.setattr(field_masking, "mask_decision", nothing)
+    monkeypatch.setattr(app, "_publish", act)
+    monkeypatch.setattr(app, "_reject", act)
+
+
+@pytest.mark.document_drafts
+@pytest.mark.parametrize(
+    ("draft", "revision"),
+    [
+        (_labelled_row(label_recorded="carried", reach_removed=()), 2),
+        (_labelled_row(reach_removed=()), 3),
+    ],
+    ids=["carried-on-its-base", "computed-outdated"],
+)
+async def test_a_decision_at_an_address_whose_live_row_is_hidden_answers_as_a_missing_draft(
+    draft: domain.DraftRow, revision: int, unheld: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The live row at the draft's address carries ENTRY: the revision a carried draft
+    was written over, or a newer one that outdated a draft whose own label carries no
+    removal. Fails when a person left out of that row decides the draft, whose label alone
+    would serve it, so the answer names the revision of a row they are not served; one
+    who holds ENTRY decides it."""
+    decided: list[str] = []
+    _deciding(monkeypatch, decided)
+    hidden = _row(revision=revision).model_copy(update={"reach_removed": [ENTRY]})
+
+    async def get(*_a: Any, **_k: Any) -> domain.DraftRow:
+        return draft
+
+    async def head(*_a: Any, **_k: Any) -> DocumentRow:
+        return hidden
+
+    monkeypatch.setattr(store, "get", get)
+    monkeypatch.setattr(documents_repo, "get_one", head)
+    if unheld:
+        with pytest.raises(NotFoundError, match="no such draft"):
+            await app.handle_knowledge_draft_decide(_decide("reject"))
+        assert decided == []
+    else:
+        await app.handle_knowledge_draft_decide(_decide("reject"))
+        assert decided == ["reject"]
+
+
+@pytest.mark.document_drafts
+@needs_clickhouse
+async def test_a_hidden_draft_and_an_unknown_id_send_the_same_statements_and_hold_the_figures(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A person left out of ENTRY names the draft its label hides, then an id no draft
+    holds. Fails when the two answers differ in the statements sent or in whether the
+    request's store figures are held back: the ledger row (`out_ch_statements`,
+    `read_bytes`) and the latency would tell the hidden draft from a missing one."""
+    _install(True)
+    decided: list[str] = []
+    _deciding(monkeypatch, decided)
+    ch = _kept(tmp_path / "world", *_WORLD, _SERVED, _LABELLED)
+    _on(monkeypatch, ch)
+    sent: list[tuple[str, tuple[str, ...]]] = []
+    read = ch.query_all
+
+    async def recorded(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        sent.append((sql, tuple(sorted(params or {}))))
+        return await read(sql, params, **kw)
+
+    monkeypatch.setattr(ch, "query_all", recorded)
+    answers = []
+    for draft_id in (HIDDEN, str(uuid.uuid4())):
+        sent.clear()
+        with request_work.bind(request_work.RequestWork()):
+            with pytest.raises(NotFoundError) as e:
+                await app.handle_knowledge_draft_decide(
+                    _decide("reject").model_copy(update={"draft_id": draft_id})
+                )
+            answers.append((str(e.value), sorted(sent), request_work.store_parts_withheld()))
+    hidden, unknown = answers
+    assert hidden == unknown and decided == []
+    assert unknown[0] == "no such draft" and len(unknown[1]) == 2 and unknown[2]
+
+
+@pytest.mark.document_drafts
+async def test_a_publish_answers_only_the_outdated_drafts_the_person_is_served(
+    unheld: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The person publishes a draft beside two other open drafts of the address, one whose
+    label carries ENTRY. Fails when the answer's `outdated_drafts` names that draft to a
+    person left out of ENTRY, whose review of the publish (`knowledge.get`) lists only the
+    other; one who holds ENTRY is answered both."""
+    from server.knowledge.app import writes
+    from server.knowledge.app.anchoring import AnchorOutcome
+
+    published = "00000000-0000-4000-8000-000000000009"
+    draft = _labelled_row(draft_id=published, reach_removed=())
+    beside = _labelled_row(draft_id=SHOWN, reach_removed=())
+    rows = [draft, beside, _labelled_row()]
+
+    async def get(*_a: Any, **_k: Any) -> domain.DraftRow:
+        return draft
+
+    async def head(*_a: Any, **_k: Any) -> DocumentRow:
+        return _row()
+
+    async def of_document(*_a: Any, **_k: Any) -> list[domain.DraftRow]:
+        return rows
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def prepared(*_a: Any, **_k: Any) -> tuple[Any, None]:
+        return SimpleNamespace(), None
+
+    async def commit(*_a: Any, **_k: Any) -> writes.CommitResult:
+        return writes.CommitResult(3, 10, "d", [], AnchorOutcome())
+
+    monkeypatch.setattr(store, "get", get)
+    monkeypatch.setattr(store, "of_document", of_document)
+    monkeypatch.setattr(store, "insert", nothing)
+    monkeypatch.setattr(documents_repo, "get_one", head)
+    monkeypatch.setattr(app, "_prepared", prepared)
+    monkeypatch.setattr(app, "_record_label", nothing)
+    monkeypatch.setattr(app, "_record", nothing)
+    monkeypatch.setattr(writes, "commit_text", commit)
+    publish = _decide("publish").model_copy(
+        update={"draft_id": published, "approved_sha256": draft.content_sha256}
+    )
+    out = await app._publish_claimed(publish, None, PERSON, "http")
+    assert (out.outcome, out.revision) == ("published", 3)
+    assert sorted(out.outdated_drafts) == ([SHOWN] if unheld else [HIDDEN, SHOWN])
+
+
+@pytest.mark.document_drafts
+@needs_clickhouse
+@pytest.mark.parametrize("recorded", ["", "carried"], ids=["unrecorded", "carried"])
+async def test_my_drafts_keeps_no_document_by_an_outdated_draft_that_records_no_label(
+    recorded: str, unheld: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """knowledge.list's `my_drafts` for AGENT, whose draft of `a.md` records no label of its
+    own and was written over revision 1, which the address no longer holds, while its draft
+    of `b.md` is open on the live revision. Fails when the term keeps `a.md` for a reader
+    left out of a row of the namespace, who is not served that draft, or drops `b.md`; a
+    reader left out of no row keeps both."""
+    world = (
+        *_WORLD,
+        _draft(HIDDEN, "a.md", base=1, recorded=recorded),
+        _draft(SHOWN, "b.md", recorded=recorded),
+    )
+    ch = _kept(tmp_path / "world", *world)
+    _on(monkeypatch, ch)
+    monkeypatch.setattr(document_rules, "review_actor", lambda: AGENT)
+    mine = await app.list_selection(ORG, [NS], has_open_draft=False, my_drafts=True)
+    assert mine is not None
+    params: dict[str, Any] = {}
+    term = mine.term(ORG, params)
+    rows = await ch.query_all(
+        "SELECT source_uri FROM loom.documents FINAL WHERE org = 'o' AND namespace = 'ns'"
+        f" AND {term} ORDER BY source_uri",
+        params,
+    )
+    assert [r["source_uri"] for r in rows] == (["b.md"] if unheld else ["a.md", "b.md"])
 
 
 @pytest.mark.document_drafts
@@ -498,40 +673,42 @@ def test_a_draft_is_served_by_its_recorded_label_else_by_the_address_it_still_ho
     assert domain.label_served(draft, live, LabelScope(targets=(NS,), unheld={}))
 
 
-@needs_clickhouse
-async def test_on_the_real_tables_an_erasure_takes_each_reached_draft_whole_but_a_held_ones(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An erasure of the label namespace `r` reaches a draft with a version that carries a
-    removal naming it: every stored version of each goes, an older one that carries none
-    too, but at an address a hold covers, which stays uncounted; a draft that carries no
-    such removal stays. A merge may have kept a draft's newest version alone: the count is
-    of the versions stored."""
-    from server.erasure.app import label_reach
-    from server.erasure.store import steps_labels
-    from server.knowledge.app import legal_holds
-    from server.memory.app import labels
+# The tables the erasure step reads or deletes for one reached namespace, and those its
+# count of the rows a scoped plan leaves reads, with the wait rows a hold leaves.
+_ERASURE_TABLES = sorted(
+    {
+        *steps_labels.REACH_TABLES,
+        *(table for family in steps_labels.FAMILIES for table, _ in family.deletes()),
+        *steps_labels._OUTSIDE_TABLES,
+        "loom.erasure_hold_waits",
+    }
+)
 
-    def version(draft_id: str, uri: str, v: int, entries: tuple[str, ...]) -> str:
-        return (
-            "INSERT INTO loom.document_drafts (org, namespace, source_uri, draft_id, actor,"
-            " content, content_sha256, base_revision, state, created_at, updated_at, version,"
-            f" reach_removed, label_recorded) VALUES ('{ORG}', '{NS}', '{uri}', '{draft_id}',"
-            f" '{AGENT}', 'text {v}', '', 2, 'open', now64(3), now64(3), {v}, {list(entries)},"
-            " 'computed')"
-        )
 
-    reached_ids = [f"00000000-0000-4000-8000-00000000001{i}" for i in range(2)]
-    held, plain = (f"00000000-0000-4000-8000-00000000002{i}" for i in range(2))
-    ch = KeptCH(
-        tmp_path,
-        ddl("document_drafts"),
-        version(reached_ids[0], "a.md", 1, ()),
-        version(reached_ids[0], "a.md", 2, (ENTRY,)),
-        version(reached_ids[1], "b.md", 1, (ENTRY,)),
-        version(held, "held.md", 1, (ENTRY,)),
-        version(plain, "c.md", 1, ("s#0:default_label",)),
+def _draft_version(
+    draft_id: str, uri: str, v: int, entries: tuple[str, ...], *, ns: str = NS, set_id: int = 0
+) -> str:
+    """Version `v` of a draft by AGENT of `uri` in `ns`, recording a label of the set
+    `set_id` with the removals `entries`."""
+    return (
+        "INSERT INTO loom.document_drafts (org, namespace, source_uri, draft_id, actor,"
+        " content, content_sha256, base_revision, state, created_at, updated_at, version,"
+        f" label_set_id, reach_removed, label_recorded) VALUES ('{ORG}', '{ns}', '{uri}',"
+        f" '{draft_id}', '{AGENT}', 'text {v}', '', 2, 'open', now64(3), now64(3), {v},"
+        f" {set_id}, {list(entries)}, 'computed')"
     )
+
+
+def _erasure_world(path: Path, *rows: str) -> KeptCH:
+    """The tables of `_ERASURE_TABLES`, holding `rows`."""
+    return KeptCH(
+        path, *(ddl_less_vector_codec(t.removeprefix("loom.")) for t in _ERASURE_TABLES), *rows
+    )
+
+
+def _deleting(ch: KeptCH, deleted: dict[str, int]) -> Any:
+    """`delete_scoped` over `ch`: the rows the scope holds counted into `deleted` by
+    table, then deleted."""
 
     async def delete_scoped(
         table: str, *, org: str, scope_where: str, params: Any, **_: Any
@@ -544,25 +721,96 @@ async def test_on_the_real_tables_an_erasure_takes_each_reached_draft_whole_but_
             f"ALTER TABLE {table} DELETE WHERE {where} SETTINGS mutations_sync = 2",
             {"org": org, **params},
         )
+        deleted[table] = deleted.get(table, 0) + int(row["n"])
         return int(row["n"])
 
-    async def held_documents(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
-        return {u: (1,) for u in uris if u == "held.md"}
+    return delete_scoped
 
-    monkeypatch.setattr(steps_labels, "_default_client", lambda: ch)
-    monkeypatch.setattr(steps_labels, "delete_scoped", delete_scoped)
+
+@needs_clickhouse
+async def test_on_the_real_tables_the_step_takes_each_reached_draft_and_the_release_a_held_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The erasure step of the label namespace `r` over NS (`label_reach._erase`), then the
+    release of the wait rows it left (`release_reached`) once no hold covers `held.md`. A
+    draft with a version that carries a removal naming `r` goes with every stored version,
+    an older one that carries none too; one at the held address stays while the hold does,
+    named on that address's wait row, and the release takes it; a draft that carries no
+    such removal stays through both. A merge may have kept a draft's newest version alone:
+    the step counts the versions it found stored. Fails on a step that leaves a reached draft, or
+    that names a held one on no wait row, which no release takes: its text and the erased
+    incarnation's removal would outlive the hold."""
+    from server.erasure.app import label_reach
+    from server.erasure.store import hold_waits as waits_store
+    from server.knowledge.app import legal_holds
+    from server.memory.app import labels
+
+    reached_ids = [f"00000000-0000-4000-8000-00000000001{i}" for i in range(2)]
+    held, plain = (f"00000000-0000-4000-8000-00000000002{i}" for i in range(2))
+    ch = _erasure_world(
+        tmp_path,
+        _draft_version(reached_ids[0], "a.md", 1, ()),
+        _draft_version(reached_ids[0], "a.md", 2, (ENTRY,)),
+        _draft_version(reached_ids[1], "b.md", 1, (ENTRY,)),
+        _draft_version(held, "held.md", 1, (ENTRY,)),
+        _draft_version(plain, "c.md", 1, ("s#0:default_label",)),
+    )
+    holds = {"held.md": (1,)}
+
+    async def held_documents(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
+        return {u: holds[u] for u in uris if u in holds}
+
+    async def left() -> dict[str, int]:
+        rows = await ch.query_all(
+            "SELECT toString(draft_id) AS d, count() AS n FROM loom.document_drafts"
+            " GROUP BY d ORDER BY d"
+        )
+        return {r["d"]: int(r["n"]) for r in rows}
+
+    for module in (steps_labels, waits_store):
+        monkeypatch.setattr(module, "_default_client", lambda: ch)
+    deleted: dict[str, int] = {}
+    monkeypatch.setattr(steps_labels, "delete_scoped", _deleting(ch, deleted))
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    erasure_id = str(uuid.uuid4())
     reached = labels.Reached((), (ENTRY,))
-    (stored,) = await ch.query_all(
-        "SELECT count() AS n FROM loom.document_drafts WHERE draft_id IN {ids:Array(UUID)}",
-        {"ids": reached_ids},
+    erased, waiting = await label_reach._erase(ORG, erasure_id, NS, reached, [0], reference="req-1")
+    assert await left() == {held: 1, plain: 1}
+    assert erased == deleted.get(steps_labels.DRAFTS, 0) >= len(reached_ids)
+    assert waiting == {}
+
+    holds.clear()
+    rows = list((await waits_store.stored_rows(ORG, NS, erasure_id, ["held.md"])).values())
+    assert [(r["scope_type"], r["decision_keys"], r["reference"]) for r in rows] == [
+        (label_reach.DRAFT_WAIT_SCOPE, [f"draft:{held}"], "req-1")
+    ]
+    await label_reach.release_reached(
+        ORG, NS, [str(r["source_uri"]) for r in rows], erasure_id=erasure_id, rows=rows
     )
-    erased = await label_reach._erase_drafts(ORG, NS, reached, [0])
-    left = await ch.query_all(
-        "SELECT toString(draft_id) AS d, count() AS n FROM loom.document_drafts"
-        " GROUP BY d ORDER BY d"
-    )
-    assert erased == int(stored["n"]) > 0
-    assert {r["d"]: int(r["n"]) for r in left} == {held: 1, plain: 1}
+    assert await left() == {plain: 1}
     # A plan that admits no row of the namespace's own label takes none.
     assert await steps_labels.reached_drafts(ORG, NS, (), (ENTRY,), [7], ch=ch) == {}
+
+
+@needs_clickhouse
+async def test_on_the_real_tables_a_scoped_plan_counts_the_reached_drafts_it_leaves(
+    tmp_path: Path,
+) -> None:
+    """`count_outside` over every table it counts: a reached draft of a label set the plan
+    does not admit is counted once, whatever versions it stores; one the plan admits, one
+    that carries no removal of the erased name, and none in a derived shadow, which stores
+    no draft, are not. Fails when the count leaves the drafts out, so the receipt's
+    `derived_outside_scope` answers fewer rows than the erasure left."""
+    shadow = naming.shadow_of(NS)
+    ch = _erasure_world(
+        tmp_path,
+        _draft_version(HIDDEN, "a.md", 1, (ENTRY,), set_id=5),
+        _draft_version(HIDDEN, "a.md", 2, (ENTRY,), set_id=5),
+        _draft_version(SHOWN, "b.md", 1, (ENTRY,)),
+        _draft_version(SHOWN, "c.md", 1, ("s#0:default_label",), set_id=5),
+        _draft_version(HIDDEN, "a.md", 1, (ENTRY,), ns=shadow, set_id=5),
+    )
+    assert steps_labels.DRAFTS in steps_labels._OUTSIDE_TABLES
+    assert await steps_labels.count_outside(ORG, NS, (), (ENTRY,), [0], ch=ch) == 1
+    assert await steps_labels.count_outside(ORG, NS, (), (ENTRY,), [0, 5], ch=ch) == 0
+    assert await steps_labels.count_outside(ORG, shadow, (), (ENTRY,), [0], ch=ch) == 0
