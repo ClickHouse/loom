@@ -497,15 +497,16 @@ async def test_a_snapshot_reads_the_heads_of_each_shadow_the_scope_reads(
     read: list[str] = []
 
     async def page(
-        org: str, namespace: str, *, after: Any = None, label: LabelScope | None = None
-    ) -> list[dict[str, Any]]:
-        """The heads the page statement's condition admits (`label_scope.admits`)."""
-        assert label is not None
+        org: str, namespace: str, label: LabelScope, *, after: Any = None
+    ) -> tuple[list[dict[str, Any]], Any]:
+        """One page of the name's heads, those the condition admits (`label_scope.admits`),
+        and the key it ends at; the page after it is empty."""
         if after is not None:
-            return []
+            return [], None
         read.append(namespace)
         found = heads.get(namespace, [])
-        return [h for h in found if label_scope.admits(h, label, table="loom.memory")]
+        served = [h for h in found if label_scope.admits(h, label, table="loom.memory")]
+        return served, (found[-1]["k"] if found else None)
 
     async def reads_set_7(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, shadows={shadow: (7,)})
@@ -514,8 +515,7 @@ async def test_a_snapshot_reads_the_heads_of_each_shadow_the_scope_reads(
         return LabelScope(targets=targets)
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "live_heads_in", page)
-    monkeypatch.setattr(snapshot_rows, "identity_key", lambda row: row["k"])
+    monkeypatch.setattr(pg_memory, "served_heads_page", page)
     monkeypatch.setattr(label_scope, "_loader", reads_set_7)
     gate = {"at": False}
 
@@ -550,9 +550,10 @@ async def test_a_snapshot_reads_the_heads_of_each_shadow_the_scope_reads(
 async def test_a_snapshot_exports_only_the_heads_the_scope_admits(
     hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a Postgres snapshot's page statement leaves the removals untested and
-    judges the heads after the read: each page takes the request's condition, which leaves
-    the heads carrying ENTRY out in the statement, so no page follows one."""
+    """Fails when a Postgres snapshot's page statement leaves the removals untested, or
+    tests them in its scan by key: each page takes the next heads by key and tests the
+    request's condition, which leaves the heads carrying ENTRY out, on them alone, so no
+    such head leaves Postgres and no page reads past its limit."""
     sent: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fetch(sql: str, *args: Any) -> list[Any]:
@@ -568,4 +569,5 @@ async def test_a_snapshot_exports_only_the_heads_the_scope_admits(
     assert (await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)).rows == []
     ((sql, args),) = sent
     assert "FROM loom.memory_current" in sql and args[1] == NS
-    assert "NOT coalesce((row->'reach_removed') ?| $" in sql and [ENTRY] in args, sql
+    removal = sql.index("NOT coalesce((c.row->'reach_removed') ?| $")
+    assert removal > sql.index("LIMIT $3") and [ENTRY] in args, sql

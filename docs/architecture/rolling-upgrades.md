@@ -29534,24 +29534,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1136. **A namespace snapshot's figures follow only the rows its caller is served** (no
-      migration, no setting, no stored form, no wire field; `pg_memory.live_heads_in` with
-      `label`, `request_work.withhold_store_parts_under`, `ch.uncounted_in_request`). Under
-      the Postgres memory authority N pages the heads of the namespace and of its shadow
-      under the caller's label condition, in each page's statement, so its statement count
-      follows the heads it serves; N-1 pages every head of each name it reads and judges
-      them after, so a head the caller is not served can add a page to its count. N counts
-      the shadow's kept rows, which `kept_left_out` reports, apart from the request under
-      either authority, where N-1 counts that statement, or under Postgres counts them from
-      its pages. Under ClickHouse N holds back the statement count, rows and bytes read of
-      a `namespace.snapshot` whose scope's condition reads a label column, and, in an org
-      that may hold a labelled row, of one under any other scope: its `Server-Timing`
-      carries no `ch` or `pg` part and its ledger row no `out_ch_*`, `out_pg_statements`,
-      `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them. So while both builds serve,
-      the figures N-1 reports for a snapshot still grow with a row the caller is not
-      served. Both builds answer the same body and write the same rows. A rollback needs no
-      step. `tests/unit/test_snapshot_hidden_heads.py` checks N's side; the mixed-version
-      gate does not check this rule.
+1136. **A namespace snapshot holds the request's store figures back where its caller may
+      not be served a row, and pages its Postgres heads by key** (no migration, no setting,
+      no stored form, no wire field; `request_work.withhold_store_parts_under`,
+      `pg_memory.served_heads_page`, `ch.uncounted_in_request`). N holds back the statement
+      count, rows and bytes read of a `namespace.snapshot` whose scope's condition reads a
+      label column, and, in an org that may hold a labelled row, of one under any other
+      scope, under either memory authority: its `Server-Timing` carries no `ch` or `pg`
+      part and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms`. Under the Postgres memory authority N takes each page of 1,000 heads
+      by key and tests the caller's label condition on that page alone, where N-1 judges a
+      page of every head after the read. N counts the shadow's kept rows, which
+      `kept_left_out` reports, apart from the request under either authority, where N-1
+      counts that statement, or under Postgres counts them from its pages. N-1 counts the
+      figures, so while both builds serve, the figures N-1 reports for a snapshot still
+      grow with a row the caller is not served. Both builds answer the same body and write
+      the same rows. A rollback needs no step. `tests/unit/test_snapshot_hidden_heads.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -2539,23 +2539,25 @@ memory authority, refuses with 409 `PRECONDITION_FAILED` (`reason:
 run migration 420 does: such a build ignores the label fields, and would restore the row
 into the target without its label.
 
-Nothing a snapshot counts follows a row its caller's condition leaves out: a row of
-another label set in the shadow, a row of the namespace that carries a removal the caller
-does not hold, another person's kept row, or an audit row whose label the caller's scope
-does not admit. Each statement of `namespace.snapshot` reads under the condition, counts in
-none of the request's figures, or runs with them held back. Under the Postgres memory
-authority each page of the namespace's heads and of the shadow's takes the condition in
-its statement (`pg_memory.live_heads_in` with `label`), so the number of pages, which
-`Server-Timing` and the request's ledger row count, follows the heads the snapshot serves,
-and the request keeps its `pg` figures; the time of a page grows with the heads its
-statement passes over, as `app` does. Under ClickHouse the scan reads the namespace and its
-shadow by their names and applies the condition after the merge, so the request holds its
-store figures back by its scope, decided before the scan, as the other scans do
-([reading labelled rows](#reading-labelled-rows)). The count of the shadow's kept rows,
-which `kept_left_out` reports whoever may read them, reads every row of the shadow, and runs
-apart from the request under either authority (`snapshot_rows._kept_rows`,
-`ch.uncounted_in_request`). The audit tail's reads and its label filter run as private
-work (`audit_pages.filled`).
+None of a snapshot's figures (`Server-Timing`, the request's ledger row) follows a row its
+caller's condition leaves out: a row of another label set in the shadow, a row of the
+namespace that carries a removal the caller does not hold, another person's row of a set
+the caller reads on their own rows alone, another person's kept row, or an audit row whose
+label the caller's scope does not admit. Each statement of `namespace.snapshot` is of one
+of four kinds. One reads only what the scope and the rows served name: the scope's own
+load, the grants, the items of the sets the caller reads, the snapshot's own row. One
+reads the namespace and its shadow by their names, whatever the condition leaves out, and
+the request holds its store figures back by its scope and its org, decided before the
+read, as the other scans do ([reading labelled rows](#reading-labelled-rows)), under
+either memory authority. The ClickHouse scan applies the condition after the merge. Under
+Postgres each page takes the next 1,000 heads by key and tests the condition on them alone
+(`pg_memory.served_heads_page`): no page statement reads past its 1,000 heads, a head the
+condition leaves out sends back nothing but the key that ends its page, and a page with no
+head served still moves the read on. The count of the shadow's kept rows, which
+`kept_left_out` reports whoever may read them, by design, reads every row of the shadow and
+counts in none of the request's figures, even where the request keeps them
+(`snapshot_rows._kept_rows`, `ch.uncounted_in_request`). The audit tail's reads and its
+label filter run as private work (`audit_pages.filled`).
 
 `namespace.restore` stores a row with entries in the target's shadow under the set id of
 its entries, and a plain row in the target. Before any row, it stores each label set under

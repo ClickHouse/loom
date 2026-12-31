@@ -134,6 +134,17 @@ async def _scoped_guidance_heads() -> dict[Any, dict[str, Any]]:
         return await pg_memory.guidance_heads_in("o", [KEY, OTHER], _GUIDANCE_COLUMNS)
 
 
+# A scope of "n" whose condition renders every term a page tests: a removal the reader does
+# not hold, a readable set of the shadow and a set read on the reader's own rows alone.
+_EVERY_TERM = LabelScope(
+    targets=("n",),
+    unheld={"n": ("finance#0:default_label",)},
+    shadows={shadow_of("n"): (7,)},
+    own_only={shadow_of("n"): frozenset({8})},
+    own_actor="human:ana",
+)
+
+
 async def _backlog_heads(conn: Any) -> list[dict[str, Any]]:
     """The heads a republication after a ClickHouse restore streams on `conn`, opened as it
     opens them before its insert (`restore_backlog._stream`, `_opened`)."""
@@ -175,6 +186,7 @@ _READERS: dict[str, Callable[[Any], Awaitable[Any]]] = {
         "o", ["n"], [str(MEMORY_ID)], scope=WHOLE_NAMESPACE
     ),
     "live_heads_in": lambda c: pg_memory.live_heads_in("o", "n"),
+    "served_heads_page": lambda c: pg_memory.served_heads_page("o", "n", _EVERY_TERM),
     "live_key_heads": lambda c: pg_memory.live_key_heads(
         "o", "n", ["k", "j"], scope=WHOLE_NAMESPACE
     ),

@@ -329,6 +329,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_memory:high_entities_by_ids",
             "server.memory.store.pg_memory:identities_at_keys",
             "server.memory.store.pg_memory:key_heads_across_sessions",
+            "server.memory.store.pg_memory:live_heads_in",
             "server.memory.store.pg_memory:live_heads_of",
             "server.memory.store.pg_memory:live_sibling_heads",
             "server.memory.store.pg_memory:pair_still_held",

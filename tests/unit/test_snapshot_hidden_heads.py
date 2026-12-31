@@ -1,29 +1,31 @@
-"""Nothing `namespace.snapshot` counts follows a row its caller is not served: a memory head
-of another label set in the derived shadow, a head of the namespace that carries a removal
-the caller does not hold, another person's kept head, or an audit row whose label the
-caller's scope does not admit. Every statement of the op either reads under the caller's
-label condition or counts in none of the request's figures, or the request holds them back:
+"""None of `namespace.snapshot`'s figures (`Server-Timing`, the ledger row) follows a row
+its caller is not served: a memory head of another label set in the derived shadow, a head
+of the namespace that carries a removal the caller does not hold, another person's head of
+a set the caller reads on their own rows alone, another person's kept head, or an audit row
+whose label the caller's scope does not admit. Each statement of the op is of one of four
+kinds:
 
-- under the Postgres memory authority each page of heads takes the condition in its
-  statement (`pg_memory.live_heads_in` with `label`), so the number of pages, which
-  `Server-Timing` and the ledger row count, follows the heads the snapshot serves;
-- under ClickHouse the scan reads the names whole and applies the condition after the
-  merge, so the request holds its store figures back by its scope, decided before the scan
-  (`request_work.withhold_store_parts_under`), and under the plain filter in an org that
-  may hold a labelled row;
-- the count of the shadow's kept heads, which the answer reports whoever may read them,
-  reads every head of the shadow, and runs apart from the request under either authority
-  (`ch.uncounted_in_request`);
-- the audit tail's reads and its label filter run as private work
-  (`audit_pages.filled`).
+- it reads only what the scope and the rows served name: the scope's own load, the grants,
+  the items of the sets the caller reads;
+- it reads rows by the namespace names, whatever the condition leaves out, and the request
+  holds its store figures back by the scope and the org, decided before the read
+  (`request_work.withhold_store_parts_under`), under either authority: the ClickHouse scan
+  reads the names whole and applies the condition after the merge, and a Postgres page
+  takes the next heads by key and tests the condition on them alone
+  (`pg_memory.served_heads_page`), so a hidden head adds rows read or a page;
+- the count of the shadow's kept heads, which the answer reports in `kept_left_out`
+  whoever may read them, by design, reads every head of the shadow and counts in none of
+  the request's figures (`ch.uncounted_in_request`);
+- the audit tail's reads and its label filter run as private work (`audit_pages.filled`).
 
-A defect these fail on: a Postgres snapshot that pages each name's heads whatever its caller
-reads and judges them after, so a hidden head adds a page statement; a page statement that
-drops the condition; a kept count counted in the request's figures; a ClickHouse snapshot
-whose rows and bytes read reach `Server-Timing` and the ledger row under a scope that can
-leave a row out, or under the plain filter in an org that may hold a labelled row; one that
-holds them back in an org that holds none; and an audit tail that counts a read past a row
-it leaves out.
+A defect these fail on: a snapshot that keeps its figures under a scope that can leave a
+row out, under either authority, or under the plain filter in an org that may hold a
+labelled row; one that holds them back in an org that holds none; a Postgres page that
+tests the condition in its scan by key, so it reads past its limit of heads to fill a page,
+or that stops at a page whose heads the condition all leaves out; a page that drops the
+condition, or renders it for a table without its writer column, which serves none of the
+reader's own heads of a set read on their own rows alone; a kept count counted in the
+request's figures; and an audit tail that counts a read past a row it leaves out.
 """
 
 from __future__ import annotations
@@ -57,12 +59,13 @@ from tests.unit.memory_rows import CONTENT_KEY, projection_row, sealed
 
 ORG, NS = "acme", "team"
 SHADOW = shadow_of(NS)
-ME = "human:ana"
-# The heads one page statement answers at most.
-PAGE: int = inspect.signature(pg_memory.live_heads_in).parameters["limit"].default
+ME, BO = "human:ana", "human:bo"
+# The heads one page statement reads at most.
+PAGE: int = inspect.signature(pg_memory.served_heads_page).parameters["limit"].default
 OTHER = "finance#0:default_label"
-# The label set of the shadow that holds another person's kept entry.
-KEPT_SET = 3
+# The label set of the shadow that holds another person's kept entry, and one the reader
+# reads on their own rows alone.
+KEPT_SET, OWN_SET = 3, 4
 
 # The scopes a reader of NS may hold: its shadow's label set 1, or the namespace's rows less
 # those that carry the removal OTHER, which the reader does not hold; and the plain filter.
@@ -70,6 +73,9 @@ READS_A_SET = LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, org=ORG)
 LEAVES_REMOVED_OUT = LabelScope(targets=(NS,), unheld={NS: (OTHER,)}, org=ORG)
 PLAIN = LabelScope(targets=(NS,))
 SCOPES = {"reads a set": READS_A_SET, "leaves removed rows out": LEAVES_REMOVED_OUT}
+READS_OWN_ROWS = dataclasses.replace(
+    READS_A_SET, own_only={SHADOW: frozenset({OWN_SET})}, own_actor=ME
+)
 
 # A stored head: its namespace, its key, its label set and its removal entries.
 Head = tuple[str, str, int, tuple[str, ...]]
@@ -87,6 +93,9 @@ HIDDEN: dict[str, Head] = {
 }
 # Another person's kept head, which no scope here reads and the kept count counts.
 KEPT: Head = (SHADOW, "s-kept-by-bo", KEPT_SET, ())
+# Heads of OWN_SET, the reader's own and another person's (a key that starts `theirs`).
+OWN: Head = (SHADOW, "s-own", OWN_SET, ())
+THEIRS: Head = (SHADOW, "theirs-own-set", OWN_SET, ())
 EPOCH = datetime(2026, 1, 1)
 
 
@@ -101,7 +110,7 @@ def _head(head: Head) -> dict[str, Any]:
         memory_key=key,
         memory_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{namespace}/{key}")),
         value=f"value of {key}",
-        actor=ME,
+        actor=BO if key.startswith("theirs") else ME,
         label_set_id=set_id,
         input_namespaces=entries,
         reach_removed=list(removed),
@@ -126,6 +135,10 @@ def _order(row: dict[str, Any]) -> tuple[str, str, str, str]:
     return (row["agent"], row["user_id"], row["session_id"], row["memory_key"])
 
 
+# The columns of a page's answer that name the key it ends at.
+NEXT = ("next_agent", "next_user_id", "next_session_id", "next_memory_key")
+
+
 def _kept_heads(heads: list[Head]) -> int:
     """The shadow's heads that hold a person's kept entry, whoever may read them."""
     return sum(
@@ -135,16 +148,19 @@ def _kept_heads(heads: list[Head]) -> int:
 
 class WorldPG:
     """Postgres holding `heads` in `loom.memory_current`, read as the snapshot's statements
-    read it. A page statement answers the live heads of the namespace it binds in key order,
-    after the key it binds, at most its limit, less those its label condition leaves out:
-    the condition, where the statement carries one, is the one `label_scope.pg_namespaces`
-    renders of the request's scope, `scope`, which `label_scope.admits` judges as Postgres
-    would. The kept count answers the shadow's kept heads, and the grants read none. Each
-    statement counts as a pooled one."""
+    read it. A page statement takes the live heads of the namespace it binds in key order,
+    after the key it binds, at most its limit, and answers those its label condition admits,
+    each beside the key the page ends at, or that key alone when it admits none; an empty
+    page answers nothing. The condition is the one `label_scope.pg_namespaces` renders of
+    the request's scope, `scope`, on the page, past its limit, and `label_scope.admits`
+    judges it as Postgres would. `pages` records each page's namespace, the key it starts
+    after and the heads it takes. The kept count answers the shadow's kept heads, and the
+    grants read none. Each statement counts as a pooled one."""
 
     def __init__(self, heads: list[Head], scope: LabelScope) -> None:
         self.heads = heads
         self.scope = scope
+        self.pages: list[tuple[str, tuple[str, ...] | None, int]] = []
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         request_work.note_pg_statement(1.0)
@@ -152,27 +168,23 @@ class WorldPG:
         org, namespace, limit = args[:3]
         bound = 3
         after: tuple[str, ...] | None = None
-        if "(agent, user_id, session_id, memory_key) >" in sql:
+        if "> ($4, $5, $6, $7)" in sql:
             after, bound = tuple(args[3:7]), 7
-        judged = len(args) > bound
-        if judged:
-            probe = list(args[:bound])
-            condition = label_scope.pg_namespaces(
-                self.scope, label_scope.binder(probe), table="loom.memory"
-            )
-            assert condition in sql and probe == list(args), sql
-        assert org == ORG
-        found = sorted(
-            (
-                h
-                for h in self.heads
-                if h[0] == namespace
-                and (not judged or label_scope.admits(_head(h), self.scope, table="loom.memory"))
-            ),
-            key=lambda h: _order(_head(h)),
+        probe = list(args[:bound])
+        condition = label_scope.pg_namespaces(
+            self.scope, label_scope.binder(probe), alias="c", table="loom.memory"
         )
+        assert condition in sql and probe == list(args), sql
+        assert sql.index(condition) > sql.index("LIMIT $3"), sql
+        assert org == ORG
+        found = sorted((h for h in self.heads if h[0] == namespace), key=lambda h: _order(_head(h)))
         page = [h for h in found if after is None or _order(_head(h)) > after][:limit]
-        return [_record(h) for h in page]
+        self.pages.append((namespace, after, len(page)))
+        if not page:
+            return []
+        end = dict(zip(NEXT, _order(_head(page[-1])), strict=True))
+        served = [h for h in page if label_scope.admits(_head(h), self.scope, table="loom.memory")]
+        return [end | _record(h) for h in served] or [end | dict.fromkeys(_record(page[-1]))]
 
     async def fetchval(self, sql: str, *args: Any) -> int:
         request_work.note_pg_statement(1.0)
@@ -202,6 +214,7 @@ class WorldCH:
 
     def __init__(self, heads: list[Head]) -> None:
         self.heads = heads
+        self.postgres: WorldPG | None = None  # the memory authority's store, under Postgres
 
     def _read(self, sql: str, params: dict[str, Any] | None) -> None:
         names = {t for v in (params or {}).values() for t in _bound(v)}
@@ -284,7 +297,7 @@ def _world(
     monkeypatch.setattr(ch_mod, "_ch", ch)
     monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
     if authority == "postgres":
-        world = WorldPG(heads, dataclasses.replace(scope, targets=(NS,)))
+        ch.postgres = world = WorldPG(heads, dataclasses.replace(scope, targets=(NS,)))
         monkeypatch.setattr(pg, "fetch", world.fetch)
         monkeypatch.setattr(pg, "fetchval", world.fetchval)
         monkeypatch.setattr(pg, "fetch_rows", world.fetch_rows)
@@ -294,41 +307,86 @@ def _world(
 AUTHORITIES = ["postgres", "clickhouse"]
 
 
-@pytest.mark.parametrize("scope", sorted(SCOPES))
-async def test_a_hidden_head_changes_nothing_a_postgres_snapshot_answers_or_counts(
-    scope: str, scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    scope_of(SCOPES[scope])
-    _labels(monkeypatch, True)
-    alone = await _read(_world("postgres", SERVED, SCOPES[scope], monkeypatch))
-    hidden = [*SERVED, HIDDEN[scope]]
-    assert alone == await _read(_world("postgres", hidden, SCOPES[scope], monkeypatch))
-    rows, _labelled, _kept, header, columns = alone
-    names = 2 if scope == "reads a set" else 1
-    assert len(rows) == names * PAGE and HIDDEN[scope][1] not in rows
-    # Two page statements for each name read, its full page and the empty one after it; the
-    # kept count runs apart. The request keeps its figures in an org that may hold a
-    # labelled row, since none of them follows a head it is not served.
-    statements = 2 * names
-    assert f'pg;dur={statements:.1f};desc="{statements} statements"' in header, header
-    assert columns["out_pg_statements"] == str(statements), columns
-
-
-@pytest.mark.parametrize("scope", sorted(SCOPES))
-async def test_a_hidden_head_changes_nothing_a_clickhouse_snapshot_reports(
-    scope: str, scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    scope_of(SCOPES[scope])
-    _labels(monkeypatch, True)
-    alone = await _read(_world("clickhouse", SERVED, SCOPES[scope], monkeypatch))
-    hidden = [*SERVED, HIDDEN[scope]]
-    assert alone == await _read(_world("clickhouse", hidden, SCOPES[scope], monkeypatch))
-    header, columns = alone[3:]
-    assert "ch;dur=" not in header and "out_ch_statements" not in columns, (header, columns)
+def _held(header: str, columns: dict[str, str]) -> bool:
+    """Whether the request held its store figures back: no store part in `Server-Timing`
+    and no store column on the ledger row."""
+    return (
+        "ch;dur=" not in header
+        and "pg;dur=" not in header
+        and not any(k.startswith(("out_ch_", "out_pg_")) for k in columns)
+    )
 
 
 @pytest.mark.parametrize("authority", AUTHORITIES)
 @pytest.mark.parametrize("scope", sorted(SCOPES))
+async def test_a_hidden_head_changes_nothing_a_snapshot_answers_or_reports(
+    authority: str,
+    scope: str,
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A scope that can leave a row out holds the figures back under either authority,
+    decided before the read: a ClickHouse scan reads the hidden head, and a Postgres page
+    takes it by key, so the rows read, the time and the pages can follow it."""
+    scope_of(SCOPES[scope])
+    _labels(monkeypatch, True)
+    alone = await _read(_world(authority, SERVED, SCOPES[scope], monkeypatch))
+    hidden = [*SERVED, HIDDEN[scope]]
+    assert alone == await _read(_world(authority, hidden, SCOPES[scope], monkeypatch))
+    rows, _labelled, _kept, header, columns = alone
+    assert _held(header, columns), (header, columns)
+    if authority == "postgres":
+        names = 2 if scope == "reads a set" else 1
+        assert len(rows) == names * PAGE and HIDDEN[scope][1] not in rows
+
+
+async def test_a_postgres_page_reads_at_most_its_limit_and_moves_past_a_page_it_serves_none_of(
+    scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full page of heads the condition leaves out, sorted before three served ones: the
+    first page takes them and answers the key it ends at alone, the second starts after it
+    and serves the three, and the empty page after them ends the read. A page that took
+    its heads under the condition would read past them to fill itself, and a read that
+    stopped at a page with no head served would serve none."""
+    scope_of(LEAVES_REMOVED_OUT)
+    _labels(monkeypatch, True)
+    removed: list[Head] = [(NS, f"a{i:04d}", 0, (OTHER,)) for i in range(PAGE)]
+    served: list[Head] = [(NS, f"k{i:04d}", 0, ()) for i in range(3)]
+    ch = _world("postgres", [*removed, *served], LEAVES_REMOVED_OUT, monkeypatch)
+    rows, _labelled, _kept, header, columns = await _read(ch)
+    assert rows == ["k0000", "k0001", "k0002"]
+    assert ch.postgres is not None and ch.postgres.pages == [
+        (NS, None, PAGE),
+        (NS, _order(_head(removed[-1])), 3),
+        (NS, _order(_head(served[-1])), 0),
+    ]
+    assert _held(header, columns), (header, columns)
+
+
+async def test_a_postgres_page_serves_the_readers_own_heads_of_a_set_read_on_their_own_rows(
+    scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A set read on the reader's own rows alone (`LabelScope.own_only`): the page renders
+    the condition for `loom.memory`, whose writer column its own-row term tests, so it
+    serves the reader's head of the set and leaves another person's out, and the figures
+    stay held back with or without that head."""
+    scope_of(READS_OWN_ROWS)
+    _labels(monkeypatch, True)
+    alone = await _read(_world("postgres", [*SERVED, OWN], READS_OWN_ROWS, monkeypatch))
+    beside = await _read(_world("postgres", [*SERVED, OWN, THEIRS], READS_OWN_ROWS, monkeypatch))
+    assert alone == beside
+    rows, _labelled, _kept, header, columns = alone
+    assert OWN[1] in rows and THEIRS[1] not in rows and len(rows) == 2 * PAGE + 1
+    assert _held(header, columns), (header, columns)
+
+
+# The scopes of the kept-head case: those that hold the figures back, and the plain filter
+# in an org whose label check answers that it holds no labelled row, which keeps them.
+KEPT_SCOPES = {**SCOPES, "plain, org check answers none": PLAIN}
+
+
+@pytest.mark.parametrize("authority", AUTHORITIES)
+@pytest.mark.parametrize("scope", sorted(KEPT_SCOPES))
 async def test_a_kept_head_the_caller_is_not_served_is_counted_and_moves_no_figure(
     authority: str,
     scope: str,
@@ -336,32 +394,45 @@ async def test_a_kept_head_the_caller_is_not_served_is_counted_and_moves_no_figu
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The answer counts another person's kept head in `kept_left_out` whoever may read it,
-    by design; nothing else moves. The count reads every head of the shadow, so a count
-    counted in the request's figures, or a kept head read by the pages, fails here."""
-    scope_of(SCOPES[scope])
-    _labels(monkeypatch, True)
-    alone = await _read(_world(authority, SERVED, SCOPES[scope], monkeypatch))
-    beside = await _read(_world(authority, [*SERVED, KEPT], SCOPES[scope], monkeypatch))
+    by design; nothing else moves. The count reads every head of the shadow, so it counts
+    in none of the request's figures, even where the request keeps them because the org's
+    label check, a cached answer, says the org holds no labelled row: a count counted in
+    the figures, or a kept head read by the pages, fails here."""
+    found = KEPT_SCOPES[scope]
+    scope_of(found)
+    _labels(monkeypatch, found is not PLAIN)
+    alone = await _read(_world(authority, SERVED, found, monkeypatch))
+    beside = await _read(_world(authority, [*SERVED, KEPT], found, monkeypatch))
     assert (alone[2], beside[2]) == (0, 1)
     assert (*alone[:2], *alone[3:]) == (*beside[:2], *beside[3:])
+    assert _held(*alone[3:]) == (found is not PLAIN), alone[3:]
 
 
+@pytest.mark.parametrize("authority", AUTHORITIES)
 @pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
-async def test_a_clickhouse_snapshot_under_the_plain_filter_holds_its_figures_where_labels_may_be(
-    possible: bool, scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+async def test_a_snapshot_under_the_plain_filter_holds_its_figures_where_labels_may_be(
+    authority: str,
+    possible: bool,
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Under the plain filter the scan reads the namespace by its name, and the granule that
-    holds its last rows holds its shadow's first rows once their parts merge: in an org that
-    may hold a labelled row the request holds its figures back. An org that holds none holds
-    no shadow row, and the request keeps them."""
+    """Under the plain filter a ClickHouse scan reads the namespace by its name, and the
+    granule that holds its last rows holds its shadow's first rows once their parts merge;
+    the decision is the scope's and the org's, under either authority. In an org that may
+    hold a labelled row the request holds its figures back. An org that holds none holds
+    no shadow row, and the request keeps them: under Postgres a full page and the empty
+    one after it."""
     scope_of(PLAIN)
     _labels(monkeypatch, possible)
     heads = [*SERVED, HIDDEN["plain"]] if possible else [h for h in SERVED if h[0] == NS]
     _rows, _labelled, _kept, header, columns = await _read(
-        _world("clickhouse", heads, PLAIN, monkeypatch)
+        _world(authority, heads, PLAIN, monkeypatch)
     )
     if possible:
-        assert "ch;dur=" not in header and "out_ch_statements" not in columns, columns
+        assert _held(header, columns), (header, columns)
+    elif authority == "postgres":
+        assert 'pg;dur=2.0;desc="2 statements"' in header, header
+        assert columns["out_pg_statements"] == "2", columns
     else:
         assert "ch;dur=" in header and int(columns["out_ch_statements"]) > 0, columns
 
@@ -458,8 +529,7 @@ async def test_every_figure_of_the_op_is_the_same_with_or_without_rows_its_calle
 ) -> None:
     """The whole op, its memory pages, kept count, grants, audit tail and its own row, in a
     world with a hidden memory head and hidden audit rows and in one without: the same
-    answer and the same figures. Under Postgres the request keeps them, counted for the
-    pages and the grants alone; under ClickHouse it holds them back."""
+    answer and the same figures, which the request holds back under either authority."""
     scope_of(SCOPES[scope])
     _labels(monkeypatch, True)
     seen = []
@@ -471,9 +541,4 @@ async def test_every_figure_of_the_op_is_the_same_with_or_without_rows_its_calle
     assert seen[0] == seen[1]
     answer, header, columns = seen[0]
     assert answer[3] == [{"memory_key": "k3"}, {"memory_key": "k2"}]
-    if authority == "clickhouse":
-        assert "ch;dur=" not in header and "pg;dur=" not in header, header
-        assert not any(k.startswith(("out_ch_", "out_pg_")) for k in columns), columns
-    else:
-        statements = 2 * (2 if scope == "reads a set" else 1) + 1
-        assert f'desc="{statements} statements"' in header, header
+    assert _held(header, columns), (header, columns)
