@@ -1779,6 +1779,62 @@ def _took_effect(other: tuple[str, str], after: str, floor: str) -> str:
     )
 
 
+def _turn_parts(*, two: bool) -> tuple[str, str, str, str]:
+    """The fragments of `_changes` that decide which delete ended a key and when its after
+    version took effect: under two names each name's turns in the window decide them, under
+    one its own deletes and stamps do. The per-name columns, the per-key columns, the
+    restore test and the `took_effect` expression."""
+    if not two:
+        return "", "", "last_delete > before.1", "0"
+    named_turns = (
+        f",\n               {_turns(_IN_WINDOW, 'n_before.1')} AS n_turns,"
+        f"\n               argMaxIf({_COUNTS_FROM}, version, {_AT_UNTIL}) AS n_from"
+    )
+    in_ns, in_shadow = f"NOT {_IN_SHADOW}", _IN_SHADOW
+    ended = _key_delete(
+        ("ns_turns", _held_at_start("ns_before")),
+        ("shadow_turns", _held_at_start("shadow_before")),
+        _READABLE_DELETE,
+    )
+    other = (
+        f"if({naming.shadow_name_sql('after_name')}, ns_turns, shadow_turns)",
+        f"if({naming.shadow_name_sql('after_name')}, ns_before, shadow_before)",
+    )
+    effect = _took_effect(other, "after", "greatest(after_from, {since:UInt64})")
+    keyed_turns = f""",
+               anyIf(n_turns, ok AND {in_ns}) AS ns_turns,
+               anyIf(n_before, ok AND {in_ns}) AS ns_before,
+               anyIf(n_turns, ok AND {in_shadow}) AS shadow_turns,
+               anyIf(n_before, ok AND {in_shadow}) AS shadow_before,
+               argMaxIf(namespace, {_picked_rank("n_after")}, ok) AS after_name,
+               argMaxIf(n_from, {_picked_rank("n_after")}, ok) AS after_from,
+               {ended} AS key_delete,
+               {effect} AS took_effect"""
+    return named_turns, keyed_turns, "key_delete > 0", "took_effect"
+
+
+def _window_parts(
+    query: ChangeQuery, params: dict[str, Any], judged_at: str
+) -> tuple[str, str, str, str]:
+    """The fragments of `_changes` a retention window in force adds, binding its days in
+    `params`: the after version's first write per name, its place in the picked tuple, the
+    test on the life of the version that counts at `until_ns`, and the head test
+    `app.past_time.window_due` applies to each name's head. Empty with no window."""
+    if query.retention_days is None:
+        return "", "", "", ""
+    params["n"] = int(query.retention_days)
+    window = "toIntervalDay({n:UInt32})"
+    head_due = f"""
+                 AND (head_expires_at IS NULL OR head_expires_at > {judged_at})
+                 AND head_created_at + {window} > {judged_at}"""
+    return (
+        f",\n               argMaxIf(created_at, version, {_AT_UNTIL}) AS after_born",
+        ", after_born",
+        f"\n           AND picked.3 + {window} > {judged_at}",
+        head_due,
+    )
+
+
 def _changes(
     query: ChangeQuery,
     *,
@@ -1877,51 +1933,10 @@ def _changes(
         "served": list(SERVED_STATUSES),
         "now_s": int(query.now_s),
     }
-    # Under two names each name's turns in the window decide which delete ended the key
-    # and when the after version took effect; under one, its own deletes and stamps do.
     two = label_scope.reads_shadows(label, [query.namespace], table="loom.memory_versions")
-    named_turns = keyed_turns = ""
-    restores = "last_delete > before.1"
-    took_effect = "0"
-    if two:
-        named_turns = (
-            f",\n               {_turns(_IN_WINDOW, 'n_before.1')} AS n_turns,"
-            f"\n               argMaxIf({_COUNTS_FROM}, version, {_AT_UNTIL}) AS n_from"
-        )
-        in_ns, in_shadow = f"NOT {_IN_SHADOW}", _IN_SHADOW
-        ended = _key_delete(
-            ("ns_turns", _held_at_start("ns_before")),
-            ("shadow_turns", _held_at_start("shadow_before")),
-            _READABLE_DELETE,
-        )
-        other = (
-            f"if({naming.shadow_name_sql('after_name')}, ns_turns, shadow_turns)",
-            f"if({naming.shadow_name_sql('after_name')}, ns_before, shadow_before)",
-        )
-        effect = _took_effect(other, "after", "greatest(after_from, {since:UInt64})")
-        keyed_turns = f""",
-               anyIf(n_turns, ok AND {in_ns}) AS ns_turns,
-               anyIf(n_before, ok AND {in_ns}) AS ns_before,
-               anyIf(n_turns, ok AND {in_shadow}) AS shadow_turns,
-               anyIf(n_before, ok AND {in_shadow}) AS shadow_before,
-               argMaxIf(namespace, {_picked_rank("n_after")}, ok) AS after_name,
-               argMaxIf(n_from, {_picked_rank("n_after")}, ok) AS after_from,
-               {ended} AS key_delete,
-               {effect} AS took_effect"""
-        restores = "key_delete > 0"
-        took_effect = "took_effect"
+    named_turns, keyed_turns, restores, took_effect = _turn_parts(two=bool(two))
     judged_at = "toDateTime({now_s:UInt32}, 'UTC')"
-    born = born_picked = having = head_due = ""
-    if query.retention_days is not None:
-        born = f",\n               argMaxIf(created_at, version, {_AT_UNTIL}) AS after_born"
-        born_picked = ", after_born"
-        window = "toIntervalDay({n:UInt32})"
-        having = f"\n           AND picked.3 + {window} > {judged_at}"
-        # Tested on each name's head, as `app.past_time.window_due` tests it.
-        head_due = f"""
-                 AND (head_expires_at IS NULL OR head_expires_at > {judged_at})
-                 AND head_created_at + {window} > {judged_at}"""
-        params["n"] = int(query.retention_days)
+    born, born_picked, having, head_due = _window_parts(query, params, judged_at)
     before_live = "(NOT before.3 AND has({live:Array(String)}, before.2))"
     after_live = "has({live:Array(String)}, after.2)"
     touched = f"""
