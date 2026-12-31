@@ -8,7 +8,9 @@ from datetime import datetime
 from uuid import UUID
 
 import server.memory.store as memory_repo
+from server.core import label_scope
 from server.core.datetimes import to_naive_utc_second
+from server.core.naming import target_of
 from server.memory.store import consolidation_runs
 
 # A summary merged again into a later summary is followed; a longer chain reads as gone.
@@ -27,18 +29,24 @@ def _readable(head: memory_repo.IdHead) -> bool:
     return head.status != "rejected" and not head.redacted
 
 
-async def live_or_merged(org: str, pairs: Sequence[Pair], *, strong: bool) -> dict[Pair, bool]:
-    """For each `(namespace, memory id)`, whether the memory still exists.
+async def resolve_live(org: str, pairs: Sequence[Pair], *, strong: bool) -> dict[Pair, Pair | None]:
+    """For each `(namespace, memory id)`, the live `(namespace, memory id)` it resolves
+    to, or None when it is gone.
 
-    It exists when a head that carries the id is not deleted, rejected or redacted. A
-    deleted head is followed through the consolidation run that names the id as a source
-    at the head's tombstone second, to the summary that run wrote, which is judged the
-    same way, at most `MERGE_HOPS_MAX` times. Anything else is gone: no head, a rejected
-    or redacted one, a delete no run explains (its writer's, a run whose row is missing
-    or names no ids, a row a run left live that was deleted later, a merged row restored
-    and deleted again), or a longer chain. An id held under two keys of one namespace,
-    each merged by its own run, follows the run of the lowest run id alone: it reads as
-    gone when that run's summary is, though the other run's summary lives.
+    It resolves to itself when a head that carries the id is not deleted, rejected or
+    redacted, a head stored in the namespace's derived shadow that the request's label
+    scope reads included. The scope leaves out a version only an open publication request
+    lets in (`label_scope.without_requested`): a cited memory is read beside the answer
+    that cites it, where a request holder reads as any other reader does, and as
+    `evidence_states.memory_states` reads its head. A deleted head is followed through the
+    consolidation run that names the id as a source at the head's tombstone second, to the
+    summary that run wrote, which is judged the same way, at most `MERGE_HOPS_MAX` times.
+    Anything else resolves to None: no head, a rejected or redacted one, a delete no run
+    explains (its writer's, a run whose row is missing or names no ids, a row a run left
+    live that was deleted later, a merged row restored and deleted again), or a longer
+    chain. An id held under two keys of one namespace, each merged by its own run, follows
+    the run of the lowest run id alone: it reads as gone when that run's summary is,
+    though the other run's summary lives.
 
     At most `MERGE_HOPS_MAX + 1` head reads and `MERGE_HOPS_MAX` ledger reads, however
     many pairs: a head read is a statement for every form field of namespaces, a ledger
@@ -48,7 +56,7 @@ async def live_or_merged(org: str, pairs: Sequence[Pair], *, strong: bool) -> di
     sequential consistency."""
     if len(pairs) > memory_repo.LIVE_HEADS_IDS_MAX:
         raise ValueError(f"live_or_merged reads at most {memory_repo.LIVE_HEADS_IDS_MAX} pairs")
-    out = dict.fromkeys(pairs, False)
+    out: dict[Pair, Pair | None] = dict.fromkeys(pairs, None)
     # The id each asked pair stands at, by that (namespace, id): the pairs it answers.
     standing: dict[Pair, list[Pair]] = {}
     for namespace, memory_id in out:
@@ -60,20 +68,24 @@ async def live_or_merged(org: str, pairs: Sequence[Pair], *, strong: bool) -> di
     for hop in range(MERGE_HOPS_MAX + 1):
         if not standing:
             break
+        namespaces = sorted({namespace for namespace, _ in standing})
         heads = await memory_repo.live_heads(
             org,
             sorted({memory_id for _, memory_id in standing}),
-            sorted({namespace for namespace, _ in standing}),
+            namespaces,
             strong=strong,
+            label=label_scope.without_requested(await label_scope.scope(org, namespaces)),
         )
         deleted: dict[Pair, list[datetime]] = {}
         for head in heads:
-            at = (head.namespace, head.memory_id)
+            # A labelled head is stored in its target's derived shadow and answers for the
+            # target: the pair names it, and a run that merged it is recorded under it.
+            at = (target_of(head.namespace), head.memory_id)
             if at not in standing:  # the id, held by a namespace it was not asked in
                 continue
             if _exists(head):
                 for pair in standing.pop(at):
-                    out[pair] = True
+                    out[pair] = at
             elif head.tombstoned_at is not None and _readable(head):
                 deleted.setdefault(at, []).append(to_naive_utc_second(head.tombstoned_at))
         if hop == MERGE_HOPS_MAX:
@@ -88,3 +100,9 @@ async def live_or_merged(org: str, pairs: Sequence[Pair], *, strong: bool) -> di
             following.setdefault((at[0], summary_id), []).extend(standing.get(at, []))
         standing = following
     return out
+
+
+async def live_or_merged(org: str, pairs: Sequence[Pair], *, strong: bool) -> dict[Pair, bool]:
+    """For each `(namespace, memory id)`, whether the memory still exists (`resolve_live`)."""
+    resolved = await resolve_live(org, pairs, strong=strong)
+    return {pair: target is not None for pair, target in resolved.items()}

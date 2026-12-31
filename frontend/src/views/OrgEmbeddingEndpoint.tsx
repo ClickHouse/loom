@@ -102,9 +102,14 @@ const fallbackOn = (w: Words) => `A call the endpoint does not serve goes to ${w
 const fallbackOff = (w: Words) =>
   `${w.held}, so the org's stored text never goes to ${w.provider}. A search's query goes there whenever the endpoint does not serve it.`;
 const noRoute = (w: Words) => `This deployment's ${w.calls} cannot go to an org's own endpoint.`;
+const changedSince = (w: Words) =>
+  `The ${w.name} was changed since this page read it; the panel now shows what is stored.`;
+
+/** Whether a save was refused because the route changed since the panel read it. */
+const stale = (e: unknown) => e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED";
 
 /** Whether another change replaced the route the panel shows. A stored call failure moves
- *  only the state and the time, which a Test is there to clear. */
+ *  only the state, which a Test is there to clear. */
 function replaced(seen: Route, fresh: Route): boolean {
   return (
     fresh.base_url !== seen.base_url ||
@@ -144,9 +149,16 @@ export function OrgEmbeddingEndpoint({ routeRole: role = "served" }: { routeRole
     [reload],
   );
 
+  // A save the server refused because the route changed since this page read it.
+  const changed = () => {
+    setRefusal(changedSince(words));
+    setReload((n) => n + 1);
+  };
+
   // A save of the stored values runs the save's check again: a pass clears the last error,
   // and a failure changes nothing. It re-reads the route first and saves only the one shown,
-  // so a stale panel never undoes another admin's change or a platform admin's clear.
+  // at the generation read, so a stale panel never undoes another admin's change or a
+  // platform admin's clear, even one made while the check runs.
   const test = async (seen: Route) => {
     setBusy("test");
     setRefusal("");
@@ -154,7 +166,7 @@ export function OrgEmbeddingEndpoint({ routeRole: role = "served" }: { routeRole
       const fresh = await getOrgEmbeddingEndpoint(org, role);
       if (replaced(seen, fresh)) {
         setRoute(fresh);
-        setRefusal(`The ${words.name} was changed since this page read it; the panel now shows what is stored.`);
+        setRefusal(changedSince(words));
         return;
       }
       setRoute(
@@ -162,17 +174,19 @@ export function OrgEmbeddingEndpoint({ routeRole: role = "served" }: { routeRole
           base_url: fresh.base_url,
           fallback_to_deployment: fresh.fallback_to_deployment,
           concurrency: fresh.concurrency,
+          expected_generation: fresh.generation,
         }),
       );
       toast(`The ${words.name} of ${org} passed the test`, "ok");
     } catch (e) {
-      setRefusal(refusalLine(e));
+      if (stale(e)) changed();
+      else setRefusal(refusalLine(e));
     } finally {
       setBusy("");
     }
   };
 
-  const clear = async () => {
+  const clear = async (seen: Route) => {
     const ok = await confirmAction({
       title: `Clear the ${words.name} of ${org}?`,
       message: `Its URL and key are dropped, and the org's ${words.calls} go back to ${words.provider}.`,
@@ -183,10 +197,11 @@ export function OrgEmbeddingEndpoint({ routeRole: role = "served" }: { routeRole
     setBusy("clear");
     setRefusal("");
     try {
-      setRoute(await setOrgEmbeddingEndpoint(org, role, { base_url: "" }));
+      setRoute(await setOrgEmbeddingEndpoint(org, role, { base_url: "", expected_generation: seen.generation }));
       toast(`The ${words.calls} of ${org} go to ${words.provider}`, "ok");
     } catch (e) {
-      toastError("Clear failed", e);
+      if (stale(e)) changed();
+      else toastError("Clear failed", e);
     } finally {
       setBusy("");
     }
@@ -285,7 +300,7 @@ export function OrgEmbeddingEndpoint({ routeRole: role = "served" }: { routeRole
                   htmlType="button"
                   loading={busy === "clear"}
                   disabled={!!busy}
-                  onClick={() => void clear()}
+                  onClick={() => void clear(route)}
                 >
                   Clear
                 </Button>
@@ -326,6 +341,10 @@ export function OrgEmbeddingEndpoint({ routeRole: role = "served" }: { routeRole
             setRoute(r);
             setEditing(false);
           }}
+          onChanged={() => {
+            setEditing(false);
+            changed();
+          }}
         />
       )}
     </Panel>
@@ -346,19 +365,21 @@ function callsAtOnce(text: string): number | null {
 
 /** The URL, key, concurrency and fallback of a save, prefilled from the saved route. The
  *  server tests the endpoint before it stores anything, so Test & save answers only once the
- *  test is over. */
+ *  test is over. A save of a route changed since the panel read it is refused (`onChanged`). */
 function EndpointDialog({
   org,
   role,
   route,
   onClose,
   onSaved,
+  onChanged,
 }: {
   org: string;
   role: EmbeddingRouteRole;
   route: Route;
   onClose: () => void;
   onSaved: (r: Route) => void;
+  onChanged: () => void;
 }) {
   const words = WORDS[role];
   const id = useId();
@@ -383,10 +404,15 @@ function EndpointDialog({
         ...(key ? { api_key: key } : {}),
         fallback_to_deployment: fallback,
         concurrency: calls,
+        expected_generation: route.generation,
       });
       toast(`The ${words.name} of ${org} passed the test and is saved`, "ok");
       onSaved(saved);
     } catch (e) {
+      if (stale(e)) {
+        onChanged();
+        return;
+      }
       const field = e instanceof ApiError && typeof e.detail.field === "string" ? e.detail.field : "";
       setRefused({ field, message: field ? besideField(refusalLine(e), field) : refusalLine(e) });
     } finally {

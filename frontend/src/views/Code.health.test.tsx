@@ -383,8 +383,9 @@ describe("HealthTab: Refresh now by role", () => {
     await waitFor(() => expect(codeRefresh).toHaveBeenCalled());
   });
 
-  // An org or platform admin's token that names no `*`: its reach is its own, which covers
-  // no repository at the gate, and code.refresh is no op that administers access.
+  // An org admin's token that names no `*`: its reach is its own, which covers no
+  // repository at the gate, a platform admin's gives no reach, and code.refresh is no op
+  // that administers access.
   const reach = (role: string): WhoAmI => ({
     authenticated: true,
     subject: "a@example.com",

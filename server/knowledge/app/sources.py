@@ -55,7 +55,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, get_args
 import pydantic
 
 from server.auth import authz, machines, reach
-from server.auth.context import current_auth
+from server.auth.context import caller_in, current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.auth.personal_namespace import is_own_namespace
 from server.auth.reader_identity import check_persons, refused_persons
@@ -67,6 +67,7 @@ from server.clients._checked_access import Credential
 from server.code.domain.index.remote import written_ref
 from server.core import (
     ch,
+    ch_params,
     environment_tier,
     governance_journal,
     ifc,
@@ -99,6 +100,7 @@ from server.core.errors import (
 )
 from server.core.field_classes import NO_MASKING
 from server.core.hashing import sha256_text
+from server.core.label_scope import LabelScope
 from server.core.principals import subject_in
 from server.core.read_envelope import Applied
 from server.core.secrets_at_rest import seal, unseal
@@ -1683,8 +1685,8 @@ def _own_assignment(
 ) -> KnowledgeSourceAssignment | None:
     """The assignment's fields inspect answers to the subject that assigned the source,
     which wrote them; None for any other caller and with sign-in off."""
-    auth = current_auth()
-    if config is None or auth is None or subject_in(auth, src.org) != src.registrant_subject:
+    caller = caller_in(src.org)
+    if config is None or not caller or caller != src.registrant_subject:
         return None
     return KnowledgeSourceAssignment(
         ref=config.ref,
@@ -3086,16 +3088,25 @@ async def document_address(org: str, namespace: str, value: str) -> str | None:
 
 
 async def document_addresses_in(
-    org: str, namespace: str, values: Sequence[str], *, src: KnowledgeSource | None = None
+    org: str,
+    namespace: str,
+    values: Sequence[str],
+    *,
+    src: KnowledgeSource | None = None,
+    scope: LabelScope | None = None,
 ) -> dict[str, str | None]:
     """For each of `values`, keyed as given, the address of the stored document of the
     namespace it names, live or a tombstone still in its restore window: the first of
     its `source_links.document_addresses` that is one, else None. One value names one
     document, and its forms come most likely first (the thread a Slack link points at
     before its channel-day). With `src`, each form is read as `src` stores its copy
-    (`domain.stored_uri`: a mirrored source's, in its mirror, with its suffix). One
-    team-id read, only when a value is a Slack message link, and one head read over every
-    candidate."""
+    (`domain.stored_uri`: a mirrored source's, in its mirror, with its suffix). With
+    `scope`, the request's label scope of `namespace`, a form whose newest row it leaves
+    out (`documents.label_hidden`) holds nothing, as a form with no row; None reads every
+    row. One team-id read, only when a value is a Slack message link, then a head read of
+    every candidate, and with a scope that leaves rows of the namespace out a label read
+    of every candidate too, whatever the candidates hold: each one statement for each
+    list a parameter carries."""
     # in-body: restore's own imports reach this module
     from server.knowledge.app import restore
 
@@ -3109,14 +3120,18 @@ async def document_addresses_in(
         )
         for v in values
     }
-    heads = await document_state.head_facts(
-        org, namespace, {a for found in candidates.values() for a in found}
-    )
+    addresses = sorted({a for found in candidates.values() for a in found})
+    heads = await document_state.head_facts(org, namespace, addresses)
+    hidden: set[str] = set()
+    if scope is not None:
+        with sequential_reads():  # where the last write is, as the heads are read
+            for part in ch_params.chunks(addresses):
+                hidden |= await documents_repo.label_hidden(org, namespace, part, scope=scope)
     floor = utc_now() - restore.RESTORE_WINDOW
 
     def stored(address: str) -> bool:
         head = heads.get(address)
-        if head is None:
+        if head is None or address in hidden:
             return False
         if not head.deleted:
             return True
@@ -3484,11 +3499,16 @@ async def _served_documents(src: KnowledgeSource) -> list[dict[str, Any]]:
     (`store.source_documents`), less those a read leaves out for the caller: a source
     withheld past its deletion bound (`copy_freshness.served`) and a row the caller's label
     condition hides (`documents.label_hidden`). Every reader of the namespace calls
-    inspect, so it names no document a search would not serve them."""
+    inspect, so it names no document a search would not serve them. The documents read
+    takes every row under the source's tag whatever label columns it carries, so the
+    request holds its store figures back by the target's scope and the org before it
+    (`documents.judged_scope`)."""
+    scope = await documents_repo.judged_scope(src.org, src.namespace)
     docs = await store.source_documents(src.org, src.namespace, domain.source_tag(src.name))
     uris = [str(d.get("source_uri") or "") for d in docs]
     served = await copy_freshness.served(src.org, src.namespace, uris)
-    kept = set(served) - await documents_repo.label_hidden(src.org, src.namespace, served)
+    hidden = await documents_repo.label_hidden(src.org, src.namespace, served, scope=scope)
+    kept = set(served) - hidden
     return [d for d, uri in zip(docs, uris, strict=True) if uri in kept]
 
 
@@ -5441,8 +5461,8 @@ async def _update(
     boards_added, boards_removed = _boards_change(src, updated)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
-        added=change.added,
-        removed=change.removed,
+        added=source_items_view.update_team_items(updated, change.added),
+        removed=source_items_view.update_team_items(updated, change.removed),
         probe=config.probe if config is not None else covered,
         notice=config.notice if config is not None else "",
         **_registration_answer(updated, links.value),
@@ -6405,9 +6425,10 @@ async def _set_worker_rate_budget(src: KnowledgeSource, budget: dict[str, Any]) 
 
 
 def _registration_answer(src: KnowledgeSource, recording_links: bool) -> dict[str, Any]:
-    """What an update answers of the registration it leaves `src` with."""
+    """What an update answers of the registration it leaves `src` with, a tracker source's
+    team items as `source_items_view.update_team_items` answers them."""
     return {
-        "items": src.items,
+        "items": source_items_view.update_team_items(src, src.items),
         "include": _answered_include(src),
         "config": domain.answered_config(src),
         "repo": src.repo,
@@ -6420,8 +6441,10 @@ async def card_update_registration(src: KnowledgeSource) -> dict[str, Any]:
     """What a card update answers of the registration it leaves as it was: all of it for a
     shared source, whose details are the namespace's (`_source_access`), a chat source's
     channel items as list and inspect show them to the admin who sent it
-    (`source_items_view.update_view`); and only the repository of a connected, crawl or
-    worker source, whose details are its owner's, operator's or worker's."""
+    (`source_items_view.update_view`) and a tracker source's team items as
+    `source_items_view.update_team_items` answers them; and only the repository of a
+    connected, crawl or worker source, whose details are its owner's, operator's or
+    worker's."""
     if src.credential_mode != "shared" or domain.is_worker_source(src):
         return {"repo": src.repo}
     answer = _registration_answer(src, await recording_links_in_force(src))

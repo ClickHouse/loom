@@ -1,6 +1,5 @@
-// The header bell's one read of the task inbox plane. Apart from `api/tasks.ts`, which
-// re-exports it: a module rides in one chunk, and the bell loads at boot, so the bell
-// importing the board's client would put all of it in the boot chunk.
+// The bell and the Tasks page share one read. Keep it separate so loading the bell
+// does not load the board's other requests.
 import { post } from "../api";
 import { shared } from "../lib/sharedReads";
 import type { Caller, InboxCount, QuestionCountRow } from "./tasks";

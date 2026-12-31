@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import time
 from collections import deque
@@ -49,6 +50,8 @@ from server.knowledge.store import content_postings as store
 from server.knowledge.store.content_vectors import unembedded_metric
 from server.settings import settings
 from server.workers import pass_context
+
+log = logging.getLogger(__name__)
 
 Corrections = dict[tuple[int, int], tuple[int, int]]
 # Term ranges, each as its first and last term.
@@ -690,6 +693,38 @@ async def _count_unembedded(shards: Sequence[int], refused: Collection[str], res
     return marked
 
 
+async def marked_anywhere(shard_bound_s: float) -> bool:
+    """Whether a serving shard holds a mark of an org that takes work, for the recount or
+    for the count of chunks without a vector, read on each shard's writer service as
+    `recount` reads them: every shard side by side, each for at most `shard_bound_s`. A
+    shard that does not answer in that time, or raises, is skipped with a warning, so it
+    hides no other shard's mark. False while this process may pick no org
+    (`work_refused`)."""
+    refused = await org_registry.work_refused()
+    if refused is None:
+        return False
+    shards = await content_directory.serving_shards()
+    found = await asyncio.gather(*(_shard_marked(s, refused, shard_bound_s) for s in shards))
+    return any(found)
+
+
+async def _shard_marked(shard: int, refused: Collection[str], shard_bound_s: float) -> bool:
+    """Whether `shard` holds a mark of an org that takes work, read for at most
+    `shard_bound_s`, connect, both reads and a reconnect included; False, with a warning,
+    when it raises or does not answer in time."""
+    try:
+        async with asyncio.timeout(shard_bound_s):
+            c = await content_directory.writer_client(shard)
+            for pass_name in (store.RECOUNT, store.UNEMBEDDED):
+                marks = await store.marks(c, pass_name)
+                if any(org_registry.takes_work(m.org, refused) for m in marks):
+                    return True
+    except Exception as e:  # noqa: BLE001 — a shard that does not answer must not hide the rest
+        # Its marks wait for the next pass, which notes the shard if it still fails.
+        log.warning("content_recount: shard %s did not answer the start check: %r", shard, e)
+    return False
+
+
 async def recount(shards: Sequence[int] | None = None) -> Result:
     """One pass over `shards`, every content shard no restore replaced by default."""
     result = Result()
@@ -751,4 +786,4 @@ async def recount(shards: Sequence[int] | None = None) -> Result:
     return result
 
 
-__all__ = ["Result", "recount", "recount_now"]
+__all__ = ["Result", "marked_anywhere", "recount", "recount_now"]

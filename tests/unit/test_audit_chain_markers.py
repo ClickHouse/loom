@@ -91,6 +91,12 @@ OTHER_DELETES: dict[str, str] = {
     "server.knowledge.app.content_restore._copy_back": (
         "deletes an org's rows of the content shard tables a restore then copies back"
     ),
+    "server.knowledge.app.content_restore._drop_unowned": (
+        "deletes from a restored content shard the rows of writer buckets another shard holds"
+    ),
+    "server.knowledge.app.content_move._drop_buckets": (
+        "deletes from a split's source shard the rows of the writer buckets it moved"
+    ),
 }
 _Def = ast.FunctionDef | ast.AsyncFunctionDef
 _Ref = tuple[str, str]  # (module, name)

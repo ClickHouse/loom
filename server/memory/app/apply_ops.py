@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from server.core import label_scope, request_work
 from server.core.shielded import finish_cleanup
 from server.memory.api.models_apply import MemoryApplyInput, MemoryApplyOutput
 from server.memory.api.models_crud import MemorySweepExpiredInput, MemorySweepExpiredOutput
@@ -14,9 +15,15 @@ from server.memory.store import protection_gate
 
 
 async def handle_memory_sweep_expired(inp: MemorySweepExpiredInput) -> MemorySweepExpiredOutput:
+    """One expiry pass over the namespace's own rows the caller is served: the answer
+    counts and names only those. The read prunes by the namespace's name and applies the
+    caller's removal entries to the rows it reads, so its store figures are held back
+    first, by the scope and the org (`request_work.withhold_store_parts_under`)."""
     from server.memory.app.expiry import ExpiryConfig, run_pass
     from server.settings import settings as _settings
 
+    label = label_scope.without_requested(await label_scope.scope(inp.org, [inp.namespace]))
+    await request_work.withhold_store_parts_under(inp.org, label)
     res = await run_pass(
         ExpiryConfig(
             batch_size=inp.limit,
@@ -25,6 +32,7 @@ async def handle_memory_sweep_expired(inp: MemorySweepExpiredInput) -> MemorySwe
             org_filter=inp.org,
             namespace_filter=inp.namespace,
             dry_run=inp.dry_run,
+            label=label,
         )
     )
     return MemorySweepExpiredOutput(**res.as_dict())

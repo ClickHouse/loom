@@ -251,8 +251,8 @@ async def test_a_callers_copy_with_no_writer_bound_is_labelled_as_a_bots(
 
 @pytest.fixture
 def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
-    """`_shared_row`'s writes and reads: the label state it records, and the identity it
-    reads the key's versions at, whose live version under the other name it supersedes."""
+    """A copy's label state as its pass records it, and the identity `_shared_row` reads
+    the key's versions at, whose live version under the other name it supersedes."""
     other = SimpleNamespace(namespace="u", memory_key="k2", pinned=False, memory_id="m-u")
     seen: dict[str, list[Any]] = {"recorded": [], "read_at": [], "live": [other], "hidden": []}
 
@@ -290,6 +290,15 @@ def _fields(src: Any) -> dict[str, Any]:
     }
 
 
+async def _judged(src: Any, label: LabelSet | None, user: str, **fields: Any) -> Any:
+    """The copy's row as `_shared_row` builds it, with its label state as its pass stores
+    it (`_store_label_state`)."""
+    shared = await copy_ops._shared_row(src, label, user, **fields)
+    named = {k: fields[k] for k in ("org", "namespace", "actor", "ch")}
+    await copy_ops._store_label_state(shared, label, **named)
+    return shared
+
+
 async def test_a_labelled_copy_a_caller_asks_for_is_stored_in_the_shadow(
     stored: dict[str, list[Any]],
 ) -> None:
@@ -298,12 +307,12 @@ async def test_a_labelled_copy_a_caller_asks_for_is_stored_in_the_shadow(
     the other name live beside it."""
     src = _every_column_row()
     label = LabelSet(("k#0",), (), "person", "person")
-    row, superseded = await copy_ops._shared_row(src, label, "-", **_fields(src))
+    row, superseded, _ = await _judged(src, label, "-", **_fields(src))
     assert (row["namespace"], row["input_namespaces"]) == (shadow_of("u"), ["k#0"])
     assert stored["recorded"] == [("u", label)] and superseded == stored["live"]
     assert (row["user_id"], stored["read_at"]) == ("-", [("u", "-", "-", "k2")])
     # An unlabelled copy is stored in the destination, and writes no label state.
-    row, superseded = await copy_ops._shared_row(src, None, "-", **_fields(src))
+    row, superseded, _ = await _judged(src, None, "-", **_fields(src))
     assert (row["namespace"], row["input_namespaces"]) == ("u", [])
     assert len(stored["recorded"]) == 1 and superseded == []
 
@@ -316,7 +325,7 @@ async def test_a_kept_copy_and_a_copy_beside_a_kept_version_supersede_nothing(
     (`Pair.others`)."""
     src = _every_column_row()
     kept = LabelSet(("k#0", label_scope.kept_entry("x@example.com")), (), "person", "person")
-    row, superseded = await copy_ops._shared_row(src, kept, "-", **_fields(src))
+    row, superseded, _ = await copy_ops._shared_row(src, kept, "-", **_fields(src))
     assert row["namespace"] == shadow_of("u") and superseded == []
 
     beside = SimpleNamespace(namespace=shadow_of("u"), memory_key="k2", pinned=False)
@@ -325,7 +334,7 @@ async def test_a_kept_copy_and_a_copy_beside_a_kept_version_supersede_nothing(
         return Pair(served=None, hidden=(beside,), live=(beside,), kept_side=(beside,))
 
     monkeypatch.setattr(labels, "key_pair", key_pair)
-    row, superseded = await copy_ops._shared_row(src, None, "-", **_fields(src))
+    row, superseded, _ = await copy_ops._shared_row(src, None, "-", **_fields(src))
     assert row["namespace"] == "u" and superseded == []
 
 
@@ -358,7 +367,7 @@ async def test_a_held_version_a_copy_leaves_as_it_was_refuses_nothing(
         return Pair(served=None, hidden=(beside,), live=(beside,), kept_side=(beside,))
 
     monkeypatch.setattr(labels, "key_pair", key_pair)
-    row, superseded = await copy_ops._shared_row(src, None, "-", **_fields(src))
+    row, superseded, _ = await copy_ops._shared_row(src, None, "-", **_fields(src))
     assert row["namespace"] == "u" and superseded == []
 
 
@@ -394,7 +403,7 @@ async def test_a_bot_copy_of_a_persons_row_is_filed_under_the_person(
     assert (label.entries, label.person) == (("k#0", "t#0", f"user:p/{_BOT.family}"), "p")
     user = await labels.person_user(_caller(_BOT), label, "-")
     src = _every_column_row()
-    row, _ = await copy_ops._shared_row(src, label, user, **_fields(src))
+    row, _, _ = await copy_ops._shared_row(src, label, user, **_fields(src))
     assert (row["namespace"], row["user_id"]) == (shadow_of("u"), "p")
     assert stored["read_at"] == [("u", "-", "p", "k2")]
 
