@@ -267,6 +267,15 @@ def decide[R: HeldVersion](
         return state(head, last_delete)
 
     asked = as_aware_utc(world)
+    # The version below each live one among those the caller may read, found in one pass
+    # from the oldest, so a walk past many hidden versions stays linear in the rows.
+    below_of: list[R | None] = []
+    nearest: R | None = None
+    for r in reversed(live):
+        below_of.append(nearest)
+        if kept is None or id(r) in kept:
+            nearest = r
+    below_of.reverse()
     for i, row in enumerate(live):
         start = world_start(row)[0]
         end = None if row.valid_to is None else as_aware_utc(row.valid_to)
@@ -274,7 +283,7 @@ def decide[R: HeldVersion](
             if end is not None and (start is None or start <= asked) and asked < end:
                 return state(row, last_delete)
             continue
-        below = next((r for r in live[i + 1 :] if kept is None or id(r) in kept), None)
+        below = below_of[i]
         if below is not None and is_correction(below.source_trace) and below.valid_to is not None:
             # The copy `memory.amend` writes two stamps above a correction holds from the
             # span's end at the earliest, whatever start the build that wrote it gave it.
