@@ -925,10 +925,10 @@ def _record_status_row(
     namespace the pass reached (pass_context.set_namespace) and `next_wait`, the wait the
     loop takes before the next pass, which a restart counts its first pass from
     (`_delay_until_due`): its idle, behind or interval wait, a failed leg's retry or a
-    failure's backoff (`next_interval_seconds`, `failure_hold_seconds`), 0 for a pass a stop
-    cut, or its interval when it was a rerun (`_record_cancelled`). A pass that did private
-    source work records its interval instead: an idle, behind or retry wait would tell how
-    the private work went. Idle passes write a row too. Never raises."""
+    failure's backoff (`next_interval_seconds`, `failure_hold_seconds`), or, for a pass a
+    stop cut, the wait `_record_cancelled` gives. A pass that did private source work
+    records its interval instead: an idle, behind or retry wait would tell how the private
+    work went. Idle passes write a row too. Never raises."""
     ctx = partial if partial is not None else pass_context.current()
     if state is not None and ctx is not None and ctx.cursor:
         state.cursor = ctx.cursor
