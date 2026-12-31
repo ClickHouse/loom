@@ -5371,17 +5371,18 @@ tombstoned one included.
   holds, its revision numbered past it, so the entry answers that revision. The removal
   and the read after it run as private work, under the op's name, as a single write's do
   (`writes._over_unserved`), and so does the claims' whole-row read of a head the call is
-  not served that names a person (`source_claims.heads_under_claim`'s `unserved`): the
-  call counts the statements a call at addresses that hold nothing counts. A refusal of
-  that commit that one head can cause, which wrote nothing, has each head removed alone,
-  and an entry over one that stays stores nothing and answers as a single write whose
-  removal is refused (`writes._head_stayed`): 422 `row_key_held` for a hold placed since,
-  its own 409 for a head moved since the claims' read or one ClickHouse does not hold, or
-  the `conflict` naming the head as the caller is served it for an entry that sends
-  `expected_revision`; so does an entry whose address still reads the head live once an
-  erasure of that document took its removal (its Postgres step ran, its ClickHouse step
-  not yet), as HeadMoved, which ends nothing of the document and lands above nothing. A
-  head that stays so refuses no other entry. Holds the store cannot read (503
+  not served that names a person (`source_claims.heads_under_claim`'s `unserved`): for an
+  entry that stores its row, the call counts the statements a call at addresses that hold
+  nothing counts, but for the confirm reads the Postgres authority sends for a head in its
+  state. A refusal of that commit that one head can cause, which wrote nothing, has each
+  head removed alone, and an entry over one that stays stores nothing and answers as a
+  single write whose removal is refused (`writes._head_stayed`): 422 `row_key_held` for a
+  hold placed since, its own 409 for a head moved since the claims' read or one ClickHouse
+  does not hold, or the `conflict` naming the head as the caller is served it for an entry
+  that sends `expected_revision`; so does an entry whose address still reads the head live
+  once an erasure of that document took its removal (its Postgres step ran, its ClickHouse
+  step not yet), as HeadMoved, which ends nothing of the document and lands above nothing.
+  A head that stays so refuses no other entry. Holds the store cannot read (503
   `HOLDS_UNREADABLE`) and an unfinished erasure that may reach the namespace (503 worded
   as the write's own store words it, as under a single write) refuse the whole call, since
   no removal there could pass: met at that commit, they refuse it with no row, draft or
@@ -5395,9 +5396,10 @@ tombstoned one included.
   parse records back, except at an address whose head moved, whose version holds it. An
   entry over such a document places none of its held rows again when its text keeps their
   placeholders (`screening.held_rows`' `carried`), and once the rows are in, each such
-  document's held rows go but those of the values the entry's own screen held, in one
-  statement, as private work (`screening.retire_unserved`), as under a single write. A
-  source worker's batch decides over each head as read, its conflicts too. The batch's
+  document's held rows go but those of the values the entry's own screen held, a row of a
+  placeholder its text only kept included, in one statement, as private work
+  (`screening.retire_unserved`), as under a single write; a released or purged row stays.
+  A source worker's batch decides over each head as read, its conflicts too. The batch's
   secret screen and its carry read the held rows under the call's label scope, as a single
   write's do, and a source worker's batch reads every one
   ([held values](../features/knowledge.md#held-values)).

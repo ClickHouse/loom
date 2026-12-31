@@ -1709,12 +1709,18 @@ async def _batch_world(
     return docs, seam, names
 
 
-def _unheld(names: dict[str, dict[str, DocumentRow]], *, removed: bool, **over: Any) -> DocumentRow:
-    """A document of the target at the batch's address under `REMOVAL`, which its caller
-    is not served: live for the batch to remove, else deleted before."""
+def _unheld(
+    names: dict[str, dict[str, DocumentRow]],
+    *,
+    removed: bool,
+    uri: str = HIDDEN[1],
+    **over: Any,
+) -> DocumentRow:
+    """A document of the target at `uri`, the batch's address, under `REMOVAL`, which its
+    caller is not served: live for the batch to remove, else deleted before."""
     fields = {"namespace": NS, "reach_removed": [REMOVAL], "user_id": "hid"} | over
-    row = _doc(HIDDEN[1], superseded_at=None if removed else AT, **fields)
-    names[NS][HIDDEN[1]] = row
+    row = _doc(uri, superseded_at=None if removed else AT, **fields)
+    names[NS][uri] = row
     return row
 
 
@@ -1738,14 +1744,17 @@ class _Called(NamedTuple):
         return dumped
 
 
-async def _batch(seam: _Seam, content: str = MINE) -> _Called:
-    """`_batch_op` of `content`, run as one HTTP request with its own work."""
-    entry = {"source_uri": HIDDEN[1], "title": "Mine", "content": content}
+async def _batch(
+    seam: _Seam, content: str = MINE, *, uris: tuple[str, ...] = (HIDDEN[1],)
+) -> _Called:
+    """`_batch_op` of `content` at each of `uris`, run as one HTTP request with its own
+    work."""
+    entries = [{"source_uri": u, "title": "Mine", "content": content} for u in uris]
     start = len(seam.sent)
     work = request_work.RequestWork()
     with request_work.http_owner({}), request_work.bind(work):
         out = await writes.handle_knowledge_bulk_add_op(
-            KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": [entry]})
+            KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
         )
         timing = server_timing_header(0, narrowed=False)
     return _Called(out, seam.sent[start:], timing, event_args.request_work_columns(work))
@@ -1760,7 +1769,7 @@ def _alike(over_hidden: _Called, at_empty: _Called) -> None:
     """The two calls answered alike, counted the same statements and wrote the same
     `Server-Timing` and ledger figures, which hold the store parts back."""
     assert over_hidden.answer() == at_empty.answer()
-    assert [o.outcome for o in over_hidden.out.outcomes or ()] == ["published"]
+    assert {o.outcome for o in over_hidden.out.outcomes or ()} == {"published"}
     assert _counted(over_hidden.sent) == _counted(at_empty.sent)
     assert over_hidden.timing == at_empty.timing == "app;dur=0"
     assert over_hidden.ledger == at_empty.ledger
@@ -1859,6 +1868,63 @@ async def test_a_bulk_batch_over_a_hidden_head_places_none_of_its_held_values_ag
     assert placed == [] == seam.tables["knowledge_held_items"]
     assert left == []  # the hidden document's row went
     assert retired == [({HIDDEN[1]: []}, True)]
+
+
+# A batch's addresses beside `HIDDEN[1]`: another live head and one deleted before, both
+# under `REMOVAL`, and a served head.
+HIDDEN_TOO, GONE, SERVED = "kb/hidden-too.md", "kb/gone.md", "kb/served.md"
+THEIR_KEY = f"# Theirs\n\nThe key: {HELD}\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the batch's effects run
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_bulk_batch_retires_its_hidden_heads_held_rows_in_one_private_statement(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when a `knowledge.bulk_add` batch whose entries land over two live documents
+    its caller is not served, one deleted before and one it is served, each of whose texts
+    held a value the screen held, retires the hidden documents' held rows as counted work,
+    or apart: they go in one private statement, after the served head's rows of the
+    placeholders the new text drops, which the call counts as a write over a served
+    document does. The batch removes both live heads in one private commit, and the call
+    answers, stores and counts what the same call with the served head alone at its
+    address does."""
+    docs, seam, names = await _batch_world(monkeypatch, postgres=postgres)
+    retired = _retirements(monkeypatch)
+    uris = (HIDDEN[1], HIDDEN_TOO, GONE, SERVED)
+
+    def served() -> None:
+        head = _doc(SERVED, namespace=NS, content=THEIR_KEY)
+        names[NS][SERVED] = head
+        seam.tables["knowledge_held_items"].append(_held_row(head))
+
+    for uri, removed in ((HIDDEN[1], True), (HIDDEN_TOO, True), (GONE, False)):
+        head = _unheld(names, removed=removed, uri=uri, content=THEIR_KEY)
+        seam.tables["knowledge_held_items"].append(_held_row(head))
+    served()
+    over_hidden = await _batch(seam, uris=uris)
+    mine = {u: names[NS][u] for u in uris}
+    held_over, retired_over = list(seam.tables["knowledge_held_items"]), list(retired)
+    _emptied(docs, seam, names)
+    retired.clear()
+    served()
+    at_empty = await _batch(seam, uris=uris)
+    _alike(over_hidden, at_empty)
+    for u in uris:
+        assert mine[u].model_dump(exclude=_HISTORY) == names[NS][u].model_dump(exclude=_HISTORY)
+    assert held_over == [] == seam.tables["knowledge_held_items"]
+    # The served head's rows as counted work, then the hidden documents' in one private
+    # statement; at empty addresses the served head's alone.
+    assert retired_over == [
+        ({SERVED: []}, False),
+        ({HIDDEN[1]: [], HIDDEN_TOO: [], GONE: []}, True),
+    ]
+    assert retired == [({SERVED: []}, False)]
+    retirements = [p for w, p in over_hidden.sent if w == "execute knowledge_held_items"]
+    assert retirements == [False, True]
+    tombstones = [p for w, p in over_hidden.sent if w == "store documents.insert_many"]
+    assert tombstones.count(True) == 1  # both live heads in one commit
 
 
 def _held_value(row: dict[str, Any]) -> dict[str, Any]:
