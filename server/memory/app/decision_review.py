@@ -2328,7 +2328,7 @@ async def converge(
     *,
     caller: str,
     cause: str,
-    past_limit: bool = False,
+    past_limit: bool,
     head_set: Sequence[ReviewRecord] | None = None,
 ) -> Converged:
     """Bring the status, the edges and the attestation of the decision `row` in line with

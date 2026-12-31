@@ -45,12 +45,14 @@ from server.transport.arg_check import ignored_block
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH
 from tests.unit.test_decision_review import (
     HEAD_ENTRY,
+    HELD_ENTRY,
     HIDDEN,
     MID,
     SHA,
     T0,
     _decision,
     _hidden_world,
+    _record_on,
     _World,
     past_the_limit,
     shadow_decision,
@@ -1321,6 +1323,78 @@ async def test_an_admin_s_withdraw_reopening_past_the_limit_over_a_hidden_mark_i
         assert out.changed and (out.as_admin, out.reopened) == (True, False)
         assert (await _withdraw_records(kept))[-1] == ("withdraw", 200, "reject-200")
     assert (reopened, op.head.status, op.writes) == ([], "rejected", [])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("past", [False, True], ids=["within_the_limit", "past_the_limit"])
+async def test_a_withdraw_past_the_limit_moves_no_edge_back_to_live(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, past: bool
+) -> None:
+    """Ana marked version 200 of a shadow-stored decision wrong, and a person's edit since
+    left it active with her mark standing and its edge refused. Her withdraw takes the mark
+    back and reopens nothing. Within the record limit its convergence moves the edge back
+    to live; past the limit among every record of the id (`past_the_limit`), where a mark
+    no reader of the head reads may stand, the withdraw is still taken and the edge stays
+    refused. Fails when a review's own convergence moves edges back to live past the
+    limit, or when a withdraw that reopens nothing is refused there."""
+    head, kept = await shadow_decision(monkeypatch, tmp_path, (200, ANA, "reject", T0))
+    if past:
+        await past_the_limit(kept, head)
+    edited = {"status": "active", "actor": CARL, "updated_at": T0 + timedelta(minutes=5)}
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head.model_copy(update=edited)
+    op.edge = replace(_edge(), state="refused")
+    moved: list[tuple[str, list[str]]] = []
+
+    async def set_edge_state(edges: Any, *, state: str, **kw: Any) -> int:
+        moved.append((state, [e.source_uri for e in edges]))
+        return len(edges)
+
+    monkeypatch.setattr(dr.decision_sources, "set_edge_state", set_edge_state)
+    out = await _review(ANA, "withdraw")
+    assert out.changed and (out.status, out.reopened) == ("active", False)
+    assert (await _withdraw_records(kept))[-1] == ("withdraw", 200, "reject-200")
+    assert moved == ([] if past else [("live", ["zoom://m"])])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("past", [False, True], ids=["within_the_limit", "past_the_limit"])
+async def test_a_withdraw_that_reopens_nothing_past_the_limit_is_taken(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, past: bool
+) -> None:
+    """Ben marked version 200 of a shadow-stored decision wrong, Ana marked version 150
+    wrong after him, and she withdrew that mark on version 160, which carries a removal
+    entry the head does not: Ben, who is no namespace admin, reads her withdraw, and not
+    every reader of the head does. The decision is rejected, and Ben's withdraw takes back
+    his own mark, the one standing in his reads. Within the record limit it reopens the
+    decision, as every record shows no other mark standing. Past the limit among every
+    record of the id (`past_the_limit`), Ana's mark stands in the records every reader of
+    the head reads, so the withdraw reopens nothing and is taken, and the decision stays
+    rejected. Fails when every withdraw on a rejected decision past the limit is refused,
+    or when it reopens the decision over Ana's mark."""
+    head, kept = await shadow_decision(monkeypatch, tmp_path, (200, BEN, "reject", T0))
+    await _record_on(kept, head, 150, ANA, "reject", at=T0 + timedelta(minutes=10))
+    later = T0 + timedelta(minutes=20)
+    await _record_on(
+        kept, head, 160, ANA, "withdraw", at=later, withdraws="reject-150", removed=(HELD_ENTRY,)
+    )
+    if past:
+        await past_the_limit(kept, head)
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head.model_copy(update={"status": "rejected"})
+    op.writers.discard(BEN)
+    reopened: list[str] = []
+
+    async def reopen_by_id(org: str, ns: str, mid: str, **kw: Any) -> bool:
+        reopened.append(mid)
+        op.world.heads[mid] = op.world.heads[mid].model_copy(update={"status": "active"})
+        return True
+
+    monkeypatch.setattr(dr, "reopen_by_id", reopen_by_id)
+    out = await _review(BEN, "withdraw")
+    assert out.changed and (out.as_admin, out.reopened) == (False, not past)
+    assert (await _withdraw_records(kept))[-1] == ("withdraw", 200, "reject-200")
+    assert (reopened, op.head.status) == (([], "rejected") if past else ([MID], "active"))
 
 
 def _attested_before_records() -> MemoryRow:

@@ -3563,19 +3563,19 @@ reopens the decision or moves an edge of it back to live there, since a mark onl
 record shows may hold it rejected. The review is refused `review_history_full` past the
 limit among the records its caller reads, which hold those, and past it among every record
 only where it is a withdraw that would reopen the decision (`decision_review._dispatch`),
-which fails closed as every review past the limit did before. Those two reads are sent
+which fails closed. Its status there moves only towards `rejected`. Those two reads are sent
 beside the read of every record whatever it holds, so the record reads a review sends depend
-on no record its caller does not read. The trust read answers by id, so
-`conflicts.list` reads a page that lists a person's kept version beside the shared row,
-which keeps that row's id, in one call per name, side by side within the page's one budget.
-A row read without the head's columns, as a `conflicts.list` row is, has its records read
-beside its head, with its own version, and again with its head's only when the head is
-another version. `conflicts.list` fetches each row's value by its name, id and version: each
-takes its own value, review records, attestation and confirmation. Search reads its
-guidance, review and taken-up checks and its date window this way too, and a fresh search
-drops a hit whose head it cannot read, as it drops one whose head is gone. The other readers
-of those heads read them under the condition as well: the marker check of
-`memory.instructions_sync` and the decisions a links read resolves as ends.
+on no record its caller does not read. The trust read answers by id, so `conflicts.list`
+reads a page that lists a person's kept version beside the shared row, which keeps that
+row's id, in one call per name, side by side within the page's one budget. A row read
+without the head's columns, as a `conflicts.list` row is, has its records read beside its
+head, with its own version, and again with its head's only when the head is another version.
+`conflicts.list` fetches each row's value by its name, id and version: each takes its own
+value, review records, attestation and confirmation. Search reads its guidance, review and
+taken-up checks and its date window this way too, and a fresh search drops a hit whose head
+it cannot read, as it drops one whose head is gone. The other readers of those heads read
+them under the condition as well: the marker check of `memory.instructions_sync` and the
+decisions a links read resolves as ends.
 
 `memory.for_file` and `memory.stack` serve the holder of an open publication request the
 version it lets in, so the head check of their rows under the Postgres authority

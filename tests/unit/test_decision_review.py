@@ -1422,8 +1422,9 @@ CARL = "human:carl@x"
 
 
 ENTRY = "hr#3:declassified"
-# A removal entry the caller holds.
+# Removal entries the caller holds.
 HEAD_ENTRY = "hr#4:declassified"
+HELD_ENTRY = "hr#5:declassified"
 
 
 async def _record_on(
@@ -1435,11 +1436,13 @@ async def _record_on(
     *,
     user_id: str = "-",
     removed: tuple[str, ...] = (),
+    at: datetime = T0,
+    withdraws: str = "",
 ) -> None:
-    """A record of `action` by `actor` made on version `version` of the head's id under its
-    label set, on the head's row key or, with `user_id`, on a person's version beside the
-    shared one, that version carrying the removal entries `removed`, with that version in
-    the history."""
+    """A record of `action` by `actor` at `at` made on version `version` of the head's id
+    under its label set, on the head's row key or, with `user_id`, on a person's version
+    beside the shared one, that version carrying the removal entries `removed`, with that
+    version in the history; a withdraw takes back the record `withdraws`."""
     ident = {"namespace": head.namespace, "agent": head.agent, "memory_key": head.memory_key}
     ident |= {"user_id": user_id, "session_id": "-"}
     content = {"memory_type": "decision", "value": VALUE, "content_sha256": SHA}
@@ -1452,7 +1455,7 @@ async def _record_on(
         "o",
         ident,
         MID,
-        at=T0,
+        at=at,
         review_id=f"{action}-{version}",
         action=action,
         via="memory.verify",
@@ -1460,6 +1463,7 @@ async def _record_on(
         sha_before=SHA,
         sha_after=SHA,
         reviewed_version=version,
+        withdraws=withdraws,
     )
     await _INSERT_RECORDS([row], ch=kept)
 
