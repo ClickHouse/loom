@@ -26,6 +26,7 @@ from server.core.errors import LabelTooWideError, ValidationError
 from server.core.label_scope import TargetGrants
 from server.core.naming import shadow_of
 from server.core.principals import PERSONAL_PREFIX
+from server.memory.api.models_lifecycle import MemoryCopyToInput, MemoryCrossPromoteInput
 from server.memory.app import copy_ops, copy_rules, labels, run_reads
 from server.memory.domain.copy_outcome import Outcome
 from server.memory.domain.labels import LabelSet, Pair, Principal
@@ -682,3 +683,92 @@ async def test_a_copy_of_a_kind_row_stored_in_the_destination_is_written(
         [],
     )
     assert row["reach_removed"] == removed
+
+
+@pytest.mark.parametrize("kind", _KIND_ROWS, ids=_KIND_IDS)
+@pytest.mark.parametrize("served", [True, False], ids=["served", "hidden"])
+@pytest.mark.parametrize("copy", embeds.COPIES, ids=["copy_to", "cross_promote"])
+async def test_a_copy_stored_apart_over_a_kind_row_at_its_key_is_refused(
+    labelled: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    copy: Any,
+    served: bool,
+    kind: dict[str, Any],
+) -> None:
+    """A copy of a fact whose label names `k` is stored in `b`'s shadow and supersedes
+    the key's versions in `b` itself. Where one of them is a decision's or another kind's
+    row the caller reads, the copy is refused 422 `label_too_wide`, cause `record`, naming
+    the label's namespaces, before anything is written, audited, entered in the label
+    state or superseded; sent under another `target_key`, one that holds no such row, as
+    its text says, it is written in the shadow. Fails when the copy lands in the shadow
+    over the kind row and the kind row is tombstoned, its record left paired with a
+    version no reader is served. A kind row the caller does not read is not judged, so
+    the refusal says nothing of it: the copy is written and that row superseded as
+    private work (`labels.supersede_unserved`), as any hidden version under the other
+    name is."""
+    there = embeds._row("b", memory_id="m-b", **kind)
+    superseded: list[Any] = []
+    unserved: list[Any] = []
+
+    async def key_pair(identity: Any, key: str, **_: Any) -> Pair[Any]:
+        labelled.read.append((identity.namespace, key))
+        if key != there.memory_key:
+            return Pair(None, (), ())
+        hidden = () if served else (there,)
+        return Pair(there if served else None, hidden, (there,))
+
+    async def supersede(rows: Any, op: str) -> None:
+        superseded.extend(rows)
+
+    async def supersede_unserved(rows: Any, op: str) -> None:
+        unserved.extend(rows)
+
+    monkeypatch.setattr(labels, "key_pair", key_pair)
+    monkeypatch.setattr(labels, "supersede_other_name", supersede)
+    monkeypatch.setattr(labels, "supersede_unserved", supersede_unserved)
+    if not served:
+        await copy()
+        [row] = labelled.writes.rows()
+        assert (row["namespace"], row["memory_type"]) == (shadow_of("b"), "semantic")
+        assert (superseded, unserved) == ([], [there])
+        return
+    with pytest.raises(LabelTooWideError) as refused:
+        await copy()
+    assert refused.value.extra == {
+        "reason": "label_too_wide",
+        "namespaces": ["k"],
+        "limit": 0,
+        "cause": "record",
+    }
+    assert str(refused.value) == labels.KIND_COPY_OVER_TEXT.format(names="k")
+    assert (labelled.recorded, superseded, unserved) == ([], [], [])
+    assert (labelled.writes.rows(), labelled.writes.audited) == ([], [])
+    # The way out the text gives: another target_key, one that holds no such row.
+    await _copied_to(copy, "deploy/elsewhere")
+    [row] = labelled.writes.rows()
+    assert (row["namespace"], row["memory_key"]) == (shadow_of("b"), "deploy/elsewhere")
+    assert (superseded, unserved) == ([], [])
+
+
+async def _copied_to(copy: Any, target_key: str) -> None:
+    """`copy`, one of `embeds.COPIES`, sent with `target_key`."""
+    if copy is embeds.COPIES[0]:
+        await copy_ops.handle_memory_copy_to(
+            MemoryCopyToInput(
+                from_org="o",
+                from_namespace="A",
+                memory_key="deploy/freeze",
+                to_namespace="b",
+                target_key=target_key,
+            )
+        )
+        return
+    await copy_ops.handle_memory_cross_promote(
+        MemoryCrossPromoteInput(
+            from_org="o",
+            from_namespace="A",
+            from_memory_id=embeds._MID,
+            to_namespace="b",
+            target_key=target_key,
+        )
+    )

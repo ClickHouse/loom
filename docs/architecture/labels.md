@@ -211,8 +211,12 @@ key the caller is served, would store it in the shadow:
 namespaces, or none where restricted documents' items alone store it apart, whatever a
 kept version of the old key would answer. A move that changes such a row's type or drops
 its `decision` tag is refused the same while it keeps a redirect, which keeps the row's
-type and tags. The op takes no declaration, so, as an ingest op, it stands on an implicit
-`labels: []` when no run of the request recorded a read: a bot that read nothing is not
+type and tags. With or without a redirect, a move of any row, other than
+one kept for one person or withheld for its writer, whose label would store
+it in the shadow over such a row of the namespace at the new key that the
+caller reads is refused the same (`labels.retires_kind_row`). The op takes
+no declaration, so, as an ingest op, it stands on an implicit `labels: []`
+when no run of the request recorded a read: a bot that read nothing is not
 refused `derivation_required`, and its text takes the row's label alone. A stored label's
 counters (`labels.count_stored`) name `memory.move`: `loom.write.label_declared_empty` for
 such a move, and `loom.write.token_run_excluded` for a bot's move whose label left out
@@ -1462,7 +1466,12 @@ type, digests and profile, and the rule scans of `namespace.audit` and `namespac
 decide under the scope they load (`request_work.scope_and_withhold`), and their answers
 count only the rows the condition admits. The audit's scan-ceiling check counts every vector
 row of the namespace, as the write's flag does, so under a scope that leaves rows of the
-namespace out it does not run and is named in `skipped` as `label_scoped`.
+namespace out it does not run and is named in `skipped` as `label_scoped`. Several sections
+of `curator.status` read labelled rows by the names and hold nothing on their own: the
+pinned rows that the `primer` and `unpin` sections measure, the queue's counts, the tagged
+and citing rows of `stale` and the rows `opinions` lists, as does the setup checks' read of
+the namespace's documents. The scope and the org decide the store figures once, before the
+first read, whichever sections a call asks for (`curator_status.handle_curator_status`).
 `memory.sweep_expired` and `memory.reindex` read the namespace's own rows by its name alone,
 never its shadow's, under the caller's removal term (`label_scope.removals_and`), and decide
 under that scope too. A row a removal hides from the caller is then no candidate of a sweep,
@@ -3159,13 +3168,25 @@ it, so the write stores only what such a record can carry:
   the held head's type (`_as_held`), a move's included, judged again by its final type and
   tags, and a revision, a `memory.amend` or a restore of one stored in the shadow, a
   `decision.review` correction or accept included, naming none
-  (`labels.refuse_kind_row_in_shadow`); nothing is stored. A copy keeps its source's type
+  (`labels.refuse_kind_row_in_shadow`); nothing is stored. A write of any other row
+  through those ops, a fact sent with no kind's type or `decision` tag included, is
+  refused the same, naming the label's namespaces, when its label stored apart would
+  supersede such a row of the namespace at its key (`labels.retires_kind_row`): that
+  row's record would stay paired with a version no reader is served. A kept row
+  supersedes none. Only a version the caller reads is judged, so the refusal says nothing
+  of one it does not read: such a row, one that carries a removal the caller does not
+  hold, is superseded by the write as any version under the other name is, and its record
+  stays paired with the tombstoned version. A copy keeps its source's type
   and tags, so a copy of such a row (`memory.copy_to`, `memory.cross_promote`,
   a copy rule's run) whose own label names a namespace or a person is refused too, naming
   them (`labels.label_for_copy`). It is judged by the source row the caller is served and
   the label the copy computes, before the destination is read, so the refusal says nothing
   of what the destination holds; a copy rule's run reports the row `refused` with
-  `kind_row_apart` ([copy rules](./copy-rules.md#refusals-and-failures)). A
+  `kind_row_apart` ([copy rules](./copy-rules.md#refusals-and-failures)). A copy by
+  `memory.copy_to` or `memory.cross_promote` of any row whose label stores it apart is
+  refused the same when it would supersede such a row the caller reads at its
+  `target_key` (`labels.KIND_COPY_OVER_TEXT`); a copy rule's run writes over no live row
+  at the key but its own earlier copy (`collision`). A
   `namespace.restore` leaves out each kind's row of its payload whose planned label stores
   it apart, counts it in `skipped_kind_row_apart` (`labels.kind_row_apart`), and restores
   the rest. A correction plan's item and a disclosure write under their row's type and
