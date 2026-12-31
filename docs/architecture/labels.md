@@ -4713,11 +4713,12 @@ The stored rows keep the shadow, so the read's record and receipts tell a shadow
 target row, and a follow-up call that names the target reads the same row.
 
 A read beside a served row reads under the namespace that row is stored in, or under its
-target for what only the target holds. A search's reinforcement, `include_usage` and the
-instructions' order give each row the folded count of its own memory under the name it is
-stored in (`reinforcement._own_fold`, `reinforcement.fetch_folds`, above), a row of the
-derived shadow included, and never a count written for another copy of its key, so another
-label set's writer of the key raises no hit.
+target for what only the target holds. A search's reinforcement and the instructions'
+order give each row the folded count of its own memory under the name it is stored in
+(`reinforcement._own_fold`, above, and `instructions_plan._read_helped`), a row of the
+derived shadow included. `include_usage` gives a hit the largest folded count among the
+copies of its key the read serves (`payload._folded_by_key`). None gives a count written
+for a copy the read does not serve, so another label set's writer of the key raises no hit.
 `with_entity_types` types a shadow row from the target's vote under the request's scope
 (`handlers._read_entity_types`): the shadow registers no type.
 
