@@ -4182,6 +4182,28 @@ class KnowledgeSettings(BaseModel):
     # parked rows, while it deletes the rows of a namespace the drain has nothing to send
     # for. Read at each namespace; the default is an estimate.
     content_restore_queue_page_rows: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=100_000)
+    # The insert-time span of a content namespace's rows a move copies and checks in one
+    # statement a table, from the source shard to the target
+    # (docs/architecture/content-shards.md#moving-a-namespace). Read at each range; the
+    # default is an estimate.
+    content_move_range_seconds: Annotated[int, LIVE] = Field(default=86_400, ge=60)
+    # The `postings` rows of a content namespace a move copies in one statement, a range in
+    # the order of their key that ends at the key the source reads that many rows on: the
+    # copy holds the hash of each target row of its range in memory, about 16 bytes a row.
+    # Read at each range; the default is an estimate.
+    content_move_postings_rows: Annotated[int, LIVE] = Field(default=20_000_000, ge=1)
+    # The deadline of each statement of a content namespace's move: a range's copy or check,
+    # the read of where a postings range ends, a whole table's copy. Read at each statement;
+    # the default is an estimate.
+    content_move_statement_seconds: Annotated[int, LIVE] = Field(default=3_600, ge=10)
+    # The times a move copies an insert-time range again when its check still finds source
+    # rows the target lacks; past them the run stops and a run started again goes on from
+    # its last finished step. Read at each range.
+    content_move_check_attempts: Annotated[int, LIVE] = Field(default=3, ge=1, le=100)
+    # The native protocol port a move's copy reads the source shard's writer service at,
+    # when the target's is another service; 0 derives it from the service's HTTP port, 9440
+    # for 8443 (TLS) and 9000 otherwise. Read at each move.
+    content_move_native_port: Annotated[int, LIVE] = Field(default=0, ge=0, le=65_535)
     # The ClickHouse Cloud API, which the backup configuration of each content warehouse's
     # Cloud service is read from.
     content_cloud_api_url: str = "https://api.clickhouse.cloud"
@@ -6942,7 +6964,8 @@ class MemorySearchSettings(BaseModel):
     # a 30k-row namespace); "off" reads the value vector only; "auto" turns it
     # on per namespace when its key-reuse share is at or above
     # memory_search_key_axis_auto_reuse_share (re-read in the background once
-    # memory_search_key_axis_auto_ttl_seconds old; a failed first probe reads as off).
+    # memory_search_key_axis_auto_ttl_seconds old; a failed first probe reads as off),
+    # and is off for a caller bound below the namespace or whose labels hide rows of it.
     # A per-request `key_axis` wins.
     memory_search_key_axis: Annotated[Literal["auto", "on", "off"], CaseFolded, LIVE] = "auto"
     # "auto" key-axis threshold: share of a namespace's keys written more than
@@ -8684,15 +8707,18 @@ class ProviderSettings(ModelSettings):
     # picks its route's own number from 1 to this.
     embedding_route_max_concurrency: int = Field(default=32, ge=1, le=256)
     # Seconds a process keeps its copy of which namespaces of a routed org the route may
-    # carry (repositories, restricted and labelled namespaces are left out); a namespace
-    # newly made one of those leaves the route's scope in another process within it.
+    # carry: its repositories, and the namespaces whose own admin opted them in. A new
+    # repository leaves the route's scope in another process within it, and an opt-out
+    # stops routing there within it.
     embedding_route_scope_refresh_s: Annotated[float, LIVE] = Field(default=30.0, ge=1, le=300)
     # True lets a platform admin admit a loopback host (a range inside 127.0.0.0/8) for one
     # org's embedding route, reached over plain http: for development and the integration
     # suite only.
     embedding_route_allow_loopback_http: bool = False
     # Failed calls in a row that open an embedding route's breaker in a process: nothing is
-    # sent to the route while it is open.
+    # sent to the route while it is open. As many searches' queries in a row the route does
+    # not answer in their short wait send that process's searches to the deployment's
+    # embedder for embedding_route_breaker_open_s.
     embedding_route_breaker_failures: int = Field(default=3, ge=1, le=100)
     # Seconds an embedding route's breaker stays open before one call tries the route again.
     embedding_route_breaker_open_s: Annotated[float, LIVE] = Field(default=30.0, ge=1, le=3600)
@@ -8702,6 +8728,15 @@ class ProviderSettings(ModelSettings):
     embedding_route_request_timeout_s: Annotated[float, LIVE] = Field(default=10.0, gt=0, le=120)
     # Seconds a background job's call to an embedding route may take, with no retry.
     embedding_route_job_timeout_s: Annotated[float, LIVE] = Field(default=30.0, gt=0, le=600)
+    # Megabytes of reply buffers one process gives the calls to every org's embedding
+    # route at once, each up to about 3.2 MB: 256 runs at most 83 route calls at once.
+    embedding_route_reply_buffer_mb: Annotated[int, LIVE] = Field(default=256, ge=4, le=4096)
+    # Seconds between the re-verifications of every embedding route against the
+    # deployment's vectors; a queued model change, or a content model switch, re-verifies
+    # at once. A route that fails serves nothing until one passes.
+    embedding_route_recheck_interval_s: Annotated[float, LIVE] = Field(
+        default=3600.0, ge=60, le=86400
+    )
     # OpenAI's API root, for the Responses API (<root>/responses) and embeddings:
     # point it at an OpenAI-compatible inference gateway in front of OpenAI (its /v1 root).
     openai_base_url: str = "https://api.openai.com/v1"

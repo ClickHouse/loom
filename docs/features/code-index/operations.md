@@ -1110,7 +1110,8 @@ two matching `lines` of at most 120 characters:
 - `lines` are the lines that hold most of the query's words. Each has its line number
   when the indexed body covers the span line for line; a class skeleton's lines have none.
 - The first place has `body` in place of `lines` when the source is at most 30 lines
-  and it is the only result or its score is at least twice the second's.
+  and it is the only result or its score is at least twice the second's. The body
+  must fit alongside every place before MCP adds matching lines.
 - A place also has `description` on the first three results when the index holds one,
   `lessons` when memories are linked to it, `lessons_unread` when the read of them did
   not finish, and `namespace` in a search across repositories. They count toward the

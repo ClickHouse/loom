@@ -14,7 +14,7 @@ from httpcore._backends.mock import AsyncMockBackend, AsyncMockStream
 from server.cli import cell_control, cell_place
 from server.settings import settings
 from tests.unit import test_cell_place as helpers
-from tests.unit.clock_fake import ManualClock
+from tests.unit.clock_fake import ManualClock, needs_function_loop
 
 local = helpers.local
 invoke_place = helpers.invoke_place
@@ -24,7 +24,8 @@ pytestmark = pytest.mark.asyncio(loop_scope="function")
 
 
 @pytest_asyncio.fixture(loop_scope="function")
-async def exchange(local, monkeypatch):
+async def exchange(request, local, monkeypatch):
+    needs_function_loop(request)
     conn, _ = local
     before = set(asyncio.all_tasks())
     # All exchange timers share simulated time; CPU scheduling spends no HTTP budget.

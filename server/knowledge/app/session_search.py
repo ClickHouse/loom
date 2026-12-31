@@ -55,6 +55,8 @@ from server.knowledge.domain.session_refs import (
 )
 from server.knowledge.store import session_lexical
 from server.knowledge.store.session_lexical import Scoring, TurnFilter
+from server.llm import embedding_route
+from server.llm.embedding_route import Reads
 from server.memory.domain.sensitivity import HELD_MARGIN, without_high
 from server.observability import degradations, metrics
 from server.observability.otel import traced
@@ -427,7 +429,8 @@ async def _meaning(
         # Cut from the whole query, as every leg of a search cuts it, then sliced: a cut
         # depends on all of the text.
         text = (await fit_search_query(embedder, q.query))[:EMBEDDED_EXCERPT_CHARS]
-        vector = await embedder.embed(text)
+        with embedding_route.reading(Reads.of(q.org, namespaces)):
+            vector = await embedder.embed(text)
     except Exception as e:  # noqa: BLE001 — the words leg answers without the meaning leg
         log.warning("conversation search: query embedding failed: %s", type(e).__name__)
         degradations.partial("embedder", "conversation_semantic_dropped", e)

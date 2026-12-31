@@ -216,6 +216,29 @@ describe("Sidebar admin drawer", () => {
     expect(getBudgetStatus).not.toHaveBeenCalled();
   });
 
+  it("keeps the page open and sends no badge reads when session storage is blocked", async () => {
+    seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
+    const read = Storage.prototype.getItem;
+    const saved = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, key: string) {
+      if (key === "loom_token_v1") throw new DOMException("Storage blocked", "SecurityError");
+      return read.call(this, key);
+    });
+    try {
+      const { rerender } = render(<Sidebar />);
+      await painted();
+      expect(screen.getByRole("link", { name: "Review queue" })).toBeInTheDocument();
+      expect(readReviewWork).not.toHaveBeenCalled();
+      expect(getBudgetStatus).not.toHaveBeenCalled();
+      expect(countNewAgents).not.toHaveBeenCalled();
+      saved.mockRestore();
+      rerender(<Sidebar />);
+      await painted();
+      expect(readReviewWork).toHaveBeenCalledTimes(1);
+    } finally {
+      saved.mockRestore();
+    }
+  });
+
   // Fails if an admin's count leaves a kind out, or counts conflicted rows where the server
   // counts the conflicts.
   it("an admin's entry counts every decision", async () => {
