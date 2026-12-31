@@ -1071,7 +1071,7 @@ describe("CuratorPanel", () => {
   // Fails when a pin whose id another copy holds opens the copy a read by id serves, which
   // can be the other pin and is unpinned from the drawer, or when a pin the server names a
   // write for no longer opens.
-  it("opens no pin whose id another copy holds, and says to open it by its key", async () => {
+  it("opens no pin whose id another copy holds, and says what its key opens", async () => {
     const OVER = "Among the least used pins while the pinned facts are over budget";
     // A person's kept version and the shared row at one key: one id, two pins, no write.
     const copies = [1, 4].map((count) => finding("tone", "over_budget_pin", OVER, { count, apply: null }));
@@ -1084,7 +1084,7 @@ describe("CuratorPanel", () => {
       await userEvent.click(key);
       const row = within(must(key.closest("tr"), "the row of a copy of tone"));
       expect((await row.findByRole("status")).textContent).toBe(
-        "This pin's ID is held by more than one copy, so it can't be opened from here. Open it by its key in Memories.",
+        "This pin's ID is held by more than one copy, so it can't be opened from here. Its key in Memories opens the copy you are served, which can be another one.",
       );
     }
     expect(getMemoryById).not.toHaveBeenCalled();
@@ -2621,6 +2621,23 @@ describe("CuratorPanel starts a skill draft", () => {
     expect(asked()).toEqual(["spring-sale-banner", "old-runbook"]);
     expect(within(dialog).getAllByRole("checkbox")).toHaveLength(2);
     expect(vi.mocked(listMemories)).not.toHaveBeenCalled();
+  });
+
+  // Fails if the start keeps one finding of an id and stops when the read by id serves the
+  // copy another finding of that id lists: a restored copy at `k9` beside the pin at `k`.
+  it("starts a draft from a pin whose id two copies hold", async () => {
+    const OVER = "Among the least used pins while the pinned facts are over budget";
+    const copy = (key: string) => finding(key, "over_budget_pin", OVER, { memory_id: "id-pin", apply: null });
+    vi.mocked(getMemoryById).mockResolvedValue(held("id-pin", "k"));
+    vi.mocked(draftSkillFromMemories).mockImplementation(async (_id, refs) => ({
+      ...built(refs),
+      evidence: refs.map((r) => ({ kind: "memory", namespace: r.namespace, id: "id-pin" })),
+    }));
+    await show(unpin([copy("k"), copy("k9")]));
+    await userEvent.click(start(UNPIN));
+    await editor();
+    expect(vi.mocked(getMemoryById).mock.calls.map((c) => c[1])).toEqual(["id-pin"]);
+    expect(asked()).toEqual(["k"]);
   });
 
   it.each([

@@ -168,9 +168,11 @@ const UNOPENED =
 const UNPIN_CODES = new Set(["unused_pin", "over_budget_pin"]);
 
 /** The line for a pin whose id another copy holds, such as a person's kept version beside
- *  the shared one: a read by id serves one of them, which can be another pin's. */
+ *  the shared one: a read by id serves one of them, which can be another pin's. Memories
+ *  lists a key once and opens the copy a read of it serves the reader, so the shared row
+ *  beside a newer kept version is not opened there either. */
 const SEVERAL_COPIES =
-  "This pin's ID is held by more than one copy, so it can't be opened from here. Open it by its key in Memories.";
+  "This pin's ID is held by more than one copy, so it can't be opened from here. Its key in Memories opens the copy you are served, which can be another one.";
 
 const HEADERS = [{ label: "Fact" }, { label: "Why it is listed" }, { label: "Count", width: "90px" }];
 
