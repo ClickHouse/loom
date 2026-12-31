@@ -34099,7 +34099,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_bulk_entry_labels.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1159. **A draft records what its author's write decided about its address, and its publish
+1296. **A draft records what its author's write decided about its address, and its publish
       decides over the address from that record** (`541_document_draft_address.sql`;
       `DraftRow.unserved_version`, `DraftRow.beside_version`; `drafts.DraftBatch.store`,
       `writes._publish_under_claim`; no setting, no wire field). The migration adds
@@ -34131,8 +34131,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_head_draft_publish.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1160. **A draft records the label its author's write computed, and its publish stores it**
-      (`543_document_draft_label.sql`; `DraftRow.label_recorded`; `drafts.drafted_label`,
+1297. **A draft records the label its author's write computed, and its publish stores it**
+      (`550_document_draft_label.sql`; `DraftRow.label_recorded`; `drafts.drafted_label`,
       `drafts.publish_label`, `drafts._publishable`, `label_sets.CARRYING_TABLES`; no
       setting, no wire field). The migration adds the head columns of `loom.documents`
       (`input_namespaces`, `label_set_id`, `reach_removed`, `derived_from_run`, with their
