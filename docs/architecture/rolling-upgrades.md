@@ -30588,6 +30588,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_account_reads_apart.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1167. **The links reads of a symbol's lessons and of a code answer's path hint count in no
+      figure of their request** (no migration, no setting, no stored form, no wire field;
+      `ch.uncounted_in_request`). N reads a file's links to code for a symbol's lessons
+      (`code_plane_reads._lesson_links`: the three statements of `code_links.for_paths`,
+      for `code.symbol` and `code.edit_context`) and for the path hint of a `code.read` or a
+      `code.grep` of matches (`path_lessons.paths_with_matched_links`: the statement of
+      `code_links.path_hint_links`) as private work, in any org and under either memory
+      authority: those statements count in no `ch` part of `Server-Timing`, no `out_ch_*`
+      column of the ledger row and no compute the cost summary joins by request id. Each
+      takes the links of every memory namespace linked to the file, so N-1, which counts
+      them, reports rows and bytes that grow with the links of namespaces the caller cannot
+      read, where N reports the same figures with and without them. While both builds
+      serve, the statement count of the same request differs by those reads by the build
+      that serves it; the reads of the found links' memories count on both. Both builds
+      answer the same body, send the same statements and write the same rows. A rollback
+      needs no step. `tests/unit/test_code_lesson_links_figures.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

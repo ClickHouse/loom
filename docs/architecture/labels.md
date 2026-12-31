@@ -1287,6 +1287,25 @@ request's target notes a handler check and, under a platform grant, a
 `namespace.platform_access` row. A failed read of the requests is not kept
 (`namespace_labels.requested`): the reads after it read them again.
 
+A symbol's lessons, for `code.symbol` and `code.edit_context`, and the path hint that puts
+first the files of a `code.read` or a `code.grep` of matches with a current lesson for the
+returned source, read the links of a file to code by its path
+(`code_plane_reads._lesson_links`, whose `code_links.for_paths` reads by the path, by an
+earlier path and by the path a link was made at, and `path_lessons.paths_with_matched_links`,
+through `code_links.path_hint_links`). The link table carries no label column and sorts by
+code path, then by symbol, before memory namespace, so each of those statements reads the
+links of every memory namespace linked to the file, a shadow's and those of namespaces the
+caller cannot reach among them: its namespace term prunes nothing inside the path's
+granules. So they count in none of the request's figures (`ch.uncounted_in_request`), in
+any org: what a symbol's lessons or a path hint adds to `Server-Timing` and to the ledger
+row's columns is the same whether or not another namespace's rows link to the file, a
+hint's too when the read's bound runs out before the file's rows are read. The links they
+answer are those of the names the lesson read may serve a row under
+(`code_plane_reads.lesson_names`), and the reads of those links' memories after them stay
+counted (`code_link_reads.current_links`, `served_excerpts`, `code_links.path_hint_heads`).
+An operator finds the links reads in `system.query_log` under the op's name, with no
+request id.
+
 A read of a key's or an id's heads whatever its caller reads holds the figures back in an
 org that may hold a labelled row (`request_work.withhold_store_parts_in`, which asks
 `namespace_labels.may_hold_labelled_rows`, a yes when the org's label state cannot be read):
