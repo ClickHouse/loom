@@ -969,8 +969,11 @@ window has that memory's key. A precedent also lists each ranked row its window 
 which its synthesis prompt stands for with the one line: under the row's key and the keys
 of the memories it quotes or names, as a cached response of the ask lists it, with the
 namespace the row is stored in (`window_namespaces`) and `named` where a row of the window
-holds its content hash (`window_sha256`). The read that serves a precedent compares the
-rows that hold a hash and no other, so those rows change neither which ask a precedent
+holds its content hash (`window_sha256`). A superseded row of the window holds there a hash
+of its content hash, the row that replaced it and the day it was replaced, which its line
+prints, and the read that hashes a window's rows leaves out a row past its `expires_at` or
+`valid_to`, as a search does. The read that serves a precedent compares the rows that hold
+a hash and no other, so the rows listed as `named` change neither which ask a precedent
 answers nor when it is served. They decide whether it is stored as a row of the window
 does: no answer is stored as a precedent when one of them is outside the scopes its key was
 hashed from ([labels](labels.md#reading-labelled-rows)). A `user_id` erasure and

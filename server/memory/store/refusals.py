@@ -736,7 +736,9 @@ async def _matches_clickhouse(
     while an unfinished erasure may reach the group's rows, whose session ids are `sessions`
     (none: a session erasure holds back none of them). Landing captures
     (`landing_captures`), it refuses them for good first when an erasure requested since
-    their acceptance reaches them."""
+    their acceptance reaches them. Each statement, the policy read with its erasure legs
+    among them, is a decision statement: a short answer admits a deleted value or passes
+    intake an unfinished erasure holds back."""
     params = _probe_params(key, inspected)
     in_scope = _in_scope(_CH_ERASURE_SCOPE if erasure_only else _CH_SCOPE)
     accepted_at = _accepted_at.get()
@@ -745,12 +747,13 @@ async def _matches_clickhouse(
     if accepted_at is not None:
         sql += " UNION ALL " + _CH_ERASED_SINCE
         bound["accepted"] = accepted_at - timedelta(seconds=refusals.CAPTURE_SKEW_S)
-    lengths = await ch.query_all(sql, params=bound)
-    if accepted_at is not None:
-        _refuse_erased_since(lengths, key[1])
-    if wait:
-        _wait_for_erasures(lengths, key[1], key[2], sessions)
-    return await _matches_sizes(ch, in_scope, params, inspected, _sizes(lengths))
+    with decision_reads():
+        lengths = await ch.query_all(sql, params=bound)
+        if accepted_at is not None:
+            _refuse_erased_since(lengths, key[1])
+        if wait:
+            _wait_for_erasures(lengths, key[1], key[2], sessions)
+        return await _matches_sizes(ch, in_scope, params, inspected, _sizes(lengths))
 
 
 async def _matches_sizes(
@@ -1274,12 +1277,16 @@ async def _read_sizes(ch: _CHClient, probes: Sequence[ReadProbe]) -> list[list[i
     """The sizes each of `probes`, all of one namespace, finds in its own scope
     (`sizes_of`): `read_sizes_leg` as a statement of its own, for a caller with no
     statement to add the leg to. User ids past one parameter's size take a statement
-    for each batch."""
+    for each batch. Decision statements: a size left out skips the lookup that would
+    match."""
     held: list[tuple[str, str, str, int]] = []
-    for uids in chunks(sorted({probe.key[2] for probe in probes})):
-        leg, binds = read_sizes_leg(probes, uids)
-        for r in await ch.query_all(leg, binds):
-            held.append((str(r["held_kind"]), str(r["holder"]), str(r["held"]), int(r["units"])))
+    with decision_reads():
+        for uids in chunks(sorted({probe.key[2] for probe in probes})):
+            leg, binds = read_sizes_leg(probes, uids)
+            for r in await ch.query_all(leg, binds):
+                held.append(
+                    (str(r["held_kind"]), str(r["holder"]), str(r["held"]), int(r["units"]))
+                )
     return sizes_of(probes, held)
 
 
@@ -1350,7 +1357,8 @@ async def refused_sized(
     and two more when a scope holds an anchor. No statement is sent when no scope
     returned a row. User ids past one parameter's size are matched a batch at a time,
     each batch for the probes of its own users: a probe's scope is its user's rows and
-    the namespace's, which every batch reads."""
+    the namespace's, which every batch reads. Decision statements, read with sequential
+    consistency."""
     scans = {
         at: _scans(list(probe.inspected), list(sizes))
         for at, (probe, sizes) in enumerate(reads)
@@ -1360,7 +1368,7 @@ async def refused_sized(
         return [False] * len(reads)
     probes = [reads[at][0] for at in scans]
     found: set[int] = set()
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         for uids in chunks(sorted({probe.key[2] for probe in probes})):
             batch = set(uids)
             own = [
@@ -1722,7 +1730,8 @@ async def refused_whole_texts(
     for each further 64 KB of fingerprints or of user ids; under Postgres one
     connection, and one statement for each `_PG_PAIRS` pairs of user and fingerprint.
     It takes no lease, lock or transaction and does not wait on an unfinished
-    erasure."""
+    erasure. The ClickHouse statements are decision statements, read with sequential
+    consistency."""
     if not texts:
         return []
     # Where each digest stands in `texts`: under its user, and under any user.
@@ -1748,7 +1757,7 @@ async def refused_whole_texts(
                 for r in await conn.fetch(_PG_CANDIDATES, org, ns, *legs):
                     held.append((str(r["held_kind"]), str(r["holder"]), str(r["digest"])))
     else:
-        with sequential_reads():
+        with sequential_reads(), decision_reads():
             for uids in chunks(users):
                 among = set(uids)
                 asked = {("value", 0, digest) for user, digest in own if user in among}
