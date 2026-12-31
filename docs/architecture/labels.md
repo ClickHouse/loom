@@ -1471,14 +1471,6 @@ them back there too, as a read at keys does: the granule that holds the target's
 holds its shadow's first rows once their parts merge. In an org that holds no labelled row
 it keeps its figures.
 
-The read of the spellings and the audience's read of user rows judge each row they read by
-the label condition, so no row whose own label columns the condition leaves out decides
-their answers. The read of the spellings keeps a spelling only when it names a version
-whose own label columns the condition admits, a replaced or deleted one included. A held
-spelling joins the names the legs bind, and the search's `identity` entry lists it. The
-audience's read asks only about rows of one user that the request reads under its
-audience's removals ([reading a shadow](#reading-a-shadow)).
-
 The reports and passes that scan a namespace decide the same way, before their first
 statement, whatever their reads find. `memory.inspect`'s views, `memory.outline`'s rows by
 type, digests and profile, and the rule scans of `namespace.audit` and `namespace.validate`
@@ -1558,6 +1550,14 @@ statement count, rows and bytes whether or not another namespace's rows link to 
 only the request's time (`app` and `handler` in `Server-Timing`, the ledger row's latency)
 grows with the links the read takes. An operator finds the links read in
 `system.query_log` under the op's name, with no request id.
+
+The read of the spellings and the audience's read of user rows judge each row they read by
+the label condition, so no row whose own label columns the condition leaves out decides
+their answers. The read of the spellings keeps a spelling only when it names a version
+whose own label columns the condition admits, a replaced or deleted one included. A held
+spelling joins the names the legs bind, and the search's `identity` entry lists it. The
+audience's read asks only about rows of one user that the request reads under its
+audience's removals ([reading a shadow](#reading-a-shadow)).
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
