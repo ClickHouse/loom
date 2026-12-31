@@ -567,8 +567,9 @@ form a target the removal keeps also gives: two links in one channel-day keep th
 held while either stays. A value that names none of them is refused as `unknown_target`.
 When another admin changed the hold between an update's first pass and its lease, the
 update takes its removal again from the stored hold, whoever the caller: a value added
-meanwhile is then that target alone, a link added meanwhile keeps the forms it shares,
-and a confirmed removal that so changed answers `preview_stale`.
+meanwhile is then that target alone, a link added meanwhile keeps the forms it shares
+with a narrowed caller's removal, and a confirmed removal that so changed answers
+`preview_stale`.
 Only an admin whose labels hide no row of the namespace has a link held as the one
 address it resolves to, and is refused a value that names no document with
 `unknown_document`, the answer a mistyped address gets.
