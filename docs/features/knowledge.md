@@ -3995,7 +3995,10 @@ call retired. An email thread written in parts is one document: the address of a
 its parts lists the thread at its first part's address and retires every part. An
 address in `add` that is neither a live copy of this
 source nor on its list already is refused with 422 (`detail.reason` `not_a_copy`),
-which names it, and nothing is written.
+which names it, and nothing is written. A copy your labels do not let you read answers
+the same way, as an address that holds nothing, and a part of an email thread they do not
+let you read is neither retired nor named in `retired`; the source's next turn retires
+it ([labels](../architecture/labels.md)).
 
 - **Which sources.** A source whose copies live in the namespace itself (one assigned to
   a worker subject, and one added with a shared credential), and a mirrored source,
@@ -4023,7 +4026,8 @@ which names it, and nothing is written.
   carries `document_id`, the upstream's id. A mirrored source's entry keeps the address
   alone, and `inspect` shows no entry of a mirrored source: every reader of the namespace
   reads `inspect`, and a mirrored copy's title, upstream id and address are only for the
-  readers its access admits.
+  readers its access admits. A copy that carries a label, which some reader of the
+  namespace may not read, is listed by its address alone too.
 - **An assigned source's turns.** `knowledge.source.worker.put` for a listed document
   stores nothing and answers `unchanged`, so the worker needs no change.
   `knowledge.source.worker.claim` retires any copy of a listed document before it

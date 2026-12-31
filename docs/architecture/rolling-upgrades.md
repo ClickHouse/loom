@@ -30789,6 +30789,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_profile.py` checks N's side; the mixed-version gate does not
       check this rule.
 
+1174. **A source's exclusion reads its copies under the caller's label scope** (no
+      migration, no setting, no wire field; no stored row changes shape;
+      `source_exclusions._copies`, `source_retirements.copies_whole`). Of a source whose
+      copies live in its namespace, `knowledge.source.exclude` on N reads the copies at the
+      addresses in `add` under the caller's label scope, its store figures held back: a
+      copy that carries a removal entry the caller does not hold is refused as
+      `not_a_copy`, as an address that holds nothing, and of an email thread the parts the
+      scope leaves out are neither retired nor named in `retired`, nor read for the other
+      parts or the title when the first part is one. N lists a copy that carries a label
+      column by its address alone, with no title and no upstream id. N-1 reads every copy:
+      it lists and retires such a copy with its title and upstream id, and retires and
+      names every part of such a thread. So while both serve, the same call can be refused
+      on N and answered on N-1, and the entry it writes, and what `knowledge.source.inspect`
+      then shows every reader, follow the build that served it. An entry N-1 wrote keeps
+      its title and upstream id until it is removed and the address excluded again; a
+      part left live by N is retired by the source's next claim on either build. A copy
+      that carries no label column is read, listed and retired the same on both. A
+      rollback needs no step. `tests/unit/test_source_exclusions.py` and
+      `tests/unit/test_email_thread_put.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

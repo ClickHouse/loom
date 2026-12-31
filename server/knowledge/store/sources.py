@@ -3204,6 +3204,16 @@ async def copies_at(
     return {str(r["source_uri"]): bool(r["named"]) for r in rows}
 
 
+class NamedCopy(NamedTuple):
+    """A live copy `copies_named` finds: its title, the host's document id ('' for a copy
+    whose metadata names none), and whether it carries a label column (a label set or a
+    removal entry), so that a reader of its namespace may be one it is not served to."""
+
+    title: str
+    document_id: str
+    labelled: bool = False
+
+
 async def copies_named(
     org: str,
     namespace: str,
@@ -3211,18 +3221,21 @@ async def copies_named(
     *,
     tag: str = "",
     prefix: str = "",
+    admits: Callable[[Mapping[str, Any]], bool] | None = None,
     ch: _CHClient | None = None,
-) -> dict[str, tuple[str, str]]:
-    """{address: (title, the host's document id)} of the live documents the sync wrote
-    at `uris` that are one source's own: under `tag` for a source whose documents carry
-    its tag (`domain.home`), inside the key range `prefix` for an assigned source
-    (`assigned_prefix`). The id is '' for a copy whose metadata names none. Points of
-    the documents' sorting key inside `(org, namespace)`; no document's text is read."""
+) -> dict[str, NamedCopy]:
+    """{address: copy} of the live documents the sync wrote at `uris` that are one
+    source's own: under `tag` for a source whose documents carry its tag (`domain.home`),
+    inside the key range `prefix` for an assigned source (`assigned_prefix`). With
+    `admits`, a request's label condition of one stored row (`label_scope.admits`), a copy
+    it rejects is left out, as an address with no copy. Points of the documents' sorting
+    key inside `(org, namespace)`; no document's text is read."""
     if not uris:
         return {}
     rows = await (ch or _default_client()).query_all(
         "SELECT source_uri, title, "
-        "JSONExtractString(metadata, 'source_document_id') AS document_id "
+        "JSONExtractString(metadata, 'source_document_id') AS document_id, "
+        "label_set_id, reach_removed "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND source_uri IN {uris:Array(String)} AND startsWith(source_uri, {prefix:String}) "
@@ -3240,8 +3253,13 @@ async def copies_named(
         },
     )
     return {
-        str(r["source_uri"]): (str(r.get("title") or ""), str(r.get("document_id") or ""))
+        str(r["source_uri"]): NamedCopy(
+            str(r.get("title") or ""),
+            str(r.get("document_id") or ""),
+            labelled=bool(r.get("label_set_id") or r.get("reach_removed")),
+        )
         for r in rows
+        if admits is None or admits({**r, "namespace": namespace})
     }
 
 
@@ -4471,6 +4489,7 @@ __all__ = [
     "DOCUMENTS_LIMIT",
     "DirectoryRow",
     "GapSource",
+    "NamedCopy",
     "PAGE_START",
     "REVISIONS_PAGE",
     "STATES_PAGE",
