@@ -305,9 +305,9 @@ async def test_the_search_records_leg_answers_as_it_would_without_the_hidden_row
 
 @needs_clickhouse
 async def test_the_search_records_leg_bounded_to_a_user_judges_that_users_records() -> None:
-    """The leg's agent and user bounds bound its read of the writers' rows as well: a
-    search bounded to Alice finds none of her records, her active one hidden by her row,
-    and one bounded to Bob finds his."""
+    """Bounded to one user, the leg's term over the writers' rows leaves its answer as it
+    is: a search bounded to Alice finds none of her records, her active one hidden by her
+    row, and one bounded to Bob finds his."""
     assert await _hits(SETUP, (ENTRY,), user_id="alice") == []
     assert await _hits(SETUP, (ENTRY,), user_id="bob") == [_rid(2)]
 
