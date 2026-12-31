@@ -119,13 +119,20 @@ def _by_namespace(rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], se
 
 async def _settle_owed(org: str, namespace: str) -> None:
     """Settle the retired rows owed for the namespace until none is left: one settle
-    at a time a namespace, each for every row retired since the one before began."""
+    at a time a namespace, each for every row retired since the one before began. Every
+    write of the namespace shares it, so it is the org's work: it counts under the org's
+    key in the pools' tenant reserve and names the org (`customer.for_org`), so under the
+    Postgres authority every statement of it carries the org's quota key."""
+    from server.core import tenant_pool
     from server.core.ch import set_query_tag
+    from server.llm import customer
 
     set_query_tag(SETTLE_QUERY_TAG)  # a detached task: its own context
+    tenant_pool.set_key(org)
     try:
-        while ids := _owed.pop((org, namespace), None):
-            await _settle(org, namespace, sorted(ids), repair=False)
+        with customer.for_org(org, namespace=namespace):
+            while ids := _owed.pop((org, namespace), None):
+                await _settle(org, namespace, sorted(ids), repair=False)
     finally:
         _settling.pop((org, namespace), None)
 
