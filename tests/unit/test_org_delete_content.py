@@ -535,7 +535,7 @@ async def test_a_dedicated_shard_keeps_its_ids_before_its_database_and_backups_g
     assert record.backups_expire_at == later
 
 
-async def test_a_cache_drop_waits_for_the_replicas_at_most_the_pass_left(
+async def test_a_cache_drop_waits_for_the_replicas_at_most_the_org_s_time_left(
     world: _World, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Fails when a cache drop `ON CLUSTER` is not handed the org's time left, so a replica
@@ -841,7 +841,7 @@ async def test_a_cache_drop_on_a_cluster_waits_for_its_replicas_at_most_the_time
 ) -> None:
     """Fails when the drop `ON CLUSTER` waits for a replica that is down for the server's
     `distributed_ddl_task_timeout`, or a profile's output mode hides one that did not
-    finish, rather than fail within the time the pass has left, when the mode sends status
+    finish, rather than fail within the org's share of the pass, when the mode sends status
     rows before the timeout, which the client then retries as a dropped connection, or when
     `max_execution_time` fires first, whose error does not say a replica did not finish
     (tests/integration/test_org_delete_content_pg.py runs it with a replica down)."""
@@ -854,7 +854,7 @@ async def test_a_cache_drop_on_a_cluster_waits_for_its_replicas_at_most_the_time
         bounds = {
             "distributed_ddl_output_mode": "none",
             "distributed_ddl_task_timeout": bound,
-            "max_execution_time": bound + 1,
+            "max_execution_time": bound + 3,
         }
         assert sent == (bounds if cluster else None)
 

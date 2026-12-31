@@ -51,9 +51,11 @@ async def drop_cache(c: ch.ContentShardClient, wait_s: float) -> None:
             # takes for a dropped connection and sends the drop again.
             "distributed_ddl_output_mode": "none",
             "distributed_ddl_task_timeout": seconds,
-            # A second past the DDL bound, so the error that fires is the one naming the
-            # replicas that did not finish, not a bare execution timeout.
-            "max_execution_time": seconds + 1,
+            # The DDL wait checks its bound between polls up to a second apart, and counts
+            # it only from when Keeper queued the task, so three seconds past it lets the
+            # error that names the replicas that did not finish fire first, not a bare
+            # execution timeout.
+            "max_execution_time": seconds + 3,
         },
     )
 
