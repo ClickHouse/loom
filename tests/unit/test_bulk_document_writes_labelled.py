@@ -928,7 +928,7 @@ def shelf(monkeypatch: pytest.MonkeyPatch) -> Shelf:
     monkeypatch.setattr(document_effects, "after_delete_many", after_delete_many)
     monkeypatch.setattr(governance_journal, "removal", removal)
     monkeypatch.setattr(legal_holds, "assert_not_held", assert_not_held)
-    monkeypatch.setattr(kh, "heads_above", heads_above)
+    monkeypatch.setattr(kh, "_heads_above", heads_above)
     monkeypatch.setattr(write_labels, "items_of_set", no_items)
     monkeypatch.setattr(document_rules, "review_actor", lambda: AGENT)
     _rules(monkeypatch)
@@ -1110,25 +1110,37 @@ def test_a_bulk_delete_deletes_again_a_deleted_head_its_caller_is_served(
     assert shelf.forgotten == [(NS, {URI: 5})]
 
 
+@pytest.mark.parametrize("refused", [False, True], ids=["answered", "refused by a hold"])
 @pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
 def test_a_bulk_delete_holds_its_store_figures_back_where_labels_may_be(
-    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, possible: bool
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, possible: bool, refused: bool
 ) -> None:
     """The call reads each address's head under the target whatever label columns it
-    carries, counted in the request, so the rows and bytes it reads grow with a head
-    there, live or deleted, that its caller is not served. Fails when the request keeps
-    its store figures in an org that may hold a labelled row, so `Server-Timing` and the
-    ledger row tell such a head from none, or holds them back in an org that holds none:
-    the org decides, before the read, whatever the read finds."""
+    carries, counted in the request, in its hold check before the claims and in its read
+    under them, so the rows and bytes it reads grow with a head there, live or deleted,
+    that its caller is not served. Fails when the request keeps its store figures in an
+    org that may hold a labelled row, answered or refused by the hold check before the
+    claims, so `Server-Timing` and the ledger row tell such a head from none, or holds
+    them back in an org that holds none: the org decides, before the first read, whatever
+    the reads find."""
     _lacks_the_removal(monkeypatch)
 
     async def labels_possible(org: str) -> bool:
         return possible
 
+    async def held(org: str, namespace: str, uris: list[str], **kw: Any) -> None:
+        raise LegalHoldError("on hold", namespace=NS, held=list(uris))
+
     monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
+    if refused:
+        monkeypatch.setattr(legal_holds, "assert_not_held", held)
     work = request_work.RequestWork()
     with request_work.bind(work):
-        _bulk_delete(URI)
+        if refused:
+            with pytest.raises(LegalHoldError):
+                _bulk_delete(URI)
+        else:
+            _bulk_delete(URI)
     assert work.store_parts_withheld is possible
 
 

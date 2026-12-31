@@ -30,6 +30,7 @@ from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import writes as kh
 from server.knowledge.app.anchoring import AnchorOutcome
 from server.knowledge.domain import mark_notes, screen, write_outcome
+from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import pg_documents
 from server.knowledge.store.pg_documents import HeadMoved
@@ -398,6 +399,44 @@ def test_a_bulk_delete_answers_an_unpublished_head_its_caller_is_not_served_as_n
     assert (_filed(records), store.commits) == (filed, commits)
     assert store.retired == set() and store.own_retirements == []
     assert store.documents == ({ONE: row} if below else {})
+
+
+def test_a_bulk_delete_deletes_again_a_served_tombstone_below_a_head_it_is_not_served(
+    store: _Kept, monkeypatch: pytest.MonkeyPatch, records: list[dict[str, Any]]
+) -> None:
+    """ONE's row is a tombstone the caller is served, with chunks still live below it,
+    and its head is one the read of the document leaves out that carries a removal the
+    caller does not hold. Fails when the call leaves that tombstone as it is, where the
+    same call with no head above it deletes it again: the answer, the chunks retired, the
+    versions whose datasets go and the governance records match that call's."""
+    _lacks_the_removal(monkeypatch)
+    forgotten: list[tuple[str, dict[str, int]]] = []
+
+    async def forget_published(org: str, namespace: str, retired: dict[str, int]) -> None:
+        forgotten.append((namespace, dict(retired)))
+
+    monkeypatch.setattr(datasets_repo, "forget_published", forget_published)
+    asyncio.run(_upsert("first text"))
+    row = store.documents[ONE]
+    tombstone = row.model_copy(update={"superseded_at": row.ingested_at})
+    store.documents[ONE] = tombstone
+    before = set(store.retired)
+
+    def call() -> tuple[Any, ...]:
+        out = asyncio.run(_bulk_delete_op()).model_dump()
+        seen = (out, store.retired - before, list(forgotten), _filed(records), store.commits)
+        store.retired = set(before)
+        forgotten.clear()
+        records.clear()
+        return seen
+
+    alone = call()
+    store.kept[ONE], store.kept_removed[ONE] = HEAD, (REMOVAL,)
+    assert call() == alone
+    assert alone[0]["deleted"][0]["chunks_tombstoned"] > 0 and alone[2] == [
+        ("a", {ONE: tombstone.version})
+    ]
+    assert store.documents[ONE] == tombstone
 
 
 def test_a_bulk_delete_refuses_an_unpublished_head_its_caller_is_served(
