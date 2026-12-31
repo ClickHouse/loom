@@ -2965,27 +2965,27 @@ carry its head's label:
   namespace itself, never of its shadow, so a reader whose scope leaves out none of those
   rows reads every source of the graph, and the graph is withheld from any other reader,
   as below.
-- The code link worker is an exception to the first rule above: it reads a labelled
-  memory's text and sends it to the judge, and what it writes holds to the
-  `resolves_source` rule above, but for a person's kept version (below). It rules a
-  labelled memory by its target's `code_change_policy`, as reads do, since a derived shadow
-  holds no registry row (`code_change.policy_for`, which
-  `code_link_policy.revised_namespaces` and `apply_policies` read). Under `revise` it
-  marks the memory's edited links due and asks the judge whether its changed claims still
-  hold, for the memory's writer and under the shadow's name, which the model endpoint check
-  holds as a restricted scope. A correction is stored as the `suggestion` of the memory's
-  own links, which carry the shadow's name and its memory id. A read serves a link beside a
-  head the caller is served that holds the link's memory id and was linked from the same
-  text, files, repository and user: `memory.get` matches them that way (`code_state`,
-  through `code_link_reads.current`), and a symbol's lessons match them the same way
+- The code link worker is an exception to the first rule above: it reads a labelled memory's
+  text and sends it to the judge, and what it writes holds to the `resolves_source` rule
+  above, but for a person's kept version (below). It rules a labelled memory by its target's
+  `code_change_policy`, as reads do, since a derived shadow holds no registry row
+  (`code_change.policy_for`, which `code_link_policy.revised_namespaces` and
+  `apply_policies` read). Under `revise` it marks the memory's edited links due and asks the
+  judge whether its changed claims still hold, for the memory's writer and under the
+  shadow's name, which the model endpoint check holds as a restricted scope. A correction is
+  stored as the `suggestion` of the memory's own links, which carry the shadow's name and
+  its memory id. A read serves a link beside a head the caller is served that holds the
+  link's memory id and was linked from the same text, files, repository and user:
+  `memory.get` and `memory.bulk_get` match them that way (`code_state`, through
+  `code_link_reads.current`), and a symbol's lessons match them the same way
   (`code_plane_reads.lessons_for_symbol`). A person's kept version holds the shared row's
   memory id, so where the two hold the same text, files, repository and user, a reader of
   the shared row is also served the kept version's links: a suggestion among them is the
   model's rewrite of that same text, against code the reader may read. The policy pass
   judges no id while two live heads hold it (`code_link_policy._policy_heads`, and
-  `_unchanged` before each judgement and before the marks are settled): their links stay
-  due behind the rest, and the head left is judged once every live link of the id is its
-  own (`code_renames.belongs_to`). The pass's counts and errors are the deployment's
+  `_unchanged` before each judgement and before the marks are settled): their links stay due
+  behind the rest, and the head left is judged once every live link of the id is its own
+  (`code_renames.belongs_to`). The pass's counts and errors are the deployment's
   (`workers.status`, served to a platform admin), its model spend is the org's, as a
   labelled write's embedding is, and it writes no audit or request ledger row.
 - A worker that writes `loom.memory` rows through a memory op (the profile fold, the
