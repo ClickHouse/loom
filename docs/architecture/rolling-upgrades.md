@@ -31673,7 +31673,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_hidden_head_draft_work.py` checks N's side;
       the mixed-version gate does not check this rule.
 
-1202. **The change read and the reads of where a namespace's history starts hold the
+1206. **The change read and the reads of where a namespace's history starts hold the
       request's store figures back under a scope whose condition reads a label column, and
       under the plain filter where the org may hold a labelled row** (no migration, no
       setting, no stored form, no wire field; `past_time.changed_keys`, `change_counts`,
