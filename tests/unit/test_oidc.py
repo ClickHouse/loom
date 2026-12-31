@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT))
 
 from server.auth import jit, login, oauth, oidc, revocation, self_signup, sso_links  # noqa: E402
 from server.auth.jwt import verify_token  # noqa: E402
-from server.core import org_admins, pg  # noqa: E402
+from server.core import absorbs_here, org_admins, pg  # noqa: E402
 from server.core.errors import (  # noqa: E402
     BackendTimeoutError,
     BackendUnavailableError,
@@ -69,6 +69,14 @@ def _no_password_accounts(monkeypatch: pytest.MonkeyPatch) -> None:
 def _no_alias_holders(monkeypatch: pytest.MonkeyPatch) -> None:
     """No person holds the signed-in email as a verified alias unless a test says so."""
     monkeypatch.setattr(jit, "held_as_alias", AsyncMock(return_value=False))
+
+
+@pytest.fixture(autouse=True)
+def _no_absorb_here(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """No absorb begun here claims an org unless a test says so (`absorbs_here`)."""
+    unlanded = AsyncMock(return_value={})
+    monkeypatch.setattr(absorbs_here, "unlanded", unlanded)
+    return unlanded
 
 
 @pytest.fixture
@@ -531,6 +539,29 @@ async def test_jit_hands_out_no_name_whose_state_it_cannot_read(monkeypatch, why
         await jit.jit_provision_for_email("bob@acme.com")
     assert provisioned == {}
     assert asked == [("acme", jit.account_name("bob@acme.com"))]
+
+
+@pytest.mark.parametrize("local", [True, False])
+async def test_jit_makes_no_account_in_an_org_an_unlanded_absorb_brings(
+    monkeypatch, _no_absorb_here: AsyncMock, local: bool
+) -> None:
+    """With no router under the ClickHouse authority, a first sign-in into an org an absorb
+    begun here brings is told to sign in again and writes nothing. A cell or the Postgres
+    authority reads no claim."""
+    provisioned = _jit_on(monkeypatch)
+    monkeypatch.setattr(jit, "registry_row", _none_registered)
+    monkeypatch.setattr(org_admins, "local", lambda: local)
+    _no_absorb_here.return_value = {"acme": ("d2", "")}
+    if local:
+        with pytest.raises(login.SignInUnavailable, match="absorb begun here brings org acme"):
+            await jit.jit_provision_for_email("bob@acme.com")
+        assert provisioned == {}
+        _no_absorb_here.assert_awaited_once()
+        assert _no_absorb_here.await_args.args[1] == ["acme"]
+    else:
+        assert await jit.jit_provision_for_email("bob@acme.com") is not None
+        assert provisioned["org"] == "acme"
+        _no_absorb_here.assert_not_awaited()
 
 
 async def test_jit_in_clickhouse_only_mode_reads_the_census_and_no_postgres(monkeypatch) -> None:

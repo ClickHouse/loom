@@ -5034,7 +5034,8 @@ async def test_the_ledger_copy_fills_in_what_postgres_missed_and_keeps_what_it_e
     org = unique_org("ledger")
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     old = now - timedelta(hours=1)  # past the open-row check's wait
-    ids = {k: str(uuid.uuid4()) for k in ("only_ch", "missed", "ended", "swept")}
+    older = ("older-a", "older-b")
+    ids = {k: str(uuid.uuid4()) for k in ("only_ch", "missed", "ended", "swept", *older)}
 
     def ch_row(
         key: str, *, at: datetime, completed: datetime | None, abandoned: datetime | None
@@ -5050,6 +5051,9 @@ async def test_the_ledger_copy_fills_in_what_postgres_missed_and_keeps_what_it_e
         ch_row("missed", at=old + timedelta(seconds=1), completed=old + timedelta(minutes=2), abandoned=None),
         ch_row("ended", at=old + timedelta(seconds=2), completed=None, abandoned=old + timedelta(minutes=3)),
     ]  # fmt: skip
+    # Older open requests can fill the first check before it reaches the missed row.
+    for key in older:
+        await pg_ledger.record(ch_row(key, at=old, completed=None, abandoned=None))
     for key, completed in (("missed", None), ("ended", old + timedelta(minutes=4))):
         row = next(r for r in ch_rows if r["id"] == ids[key])
         await pg_ledger.record(row)
@@ -5076,7 +5080,12 @@ async def test_the_ledger_copy_fills_in_what_postgres_missed_and_keeps_what_it_e
     pg_ledger._cursor = None
     await pg_ledger.backfill(2, ch=_Ledger())  # type: ignore[arg-type]
     assert pg_ledger._cursor is not None  # a full page: the walk goes on from its last row
-    await pg_ledger.backfill(2, ch=_Ledger())  # type: ignore[arg-type]
+    # Each check starts at the oldest open request across all orgs, even when the
+    # ClickHouse walk has advanced. Include the rows left by other drills too.
+    open_rows = await pg.fetchval(
+        "SELECT count(*) FROM loom.erasure_ledger WHERE completed_at IS NULL AND abandoned_at IS NULL"
+    )
+    await pg_ledger.backfill(open_rows, ch=_Ledger())  # type: ignore[arg-type]
     assert pg_ledger._cursor is None  # a short page: the next walk starts over
 
     got = {
@@ -5085,6 +5094,8 @@ async def test_the_ledger_copy_fills_in_what_postgres_missed_and_keeps_what_it_e
             "SELECT id, completed_at, abandoned_at FROM loom.erasure_ledger WHERE org = $1", org
         )
     }
+    for key in older:
+        assert got[ids[key]]["completed_at"] is None and got[ids[key]]["abandoned_at"] is None
     assert got[ids["only_ch"]]["completed_at"] is not None  # copied in
     # Open here past `_OPEN_CHECK_AFTER`: its completion copied over by the check.
     assert got[ids["missed"]]["completed_at"] is not None

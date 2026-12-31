@@ -9,7 +9,7 @@ ClickHouse engine. You can start it without Docker or an API key.
 ## Run in a terminal
 
 `@clickhouse/loom-lite` is not on npm yet, and `clickhouse-loom-lite` is not on PyPI yet.
-A final Loom release publishes both once the Pillow release Lite pins is on PyPI.
+A final Loom release publishes both after the install checks pass.
 Use the installer in the [repository README](../../README.md#try-it).
 
 Once the package is published:

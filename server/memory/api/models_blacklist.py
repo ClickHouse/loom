@@ -71,10 +71,9 @@ class BlacklistSweepInput(BaseModel):
 class BlacklistSweepOutput(BaseModel):
     # The pattern swept with, echoed.
     pattern_id: str
-    # Live rows the caller reads that the pattern matched in this call: at most 5,000 in
-    # ClickHouse, plus, under the Postgres authority, the parked heads this call tombstoned
-    # or left protected. A match the caller cannot read is tombstoned too and counted in no
-    # field.
+    # Live rows the caller reads that the pattern matched in this call, at most 5,000:
+    # ClickHouse's rows, or under the Postgres authority the authority's live heads. A match
+    # the caller cannot read is tombstoned too and counted in no field.
     matched: int
     # Of those rows, the ones this call tombstoned.
     tombstoned: int

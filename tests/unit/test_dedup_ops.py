@@ -174,6 +174,11 @@ async def test_memory_dedup_list_enriches_with_canonical(
     (read,) = ch.calls
     assert set(read.params["ids"]) == {"canon-uuid-1"}
     assert "value" not in read.sql
+    # At one version of the namespace's row of an id and its derived shadow's, the
+    # namespace's own: ordered by version alone, either could be the reference.
+    assert " ".join(read.sql.split()).endswith(
+        "ORDER BY version DESC, namespace LIMIT 1 BY memory_id"
+    )
     assert out.clusters[0].canonical_created_at == datetime(2026, 5, 17)
     c = out.clusters[0]
     assert c.canonical_id == "canon-uuid-1"

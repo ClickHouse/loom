@@ -58,8 +58,7 @@ PRECEDENT_KEY = "checkout-timeouts"
 # the last day answers a row for each, more than the reply holds.
 SERVICES = 2000
 REPLY_CHARS = 20_000
-# The most the search's first statement on the events source and the status upstream's
-# request may lie apart.
+# The two live searches start within this interval on the broker's clock.
 TOGETHER_S = 0.05
 EVENTS_SEARCH = f"{NS}/events/search_events"
 
@@ -208,6 +207,7 @@ async def test_an_alert_run_reaches_first_evidence_in_two_calls(
 
     from server.core.read_envelope import LIVE_LEG_WORDS, REASON_WORDS, STATE_WORDS
     from server.live.api.models import LiveQueryOutput
+    from server.live.app import search_ops
     from server.memory.api.models_loom_search import SearchOutput
     from server.settings import settings
 
@@ -292,6 +292,21 @@ async def test_an_alert_run_reaches_first_evidence_in_two_calls(
             answered = await a.live.query(calls=calls, deadline_ms=10_000, reply_chars=REPLY_CHARS)
         return dict(found), answered
 
+    # Measure both starts in the broker. ClickHouse and the upstream put their own
+    # timestamps on requests after different amounts of connection and queue time.
+    started: dict[str, float] = {}
+    finished: dict[str, float] = {}
+    search = search_ops._searched
+
+    async def measured(runner: Any, leg: Any, ctx: Any) -> Any:
+        name = leg.registration.source_name
+        started[name] = time.monotonic()
+        try:
+            return await search(runner, leg, ctx)
+        finally:
+            finished[name] = time.monotonic()
+
+    monkeypatch.setattr(search_ops, "_searched", measured)
     began = time.time()
     found_json, answered_json = await in_thread(run)
 
@@ -355,6 +370,8 @@ async def test_an_alert_run_reaches_first_evidence_in_two_calls(
         "/v1/incidents/INC-7",
         "/v1/oncall/checkout",
     ], paths
-    asked = worker.received_at[seen + paths.index("/v1/events")]
-    searched = _first_statement_at(live_targets, EVENTS_SEARCH, began)
-    assert abs(asked - searched) < TOGETHER_S, (asked, searched)
+    assert worker.received_at[seen + paths.index("/v1/events")] >= began
+    assert _first_statement_at(live_targets, EVENTS_SEARCH, began) >= began
+    assert set(started) == set(finished) == {"events", "status"}
+    assert max(started.values()) - min(started.values()) < TOGETHER_S, started
+    assert max(started.values()) < min(finished.values()), (started, finished)

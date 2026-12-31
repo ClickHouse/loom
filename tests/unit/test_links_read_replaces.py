@@ -22,6 +22,7 @@ import pytest
 
 from server.auth import fail_closed
 from server.core import ch_params, request_work
+from server.core.diagnostics import private_work
 from server.knowledge.app import copy_freshness, link_targets, links_read
 from server.knowledge.app.links_read import PageLinks
 from server.knowledge.domain import document_links as rules
@@ -354,6 +355,24 @@ async def test_a_failed_read_of_the_replacers_among_hits_folds_none_and_says_so(
     assert await links_read.superseded(ORG, [_link((NS, "kb/new.md"), OLD, version=1)]) == set()
     assert degradations.current() == []
     assert fail_closed.answered_unverified()
+
+
+async def test_a_failed_read_of_the_replacers_marks_the_answer_under_private_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A search whose plan binds a mirror renders its page, the `current` prior included,
+    as private work. Fails when that private work drops the mark of a read of the
+    replacers that failed, which only the request's ledger row shows."""
+
+    async def page_documents(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        raise OSError("documents unread")
+
+    monkeypatch.setattr(documents, "page_documents", page_documents)
+    bag = request_work.begin()
+    with private_work():
+        edges = [_link((NS, "kb/new.md"), OLD, version=1)]
+        assert await links_read.superseded(ORG, edges) == set()
+    assert bag.answered_unverified
 
 
 @pytest.mark.asyncio

@@ -311,6 +311,9 @@ async def _locked_since_indexed(agent: Any, ch: Any) -> tuple[int, str]:
     ns, key = agent.namespace, "backup_window"
     await agent.memory.set(key, FIRST, memory_type="semantic", wait_for_verdict=True)
     written = await _stored(ch, ns, key)
+    # The search document can land after the memory row. Lock only once it exists.
+    indexed = await _stored(ch, ns, key, table="loom.memory_embeddings")
+    assert indexed == written
     await _read(agent, "memory.lock", memory_key=key, **LOCK)
 
     async def locked() -> tuple[int, str] | None:
