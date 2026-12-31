@@ -34314,12 +34314,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and N-1 one whose entries the writer holds. Each build reads the rows the other
       writes, and a row N-1 stored as the duplicate of, or in conflict with, such a row
       keeps its status and links after the upgrade, as does a row judged beside one that a
-      later lapse hides. In a namespace with such an entry, N's peer reads for a writer that holds it
-      carry the removal condition a writer that lacks it already sends, so they scan rather
-      than ask the namespace's graph or clusters for keys (`conflicts._indexed_keys`), and
-      N's keeper read names no readable shadow. A rollback needs no step.
-      `tests/unit/test_write_verdict_readable_peers.py` checks N's side; the mixed-version
-      gate does not check this rule.
+      later lapse hides. In a namespace with such an entry, N's peer reads for a writer
+      that holds it carry the removal condition a writer that lacks it already sends, so
+      they scan rather than ask the namespace's graph or clusters for keys
+      (`conflicts._indexed_keys`), and N's keeper read names no readable shadow. A rollback
+      needs no step. `tests/unit/test_write_verdict_readable_peers.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

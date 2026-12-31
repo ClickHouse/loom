@@ -369,11 +369,7 @@ async def _bulk_identity_dupes(
             }
             # Under own_session the keeper must be in the caller's session too.
             in_scope = scope_and(request_scope(), params)
-            # A keeper is a row the entry is judged beside, as a peer of memory.set's
-            # conflict check is (`label_scope.beside_write`): one the caller's label scope
-            # leaves out is none, so the entry lands and names no hidden key, nor is one
-            # that carries a lapsed removal the caller holds, which another reader of the
-            # namespace is not served, nor a version a publication request lets in.
+            # A keeper is a row the entry is judged beside (`label_scope.beside_write`).
             label = label_scope.beside_write(
                 await label_scope.scope(input.org, [input.namespace]), 0
             )

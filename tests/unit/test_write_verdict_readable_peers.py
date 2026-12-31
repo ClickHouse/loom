@@ -20,6 +20,7 @@ import pytest
 from server.auth import namespace_labels
 from server.core import audit_label, label_scope, naming
 from server.core.label_scope import LabelScope, Primitives, Removal
+from server.identity.domain.read_scope import ReadFilters
 from server.memory.app import conflicts as cf
 from server.memory.app import pg_admission
 from server.memory.app import write as write_mod
@@ -275,9 +276,9 @@ async def test_a_peer_every_reader_reads_still_decides_the_write(
 def test_the_peer_rows_statement_leaves_out_a_row_whose_removal_lapsed(
     monkeypatch: pytest.MonkeyPatch, writer: None
 ) -> None:
-    """Fails when stage B of the peer read, or the pinned statement past it, run on
-    clickhouse-local as the server sends them, keeps a row carrying an entry its writer
-    holds that lapsed for other readers of the namespace."""
+    """Fails when stage B of the peer read, run on clickhouse-local as the server sends it,
+    keeps a row carrying an entry its writer holds that lapsed for other readers of the
+    namespace."""
     rows = {"hidden": LAPSED, "standing": STANDING, "plain": ""}
     values = ", ".join(
         f"('o', '{NS}', 'a', '-', '-', '{key}', 'semantic', 'v {key}', 0, 'active', 1, "
@@ -308,6 +309,71 @@ def test_the_peer_rows_statement_leaves_out_a_row_whose_removal_lapsed(
     params |= {"max_dist": 0.3, "dim": 2}
     got = asyncio.run(cf.nearest_peer_rows(_CH(), params, write_scope=EVERYWHERE_KEY))
     assert sorted(r["memory_key"] for r in got) == ["plain", "standing"]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_pinned_statements_leave_out_a_row_whose_removal_lapsed(
+    monkeypatch: pytest.MonkeyPatch, writer: None
+) -> None:
+    """Fails when a pinned statement of the peer read, run on clickhouse-local as the server
+    sends it, keeps a pinned row carrying an entry its writer holds that lapsed for other
+    readers of the namespace: the writer's own pinned rows past its candidates
+    (`_pinned_past`) or those outside its read scope (`_foreign_pinned_rows`)."""
+    dim = 3072
+    rows = [
+        (user, key, removed)
+        for user in ("me", "other")
+        for key, removed in (("hidden", LAPSED), ("standing", STANDING), ("plain", ""))
+    ]
+    memory = ", ".join(
+        f"('o', '{NS}', 'a', '{user}', '-', '{key}', 'semantic', 'v {key}', 1, 'active', 1, "
+        f"{[removed] if removed else []})"
+        for user, key, removed in rows
+    )
+    vectors = ", ".join(
+        f"('o', '{NS}', 'a', '{user}', '-', '{key}', 'semantic', 'private', 'x', 'm', 1, "
+        f"{dim}, arrayResize([1.0, 0.0], {dim}, 0), arrayWithConstant({dim}, 0), "
+        f"{[removed] if removed else []})"
+        for user, key, removed in rows
+    )
+    local = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("memory"),
+        *clickhouse_local.EMBEDDINGS,
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_type, value, pinned, status, version, reach_removed) VALUES {memory}",
+        "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
+        " memory_key, memory_type, scope, content_excerpt, embedding_model, version,"
+        f" embedding_dim, embedding, memory_key_embedding, reach_removed) VALUES {vectors}",
+    )
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            if "loom.memory_embeddings FINAL" in sql and "JOIN" not in sql:
+                # Stage A fills every place inside reach with the writer's keys whose rows
+                # are gone, so its pinned rows past them are read.
+                return [
+                    {"namespace": NS, "agent": "a", "user_id": "me", "session_id": "-"}
+                    | {"memory_key": f"gone{n}", "dist": 0.01}
+                    for n in range(params["k"])
+                ]
+            return await local.query_all(sql, params)
+
+    async def exact(*_: Any) -> str:
+        return "exact"
+
+    monkeypatch.setattr(cf, "_serving_method", exact)
+    params = {"org": "o", "ns": NS, "mt": "semantic", "self_key": "write"}
+    params |= {"emb": [1.0] + [0.0] * (dim - 1), "max_dist": 0.3, "dim": dim}
+    mine = ReadFilters(scope="own_user", user_id="me", session_id=None)
+    got = asyncio.run(
+        cf._scoped_and_pinned_peers(_CH(), params, mine, write_scope=EVERYWHERE_KEY, pinned=True)
+    )
+    assert sorted((r["user_id"], r["memory_key"]) for r in got) == [
+        ("me", "plain"),
+        ("me", "standing"),
+        ("other", "plain"),
+        ("other", "standing"),
+    ]
 
 
 async def test_a_gap_revision_whose_removal_lapsed_joins_no_verdict(
