@@ -34470,7 +34470,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no fleet gate, and a rollback needs no step. `tests/unit/test_code_draft_doc.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1306. **`knowledge.source.list` counts an admin grant it could not verify as the server's
+1310. **`knowledge.source.list` counts an admin grant it could not verify as the server's
       failure** (no migration, no setting, no stored form, no wire field;
       `sources._WorkerViewer.list_admin`). On a request not narrowed to an audience, N
       checks the caller's admin grant on the namespace a list names before any of its
