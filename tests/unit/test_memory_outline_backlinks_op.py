@@ -234,7 +234,7 @@ async def test_backlinks_reads_the_six_inverse_sources(
                     "created_at": "2026-09-12",
                 }
             ],
-            "loom.memory_belief_sources": [{"c": 4}],
+            "loom.memory_belief_sources": [{"n": 4}],
             "loom.entity_edge_memories": [
                 {"memory_key": "user_parish_role", "shared": ["parish", "ottawa"]},
                 {"memory_key": "user_retreat", "shared": ["parish"]},
@@ -272,7 +272,7 @@ async def test_backlinks_reads_the_six_inverse_sources(
     edge_sql = [sql for sql, _ in ch.calls if "loom.operator_edges" in sql]
     assert len(edge_sql) == 2 and all("loom.operator_edges FINAL" in sql for sql in edge_sql)
     [ev_sql] = [sql for sql, _ in ch.calls if "loom.memory_belief_sources" in sql]
-    assert "argMax(tombstoned_at, created_at)" in ev_sql and "HAVING tomb_latest IS NULL" in ev_sql
+    assert "argMax(tombstoned_at IS NOT NULL, stamp) AS deleted" in ev_sql
 
 
 @needs_clickhouse
@@ -498,7 +498,7 @@ async def test_backlinks_list_a_link_only_beside_the_items_at_both_its_ends(
             "AND to_key = {key:String}": [link("secret"), link("plan")],
             "AND from_key = {key:String}": [link("summary:s9"), link("notes")],
             "loom.memory_versions": [{"version": 1, "status": "active"}],
-            "loom.memory_belief_sources": [{"c": 2}],
+            "loom.memory_belief_sources": [{"n": 2}],
         }
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)

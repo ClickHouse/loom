@@ -13,7 +13,8 @@ select the label columns of the rows they serve and test none, and its report na
 none; no reader holds an entry that names an erased namespace, and an org whose removal
 entries cannot all be read hides every row that carries one, from every reader
 (docs/architecture/labels.md). A document set of `insights.query` holds the document for
-the reader who holds the removed namespace alone.
+the reader who holds the removed namespace alone, and a curator's draft that cites the
+document is listed to, and decided by, an administrator who holds it alone.
 The reads of a conversation turn, a record (now or at a world time), a session brief, a
 skill, a report, a working-memory block, a namespace snapshot, the evidence export and the
 run manifest leave such a row out too, and their statements over the labelled table test
@@ -40,6 +41,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import re
 import time
@@ -59,6 +61,9 @@ from tests.integration._op_timing import Statement, statements_by_call
 from tests.integration._resources import past_rate_limit_sync, unique_org
 from tests.integration._skills import folder
 from tests.integration.test_copy_rules_stored import ok, post
+from tests.integration.test_curator_draft_candidate import _COLUMNS as _DRAFT_COLUMNS
+from tests.integration.test_curator_draft_candidate import POINTER as _DRAFT_POINTER
+from tests.integration.test_curator_draft_candidate import _draft_row
 
 # One grant cache TTL (`grant_cache_ttl_seconds`) and a read.
 _ADOPTED_S = float(os.environ.get("LOOM_GRANT_CACHE_TTL_SECONDS", "10")) + 5.0
@@ -316,6 +321,74 @@ def test_a_lapsed_removal_hides_the_document_from_a_reader_who_does_not_hold_it(
     calls = _calls(control_plane_url, other_writer, other, target)
     for name, stmts in _labelled(ch_client, calls).items():
         assert not any(_label_conditioned(s) for s in stmts), name
+
+
+def _draft_of(ch_client: Any, org: str, ns: str, uri: str) -> str:
+    """One pending curator draft of `ns` whose pointer cites the document at `uri`,
+    written as the queue's writer writes it; answers its candidate id."""
+    row = _draft_row(org, ns, "curator/gap/plan", "The plan ships on Tuesday.")
+    row[_DRAFT_COLUMNS.index("evidence")] = json.dumps({**_DRAFT_POINTER, "key": uri})
+    ch_client.insert("loom.learnings_queue", [row], column_names=_DRAFT_COLUMNS)
+    return str(row[0])
+
+
+def _drafts(base: str, token: str, org: str, ns: str) -> dict[str, list[str]]:
+    """The candidate ids `learnings.list` and the `drafts` section of `curator.status`
+    serve the token."""
+    scope = {"org": org, "namespace": ns}
+    listed = ok(base, token, "learnings.list", scope)["rows"]
+    section = ok(base, token, "curator.status", {**scope, "sections": ["drafts"]})["drafts"]
+    return {
+        "learnings.list": [row["candidate_id"] for row in listed],
+        "curator.status": [item["candidate_id"] for item in section["items"]],
+    }
+
+
+@pytest.mark.slow
+def test_a_lapsed_removal_hides_a_draft_of_the_document_from_an_admin_who_does_not_hold_it(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A curator's draft is read as the document it cites. Fails when an administrator of
+    the namespace who does not hold the removed namespace is listed a draft of the lapsed
+    document, or decides it, when one who holds it is not listed it, or when the section's
+    count of the drafts that wait leaves it out."""
+    _skip_under_postgres(control_plane_url)
+    org, tag = unique_org("label-lapse-draft"), uuid.uuid4().hex[:6]
+    target, removed = f"t-{tag}", f"r-{tag}"
+    writer = mint_test_token(org=org, namespaces=[target], roles=["writer"])
+    _add(control_plane_url, writer, org, target, _URI)
+    lacking = mint_test_token(org=org, namespaces=[target], roles=["admin"])
+    holding = mint_test_token(org=org, namespaces=[target, removed], roles=["admin"])
+    draft = _draft_of(ch_client, org, target, _URI)
+    both = {"learnings.list": [draft], "curator.status": [draft]}
+    assert _drafts(control_plane_url, lacking, org, target) == both
+
+    _carry(ch_client, org, target, _URI, _ENTRY.format(removed=removed))
+    removed_at = _removals(ch_client, org, target, removed)
+    wait_until(
+        lambda: not _drafts(control_plane_url, lacking, org, target)["learnings.list"],
+        max_wait=_ADOPTED_S,
+        description="the draft of the lapsed document hidden",
+    )
+    _adopted_everywhere(removed_at)
+    scope = {"org": org, "namespace": target}
+    assert _drafts(control_plane_url, lacking, org, target) == {
+        "learnings.list": [],
+        "curator.status": [],
+    }
+    section = ok(control_plane_url, lacking, "curator.status", {**scope, "sections": ["drafts"]})
+    assert section["drafts"]["open"] == 1
+    refused = post(
+        control_plane_url,
+        lacking,
+        "learnings.review",
+        {**scope, "candidate_id": draft, "decision": "reject"},
+    )
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (
+        404,
+        "RESOURCE_NOT_FOUND",
+    ), refused.text[:300]
+    assert _drafts(control_plane_url, holding, org, target) == both
 
 
 @pytest.mark.slow

@@ -226,15 +226,15 @@ async def test_heads_read_by_id_leave_out_what_the_scope_hides(
     """A serving read by id applies `admits` after the heads are resolved; the write
     path's read keeps every head, so a rewrite never skips a row it was asked for."""
     other = "00000000-0000-0000-0000-000000000002"
-    heads = {
-        MID: SimpleNamespace(namespace=NS, reach_removed=[ENTRY], label_set_id=0),
-        other: SimpleNamespace(namespace=NS, reach_removed=[], label_set_id=0),
-    }
+    heads = [
+        SimpleNamespace(memory_id=mid, version=1, namespace=NS, reach_removed=removed)
+        for mid, removed in ((MID, [ENTRY]), (other, []))
+    ]
 
-    async def resolved(*_a: Any, **_k: Any) -> dict[str, Any]:
+    async def resolved(*_a: Any, **_k: Any) -> list[Any]:
         return heads
 
-    monkeypatch.setattr(memory_reads, "_clickhouse_heads_by_ids", resolved)
+    monkeypatch.setattr(memory_reads, "_clickhouse_rows_by_ids", resolved)
     assert list(await memory_reads.heads_by_ids(ORG, NS, [MID, other])) == [other]
     assert list(await memory_reads.heads_by_ids_for_write(ORG, NS, [MID, other])) == [MID, other]
 
@@ -499,6 +499,7 @@ async def test_the_conflict_listing_fetches_values_by_names_alone(
     hiding: list[tuple[str, tuple[str, ...]]],
 ) -> None:
     located = {
+        "namespace": NS,
         "memory_id": MID,
         "version": 1,
         "conflict_with": [],
@@ -527,6 +528,7 @@ async def test_a_conflict_names_no_peer_the_scope_hides_under_the_whole_namespac
 
     monkeypatch.setattr(label_scope, "_loader", load)
     located = {
+        "namespace": NS,
         "memory_id": "00000000-0000-0000-0000-000000000003",
         "version": 1,
         "conflict_with": [hidden, readable],
@@ -1215,6 +1217,40 @@ async def test_an_update_by_key_reads_its_candidates_under_the_condition(
 OWN_ROWS = LabelScope(
     targets=(NS,), own_only={naming.shadow_of(NS): frozenset({8})}, own_actor="sa:x"
 )
+
+
+async def test_a_bulk_id_read_serves_only_the_writers_own_row_of_an_own_only_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shadow = naming.shadow_of(NS)
+    other = "00000000-0000-0000-0000-000000000002"
+    digest = "a" * 64
+    requested = label_scope.RequestedRow(other, 8, digest, NS)
+    scope = replace(OWN_ROWS, requested={shadow: (requested,)})
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scope
+
+    async def resolved(
+        org: str, ids: list[str], names: str, params: dict[str, Any], **kwargs: Any
+    ) -> list[Any]:
+        assert shadow in params["lk_n"]
+        assert "actor = {ls_o:String}" in names and params["ls_o"] == "sa:x"
+        return [
+            SimpleNamespace(
+                namespace=shadow,
+                actor=actor,
+                label_set_id=8,
+                memory_id=mid,
+                version=1,
+                content_sha256=digest,
+            )
+            for mid, actor in ((MID, "sa:x"), (other, "sa:y"))
+        ]
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(memory_reads, "_clickhouse_rows_by_ids", resolved)
+    assert list(await memory_reads.heads_by_ids(ORG, NS, [MID, other])) == [MID]
 
 
 async def test_a_plain_scope_selects_no_label_column() -> None:

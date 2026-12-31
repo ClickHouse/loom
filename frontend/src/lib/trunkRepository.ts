@@ -69,8 +69,8 @@ export function callerActor(whoami: WhoAmI | null): string | null {
 
 /** `useWriterReason` beside a repository's trunk code namespace `trunk` of `org`
  *  (`repository` its `owner/name`). A repository grants no writer: a write on its trunk needs
- *  its maintainer, by the repository's own role (`useRepositoryRoleRead`), which an org or
- *  platform admin's own reach never gives, and the line names the repository in its words.
+ *  its maintainer, by the repository's own role (`useRepositoryRoleRead`), which an org
+ *  admin's own reach never gives, and the line names the repository in its words.
  *  A role that is not known there (`roleGap`) locks no write; rows that are read and hold no
  *  role on the repository lock it, with the line every other control gives (`needsRole`).
  *  One in another namespace keeps that namespace's reason. With `trunk` "" it is

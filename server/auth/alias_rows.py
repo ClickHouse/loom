@@ -52,7 +52,13 @@ from typing import Any
 from server.auth import aliases, machines, pg_alias_rows
 from server.auth.oauth_store import token_id
 from server.core import boot_copies, ch_params, grant_cache, leases, mode_steps, pg
-from server.core.ch import decision_reads, get_client, own_write_reads, sequential_reads
+from server.core.ch import (
+    decision_reads,
+    get_client,
+    own_write_reads,
+    sequential_reads,
+    uncounted_in_request,
+)
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now_ms, to_naive_utc
 from server.core.errors import GrantBusyError, PreconditionFailedError, ValidationError
@@ -151,6 +157,17 @@ async def require_fleet() -> None:
 
 
 # -- reads ----------------------------------------------------------------------------------
+#
+# Each read of the alias rows and of the accounts in this module is private work inside a
+# request (`ch.uncounted_in_request`), as the account registry's reads for one subject are
+# (`aliases._rows`). Under ClickHouse-only the accounts that hold an address are read from
+# every account of the org, `loom.namespaces` being sorted by `(org, namespace)`. A check
+# of a verified email reads the org's SSO links (`VERIFIED_EMAIL_SQL`). The aliases at an
+# address are read from every alias of the org, `loom.person_aliases` being sorted by
+# `(org, person, address)`, and one person's aliases with the rest of their granules.
+#
+# So no request counts them, whoever asks; a pass counts them as its work. A failure still
+# raises.
 
 
 async def own(org: str, persons: Collection[str], *, ch: Any = None) -> list[AliasRow]:
@@ -161,10 +178,11 @@ async def own(org: str, persons: Collection[str], *, ch: Any = None) -> list[Ali
     if not names:
         return []
     if pg.enabled():
-        rows = await pg_alias_rows.own(org, names)
+        with uncounted_in_request():
+            rows = await pg_alias_rows.own(org, names)
     else:
         by_person, params = ch_params.one_of("person", names, "persons")
-        with own_write_reads():
+        with own_write_reads(), uncounted_in_request():
             rows = await (ch or get_client()).query_all(
                 f"SELECT {', '.join(COLUMNS)} FROM {TABLE} FINAL"
                 f" WHERE org = {{org:String}} AND state != 'removed' AND {by_person}"
@@ -182,15 +200,17 @@ async def admitted(
     active account (any account with `include_inactive`) with a verified email, and whose
     address no other account holds (`_holders`). One decision statement on the store `own`
     reads, on `ch` under ClickHouse-only, none for no pairs; raises when it cannot be
-    read."""
+    read. Private work inside a request, as the account registry's reads for one subject
+    are (`aliases._rows`)."""
     if not pairs:
         return {}
     addresses = sorted({address for _, address in pairs})
     persons = sorted({person.lower() for person, _ in pairs})
     if pg.enabled():
-        accounts = await pg_alias_rows.accounts(None, org, addresses, persons)
+        with uncounted_in_request():
+            accounts = await pg_alias_rows.accounts(None, org, addresses, persons)
     else:
-        with decision_reads():
+        with decision_reads(), uncounted_in_request():
             accounts = await _accounts_in_clickhouse(ch, org, addresses, persons)
     eligible = {
         str(a["owner_email"]).lower(): str(a["owner_email"])
@@ -224,11 +244,14 @@ async def holders_of(org: str, names: Collection[str], ch: Any) -> dict[str, set
     handle it is, in any state, and each account whose verified email it is. A name no
     account holds has no entry. One decision statement on the head of the memory authority,
     on `ch` under ClickHouse-only, read past another replica's write; raises when it cannot
-    be read."""
+    be read. Private work inside a request, as the account registry's reads for one
+    subject are (`aliases._rows`): under ClickHouse-only it takes in every account of the
+    org."""
     wanted = sorted(set(names))
     if not wanted:
         return {}
-    return await _account_holders(org, wanted, ch)
+    with uncounted_in_request():
+        return await _account_holders(org, wanted, ch)
 
 
 async def held_by_accounts(org: str, forms: Collection[str]) -> set[str]:
@@ -256,10 +279,11 @@ async def released_by_accounts(org: str, forms: Collection[str]) -> set[str]:
     if not wanted:
         return set()
     if pg.enabled():
-        return await pg_alias_rows.released(org, wanted)
+        with uncounted_in_request():
+            return await pg_alias_rows.released(org, wanted)
     # A release adds to the stored list and no write takes from it, so every version of a
     # row holds those before it: no FINAL.
-    with own_write_reads(), decision_reads():
+    with own_write_reads(), decision_reads(), uncounted_in_request():
         rows = await get_client().query_all(
             "SELECT DISTINCT arrayJoin(arrayIntersect(released_aliases, {wanted:Array(String)}))"
             " AS address FROM loom.namespaces"
@@ -274,9 +298,10 @@ async def _account_holders(org: str, wanted: list[str], ch: Any) -> dict[str, se
     on the head of the memory authority, on `ch` under ClickHouse-only, read past another
     replica's write."""
     if pg.enabled():
-        accounts = await pg_alias_rows.accounts(None, org, wanted)
+        with uncounted_in_request():
+            accounts = await pg_alias_rows.accounts(None, org, wanted)
     else:
-        with own_write_reads(), decision_reads():
+        with own_write_reads(), decision_reads(), uncounted_in_request():
             accounts = await _accounts_in_clickhouse(ch, org, wanted)
     return _holders(accounts, wanted)
 
@@ -379,12 +404,13 @@ async def _read_for_check(
     committed."""
     addrs, names = sorted(addresses), sorted({p.lower() for p in persons})
     if pg.enabled():
-        async with pg.transaction() as conn:
-            stored = await pg_alias_rows.held(conn, org, addrs, names)
-            accounts = await pg_alias_rows.accounts(conn, org, addrs)
+        with uncounted_in_request():
+            async with pg.transaction() as conn:
+                stored = await pg_alias_rows.held(conn, org, addrs, names)
+                accounts = await pg_alias_rows.accounts(conn, org, addrs)
     else:
         ch = get_client()
-        with sequential_reads(), decision_reads():
+        with sequential_reads(), decision_reads(), uncounted_in_request():
             stored = await _held_in_clickhouse(ch, org, addrs, names)
             accounts = await _accounts_in_clickhouse(ch, org, addrs)
     return [AliasRow.of(r) for r in stored], accounts
@@ -398,9 +424,10 @@ async def _stored(
     (else the server's client) under ClickHouse-only."""
     addrs, names = sorted(addresses), sorted({p.lower() for p in persons})
     if pg.enabled():
-        rows = await pg_alias_rows.held(None, org, addrs, names)
+        with uncounted_in_request():
+            rows = await pg_alias_rows.held(None, org, addrs, names)
     else:
-        with sequential_reads(), decision_reads():
+        with sequential_reads(), decision_reads(), uncounted_in_request():
             rows = await _held_in_clickhouse(ch or get_client(), org, addrs, names)
     return [AliasRow.of(r) for r in rows]
 
@@ -596,9 +623,10 @@ async def _handles(org: str, person: str) -> set[str]:
     email it is, lower-cased: whom a removal may name. Read past another replica's write."""
     name = person.lower()
     if pg.enabled():
-        accounts = await pg_alias_rows.accounts(None, org, [name], any_email=True)
+        with uncounted_in_request():
+            accounts = await pg_alias_rows.accounts(None, org, [name], any_email=True)
     else:
-        with own_write_reads():
+        with own_write_reads(), uncounted_in_request():
             accounts = await _accounts_in_clickhouse(get_client(), org, [name], any_email=True)
     return {name} | {
         str(a["owner_email"]).lower()
@@ -673,9 +701,10 @@ async def persons_of(org: str, addresses: Collection[str]) -> dict[str, str]:
     if not wanted:
         return {}
     if pg.enabled():
-        accounts = await pg_alias_rows.accounts(None, org, wanted)
+        with uncounted_in_request():
+            accounts = await pg_alias_rows.accounts(None, org, wanted)
     else:
-        with sequential_reads(), decision_reads():
+        with sequential_reads(), decision_reads(), uncounted_in_request():
             accounts = await _accounts_in_clickhouse(get_client(), org, wanted)
     active = {str(a["owner_email"]).lower() for a in accounts if a["active"] and a["verified"]}
     out: dict[str, str] = {}
@@ -775,9 +804,10 @@ async def directory_aliases(org: str, *, after: tuple[str, str], limit: int) -> 
     after `after`: what a retirement picks. Read past every write another replica
     committed."""
     if pg.enabled():
-        rows = await pg_alias_rows.directory_page(org, after, limit)
+        with uncounted_in_request():
+            rows = await pg_alias_rows.directory_page(org, after, limit)
     else:
-        with sequential_reads(), decision_reads():
+        with sequential_reads(), decision_reads(), uncounted_in_request():
             rows = await get_client().query_all(
                 f"SELECT {', '.join(COLUMNS)} FROM {TABLE} FINAL WHERE org = {{org:String}}"
                 " AND origin = {origin:String} AND state != 'removed'"
@@ -820,13 +850,14 @@ async def remove_unchanged(org: str, picked: Sequence[AliasRow]) -> int:
     async with claim_lease(org):
         if pg.enabled():
             async with grant_cache.writing() as w:
-                stored = await pg_alias_rows.held(w.conn, org, addresses, persons, lock=True)
+                with uncounted_in_request():
+                    stored = await pg_alias_rows.held(w.conn, org, addresses, persons, lock=True)
                 out = changed([AliasRow.of(r) for r in stored])
                 if out:
                     await pg_alias_rows.upsert(w.conn, [asdict(r) for r in out])
                     w.changing(org)
         else:
-            with sequential_reads(), decision_reads():
+            with sequential_reads(), decision_reads(), uncounted_in_request():
                 stored = await _held_in_clickhouse(get_client(), org, addresses, persons)
             out = changed([AliasRow.of(r) for r in stored])
             if out:

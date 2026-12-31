@@ -10,7 +10,12 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
-from server.core.embedding_space import inferred_provider, served_label
+from server.core.embedding_space import (
+    fingerprint,
+    inferred_provider,
+    public_identity,
+    served_label,
+)
 from server.core.errors import ProviderRefusedError
 from server.core.provider_keys import (
     KEY_NAMES,
@@ -404,6 +409,19 @@ def served_refusal() -> EmbedderKeyMissing | EmbedderExtraMissing | None:
     return embedder_refused(model, provider, reason, applied_saved_embedder())
 
 
+def served_space() -> str:
+    """The embedding space the settings serve, as an org's embedding route is verified for
+    it: the fingerprint of their public identity (`embedding_space.public_identity`)."""
+    values = {
+        "embedding_provider": settings.embedding_provider,
+        "embedding_model": settings.embedding_model,
+        "embedding_dim": settings.embedding_dim,
+        "embedding_base_url": settings.embedding_base_url,
+        "embedding_send_dimensions": settings.embedding_send_dimensions,
+    }
+    return fingerprint(*public_identity(values))
+
+
 def _served() -> Embedder:
     if (refused := served_refusal()) is not None:
         raise refused
@@ -413,8 +431,8 @@ def _served() -> Embedder:
     if provider == "fake":
         from server.embedding.fake import FakeNGramEmbedder
 
-        return FakeNGramEmbedder(dim=settings.embedding_dim)
-    return _build(label, provider)
+        return FakeNGramEmbedder(dim=settings.embedding_dim, space=served_space())
+    return _build(label, provider, space=served_space())
 
 
 def reset(*, keep_local: bool = False) -> None:
@@ -486,10 +504,11 @@ def get_secondary_embedder(spec: str) -> Embedder:
     return inst
 
 
-def _build(spec: str, provider: str) -> Embedder:
+def _build(spec: str, provider: str, *, space: str = "") -> Embedder:
     """An embedder for a spec from `provider`, no fallbacks: a missing key or
     model raises, because a secondary arm silently degraded to the fake
-    embedder would measure nothing."""
+    embedder would measure nothing. `space`: the embedding space an org's route may
+    serve it in, the served embedder's alone (`served_space`)."""
     if provider == "bedrock":
         from server.embedding.bedrock import BedrockEmbedder
 
@@ -504,6 +523,7 @@ def _build(spec: str, provider: str) -> Embedder:
             api_key=provider_key("compatible"),
             send_dimensions=settings.embedding_send_dimensions,
             max_input_tokens=settings.embedding_max_input_tokens or None,
+            space=space,
         )
     if provider == "prefix":
         from server.embedding.prefix import PrefixEmbedder
@@ -517,15 +537,15 @@ def _build(spec: str, provider: str) -> Embedder:
         from server.embedding.fake import FakeNGramEmbedder
 
         suffix = spec.rsplit("-", 1)[-1]
-        return FakeNGramEmbedder(dim=int(suffix) if suffix.isdigit() else 1024)
+        return FakeNGramEmbedder(dim=int(suffix) if suffix.isdigit() else 1024, space=space)
     if provider == "local":
         from server.embedding.local import LocalEmbedder
 
-        return LocalEmbedder(spec=spec)
+        return LocalEmbedder(spec=spec, space=space)
     if provider == "openai":
         from server.embedding.openai import OpenAIEmbedder
 
-        return OpenAIEmbedder(model=spec, dim=settings.embedding_dim)
+        return OpenAIEmbedder(model=spec, dim=settings.embedding_dim, space=space)
     from server.embedding.gemini import GeminiEmbedder
 
     return GeminiEmbedder(model=spec, dim=settings.embedding_dim)

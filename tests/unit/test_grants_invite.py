@@ -1842,8 +1842,9 @@ async def test_an_address_idna_refuses_leaves_the_others_told(
 async def test_a_join_request_whose_admin_addresses_idna_refuses_reads_no_limit(
     world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No limit is read for an address the limits cannot fold, so the request keeps the
-    base budget."""
+    """No limit is read for an address the limits cannot fold. The request is held to the
+    `mail` budget all the same, noted before the addresses were read, so its budget tells
+    nothing of the admins' addresses."""
 
     async def login_emails(org: str, subjects: list[str], **_: Any) -> list[str]:
         return ["ann@corp_lab.example"]
@@ -1853,7 +1854,7 @@ async def test_a_join_request_whose_admin_addresses_idna_refuses_reads_no_limit(
         "o", "team", kind="memory", requester="pat", role="writer", admins=["ann"], restricted=False
     )
     assert admins == [] and world.mail_asked == []
-    assert current_budget_shape() == ""
+    assert current_budget_shape() == "mail"
 
 
 @pytest.mark.asyncio
@@ -1886,7 +1887,8 @@ async def test_a_join_request_emails_no_admin_past_a_limit_or_with_no_mail(
     )
     assert world.login_reads == [] and world.mail_asked == []
     assert current_budget_shape() == ""  # no mail work done
-    # Admins with no account email (an agent's) leave nothing to ask: the base budget.
+    # Admins with no account email (an agent's) leave nothing to ask, and the request is
+    # held to the `mail` budget all the same: which admins hold an address is theirs.
     world.can_send = True
     await mod.tell_admins(
         "o",
@@ -1898,7 +1900,7 @@ async def test_a_join_request_emails_no_admin_past_a_limit_or_with_no_mail(
         restricted=False,
     )
     assert world.login_reads == ["ci-bot"] and world.mail_asked == []
-    assert current_budget_shape() == ""
+    assert current_budget_shape() == "mail"
     world.may_mail = False
     await mod.tell_admins(
         "o", "team", kind="memory", requester="pat", role="writer", admins=["ann"], restricted=False
@@ -2618,6 +2620,39 @@ async def test_a_grant_that_landed_before_its_reply_was_lost_answers_the_invitat
         ("auth.password_signin", "jo"),
     ]
     assert world.audits[0]["subject"]["role"] == "writer"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("landed", [False, True])
+async def test_a_failed_grant_whose_reopen_fails_too_answers_the_account_and_leaves_the_link_used(
+    world: World, signup_ch: SignupCH, monkeypatch: pytest.MonkeyPatch, landed: bool
+) -> None:
+    """The reopen reads the grant first, under the link's claim; when that read fails too,
+    the account is answered with `invite_accepted` False and the link stays used by it, so
+    its signed-in accept answers the role only if the grant had landed."""
+    secret = secret_of((await invite("jo@example.com")).link_path)
+    world.grant_error, world.grant_lands = BackendUnavailableError("down"), landed
+
+    async def unreadable(*_a: Any) -> None:
+        raise BackendUnavailableError("down")
+
+    with monkeypatch.context() as m:
+        m.setattr(mod, "_grant_now", unreadable)
+        out = await signup(secret)
+    assert (out.subject, out.invite_accepted) == ("jo", False) and out.token
+    assert signup_ch.accounts() == [("o", "jo", "jo@example.com")]
+    used = world.invites[domain.invite_id(secret)]
+    assert (used.state, used.accepted_by) == ("accepted", "jo")
+    assert [a["event_type"] for a in world.audits] == ["auth.password_signin"]
+    held = [(g.subject, g.role) for g, _ in world.grants]
+    assert held == ([("jo", "writer")] if landed else [])
+    world.grant_error, world.grant_lands = None, False
+    signed_in("jo")
+    if landed:
+        assert (await accept(secret)).role == "writer"
+    else:
+        with pytest.raises(NotFoundError, match="admits nobody"):
+            await accept(secret)
 
 
 @pytest.mark.asyncio

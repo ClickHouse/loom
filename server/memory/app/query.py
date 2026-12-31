@@ -514,6 +514,8 @@ async def _change_watermark(input: MemoryListInput, scope: ReadFilters) -> _Wate
         if not kept:
             return _Watermark(0, 0)
     label = await label_scope.scope(input.org, [input.namespace])
+    # Both statements read every row at the names, a hidden one too, and judge it after.
+    await request_work.withhold_store_parts_under(input.org, label)
     if not input.kept_only:
         own = await memory_repo.namespace_version(
             input.org, input.namespace, label=label, scope=scope
@@ -1403,6 +1405,8 @@ async def _list_by_score(
     # The writer columns are selected so a wildcard read can tell whose row each entry is,
     # as the recency entries do, and the label columns whose per-item row it is.
     label = await label_scope.scope(input.org, [input.namespace])
+    # The page and its total read the namespace by its names and judge each row after.
+    await request_work.withhold_store_parts_under(input.org, label)
     writer, statement, sessions, own_kept = _score_identity(input, params, label)
     terms = ["tombstoned_at IS NULL", "status != 'rejected'", *statement, *sessions]
 
@@ -1524,6 +1528,7 @@ async def _note_score_left_out(
 
     async def every_total() -> int:
         every = await label_scope.scope(input.org, [input.namespace])
+        await request_work.withhold_store_parts_under(input.org, every)
         bound = dict(params)
         names = label_scope.namespaces_sql(every, bound, prefix="le", table="loom.memory")
         where = where_under(every, names, bound)

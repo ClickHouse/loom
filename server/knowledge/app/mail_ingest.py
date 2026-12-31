@@ -29,7 +29,9 @@ sign-in and provisioned addresses, never one they typed), and writes each thread
 any as the uploader's document: labelled with the person entry of their login handle, the
 one a request reads as them (`aliases.canonical_subject`), so only they read it, stored in
 the namespace's derived shadow, class `imported`, under their own user so their erasure
-removes it. A file holding no thread of theirs fails `mail_not_own`.
+removes it. A file holding no thread of theirs fails `mail_not_own`. An uploader whose
+handle the directory's read does not answer (`_handle`) is refused before anything is
+written: the job is tried again, then fails `retries_exhausted`.
 
 Either way a thread's address is built from the upload's `source_uri` and its thread key,
 so the same file uploaded again under it rewrites the same documents (`unchanged` when
@@ -63,6 +65,7 @@ from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.document_formats import extension_of, media_type_of
 from server.core.errors import (
+    BackendUnavailableError,
     ChecksRequiredError,
     LoomServerError,
     SourceAddressTakenError,
@@ -719,9 +722,15 @@ async def _verified(org: str, person: str) -> frozenset[str]:
 async def _handle(org: str, person: str) -> str:
     """The login handle of `person`, as the account stores it: the one a request reads as
     them by (`aliases.canonical_subject`, the address a person signs in with read as the
-    handle it ties to), the user id their erasure matches (`aliases.account_handle`)."""
+    handle it ties to), the user id their erasure matches (`aliases.account_handle`).
+    Raises 503 `BACKEND_UNAVAILABLE` where the read of that handle ended at its bound
+    with none that is the name (`aliases.TooManySpellings`): the account's handle may be
+    stored past the bound, so the threads are stamped with no other spelling."""
     canonical = await aliases.canonical_subject(org, person)
-    return await aliases.account_handle(org, canonical) or canonical
+    try:
+        return await aliases.account_handle(org, canonical) or canonical
+    except aliases.TooManySpellings as e:
+        raise BackendUnavailableError(rules.HANDLE_UNREAD_TEXT) from e
 
 
 def own_label(handle: str) -> LabelSet:

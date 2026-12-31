@@ -104,6 +104,7 @@ from server.knowledge.store import content_search as store
 from server.knowledge.store import shard_holds, source_keys, vector_codes
 from server.knowledge.store.content_search import HeadCheck, PageKey, ShardAnswer
 from server.knowledge.store.vector_codes import LegQuery
+from server.llm.embedding_route import Reads
 from server.memory.domain.definitions import Name
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
@@ -606,7 +607,8 @@ def _send(
 ) -> Awaitable[ShardAnswer]:
     """`s`'s candidate statement, hedged as `kind`: a follow-up (`after`) is timed apart, as
     it reads the vector leg alone. The glossary leg's `synonyms` join its lexical leg, which
-    returns at most `room` passages the names alone found."""
+    returns at most `room` passages the names alone found. Of a namespace spread over
+    shards, it reads the documents whose buckets `s` holds."""
     sql, params, run_with = store.candidate_sql(
         org_id,
         [e.ns_id for e in s.entries],
@@ -624,6 +626,7 @@ def _send(
         synonyms=synonyms,
         room=room,
         org_lists=s.planned.org_lists,
+        owned=content_directory.owned_keys(s.entries, s.shard),
     )
 
     def run(client: ch.ContentShardClient, query_id: str) -> Awaitable[ShardAnswer]:
@@ -670,14 +673,16 @@ async def _resolve(
 
 
 async def _query_vectors(
-    query: str, models: Collection[str], until: float
+    query: str, models: Collection[str], until: float, reads: Reads
 ) -> tuple[dict[str, LegQuery], bool]:
     """The query's vector under each of `models`, embedded at once by the monotonic time
-    `until`, and whether an embed was still waited on then. A model whose embed failed as a
-    call the answer can do without, or did not answer by `until`, has none, and its slices'
-    vector leg is lost; their lexical leg still runs."""
+    `until` for a search reading `reads` with them, and whether an embed was still waited
+    on then. A model whose embed failed as a call the answer can do without, or did not
+    answer by `until`, has none, and its slices' vector leg is lost; their lexical leg
+    still runs."""
     embeds = {
-        m: asyncio.ensure_future(content_embedding.documents_vector(query, m)) for m in models
+        m: asyncio.ensure_future(content_embedding.documents_vector(query, m, reads=reads))
+        for m in models
     }
     if not embeds:
         return {}, False
@@ -843,7 +848,8 @@ async def _candidates(
 
     # The plans are read beside the embeds, so each slice's model is planned: a slice whose
     # model has no vector by the cut-off is then left out of its shard's statement.
-    embedding = asyncio.ensure_future(_query_vectors(query, models, ready))
+    reads = Reads.of(org, (e.namespace for e in entries))
+    embedding = asyncio.ensure_future(_query_vectors(query, models, ready, reads))
     (embedded, embed_late), (leg, stats), (plans, plan_late, plan_failed) = await asyncio.gather(
         embedding,
         _statistics(org_id, entries, terms, match, embedding, ready, found, max_age_s=shared_age),
