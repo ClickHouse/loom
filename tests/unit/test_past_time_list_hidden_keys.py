@@ -621,12 +621,57 @@ async def test_a_key_is_named_when_a_row_of_its_head_version_is_readable(
     """`store.keys_at` names a key whose head version has a row under the namespace and
     one under the shadow, written at the same record time, when the reader reads either
     row, and does not name it when it reads neither, about the record alone and about a
-    world time the head starts by. Fails when the statement judges the head version by
-    one of its rows, or names a key for a row the reader may not read."""
+    world time the head starts by. Fails when the statement names a key for a row the
+    reader may not read, or leaves out one whose row under either name it reads."""
     ns_row = _values(NS, "m", _SHARED) if in_namespace else _values(NS, "m", _SHARED, (REMOVAL,))
     shadow_row = _values(SHADOW, "m", _MINE if in_shadow else _THEIRS)
     named = await _named(clickhouse(_setup(ns_row, shadow_row)), world_time)
     assert named == (["m"] if in_namespace or in_shadow else [])
+
+
+def _unfolded(*held: str) -> list[str]:
+    """The setup of `_setup(*held)` with the history as a plain MergeTree, which keeps
+    every row of a version, as the history holds them until a merge folds them: one
+    insert into the history's own engine would fold them at once."""
+    history = ddl("memory_versions")
+    unfolded = history.replace("ENGINE = ReplacingMergeTree", "ENGINE = MergeTree", 1)
+    return [unfolded if statement == history else statement for statement in _setup(*held)]
+
+
+@pytest.mark.parametrize("readable_first", [True, False])
+@pytest.mark.parametrize("world_time", [False, True])
+async def test_a_key_is_named_when_one_row_of_its_head_version_under_a_name_is_readable(
+    clickhouse: Any, world_time: bool, readable_first: bool
+) -> None:
+    """`store.keys_at` names a key whose head version has two rows under the namespace,
+    one the reader reads and one written under the removal it lacks, with the same
+    state, about the record alone and about a world time the head starts by, with the
+    rows written in either order: where rows share the head version, one the condition
+    admits is enough. Fails when the statement judges the head version by one of its
+    rows: in one of the orders that row is the hidden one, and the key is left out."""
+    rows = (_values(NS, "m", _SHARED), _values(NS, "m", _SHARED, (REMOVAL,)))
+    held = rows if readable_first else rows[::-1]
+    assert await _named(clickhouse(_unfolded(*held)), world_time) == ["m"]
+
+
+@pytest.mark.parametrize("late_first", [True, False])
+async def test_a_key_is_named_about_a_world_time_when_a_row_of_its_head_starts_after_it(
+    clickhouse: Any, late_first: bool
+) -> None:
+    """About a world time, `store.keys_at` names a key whose hidden head version has two
+    rows under the namespace, one stated to start after the world time and one with no
+    stated start, which starts by it, above a version the reader reads, with the rows
+    written in either order: not every row of the head starts by the world time, so the
+    read may take the late one, the head then does not decide, and the readable version
+    below serves. Fails when the statement reads the head version's start from one of
+    its rows: in one of the orders that row starts by the world time, the statement
+    judges the hidden head, and the key is left out."""
+    head = (
+        _hidden("under-a-removal", at=_BETWEEN, valid_at=_LATER),
+        _hidden("under-a-removal", at=_BETWEEN),
+    )
+    held = (_values(NS, "m", _SHARED), *(head if late_first else head[::-1]))
+    assert await _named(clickhouse(_unfolded(*held)), world_time=True) == ["m"]
 
 
 async def test_a_key_is_named_about_a_world_time_for_a_live_row_tied_with_a_delete(
@@ -643,12 +688,7 @@ async def test_a_key_is_named_about_a_world_time_for_a_live_row_tied_with_a_dele
         _values(NS, "m", _SHARED, (REMOVAL,), deleted=True),
         _hidden("under-a-removal", at=_BETWEEN, valid_at=_LATER),
     )
-    # A plain MergeTree keeps both rows of the version, which one insert into the
-    # history's own engine would fold at once.
-    history = ddl("memory_versions")
-    unfolded = history.replace("ENGINE = ReplacingMergeTree", "ENGINE = MergeTree", 1)
-    setup = [unfolded if statement == history else statement for statement in _setup(*held)]
-    assert await _named(clickhouse(setup), world_time=True) == ["m"]
+    assert await _named(clickhouse(_unfolded(*held)), world_time=True) == ["m"]
 
 
 @pytest.mark.parametrize("world_time", [False, True])

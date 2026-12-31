@@ -1782,9 +1782,8 @@ async def heads_behind(
     """What the keys of `query`'s scope answer whose history holds no row the request may
     read under the name of a head it may read, each without a row: `pending`, as a read
     of that key answers (`head_verdict`), or `not_retained` under a window that has
-    passed.
-    `after` and `up_to` bound the keys to those one page covers, and `keeps` the heads
-    to those whose label columns it keeps (`store.heads_behind`).
+    passed. `after` and `up_to` bound the keys to those one page covers, and `keeps` the
+    heads to those whose label columns it keeps (`store.heads_behind`).
 
     A list and a search name their keys from the history, so neither names such a key.
     Each counts these answers in its coverage, which then says that it may miss a key.

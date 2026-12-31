@@ -350,16 +350,16 @@ up to the keys the page may still judge. A request that cannot find its page in 
 fails as any request does.
 
 A key whose row is stored while the history holds no version of it under the row's name,
-as a write cut off between the two leaves it, is named by no page unless the history
-holds a version of it under the other name: the keys are named from the history. One
-more statement reads the rows of the keys the page covers that the history holds no
-version of the caller may read under the row's name, at most 1,000 of them, and the page lists `pending` with
-their number, so `complete` is false. A read of such a key by its key answers `pending`.
-The statement reads the rows and the version rows between the page's cursor and its last
-key, and from the cursor to the end of the scope on the page that ends the list. Its
-rows and its version rows count together against the limit on a caller-shaped read, so
-the page that ends a list is refused with the same 422 when the two together pass the
-limit. Its cost is measured below.
+as a write cut off between the two leaves it, is named by no page unless the history holds
+a version of it under the other name: the keys are named from the history. One more
+statement reads the rows of the keys the page covers that the history holds no version of
+the caller may read under the row's name, at most 1,000 of them, and the page lists
+`pending` with their number, so `complete` is false. A read of such a key by its key
+answers `pending`. The statement reads the rows and the version rows between the page's
+cursor and its last key, and from the cursor to the end of the scope on the page that ends
+the list. Its rows and its version rows count together against the limit on a
+caller-shaped read, so the page that ends a list is refused with the same 422 when the two
+together pass the limit. Its cost is measured below.
 
 Under the Postgres memory authority that statement reads ClickHouse's copy of the rows.
 A key whose first write is a parked delivery has no row there, so no page lists the key
@@ -521,9 +521,9 @@ The search reads the version history of the addressed namespace and nothing else
 5. **A key whose history is behind its row** is no candidate, since the legs rank
    versions of the history the caller may read. One statement reads the rows in the
    request's scope that the history holds no version of the caller may read under the
-   row's name, at most 1,000 of them, and the coverage lists `pending` with their number. Under the Postgres
-   memory authority it reads ClickHouse's copy of the rows, so a key whose first write
-   is a parked delivery is not counted.
+   row's name, at most 1,000 of them, and the coverage lists `pending` with their number.
+   Under the Postgres memory authority it reads ClickHouse's copy of the rows, so a key
+   whose first write is a parked delivery is not counted.
 
 Each hit carries, beside the fields of a hit of today's search:
 
