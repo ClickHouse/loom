@@ -1,8 +1,8 @@
 """A read of memory at keys or ids prunes by the namespace names alone and applies the
 label condition after the merge (`reads._get_by_key`, `_row_by_id`, `_keys_locate`,
 `_newest_by_ids_sql`, `live_heads`), so the rows and bytes it reads grow with a row at the
-key that the caller is not served: another label set's version of the key in the derived
-shadow. Those figures reach the caller in the `ch` and `pg` parts of `Server-Timing` and
+key that the caller is not served, in a granule the read keeps: another label set's version
+of the key in the derived shadow. Those figures reach the caller in the `ch` and `pg` parts of `Server-Timing` and
 the request's ledger row. So a request whose label scope can leave such a row out holds
 its store figures back (`request_work.withhold_store_parts`), decided by the scope and
 never by what the read found. A read under the plain filter or a shadow's own name holds
@@ -449,15 +449,13 @@ async def test_outside_a_request_the_reads_run_as_before(
     assert await WRITE_READS["live_heads_of_key"](ch) == []
 
 
-ENTRIES = "['team']"
-
-
 def _insert(*rows: tuple[str, int, str, int]) -> str:
     """One insert, so one part, of the versions at the key, each (namespace, label set,
     value, version)."""
+    entries = f"['{NS}']"
     values = ", ".join(
         f"('{ORG}', '{namespace}', 'a', '-', '-', 'k', '{MID}', '{value}', {version}, "
-        f"{label_set}, {ENTRIES if label_set else '[]'}, 'active')"
+        f"{label_set}, {entries if label_set else '[]'}, 'active')"
         for namespace, label_set, value, version in rows
     )
     return (
@@ -485,8 +483,9 @@ async def test_a_hidden_version_at_the_key_grows_the_rows_a_point_read_reads(
     """Why the figures are held back: the point read's statement, run on clickhouse-local
     over the production table, serves the namespace's row alike with and without the
     shadow's version of another label set at the key, and reads one more row with that
-    version there. The version is written in the namespace row's part: a part of its own,
-    whose rows all have a reserved namespace, the reserved-namespace skip index drops."""
+    version there. The version is written in the namespace row's part, whose granule the
+    read keeps; in a part of its own, the reserved-namespace index rules out the namespace's
+    term and the label-set index the shadow's set, and the read skips it."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     scope_of(READS_A_SET)
     ch = RecordingCH(strict=False)
