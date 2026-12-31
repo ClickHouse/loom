@@ -60,6 +60,12 @@ def _setup_text(text: str) -> str:
                 if token.type == tokenize.NL:
                     tokens.append(token)
                 continue
+            if stack and stack[-1] == "items":
+                if token.type == tokenize.STRING:
+                    if prev not in ("[", ","):
+                        return ""
+                elif word not in (",", "]"):
+                    return ""
             if token.type == tokenize.OP:
                 if word in ("(", "[", "{"):
                     if word == "(" and prev == "setup":
@@ -70,14 +76,19 @@ def _setup_text(text: str) -> str:
                         and (before, prev, word) == ("entry_points", "=", "{")
                     ):
                         stack.append("scripts")
+                    elif stack and stack[-1] == "scripts" and word == "[":
+                        stack.append("items")
                     else:
                         stack.append("")
                 elif word in (")", "]", "}") and stack:
                     stack.pop()
             # A string containing a sample dictionary or a stale group in an
             # unrelated dictionary cannot establish a command.
-            if token.type == tokenize.STRING and not (stack and stack[-1] == "scripts"):
-                word = word.replace("console_scripts", " " * 15).replace("gui_scripts", " " * 11)
+            if token.type == tokenize.STRING and "setup" not in stack:
+                word = re.sub(r"[^\n]", " ", word)
+                token = token._replace(string=word)
+            elif token.type == tokenize.STRING and stack[-1] != "scripts":
+                word = re.sub(r"(?:console|gui)_scripts", "_", word)
                 token = token._replace(string=word)
             tokens.append(token)
             before, prev = prev, word
@@ -137,7 +148,15 @@ def python_scripts(manifests: dict[str, str]) -> list[Command]:
         projects.setdefault(base, {})[path] = _setup_text(text) if name == "setup.py" else text
     commands = []
     for base, files in sorted(projects.items(), key=lambda item: (item[0].count("/"), item[0])):
-        layout = py_layouts.layout_from_texts(files, ())
+        # The import layout also knows about test-only sys.path additions.
+        # A test directory cannot provide the installed command.
+        package_files = {
+            p: re.sub(r"(?im)^([ \t]*)pythonpath(?=[ \t]*[=:])", r"\1_test_path", text)
+            if not p.endswith("setup.py")
+            else text
+            for p, text in files.items()
+        }
+        layout = py_layouts.layout_from_texts(package_files, ())
         cfg_lines = {p: _cfg_script_lines(t) for p, t in files.items() if p.endswith("setup.cfg")}
         tables = {p: _project_scripts(t) for p, t in files.items() if p.endswith("pyproject.toml")}
         for ep in layout.entry_points[:24]:
