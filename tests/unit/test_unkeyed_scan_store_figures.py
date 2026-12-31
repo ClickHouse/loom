@@ -18,7 +18,8 @@ overlay's gap read under the Postgres authority or the read of an entity type's 
 of which takes the search's namespaces by name with no label condition, that keeps its
 figures in an org that may hold a labelled row. A scan that holds its figures back only
 after its statement, and a worklist call that holds them only at its ranking, fail on a
-request that ends after a read: its ledger row is written all the same.
+request that ends after a read: its ledger row is written all the same. One that holds them
+only after its citing read fails on a call cancelled during it.
 """
 
 from __future__ import annotations
@@ -482,17 +483,17 @@ async def test_a_worklist_call_that_fails_after_its_citing_read_leaves_no_figure
 async def test_a_worklist_call_cancelled_during_its_citing_read_leaves_no_figure(
     scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A call cancelled while its second citing statement runs, as an op deadline or a
-    client that disconnects cancels it, after the first one counted the hidden row: the
-    cancellation passes the citing read's failure handling, and the ledger row of the
-    request still carries no figure."""
+    """A call cancelled while its second citing statement runs, after the first one
+    counted the hidden row: the cancellation passes the citing read's failure handling, and
+    the request's work still carries no figure. It pins the hold before the citing read's
+    first statement, whichever path ends the call."""
     scope_of(READS_A_SET)
     clear_all()
     world = WorldCH([*SERVED, HIDDEN["reads a set"]], stall_at=2)
     monkeypatch.setattr(ch_mod, "_ch", world)
     with _request() as work:
         call = asyncio.create_task(_worklist_count())
-        await world.stalled.wait()
+        await asyncio.wait_for(world.stalled.wait(), 10)
         call.cancel()
         with pytest.raises(asyncio.CancelledError):
             await call
