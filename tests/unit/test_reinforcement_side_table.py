@@ -16,6 +16,7 @@ import pytest
 
 from server.memory.app import reinforcement as R
 from server.memory.app.retrieval import vector_search
+from server.memory.store.reads import Hold, hold_key
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.schema_ddl import column_names
@@ -100,9 +101,11 @@ def _row(
     key: str, *, base: int = 1, rank: float = 0.8, sql_boost: float = 0.0, agent: str = "bot"
 ) -> dict[str, Any]:
     return {
+        "namespace": "n",
         "memory_key": key,
         "agent": agent,
         "user_id": "-",
+        "session_id": "-",
         "rank_score": rank,
         "reinforcement_sql": sql_boost,
         "reinforcement_base": base,
@@ -115,12 +118,15 @@ def test_apply_takes_the_greater_of_the_fold_and_the_write_time_base() -> None:
     now = datetime(2026, 9, 14)
     rows = [_row("a", base=1), _row("b", base=1), _row("c", base=50, sql_boost=0.2)]
     folded = {
-        ("", "bot", "-", "a"): R.Folded(6, datetime(2026, 9, 10), MID),
+        ("n", "bot", "-", "a"): R.Folded(6, datetime(2026, 9, 10), MID),
         # below the write-time base: base wins
-        ("", "bot", "-", "c"): R.Folded(3, datetime(2026, 8, 1), MID),
-        ("", "other", "-", "b"): R.Folded(9, now, MID),  # a different agent's row: not this one
+        ("n", "bot", "-", "c"): R.Folded(3, datetime(2026, 8, 1), MID),
+        ("n", "other", "-", "b"): R.Folded(9, now, MID),  # a different agent's row: not this one
     }
-    n = R.apply_folded_reinforcement(rows, folded, weight=0.15, half_life_days=90.0, now=now)
+    holds = {hold_key(r): Hold(pinned=False, held=False, memory_id=MID) for r in rows}
+    n = R.apply_folded_reinforcement(
+        rows, folded, weight=0.15, half_life_days=90.0, holds=holds, now=now
+    )
     # c (count 50) leads, a (count 6) next, b (count 1, never reinforced) is the pool's zero
     assert (
         rows[2]["reinforcement_sql"] > rows[0]["reinforcement_sql"] > rows[1]["reinforcement_sql"]
@@ -128,7 +134,10 @@ def test_apply_takes_the_greater_of_the_fold_and_the_write_time_base() -> None:
     assert abs(sum(r["reinforcement_sql"] for r in rows)) < 1e-9
     assert rows[2]["rank_score"] == pytest.approx(0.8 - 0.2 + rows[2]["reinforcement_sql"])
     assert n == 3
-    assert R.apply_folded_reinforcement(rows, folded, weight=0.0, half_life_days=90.0) == 0
+    assert (
+        R.apply_folded_reinforcement(rows, folded, weight=0.0, half_life_days=90.0, holds=holds)
+        == 0
+    )
 
 
 def _fact_hit(key: str, rank: float) -> dict[str, Any]:
@@ -168,6 +177,20 @@ async def test_fact_leg_selects_the_fold_identity_and_reads_the_side_table_after
                 "memory_key": "b",
                 "reinforcement_count": 6,
                 "last_reinforced_at": datetime.now(UTC).replace(tzinfo=None),
+                "mid": MID,
+            },
+        ]
+    )
+    ch.query_all_returns.append(
+        [  # the holds read: b holds the memory the fold was written for
+            {
+                "namespace": "ns",
+                "agent": "bot",
+                "user_id": "-",
+                "session_id": "",
+                "memory_key": "b",
+                "hold": (False, False),
+                "mid": MID,
             },
         ]
     )
@@ -210,14 +233,30 @@ async def test_fact_leg_selects_the_fold_identity_and_reads_the_side_table_after
 @pytest.mark.asyncio
 async def test_a_row_takes_the_fold_of_the_namespace_it_is_stored_in() -> None:
     """A labelled row is stored in its target's derived shadow, and the fold writes its
-    count under that name: a shadow row takes the shadow's count and a target row the
-    target's, though both rows share an agent, a user and a key."""
+    count under that name. A person's kept version there keeps the shared row's memory id,
+    so the shadow's folded row of 50 names the same memory as the target's of 2. The target
+    row takes the target's count, and the shadow row takes none, though both rows share an
+    agent, a user, a key and a memory id: the fold keeps one row an identity, which a copy
+    the reader is not served can replace. `other` takes its own count of 10. The reader
+    reads the shadow row's set, so the holds read names its memory. Fails when the shadow
+    row takes the shadow's count, or the target row the shadow's."""
+    from server.core.label_scope import LabelScope
     from server.memory.app.retrieval.search import _fold_reinforcement_into_rows
 
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    shared, other = (f"6b47c9b7-0000-0000-0000-00000000001{i}" for i in range(2))
 
-    def fold(namespace: str, n: int) -> str:
-        return f"('o', '{namespace}', 'bot', '-', 'k', {n}, '{now:%Y-%m-%d %H:%M:%S}', 1)"
+    def fold(namespace: str, key: str, n: int, memory_id: str) -> str:
+        return (
+            f"('o', '{namespace}', 'bot', '-', '{key}', {n}, '{now:%Y-%m-%d %H:%M:%S}', "
+            f"'{memory_id}', 1)"
+        )
+
+    def stored(namespace: str, session: str, key: str, memory_id: str, label_set: int) -> str:
+        return (
+            f"('o', '{namespace}', 'bot', '-', '{session}', '{key}', '{memory_id}', 'v', 1, "
+            f"{label_set})"
+        )
 
     class _Typed(LocalCH):
         """clickhouse-local, its times read back as the server's client reads them."""
@@ -232,19 +271,25 @@ async def test_a_row_takes_the_fold_of_the_namespace_it_is_stored_in() -> None:
     ch = _Typed(
         ddl("memory"),
         ddl("memory_reinforcement"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        f"memory_id, value, version, label_set_id) VALUES {stored('n', 's1', 'k', shared, 0)}, "
+        f"{stored('n~derived', 's2', 'k', shared, 12)}, "
+        f"{stored('n', 's1', 'other', other, 0)}",
         "INSERT INTO loom.memory_reinforcement (org, namespace, agent, user_id, memory_key, "
-        f"reinforcement_count, last_reinforced_at, version) VALUES {fold('n', 2)}, "
-        f"{fold('n~derived', 50)}",
+        "reinforcement_count, last_reinforced_at, memory_id, version) VALUES "
+        f"{fold('n', 'k', 2, shared)}, {fold('n~derived', 'k', 50, shared)}, "
+        f"{fold('n', 'other', 10, other)}",
     )
     rows = [
         {**_fact_hit("k", 0.5), "namespace": "n", "session_id": "s1"},
         {**_fact_hit("k", 0.5), "namespace": "n~derived", "session_id": "s2"},
         {**_fact_hit("other", 0.5), "namespace": "n", "session_id": "s1"},
     ]
-    q = _q(org="o", namespace="n", reinforcement_weight=0.15)
+    label = LabelScope(targets=("n",), org="o", shadows={"n~derived": (12,)})
+    q = _q(org="o", namespace="n", reinforcement_weight=0.15, label=label)
     await _fold_reinforcement_into_rows(ch, q, rows)  # type: ignore[arg-type]
-    target, shadow, other = (r["reinforcement_sql"] for r in rows)
-    assert shadow > target > other
+    on_target, on_shadow, on_other = (r["reinforcement_sql"] for r in rows)
+    assert on_other > on_target > on_shadow
 
 
 @pytest.mark.asyncio
@@ -260,6 +305,25 @@ async def test_fact_leg_skips_the_side_table_when_the_boost_is_off() -> None:
         ),
         ch=ch,
     )
+    assert not any(R.TABLE in sql for sql, _ in ch.query_all_calls)
+
+
+@pytest.mark.asyncio
+async def test_fact_leg_reads_no_folded_row_for_a_pool_stored_in_the_shadow() -> None:
+    """A row of the derived shadow takes no folded row (`reinforcement.takes_fold`), so a
+    pool stored there alone sends the table no statement."""
+    ch = StubCH()
+    ch.query_all_returns.append([{**_fact_hit("a", 0.8), "namespace": "ns~derived"}])
+    await vector_search(
+        _q(
+            search_mode="temporal",
+            reinforcement_weight=0.15,
+            execution_planes=["fact", "temporal"],
+            key_axis=False,
+        ),
+        ch=ch,
+    )
+    assert len(ch.query_all_calls) > 1  # the holds read ran: the boost was on
     assert not any(R.TABLE in sql for sql, _ in ch.query_all_calls)
 
 

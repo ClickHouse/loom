@@ -1198,9 +1198,11 @@ code, one line a report (`report <id>: resolved on revision <n>`, `report <id>:
 dismissed` or `report <id>: open (<reason>)`, with `, item <name>` after the reason
 that names one),
 then the plan's state, and exits 0 only when the plan reads `applied`. `show` prints the
-same report lines after the items. The revision of a `resolved` line is the one readers
-are served of what the item published, which can be later than the item's `v<version>`
-([reports](#reports)). A plan is
-submitted as the `plan` of the close's JSON body. Each command takes `--json`
-for the operation's answer and exits 1 when the server refuses the call or no correction
-the caller can read has the id.
+same report lines after the items. The revision of a line the accept resolved is the one
+readers are served of what the item published: a version of the row, which can be later
+than the version the item's line prints. A procedure's line prints the procedure's own
+revision number instead, so its `revision <n>` and the `revision <n>` of its report's
+line are numbers of two kinds ([reports](#reports)). A plan is submitted as the `plan`
+of the close's JSON body. Each command takes `--json` for the operation's answer and
+exits 1 when the server refuses the call or no correction the caller can read has the
+id.

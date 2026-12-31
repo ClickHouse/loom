@@ -2122,12 +2122,19 @@ and shared duplicate selection by phrase completion.
    trust) from `_fact_rank_tail`. `rrf` mode fuses the lexical and semantic orders by
    reciprocal rank instead. Reinforcement is read from `memory_reinforcement` after the
    fetch, and is not read at all for a query that takes no priors
-   (`personalization="none"`, or `semantic` mode). The rows' pins, locks and
-   attestations are read beside it when the pool has a free slot, for at most 0.25 s;
-   without them every row is boosted and decays, and `degraded` names
-   `reinforcement_unread`. A configured reranker reorders the pool and fails open:
-   identifier-pinned rows keep their slots and are not sent to it, and a changed order
-   hands out the pool's own scores in the new order.
+   (`personalization="none"`, or `semantic` mode). The rows' pins, locks and attestations,
+   and the memory each row holds, are read beside it, as one read with it. The table keeps
+   one row an agent, user and key, with no session and no label column. A row of the
+   namespace takes the folded row written for the memory it holds, so a copy of the key in
+   another session lends it none. A row of the derived shadow takes none and ranks by its
+   write-time base, so a pool stored in the shadow alone sends the holds read alone, and
+   the fold read it does not send names no degradation. Neither is read unless the
+   ClickHouse pool has a free slot for each read sent, and the holds read takes at most
+   0.25 s. When the pool has no slot for them, either read fails, or the holds read takes
+   longer, every row keeps its write-time base, a pinned row is boosted and a locked one
+   decays, and `degraded` names `reinforcement_unread`. A configured reranker reorders the
+   pool and fails open: identifier-pinned rows keep their slots and are not sent to it,
+   and a changed order hands out the pool's own scores in the new order.
 7. **Verdict** (`verdict.py`, `_finalize_abstain`): empty is `no_match`, a weak top hit
    is `below_threshold`, then the calibrator's `low_calibrated_confidence`. After a
    reranker, these gates read the served rows in fused order (`gate_order`), not the
@@ -2870,10 +2877,12 @@ same check on the head they read, with or without `if_match_sha256`, and under P
 their commit makes it: a revision carries every column it does not set from that head,
 so over another head it would sit below a later version or overwrite what that head
 changed. A refused revision writes no version row and no search document, and its
-caller reads the row again to decide whether the edit still applies. Any other live copy
-of a row (a touch, an unpin, a status) is refused there when the row was deleted since it
-was read, so none of them brings a deleted memory back, and, as every write, when a head
-with a capture timer moved ([storage authority](storage-authority.md)). A
+caller reads the row again to decide whether the edit still applies. Every live copy of a
+row (a lock, a touch, an unpin, a status) is refused there when the row was deleted since
+it was read, before the check of any head it is held to, as the Postgres commit refuses it
+first: none of them brings a deleted memory back, and a batch reads its rows again on
+either authority. As every write, a copy is refused there too when a head with a capture
+timer moved ([storage authority](storage-authority.md)). A
 `namespace.rollback` refused so reads the deletion and writes the version it reinstates over
 it, unless the deletion refuses that text.
 `memory.verify` first compares `if_match_sha256`, when
@@ -3844,7 +3853,11 @@ it reads for re-exports is the one exception, since its module is part of the ex
 stamp), and the mirrors reached. The record is stamped with the run's terminal time, and
 `erasure.status` serves it only when that time is the row's `completed_at`: a build N-1
 run that resumes and ends the saga keeps the `detail` it read, and its row answers no
-record rather than the earlier run's. An abandoned row keeps its last run's record,
+record rather than the earlier run's. A caller with a principal reads a namespace,
+namespace-list or user erasure's receipt without these counts, and every reader a session
+erasure's (`receipts.counts_withheld`, [counts
+withheld](../features/memory/retention-and-erasure.md#counts-withheld)): they count rows
+not every reader is served. An abandoned row keeps its last run's record,
 restamped, when the record carries that run's end; a record a build N-1 run kept is
 dropped. A resumed saga re-runs the owning step of any table the last census found rows
 in, and always re-runs `verify.residue` and, for a user, `document_people.scrub`, which
@@ -4510,13 +4523,19 @@ person. Tags match as stored, case-sensitively.
   review rule, the audit row), conditional on the version of the head it read (a
   revision since answers 409 `PRECONDITION_FAILED`, one of the tags alone included, which
   keeps the content hash), and keeps the row's `char_limit` and its provenance tags
-  (`fact_scope.kept_tags`).
+  (`fact_scope.kept_tags`). The version keeps the row's label where the row is stored: it
+  adds no text of its own, so the applier's run is not read
+  ([revisions](./labels.md#revisions)).
   `undo` reads the two newest versions with the head's reach, not through
   `memory.history` (it serves no text), and writes the older one's tags back only while
   both are live versions of one memory that differ in scope tags alone (the history of a
-  key also lists a deleted memory's versions). A row named by id is found through
-  `namespace_for_id` with the writer role and by key through `row_reach`; a row the
-  caller cannot write answers `not_found`, as a missing one does.
+  key also lists a deleted memory's versions). A head in a derived shadow reads that
+  shadow's versions alone; a head in the target reads the target's versions and the
+  shadow's versions the caller reads. Each is judged by the target's label scope
+  (`list_history`): a version the caller may not read is read as one never stored, so
+  neither the answer nor the tags written back come from it. A row named by id is found
+  through `namespace_for_id` with the writer role and by key through `row_reach`; a row
+  the caller cannot write answers `not_found`, as a missing one does.
 - **Ending.** A session row ends once its lineage has had no run open for
   `memory_session_scope_idle_seconds` (default a day): its runs in `loom.agent_runs`,
   those of the lineage's own id and of each session of the lineage that wrote a row

@@ -625,7 +625,7 @@ CORRECTION_TITLES: dict[str, str] = {
     CORRECTION_PRIVATE_SCOPE: "The fact belongs to one user or session",
     CORRECTION_TYPE_NOT_SUPPORTED: "Definitions and procedures are not corrected here",
     CORRECTION_TOO_LONG: "The fact is longer than the curator rewrites",
-    CORRECTION_REPORT_CLOSED: "The report or the fact is gone",
+    CORRECTION_REPORT_CLOSED: "The report is not open or matches no served fact",
     CORRECTION_ATTEMPTS_EXHAUSTED: "Twenty tries were used",
     CORRECTION_WAITING: "Not reached in this pass",
     CORRECTION_UNREADABLE: "The reports could not be read",

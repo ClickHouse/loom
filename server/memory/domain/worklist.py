@@ -861,6 +861,10 @@ class Listed:
     kind: str
     memory_key: str
     memory_id: str
+    # The namespace the row is stored in: a labelled row's derived shadow, where a kept
+    # version shares the shared row's identity and id. The reads beside the ranking key the
+    # row by it; the reply names the target.
+    namespace: str
     version: int
     agent: str
     user_id: str
@@ -892,6 +896,9 @@ class Listed:
     runs_sampled: bool | None = None
     # The row's memory type: the answer serves a decision's trust fields by it.
     memory_type: str = ""
+    # A version the caller reads only through an open publication request, which a review
+    # kind lists: the reads beside the ranking take no field for it. Not served.
+    requested_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -1030,17 +1037,17 @@ class Counted:
 class Waiting:
     """One worklist read: the kinds read for the caller in table order, the memory rows
     and the other entries listed under the limit in that order, the kinds that were not
-    read, the kind names the call gave that the table does not hold, the served reads
-    the namespace recorded in the window, whether the run numbers could be read, and the
-    namespace's fallback steward with what keeps it from acting ('' for none, None when
-    no stewardship derivation was read)."""
+    read, the kind names the call gave that the table does not hold, the served reads in
+    the window of the rows the caller may read (None when they could not be summed),
+    whether the run numbers could be read, and the namespace's fallback steward with what
+    keeps it from acting ('' for none, None when no stewardship derivation was read)."""
 
     kinds: list[Counted]
     items: list[Listed]
     entries: list[Entry]
     not_listed: list[NotListed]
     unknown_kinds: list[str]
-    served_total: int
+    served_total: int | None
     runs_evidence: RunsEvidence
     fallback_steward: str | None
     fallback_problem: str | None
