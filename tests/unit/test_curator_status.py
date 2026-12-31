@@ -3874,6 +3874,32 @@ async def test_a_link_with_an_end_the_request_is_not_served_is_left_out(
     assert [(i.memory_key, i.count, i.ref) for i in stale.items] == [("a", 1, "memory:open")]
 
 
+async def test_a_linked_fact_and_its_kept_version_take_one_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a fact the reader reads under the namespace and, as a person's kept
+    version, under its shadow takes two places of the page, or when two writers' facts at
+    one key are listed as one."""
+    row = _row(1, "a")
+    _store(
+        monkeypatch,
+        rows=[
+            row,
+            row | {"namespace": naming.shadow_of(NS)},
+            _row(2, "b"),
+            _row(3, "b") | {"user_id": "dana"},
+        ],
+        dangling=[("a", "gone"), ("b", "gone")],
+    )
+    facts = [("a", _id(1)), ("b", _id(2)), ("b", _id(3))]
+    for limit in (2, 20):
+        stale = (await _status(sections=["stale"], limit=limit)).stale
+        assert stale is not None
+        assert [(i.memory_key, i.memory_id) for i in stale.items] == facts[:limit]
+        counted = await curator_status.count_sections(ORG, NS, ["stale"], limit)
+        assert counted == {"stale": (min(limit, 3), "")}
+
+
 async def test_links_that_were_not_judged_are_not_nothing_dangling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
