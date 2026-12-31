@@ -4697,6 +4697,23 @@ async def live_revisions(
         r["hash_withheld"] = _hash_withheld(r, hash_max_bytes)
     hashable = [r for r in rows if not r["hash_withheld"]]
     hashes = await _served_hashes(org, label, hashable, hash_max_bytes, ch, heads, include_expired)
+    _cite_rows(rows, hashes, heads, org=org, namespace=namespace, noted=noted, ids_only=ids_only)
+    return rows
+
+
+def _cite_rows(
+    rows: list[dict[str, Any]],
+    hashes: dict[RevisionKey, str],
+    heads: dict[KeyInNamespace, dict[str, Any]] | None,
+    *,
+    org: str,
+    namespace: str,
+    noted: bool,
+    ids_only: bool,
+) -> None:
+    """Turn `live_revisions`' rows into citations in place: the served hash, the id as
+    `memory_id`, the stored namespace of an id-only row found in another, and with `noted`
+    the served head's label noted for the audit; the columns a citation does not carry go."""
     for r in rows:
         r["content_sha256"] = hashes.get(_revision_key(r), "")
         r["memory_id"] = r.pop("id")
@@ -4710,7 +4727,6 @@ async def live_revisions(
         if ids_only and r["namespace"] != namespace:
             r["stored_namespace"] = r["namespace"]
         del r["namespace"], r["sensitivity"], r["value_len"], r["redacted"]
-    return rows
 
 
 def _hash_withheld(r: dict[str, Any], hash_max_bytes: int) -> str:
@@ -4747,7 +4763,7 @@ async def _served_hashes(
     revisions: list[dict[str, Any]],
     max_bytes: int,
     ch: _CHClient,
-    heads: dict[RowKey, dict[str, Any]] | None,
+    heads: dict[KeyInNamespace, dict[str, Any]] | None,
     include_expired: bool,
 ) -> dict[RevisionKey, str]:
     """The hash memory.get serves for each exact copy of a revision: the hash
