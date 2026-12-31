@@ -785,23 +785,25 @@ async def _ordinary_rows(
             input.org, addresses, include_superseded=input.include_superseded
         )
         return list_living.in_order(at, addresses), cursor
-    rows = await documents_repo.list_with_chunk_counts(
-        input.org,
-        namespaces,
-        include_superseded=input.include_superseded,
-        tag_filter=list_tag_filter(input.tags, every=input.tags_every),
-        tags_none=input.tags_none,
-        dated=date_range(input.since, input.until),
-        uri_prefixes=list(input.uri_prefix) if input.uri_prefix else None,
-        uri_contains=input.uri_contains,
-        order=input.order,
-        cursor=request.cursor,
-        limit=input.limit + 1,
-        exclude_replaced=input.exclude_replaced,
-        exclude=await selection.exclude(input.org, namespaces, withheld.sql),
-        property_equals=input.property_equals,
-        hidden=list_living.hidden_filters(input),
-    )
+    exclude = await selection.exclude(input.org, namespaces, withheld.sql)
+    with list_living.stale_shaped() if selection.stale else nullcontext():
+        rows = await documents_repo.list_with_chunk_counts(
+            input.org,
+            namespaces,
+            include_superseded=input.include_superseded,
+            tag_filter=list_tag_filter(input.tags, every=input.tags_every),
+            tags_none=input.tags_none,
+            dated=date_range(input.since, input.until),
+            uri_prefixes=list(input.uri_prefix) if input.uri_prefix else None,
+            uri_contains=input.uri_contains,
+            order=input.order,
+            cursor=request.cursor,
+            limit=input.limit + 1,
+            exclude_replaced=input.exclude_replaced,
+            exclude=exclude,
+            property_equals=input.property_equals,
+            hidden=list_living.hidden_filters(input),
+        )
     return rows, None
 
 

@@ -767,7 +767,8 @@ async def _complete_facets(run: _AskRun) -> None:
 
 async def _ground_and_cut(run: _AskRun, window_rel_floor: float | None) -> None:
     """Reconcile the synthesis pool with the bound source of record (code
-    grounding), then cut the rows far below the best one's cosine."""
+    grounding), then cut the rows far below the best one's cosine. The cut measures no
+    row the grounding added: each stays where it stands."""
     search_input, _settings = run.search_input, run.settings
     # Grounding: reconcile the synthesis pool against an authoritative external
     # source of record so the answer doesn't drift (stale / wrong / not-yet-true
@@ -795,10 +796,15 @@ async def _ground_and_cut(run: _AskRun, window_rel_floor: float | None) -> None:
     if rel_floor > 0:
         from server.memory.domain.relevance_gate import similarity_floor_cut
 
-        # A governed definition is not cut: its similarity says nothing about whether the
-        # admin's definition answers the question.
+        # A governed definition and a row of the bound code index are not measured: the
+        # similarity of neither says whether the row answers the question, so neither is
+        # the best row the others are held against, and neither is cut.
         knee = similarity_floor_cut(
-            [m for m in run.synth_pool if not getattr(m, "governed", None)],
+            [
+                m
+                for m in run.synth_pool
+                if not getattr(m, "governed", None) and getattr(m, "source", "") != "code_index"
+            ],
             rel_floor=rel_floor,
             min_keep=int(_settings.memory_ask_relevance_gate_min_keep or 3),
         )

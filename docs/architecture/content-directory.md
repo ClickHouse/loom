@@ -148,16 +148,16 @@ bytes. `loom content status` (`server/knowledge/app/content_capacity.py`) prints
 no restore replaced with its kind, org, state, target size and recorded totals, and the orgs
 whose chunks over every shard that answered pass a tenth of a shard's while they hold chunks
 on pooled shards, the most first, each with the active dedicated shards it has.
-`loom doctor` warns of each such org with no dedicated shard in its `content_capacity`
-line, and of a shard that did not answer, whose chunks it does not count. An org that has
-dedicated shards needs no more for its namespaces on pooled shards, so the doctor leaves it
-out. Both also name the pooled shards, or an org's dedicated ones, when none of the active
-ones step 2 draws from is under its target size: placement then takes one past it, and the
-set needs another shard. And both name each active shard step 2 leaves out because its
-totals trail the newest in its set by more than an hour, with the hour of its totals: a
-shard that is down or whose metering stopped takes no new namespace until the worker
-records it again. Both read what the worker last metered, so they lag a namespace's growth
-by at most an hour and a pass.
+`loom doctor` warns of each such org with no dedicated shard in its `content_capacity` line,
+and of a shard that did not answer, whose chunks it does not count; the status lists such
+shards in `unread`. An org that has dedicated shards needs no more for its namespaces on
+pooled shards, so the doctor leaves it out. Both also name the pooled shards, or an org's
+dedicated ones, when none of the active ones step 2 draws from is under its target size:
+placement then takes one past it, and the set needs another shard. And both name each active
+shard step 2 leaves out because its totals trail the newest in its set by more than an hour,
+with the hour of its totals: a shard that is down or whose metering stopped takes no new
+namespace until the worker records it again. Both read what the worker last metered, so they
+lag a namespace's growth by at most an hour and a pass.
 
 ## The shards' `placement` rows
 

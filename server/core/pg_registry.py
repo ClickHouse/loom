@@ -126,6 +126,7 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("recall_per_item", "LowCardinality(String)"),
     ("bulk_per_item", "LowCardinality(String)"),
     ("mine_uploads", "Bool"),
+    ("embedding_route_host", "String"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)
@@ -366,6 +367,20 @@ async def count_first(
     )
     rows = await pg.fetch(sql, *bound, limit)
     return (int(rows[0]["n"]) if rows else 0), [as_row(r) for r in rows]
+
+
+async def retention_bounds(org: str) -> tuple[int, Any]:
+    """The shortest `retention_days` above 0 of the org's head rows, active or not (0: none
+    sets one), and the latest `retention_lengthened_at` among them (None: no row), from
+    one statement, whose aggregate answers one row whatever the org holds."""
+    if pg.unstorable(org):
+        return 0, None
+    row = await pg.fetchrow(
+        "SELECT coalesce(min(retention_days) FILTER (WHERE retention_days > 0), 0) AS days,"
+        " max(retention_lengthened_at) AS lengthened FROM loom.namespaces WHERE org = $1",
+        org,
+    )
+    return int(row["days"]), row["lengthened"]
 
 
 async def matches(where: str, *args: Any) -> bool:

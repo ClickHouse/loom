@@ -14,7 +14,10 @@ anchored again where the code is now, one whose code is missing or no longer res
 muted (until its declaration changes, which makes a new anchor). The entries that name a source or a
 built-from mark go to `link_confirm`, those that name a decision or a decision mark to
 `decision_confirm`, checked in the same plan. `apply` writes marks, then anchors and
-edges, in one wave.
+edges, in one wave. The plan reads the open marks the caller's page serves
+(`document_marks.open_reads`): at a derived shadow address an open mark whose episode the
+caller's label condition does not admit, one another document left there or one raised
+from another text's parse, answers as no open mark (`not_open`) and stays open.
 """
 
 from __future__ import annotations
@@ -98,11 +101,14 @@ class ConfirmPlan:
 
 async def _sections(doc: DocumentRow) -> list[DocSection]:
     """The keyed sections of the live revision: its parse record's when that is current,
-    else the text keyed from the record (the one rule a parse keys by)."""
+    else the text keyed from the record (the one rule a parse keys by), or as over no
+    record when no parse carries on from it (`document_parses.left_behind`)."""
     with sequential_reads():
         rec = (await document_parses.records(doc.org, doc.namespace, [doc.source_uri])).get(
             doc.source_uri
         )
+    if rec is not None and not document_parses.carried_on(rec):
+        rec = None
     held = from_record(rec["sections"]) if rec is not None else []
     if document_parses.is_current(rec, content_sha256=doc.content_sha256, version=doc.version):
         return held
@@ -268,7 +274,8 @@ async def plan_confirm(
     _refuse_combined(entries)
     page = (doc.namespace, doc.source_uri)
     with sequential_reads():
-        held = (await document_marks.open_of_documents(doc.org, [page])).get(page, [])
+        served = (await document_marks.open_reads(doc.org, [page])).get(page, [])
+    held = [r.mark for r in served]
     held_by_id = {m.mark_id: m for m in held}
     code = [e for e in entries if e.form(held_by_id) == "code"]
     built = [
