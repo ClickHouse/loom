@@ -1352,7 +1352,7 @@ bound, so nothing counts it.
 So the wait of a read of an org's SSO links grows with that org's links alone. Under
 ClickHouse-only `loom.sso_links` sorts by `(email, org, namespace)`, and a FINAL read takes
 no projection, so the org-scoped reads read the `by_org` projection (migration
-`538_sso_links_by_org.sql`) and keep each account's newest link themselves: the row of the
+`544_sso_links_by_org.sql`) and keep each account's newest link themselves: the row of the
 highest version, and on a version tie an unlink while the two rows are in separate parts; a
 merge keeps the row written last, as FINAL answers. A sign-in's read of an email's unlinked
 accounts reads the email's links on the table's own key. Under the Postgres authority the

@@ -30925,8 +30925,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_lineage_labels.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1136. **A read of an org's SSO links reads that org's links** (migration
-      `538_sso_links_by_org.sql`: the projection `by_org` on `loom.sso_links`, which holds
+1178. **A read of an org's SSO links reads that org's links** (migration
+      `544_sso_links_by_org.sql`: the projection `by_org` on `loom.sso_links`, which holds
       the link columns those reads take sorted by `(org, namespace, email)`). It adds no
       column, no setting and no statement to a write: the table already carries the two
       settings a projection needs (rule 189), and ClickHouse writes the projection with
