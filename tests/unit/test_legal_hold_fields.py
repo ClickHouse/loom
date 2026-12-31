@@ -111,6 +111,8 @@ def test_a_namespace_past_the_hold_limit_leaves_only_its_fields_out(held: HoldsW
 # ============================================================
 
 SHADOW = naming.shadow_of(NS)
+# The source read that asks for the hold fields.
+OP = "knowledge.source.list"
 
 
 @pytest.fixture
@@ -239,14 +241,13 @@ def test_a_source_reads_its_holds_and_documents(
     held.defer("docs://a/2", "a", "retention")
     held.defer("docs://a/3", "a", "retention")
     entries = [SimpleNamespace(name="a"), SimpleNamespace(name="b")]
-    asyncio.run(legal_holds.fill_sources(ORG, NS, entries))
+    asyncio.run(legal_holds.fill_sources(ORG, NS, entries, counted=True, op=OP))
     assert vars(entries[0]) == {
         "name": "a",
         "on_hold": True,
         "hold_ids": ["H-7"],
         "documents_on_hold": 31,
         "deferred_deletions": {"retention": 2, "source_retired": 1},
-        "hold_counts_withheld": None,
     }
     assert vars(entries[1]) == {
         "name": "b",
@@ -254,7 +255,6 @@ def test_a_source_reads_its_holds_and_documents(
         "hold_ids": [],
         "documents_on_hold": 0,
         "deferred_deletions": {},
-        "hold_counts_withheld": None,
     }
 
 
@@ -266,7 +266,7 @@ def test_an_unread_deferred_count_is_left_out(
 
     monkeypatch.setattr(store, "deferred_counts", down)
     entries = [SimpleNamespace(name="a")]
-    asyncio.run(legal_holds.fill_sources(ORG, NS, entries))
+    asyncio.run(legal_holds.fill_sources(ORG, NS, entries, counted=True, op=OP))
     assert entries[0].on_hold is True and entries[0].deferred_deletions is None
 
 
@@ -278,7 +278,7 @@ def test_an_unread_count_is_left_out_not_zero(
 
     monkeypatch.setattr(store, "on_hold_by_source", down)
     entries = [SimpleNamespace(name="a")]
-    asyncio.run(legal_holds.fill_sources(ORG, NS, entries))
+    asyncio.run(legal_holds.fill_sources(ORG, NS, entries, counted=True, op=OP))
     assert entries[0].on_hold is True and entries[0].documents_on_hold is None
 
 
@@ -418,7 +418,7 @@ def test_a_source_list_narrowed_to_an_audience_answers_no_hold_field(
     held.defer("docs://a/1", "a", "retention")
     entries = [SimpleNamespace(name="a")]
     with _narrowed():
-        assert asyncio.run(legal_holds.fill_sources(ORG, NS, entries)) is None
+        assert asyncio.run(legal_holds.fill_sources(ORG, NS, entries, counted=True, op=OP)) is None
     assert vars(entries[0]) == {"name": "a"}
     assert _unread(held, asked)
 
@@ -429,7 +429,9 @@ def test_a_source_inspect_narrowed_to_an_audience_answers_no_hold_field_of_its_d
     """Fails when the documents of a source read narrowed to an audience carry `on_hold`
     or `hold_ids`: they take the held set the source's own fields were answered from."""
     with _narrowed():
-        answered = asyncio.run(legal_holds.fill_sources(ORG, NS, [SimpleNamespace(name="a")]))
+        answered = asyncio.run(
+            legal_holds.fill_sources(ORG, NS, [SimpleNamespace(name="a")], counted=True, op=OP)
+        )
     doc = KnowledgeSourceDocument(source_uri="docs://a/1", title="A")
     doc.on_hold, doc.hold_ids = legal_holds.document_hold_fields(
         answered, doc.source_uri, ["source:a"]

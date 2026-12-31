@@ -14,10 +14,10 @@ namespace source and one assigned to a worker subject with namespace access:
 may read, which `knowledge.catalog` counts and `knowledge.source.list` and
 `knowledge.source.inspect` leave null; the passes recorded in its mirror go to no caller.
 So does one assigned with namespace access to a caller whose label scope may hide a row of
-the namespace or of its shadow (`every_copy_served`): a copy there carries its upload's label,
-and a turn counts every copy once for every reader. A source's last good passes go only to
-a caller shown its sync block, which says when it synced and why, and of them only their
-codes and times where its counts are not shown."""
+the namespace or of its shadow (`every_copy_served`, or a source read's `counts_served`): a
+copy there carries its upload's label, and a turn counts every copy once for every reader.
+A source's last good passes go only to a caller shown its sync block, which says when it
+synced and why, and of them only their codes and times where its counts are not shown."""
 
 from __future__ import annotations
 
@@ -92,15 +92,16 @@ async def scope_serves_every_row(org: str, namespace: str) -> bool:
 
 
 async def counts_served(org: str, namespace: str, *, op: str) -> bool:
-    """Whether a source read (`op`) answers its caller the counts it makes at the request
-    over the rows a source holds in `namespace`, each of which can carry a removal entry
-    or sit in the derived shadow under a label set: only where the caller's scope keeps
-    every row there (`scope_serves_every_row`), decided before any count is read, so no
-    answer depends on a row the caller cannot read. Where it answers True, the request's
-    store figures are held back (`request_work.withhold_store_parts_in`): the counts read
-    the namespace under its plain filter, whose granules can hold a shadow's rows. A scope
-    that cannot be read answers False, noted in `degraded` (`label_scope_unread`): the
-    counts are withheld and the read is still answered."""
+    """Whether a source read (`op`) counts over the rows its sources hold in `namespace`,
+    each of which can carry a removal entry or sit in the derived shadow under a label
+    set: a source's held values, the deletions waiting on a legal hold, its retirement
+    records, and an assignment's turn, pass, revocation and access counts. Only where the
+    caller's scope keeps every row there (`scope_serves_every_row`), decided before any
+    count is read, so no answer depends on a row the caller cannot read. Where it answers
+    True, the request's store figures are held back (`request_work.withhold_store_parts_in`):
+    the counts read the namespace under its plain filter, whose granules can hold a
+    shadow's rows. A scope that cannot be read answers False, noted in `degraded`
+    (`label_scope_unread`): the counts are withheld and the read is still answered."""
     try:
         served = await scope_serves_every_row(org, namespace)
     except Exception as e:  # noqa: BLE001 — an unread scope withholds the counts, not the read
@@ -197,6 +198,7 @@ async def coverage(
     op: str,
     sync_block_shown: Container[str],
     admitted: Mapping[str, int | None] | None = None,
+    every_copy: bool | None = None,
 ) -> dict[str, Coverage]:
     """{name: Coverage} of `srcs`, the namespace's, from their sync states `details` (by
     name), the records of the namespace alone: a mirror's figures, of copies only some
@@ -204,7 +206,8 @@ async def coverage(
     `sync_block_shown` names, whose sync block the caller is shown, answer their last good
     passes (of the last `GOOD_WINDOW`). A caller is shown the counts of a source whose
     counts every reader may see, but for one whose copies carry their uploads' labels where
-    its scope may hide one (`counts_shown_to`). `admitted` gives the documents the caller
+    its scope may hide one (`counts_shown_to`): `every_copy`, a source read's decision
+    (`counts_served`), or read here (`every_copy_served`). `admitted` gives the documents the caller
     may read of each source whose counts it is not shown, by name: the catalogue's cards
     count them; a source it does not name shows none, and neither does one whose copies
     carry their uploads' labels to that caller, as a card counts every copy. The records
@@ -213,7 +216,8 @@ async def coverage(
     if not srcs:
         return {}
     now = utc_now()
-    every_copy = await every_copy_served(org, namespace, srcs)
+    if every_copy is None:
+        every_copy = await every_copy_served(org, namespace, srcs)
     shown = {s.name: counts_shown_to(s, every_copy=every_copy) for s in srcs}
     admitted = admitted or {}
     good: dict[str, list[KnowledgeSourcePass]] = {}

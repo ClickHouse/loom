@@ -2158,33 +2158,39 @@ async def documents_on_hold(
         return None
 
 
-async def fill_sources(org: str, namespace: str, entries: Sequence[Any]) -> HeldSet | None:
-    """Set `on_hold`, `hold_ids`, `documents_on_hold`, `deferred_deletions` and
-    `hold_counts_withheld` on each source entry (its `name`) of `namespace` for an admin
-    of it whose request is not narrowed to an audience (`admin_held_sets`), and answer its
-    held set; None, with the fields left None, for anyone else, for a narrowed request or
-    when the holds cannot be read. `documents_on_hold` counts the held documents the
-    caller is served. `deferred_deletions` counts the namespace's deferred records, which
-    name documents whatever a reader may see: an admin whose labels may hide a row of the
-    namespace is answered none (`label_scope.keeps_every_row`), and
-    `hold_counts_withheld`. The store figures are held back before the counts are read
-    (`request_work.withhold_store_parts_in`). The scope is taken inside
-    `request_work.uncollected()`: the counts serve no row, so the run's record takes none
-    of the sets the scope lets in."""
+async def fill_sources(
+    org: str, namespace: str, entries: Sequence[Any], *, counted: bool, op: str
+) -> HeldSet | None:
+    """Set `on_hold`, `hold_ids`, `documents_on_hold` and `deferred_deletions` on each
+    source entry (its `name`) of `namespace` for an admin of it whose request is not
+    narrowed to an audience (`admin_held_sets`), and answer its held set; None, with the
+    fields left None, for anyone else, for a narrowed request or when the holds cannot be
+    read. `documents_on_hold` counts the held documents the caller is served; None, noted
+    in `degraded` (`label_scope_unread`), when the caller's scope cannot be read. The scope
+    is taken inside `request_work.uncollected()`: the count serves no row, so the run's
+    record takes none of the sets the scope lets in. `deferred_deletions` counts the
+    namespace's deferred records, which name documents whatever a reader may see, so it is
+    read only where the read (`op`) counts over the namespace's rows (`counted`,
+    `source_passes.counts_served`); None otherwise, which the entry's `counts_withheld`
+    says. The store figures are held back before the counts are read
+    (`request_work.withhold_store_parts_in`)."""
     held = (await admin_held_sets(org, [namespace])).get(namespace)
     if held is None:
         return None
     await request_work.withhold_store_parts_in(org)
-    with request_work.uncollected():
-        scope = await label_scope.scope(org, [namespace])
-    whole = label_scope.keeps_every_row(scope, namespace)
-    counts = await documents_on_hold(org, namespace, held, scope)
-    waiting = await deferred_by_source(org, namespace) if whole else None
+    counts: dict[str, int] | None = None
+    try:
+        with request_work.uncollected():
+            scope = await label_scope.scope(org, [namespace])
+    except Exception as unread:  # noqa: BLE001 — an unread scope leaves the hold count out, not the read
+        degradations.partial(op, "label_scope_unread", unread)
+    else:
+        counts = await documents_on_hold(org, namespace, held, scope)
+    waiting = await deferred_by_source(org, namespace) if counted else None
     for e in entries:
         for name, value in source_hold_fields(held, e.name, counts).items():
             setattr(e, name, value)
         e.deferred_deletions = None if waiting is None else waiting.get(e.name, {})
-        e.hold_counts_withheld = None if whole else True
     return held
 
 

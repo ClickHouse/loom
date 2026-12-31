@@ -1509,14 +1509,13 @@ export function RetireSourceDialog({
   const always = access === "mirrored" || worker !== null || removalPurges;
   const retireDocuments = always || forGood;
   // What retiring its documents does to the decisions mined from them, read as it opens; a
-  // failed read says nothing of them, and counts the server did not make for the caller
-  // (`counts_withheld`) are said to be uncounted rather than read as zeros.
+  // failed read says nothing of them.
   const [decisions, setDecisions] = useState("");
   useAbortableEffect(
     async (signal, live) => {
       if (!open) return;
       const got = await inspectKnowledgeSource({ org, namespace }, name, { signal }).catch(() => null);
-      if (live()) setDecisions(retireEffects(got?.decisions, got?.counts_withheld === true));
+      if (live()) setDecisions(retireEffects(got?.decisions));
     },
     [open, org, namespace, name],
   );

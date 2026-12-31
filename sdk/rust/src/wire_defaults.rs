@@ -14327,9 +14327,6 @@ fn default_knowledge_source_inspect_output_deferred_deletions(
 ) -> Option<std::collections::HashMap<String, Integer>> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_source_inspect_output_hold_counts_withheld() -> Option<bool> {
-    serde_json::from_str("null").expect("schema default")
-}
 fn default_source_retirements_counts() -> Vec<RetirementCount> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -15125,9 +15122,6 @@ fn default_knowledge_source_entry_documents_on_hold() -> Option<Integer> {
 }
 fn default_knowledge_source_entry_deferred_deletions(
 ) -> Option<std::collections::HashMap<String, Integer>> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_knowledge_source_entry_hold_counts_withheld() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_retention_days() -> Integer {

@@ -405,7 +405,7 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
     def show(out: dict[str, Any]) -> None:
         recording = out.get("kind") == "recording"
         unprinted = INSPECT_UNPRINTED if recording else (*INSPECT_UNPRINTED, *RECORDING_ONLY)
-        worded = _uncounted_left_out(_who_reads_worded(_stuck_worded(out)))
+        worded = _who_reads_worded(_stuck_worded(out))
         for line in _text(worded, INSPECT_BLOCKS, INSPECT_SECTIONS, unprinted):
             print(line)
         for line in (
@@ -725,27 +725,23 @@ def _deferred(out: dict[str, Any]) -> list[str]:
     ]
 
 
-# The counts an inspect answer did not make for its caller (`counts_withheld`): their
-# zeros are no answer, so they print as not counted.
-UNCOUNTED_BLOCKS = ("cascade", "decisions")
-# Why an inspect answer made none of its counts over the namespace's rows.
-_UNCOUNTED = "not counted: your labels may hide a document of this namespace"
-
-
-def _uncounted_left_out(out: dict[str, Any]) -> dict[str, Any]:
-    """`out` without the blocks of the counts it did not make (`counts_withheld`), which
-    `_uncounted` words; `out` itself otherwise."""
-    if out.get("counts_withheld") is not True:
-        return out
-    return {k: v for k, v in out.items() if k not in UNCOUNTED_BLOCKS}
+# Why an inspect answer made no count over the namespace's rows (`counts_withheld`), by
+# whether `degraded` names the caller's label scope as unread.
+_UNCOUNTED = {
+    False: "your labels may hide a row of this namespace",
+    True: "your label scope could not be read",
+}
 
 
 def _uncounted(out: dict[str, Any]) -> list[str]:
-    """One line naming the decision counts and the retirements an answer did not make for
-    its caller (`counts_withheld`), so no zero reads as none; nothing otherwise."""
+    """One line saying an answer made no count over the namespace's rows for its caller
+    (`counts_withheld`), with the cause, so no missing or zero count reads as none;
+    nothing otherwise. It names no block: which counts an answer carries depends on the
+    caller's role."""
     if out.get("counts_withheld") is not True:
         return []
-    return [f"cascade, decisions, retirements: {_UNCOUNTED}"]
+    unread = any("label_scope_unread" in str(n) for n in out.get("degraded") or ())
+    return [f"counts over the namespace's rows: not counted ({_UNCOUNTED[unread]})"]
 
 
 def _retirements(out: dict[str, Any]) -> list[str]:

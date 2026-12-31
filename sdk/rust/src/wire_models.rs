@@ -83815,8 +83815,6 @@ pub struct KnowledgeSourceInspectOutput {
     pub documents_on_hold: Option<Integer>,
     #[serde(default = "default_knowledge_source_inspect_output_deferred_deletions")]
     pub deferred_deletions: Option<std::collections::HashMap<String, Integer>>,
-    #[serde(default = "default_knowledge_source_inspect_output_hold_counts_withheld")]
-    pub hold_counts_withheld: Option<bool>,
     #[serde(default = "default_knowledge_source_inspect_output_retirements")]
     pub retirements: Option<SourceRetirements>,
     #[serde(default = "default_knowledge_source_inspect_output_retention_days")]
@@ -84274,8 +84272,6 @@ pub struct KnowledgeSourceEntry {
     pub documents_on_hold: Option<Integer>,
     #[serde(default = "default_knowledge_source_entry_deferred_deletions")]
     pub deferred_deletions: Option<std::collections::HashMap<String, Integer>>,
-    #[serde(default = "default_knowledge_source_entry_hold_counts_withheld")]
-    pub hold_counts_withheld: Option<bool>,
     #[serde(default = "default_knowledge_source_entry_retention_days")]
     pub retention_days: Integer,
     #[serde(default = "default_knowledge_source_entry_retention_scope")]

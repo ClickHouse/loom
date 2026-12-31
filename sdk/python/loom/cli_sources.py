@@ -861,10 +861,11 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
     if "secret_policy" in answer:
         lines.append(_secrets_line(answer))
     deferred = answer.get("deferred_deletions")
-    if answer.get("hold_counts_withheld") is True and (holds or answer.get("documents_on_hold")):
+    if answer.get("counts_withheld") is True and (holds or answer.get("documents_on_hold")):
         # Deferred deletions count every document's records, read or not: a withheld count
         # is never shown as none.
-        lines.append(f"Deferred by legal holds: ({_HOLD_COUNTS_WITHHELD}).")
+        unread = any("label_scope_unread" in str(n) for n in answer.get("degraded") or ())
+        lines.append(f"Deferred by legal holds: ({_COUNTS_WITHHELD[unread]}).")
     elif isinstance(deferred, Mapping):
         counts = {str(c): n for c, n in deferred.items() if isinstance(n, int) and n > 0}
         if counts:
@@ -873,8 +874,12 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
     return lines + cli_source_rules.excluded_lines(answer, namespace, args)
 
 
-# Why a source read gives no deferred deletions (`hold_counts_withheld`).
-_HOLD_COUNTS_WITHHELD = "counts withheld: your labels may hide a document of this namespace"
+# Why a source read gives no deferred deletions (`counts_withheld`), by whether `degraded`
+# names the caller's label scope as unread.
+_COUNTS_WITHHELD = {
+    False: "counts withheld: your labels may hide a row of this namespace",
+    True: "counts withheld: your label scope could not be read",
+}
 
 # What a source's documents do with a credential-shaped value, by its secret policy.
 _SECRET_WORDS = {

@@ -28,13 +28,7 @@ _MAX_TARGET_ITEMS = 2 * MAX_TARGETS
 TargetKind = Literal["source", "document", "repository"]
 Placement = Literal["open", "not_in_release", "rolling_out"]
 # The hold fields a read answers only to a namespace admin, dropped when None.
-HOLD_FIELDS = (
-    "on_hold",
-    "hold_ids",
-    "documents_on_hold",
-    "deferred_deletions",
-    "hold_counts_withheld",
-)
+HOLD_FIELDS = ("on_hold", "hold_ids", "documents_on_hold", "deferred_deletions")
 
 
 def omit_none(data: dict[str, Any], names: Iterable[str]) -> dict[str, Any]:

@@ -889,12 +889,10 @@ export interface KnowledgeSource {
   hold_ids?: string[];
   documents_on_hold?: number;
   deferred_deletions?: Record<string, number> | null;
-  /** True when the admin's labels may hide a document of the namespace: the documents a
-   *  hold preserves count only those they read, and `deferred_deletions` is left out. */
-  hold_counts_withheld?: boolean | null;
   /** True when the caller's labels may hide a row of the namespace, or could not be read:
-   *  the counts the read makes over every row (`sync.held_now`, the cascade and decision
-   *  counts, the retirements) were not made. Absent otherwise and from an older server. */
+   *  the counts the read makes over its rows (`sync.held_now`, `deferred_deletions`, the
+   *  retirements, an assignment's turn counts) were not made. Absent otherwise and from an
+   *  older server. */
   counts_withheld?: boolean | null;
   /** Days after an item's own time its copy is deleted for good (0: none), and what that
    *  reaches: "discussions" or "all", "" for a source whose copies live elsewhere. Absent
@@ -1715,12 +1713,11 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  one; absent for anyone else, for a crawl source and from an older server. */
   rate_budget?: KnowledgeSourceRateBudget | null;
   /** Decisions mined from its documents that the cascade retired, deleted for good or kept
-   *  after their document was removed; zeros, not counted, where `counts_withheld` is
-   *  true. Absent from an older server. */
+   *  after their document was removed. Absent from an older server. */
   cascade?: CascadeCounts;
   /** Decisions mined from its live documents: those a removal would retire and those a
-   *  person stands behind (approximate: an edit by a person is not read); zeros, not
-   *  counted, where `counts_withheld` is true. Absent from an older server. */
+   *  person stands behind (approximate: an edit by a person is not read). Absent from an
+   *  older server. */
   decisions?: { unfrozen: number; frozen: number };
   /** Its meeting and chat documents by the time precision of their turn maps: `turn`,
    *  `marker`, `section`, and `pending` for those with no map (an older build's transcript

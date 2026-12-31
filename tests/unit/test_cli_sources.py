@@ -555,20 +555,40 @@ def test_show_prints_an_admins_view_with_a_cancel_command_that_reads_back(
     assert lines[6].startswith("Deferred by legal holds: 2 (")
 
 
+@pytest.mark.parametrize(
+    ("degraded", "line"),
+    [
+        (
+            [],
+            "Deferred by legal holds: (counts withheld: your labels may hide a row of this namespace).",
+        ),
+        (
+            ["knowledge.source.inspect: label_scope_unread (RuntimeError)"],
+            "Deferred by legal holds: (counts withheld: your label scope could not be read).",
+        ),
+    ],
+    ids=["labels", "scope_unread"],
+)
 def test_show_says_an_admins_deferred_deletions_are_withheld_not_none(
-    wired: Wire, capsys: pytest.CaptureFixture[str]
+    wired: Wire, capsys: pytest.CaptureFixture[str], degraded: list[str], line: str
 ) -> None:
-    """Fails when an admin whose labels may hide a document of the namespace reads the
-    deferred deletions the server leaves out as none waiting."""
-    view = {**_admin_view(), "deferred_deletions": None, "hold_counts_withheld": True}
+    """Fails when an admin whose labels may hide a row of the namespace, or whose label
+    scope could not be read, reads the deferred deletions the server leaves out as none
+    waiting, or is given the other cause."""
+    view = {
+        **_admin_view(),
+        "deferred_deletions": None,
+        "counts_withheld": True,
+        "degraded": degraded,
+    }
     wired(ScriptedServer(knowledge_source_inspect=[view]))
     code, out, _ = _run(capsys, "show")
     assert code == 0
-    assert out.splitlines()[6] == _DEFERRED_WITHHELD
+    assert out.splitlines()[6] == line
 
 
 _DEFERRED_WITHHELD = (
-    "Deferred by legal holds: (counts withheld: your labels may hide a document of this namespace)."
+    "Deferred by legal holds: (counts withheld: your labels may hide a row of this namespace)."
 )
 
 
@@ -583,7 +603,7 @@ def test_show_says_deferred_deletions_are_withheld_for_documents_held_by_address
         "hold_ids": [],
         "documents_on_hold": 3,
         "deferred_deletions": None,
-        "hold_counts_withheld": True,
+        "counts_withheld": True,
     }
     wired(ScriptedServer(knowledge_source_inspect=[view]))
     code, out, _ = _run(capsys, "show")

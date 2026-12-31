@@ -5754,8 +5754,8 @@ newest listing decision (when, the pass, the listing's item count and digest, th
 digest, how many documents it retired). For a source whose copies live in a mirror, no
 caller is answered them, and no admin whose labels may hide a row of the namespace is,
 since the records count every document: inspect then answers `counts_withheld: true`, and
-`loom knowledge source inspect` prints the retirements and the decision counts as not
-counted. Otherwise the CLI prints them as a block, each digest cut to its first 8
+`loom knowledge source inspect` prints that the counts over the namespace's rows were not
+made, and why. Otherwise the CLI prints them as a block, each digest cut to its first 8
 characters, and the dashboard's source details show them under **Retirements**:
 
 ```text
@@ -10983,10 +10983,11 @@ it. Every source's list leaves out the values of a document your labels hide, so
 is null for every source when your labels may hide a row of the namespace, with the
 entry's `counts_withheld` true. A value that cannot be opened, because the secret it was
 sealed under is not set, answers 503 `BACKEND_UNAVAILABLE` with
-`reason: "sealing_unavailable"`, `retryable: false` and no retry hint; nothing is written. Until every replica screens, the op answers
-503 `OVERLOADED` (`reason: "rollout_incomplete"`). A release or a purge waits longer, until
-every replica runs the build whose purge of older versions keeps a decision: an older
-build's purge deletes it.
+`reason: "sealing_unavailable"`, `retryable: false` and no retry hint; nothing is
+written. Until every replica screens, the op answers 503 `OVERLOADED`
+(`reason: "rollout_incomplete"`). A release or a purge waits longer, until every replica
+runs the build whose purge of older versions keeps a decision: an older build's purge
+deletes it.
 Where a [field class](../architecture/sharing.md#field-classes) of the namespace is
 hidden from the request, the list and a release or a purge without its `confirm` are
 refused 403 `field_class_not_granted`, as they mask no title and no preview; one sent

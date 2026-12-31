@@ -4134,17 +4134,17 @@ describe("a source's retention", () => {
     expect(screen.queryByText(/deferred by legal holds/)).toBeNull();
   });
 
-  // Fails when an admin whose labels may hide a document of the namespace reads a held
-  // source's deferred deletions, which the server leaves out, as none.
+  // Fails when an admin whose labels may hide a row of the namespace reads a held source's
+  // deferred deletions, which the server leaves out, as none.
   it("tells an admin whose counts are withheld that the deferred deletions aren't counted", async () => {
     admin();
     sources.listKnowledgeSources.mockResolvedValue(
-      listed({ on_hold: true, hold_ids: ["H-7"], deferred_deletions: null, hold_counts_withheld: true }),
+      listed({ on_hold: true, hold_ids: ["H-7"], deferred_deletions: null, counts_withheld: true }),
     );
     render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
     expect(within(await row()).getByText(DEFERRED_WITHHELD)).toBeInTheDocument();
     cleanup();
-    sources.listKnowledgeSources.mockResolvedValue(listed({ deferred_deletions: null, hold_counts_withheld: true }));
+    sources.listKnowledgeSources.mockResolvedValue(listed({ deferred_deletions: null, counts_withheld: true }));
     render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
     await row();
     expect(screen.queryByText(DEFERRED_WITHHELD)).toBeNull();

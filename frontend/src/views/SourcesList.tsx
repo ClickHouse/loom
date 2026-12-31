@@ -656,7 +656,7 @@ function SourceRow({
             )}
           </div>
         )}
-        {s.hold_counts_withheld && s.on_hold ? (
+        {s.counts_withheld && s.on_hold ? (
           // Deferred deletions count every document's records, read or not: a withheld count
           // is never shown as none.
           <div className="text-xs text-text-muted">

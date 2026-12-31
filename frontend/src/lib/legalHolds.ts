@@ -250,9 +250,9 @@ export function waitingDeletions(
 /** Why a hold or a preview gives no count (`counts_withheld`). */
 export const COUNTS_WITHHELD = "Counts withheld: your labels may hide a document of this namespace.";
 
-/** Why a source read gives no waiting deletions (`hold_counts_withheld`). */
+/** Why a source read gives no waiting deletions (`counts_withheld`). */
 export const WAITING_WITHHELD =
-  "Deletions waiting on legal holds aren't counted: your labels may hide a document of this namespace.";
+  "Deletions waiting on legal holds aren't counted: your labels may hide a document of this namespace, or could not be read.";
 
 /** A source row's short form of `WAITING_WITHHELD`, which its tip gives whole. */
 export const DEFERRED_WITHHELD = "Deletions deferred by legal holds not counted";

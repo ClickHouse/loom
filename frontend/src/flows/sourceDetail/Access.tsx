@@ -64,7 +64,7 @@ function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onE
   const summary = retentionSummary(detail);
   const firstRun = windowLine(detail);
   const effective = effectiveRetentionLine(detail.effective_retention);
-  const cascade = cascadeLine(detail.cascade, detail.counts_withheld === true);
+  const cascade = cascadeLine(detail.cascade);
   return (
     <section>
       <SectionHeading label={PRIVACY_WORDS.title} level={4} />
@@ -172,7 +172,7 @@ export function Access({
   // channel names it.
   const optout = detail.kind === "slack" ? (detail.optout_reaction ?? "") : "";
   const excludesNothing = !unreadable && (exclusions?.length ?? 0) === 0 && ruleTotal === 0 && !optout;
-  const cascade = cascadeLine(detail.cascade, detail.counts_withheld === true);
+  const cascade = cascadeLine(detail.cascade);
   const mapped = Object.entries(detail.reads_as ?? {});
   const persons = new Set(detail.reads_as_person ?? []);
   const unchecked = new Set(detail.reads_as_unchecked ?? []);
@@ -202,7 +202,7 @@ export function Access({
                 {detail.documents_on_hold === 1 ? "is" : "are"} preserved
               </div>
             ) : null}
-            {detail.hold_counts_withheld ? (
+            {detail.counts_withheld ? (
               // Deferred deletions count every document's records, read or not: a withheld
               // count is never shown as none.
               <div>{WAITING_WITHHELD}</div>

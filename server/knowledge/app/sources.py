@@ -1958,10 +1958,10 @@ async def _fill_revocations(
         if not (admin or shown or domain.is_assigned(s)):
             continue
         if copies_labelled(s):
-            shown, holds = counted, admin and counted
+            told, holds = counted, admin and counted
         else:
-            shown, holds = admin or s.access not in domain.MIRROR_ACCESS, admin
-        sync.revocation = _revocation_shown(item, holds=holds, counted=shown)
+            told, holds = admin or s.access not in domain.MIRROR_ACCESS, admin
+        sync.revocation = _revocation_shown(item, holds=holds, counted=told)
 
 
 async def _unlisted_revocations(
@@ -1972,9 +1972,9 @@ async def _unlisted_revocations(
     (one found by its address prefix) to every reader of the namespace, as its sync block
     is, any other's to a namespace admin, since a stopped source's details are shown to
     no one. The counts and the holds to the admin alone, of an assigned source, whose
-    copies may carry their uploads' labels, only where its scope of the namespace serves
-    every copy (`source_passes.scope_serves_every_row`). [] noted in `degraded` when the
-    queue cannot be read."""
+    copies may carry their uploads' labels, only where the read counts over the
+    namespace's rows (`source_passes.counts_served`, which answers no for a scope that
+    cannot be read). [] noted in `degraded` when the queue cannot be read."""
     try:
         unlisted = await revocation_queue.pending_in(
             org, namespace, listed=[s.source_id for s in found]
@@ -1985,7 +1985,7 @@ async def _unlisted_revocations(
     admin = bool(unlisted) and await viewer.admin_in(org, namespace)
     every_copy = True
     if admin and any(item.prefix for item in unlisted):
-        every_copy = await source_passes.scope_serves_every_row(org, namespace)
+        every_copy = await source_passes.counts_served(org, namespace, op="knowledge.source.list")
     shown = [(item, admin and (every_copy or not item.prefix)) for item in unlisted]
     return [
         KnowledgeSourceRevoked(
@@ -2563,11 +2563,13 @@ async def handle_knowledge_source_list(
     await _count_held(input.org, input.namespace, found, entries, counted=counted)
     mail = await _mail_cards(found, viewer, synced, op="knowledge.source.list")
     await _fill_mailboxes(found, entries, states, viewer, mail, cards.contracts)
-    await legal_holds.fill_sources(input.org, input.namespace, entries)
+    await legal_holds.fill_sources(
+        input.org, input.namespace, entries, counted=counted, op="knowledge.source.list"
+    )
     _fill_governance(found, entries, views)
     await _fill_disclosure(input.org, input.namespace, found, entries)
     await _fill_tiers(found, entries, viewer)
-    await _fill_cascades(input.org, input.namespace, found, entries, counted=counted)
+    await _fill_cascades(input.org, input.namespace, found, entries)
     await _fill_coverage(
         input.org,
         input.namespace,
@@ -2577,6 +2579,7 @@ async def handle_knowledge_source_list(
         viewer,
         op="knowledge.source.list",
         sync_block_shown=synced,
+        counted=counted,
     )
     counts = await _fill_mining(input.org, found, entries, synced, op="knowledge.source.list")
     await _fill_mining_views(
@@ -2918,13 +2921,22 @@ async def _fill_coverage(
     *,
     op: str,
     sync_block_shown: Container[str],
+    counted: bool,
     include_samples: bool = False,
 ) -> None:
     """Fill progress, last good passes and unread items. Only sources in
     `sync_block_shown` show their last good pass. Only inspect asks for sampled items. The
-    viewer must administer the namespace to see unread counts."""
+    viewer must administer the namespace to see unread counts. A source whose copies carry
+    their uploads' labels shows its counts only where the read counts over the namespace's
+    rows (`counted`, `source_passes.counts_served`)."""
     covered = await source_passes.coverage(
-        org, namespace, found, details, op=op, sync_block_shown=sync_block_shown
+        org,
+        namespace,
+        found,
+        details,
+        op=op,
+        sync_block_shown=sync_block_shown,
+        every_copy=counted,
     )
     unread = await source_unread.answers(
         found, details, admin=viewer.admin, op=op, rows=include_samples
@@ -3082,23 +3094,14 @@ async def _fill_tiers(
 
 
 async def _fill_cascades(
-    org: str,
-    namespace: str,
-    found: list[KnowledgeSource],
-    entries: list[Any],
-    *,
-    counted: bool,
+    org: str, namespace: str, found: list[KnowledgeSource], entries: list[Any]
 ) -> None:
     """Each entry's `cascade`, one statement for every row; a failed read leaves every
-    one None, and so does every source, unread, for a caller whose scope may hide a row of
-    the namespace (`counted` False, `source_passes.counts_served`), as inspect leaves its
-    counts: a decision mined from a document carries its removal entries, and the counts
-    take every decision."""
-    if not found or not counted:
+    one None."""
+    if not found:
         return
-    names = [src.name for src in found]
     try:
-        tallies = await decision_lineage.cascade_by_sources(org, namespace, names)
+        tallies = await decision_lineage.cascade_by_sources(org, namespace, [s.name for s in found])
     except Exception as e:  # noqa: BLE001 — the counts must not fail the source list
         degradations.partial("knowledge.source.list", "decision_counts_unread", e)
         return
@@ -3372,7 +3375,7 @@ async def handle_knowledge_source_inspect(
             op="knowledge.source.inspect",
             counted=counted,
         )
-        await _fill_documents(plan, src, output, owned=owned, details=details)
+        await _fill_documents(plan, src, output, owned=owned, details=details, counted=counted)
         if (
             src.credential_mode in ("shared", "crawl")
             and output.access_rule is not None
@@ -3382,14 +3385,16 @@ async def handle_knowledge_source_inspect(
             # A source no person owns: its state says whether the collection's copies are
             # current, which its administrators read. After the titles, as an owner's.
             output.permission_evidence = source_access.listing_state(plan, src)
-        await _fill_decisions(src, output, counted=counted)
+        await _fill_decisions(src, output)
         await _fill_retirements(src, output, viewer, counted=counted)
         await _fill_rate(src, output, viewer, detail, details=details)
         await _fill_inspected_profile(src, output, counts=details and domain.served(src))
         await _fill_controls(src, output, views, viewer)
         await _fill_tiers([src], [output], viewer)
         output.archive_imports = await _archive_imports(src, viewer)
-        await _fill_inspected_coverage(src, output, detail, viewer, details=details)
+        await _fill_inspected_coverage(
+            src, output, detail, viewer, details=details, counted=counted
+        )
         await _fill_overlaps(src, output, detail, details=details)
         await _fill_observed(src, output, viewer)
         return output
@@ -3518,11 +3523,13 @@ async def _fill_documents(
     *,
     owned: bool,
     details: bool,
+    counted: bool,
 ) -> None:
     """`output.documents` of `knowledge.source.inspect`: a mirrored source's titles the
     caller may read, with its permission evidence for an owner of a connected one, or the
     stored documents of a served source a read serves the caller (`_served_documents`),
-    with their item times and holds. Each names the class its title is read by: a served
+    with their item times and holds, the waiting deletions only where the read counts over
+    the namespace's rows (`counted`). Each names the class its title is read by: a served
     document the class its row is read by (`fenced_class`), a mirrored one `imported`."""
     if src.access == domain.MIRRORED_ACCESS and details:
         titles = await source_titles.collect(
@@ -3551,7 +3558,9 @@ async def _fill_documents(
             output.permission_evidence = source_access.listing_state(plan, src)
     elif domain.served(src):
         docs = await _served_documents(src)
-        held = await legal_holds.fill_sources(src.org, src.namespace, [output])
+        held = await legal_holds.fill_sources(
+            src.org, src.namespace, [output], counted=counted, op="knowledge.source.inspect"
+        )
         uris = [str(d.get("source_uri") or "") for d in docs]
         precisions = await _fill_turn_times(src, output, uris) if details else {}
         output.documents = [
@@ -3653,6 +3662,7 @@ async def _fill_inspected_coverage(
     viewer: _WorkerViewer,
     *,
     details: bool,
+    counted: bool,
 ) -> None:
     """Inspect's `progress`, `last_good_pass` and `unread` (with its sampled items) of
     `src`, from the sync-state `detail` the handler read (`_inspected_states`), with
@@ -3677,6 +3687,7 @@ async def _fill_inspected_coverage(
             viewer,
             op="knowledge.source.inspect",
             sync_block_shown={src.name} if _sync_block_shown(src, details) else (),
+            counted=counted,
             include_samples=True,
         )
 
@@ -3769,17 +3780,10 @@ async def _title_maps(
     return {(ns, uri): tm for (ns, uri, _revision), tm in maps.items()}
 
 
-async def _fill_decisions(
-    src: KnowledgeSource, output: KnowledgeSourceInspectOutput, *, counted: bool
-) -> None:
+async def _fill_decisions(src: KnowledgeSource, output: KnowledgeSourceInspectOutput) -> None:
     """The decisions mined from the source's documents: what the cascade did after a
     removal (`cascade`) and what a removal would do now (`decisions`). A failed read leaves
-    the zero counts, and so does, unread, a caller whose scope may hide a row of the
-    namespace (`counted` False, `source_passes.counts_served`, which `counts_withheld`
-    says): a decision mined from a document carries its removal entries, and the counts
-    are of every decision."""
-    if not counted:
-        return
+    the zero counts."""
     try:
         done = await decision_lineage.cascade_by_source(src.org, src.namespace, src.name)
         live = await decision_lineage.source_decisions(src.org, src.namespace, src.name)

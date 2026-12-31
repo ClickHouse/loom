@@ -587,8 +587,9 @@ neither listed nor titled.
 `knowledge.source.list` and `knowledge.source.inspect` count `documents_on_hold` over the
 documents the caller is served (`on_hold_by_source` takes the caller's removal
 condition). A source's `deferred_deletions` counts the deferred records of every document,
-so a caller whose labels may hide a document of the namespace gets none, and
-`hold_counts_withheld: true`.
+so a caller whose labels may hide a row of the namespace gets none, under the decision
+the read takes for all of its counts over the namespace's rows (`counts_withheld: true`,
+[labels](labels.md#reading-labelled-rows)).
 
 Every reader of a namespace's audit lists the same row, so a hold op's audit subject
 records its counts (a placement's `documents`, a release's or an update's

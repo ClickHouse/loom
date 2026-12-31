@@ -2,10 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { KnowledgeEntry } from "../api";
 import {
   bulkDeleteMessage,
-  CASCADE_NOT_COUNTED,
   cascadeKind,
   cascadeLine,
-  DECISIONS_NOT_COUNTED,
   decisionsPart,
   deleteMessage,
   deletedAction,
@@ -104,27 +102,12 @@ describe("a move and a source's retirement", () => {
     expect(retireEffects(undefined)).toBe("");
   });
 
-  // Fails when decisions the server did not count for the caller (`counts_withheld`) read
-  // as none mined, or as the zeros it sent.
-  it("says the decisions were not counted where the server withheld them", () => {
-    expect(retireEffects({ unfrozen: 0, frozen: 0 }, true)).toBe(DECISIONS_NOT_COUNTED);
-    expect(retireEffects(undefined, true)).toBe(DECISIONS_NOT_COUNTED);
-  });
-
   it("says what the cascade did, or nothing at zero", () => {
     expect(cascadeLine({ retired: 3, deleted: 1, kept: 2 })).toBe(
       "Decisions after removals: 3 retired · 1 deleted for good · 2 kept by a person",
     );
     expect(cascadeLine({ retired: 0, deleted: 0, kept: 0 })).toBe("");
     expect(cascadeLine(null)).toBe("");
-  });
-
-  // Fails when a cascade the server did not count for the caller is hidden as a zero.
-  it("says the cascade was not counted where the server withheld it", () => {
-    expect(cascadeLine({ retired: 0, deleted: 0, kept: 0 }, true)).toBe(CASCADE_NOT_COUNTED);
-    expect(cascadeLine(null, true)).toBe(
-      "Decisions after removals: not counted, because your labels may hide some of this namespace's documents",
-    );
   });
 });
 

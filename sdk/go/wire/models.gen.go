@@ -15146,7 +15146,6 @@ type KnowledgeSourceEntry struct {
 	HoldIds                  Optional[[]string]                     `json:"hold_ids,omitempty"`
 	DocumentsOnHold          Optional[int64]                        `json:"documents_on_hold,omitempty"`
 	DeferredDeletions        Optional[map[string]int64]             `json:"deferred_deletions,omitempty"`
-	HoldCountsWithheld       Optional[bool]                         `json:"hold_counts_withheld,omitempty"`
 	RetentionDays            *int64                                 `json:"retention_days,omitempty"`
 	RetentionScope           *string                                `json:"retention_scope,omitempty"`
 	EffectiveRetention       Optional[EffectiveRetention]           `json:"effective_retention,omitempty"`
@@ -15445,7 +15444,6 @@ type KnowledgeSourceInspectOutput struct {
 	HoldIds                  Optional[[]string]                                 `json:"hold_ids,omitempty"`
 	DocumentsOnHold          Optional[int64]                                    `json:"documents_on_hold,omitempty"`
 	DeferredDeletions        Optional[map[string]int64]                         `json:"deferred_deletions,omitempty"`
-	HoldCountsWithheld       Optional[bool]                                     `json:"hold_counts_withheld,omitempty"`
 	Retirements              Optional[SourceRetirements]                        `json:"retirements,omitempty"`
 	RetentionDays            *int64                                             `json:"retention_days,omitempty"`
 	RetentionScope           *string                                            `json:"retention_scope,omitempty"`

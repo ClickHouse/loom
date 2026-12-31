@@ -191,23 +191,42 @@ def test_the_decisions_mined_from_the_source_print_as_their_blocks(
     assert lines[-5:] == ["cascade:", "  retired: 3", "  kept: 1", "decisions:", "  unfrozen: 5"]
 
 
-def test_decision_counts_the_server_did_not_make_print_as_not_counted(
+@pytest.mark.parametrize(
+    ("degraded", "cause"),
+    [
+        ([], "your labels may hide a row of this namespace"),
+        (
+            ["knowledge.source.inspect: label_scope_unread (RuntimeError)"],
+            "your label scope could not be read",
+        ),
+    ],
+    ids=["labels", "scope_unread"],
+)
+def test_counts_the_server_did_not_make_print_as_not_counted_with_their_cause(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    degraded: list[str],
+    cause: str,
+) -> None:
+    """Fails when an answer whose counts over the namespace's rows were not made for its
+    caller (`counts_withheld`) prints no line saying so, gives labels as the cause where
+    `degraded` names the scope as unread (or the reverse), names a block the caller may
+    never be answered, or prints the flag as a bare field. The decision counts, which the
+    server counts over the rows the caller is served, still print."""
+    answer = _plain(cascade={"retired": 2, "deleted": 0, "kept": 1}, counts_withheld=True)
+    lines = _shown(monkeypatch, capsys, {**answer, "degraded": degraded})
+    assert f"counts over the namespace's rows: not counted ({cause})" in lines
+    assert not any("retirements" in line for line in lines)
+    assert not any(line.startswith("counts_withheld") for line in lines)
+    assert any(line.startswith("cascade") for line in lines)
+
+
+def test_an_answer_that_made_every_count_prints_no_uncounted_line(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when an answer whose counts were not made for its caller (`counts_withheld`)
-    prints its zero decision counts as none, or prints the flag as a bare field: the
-    decision counts and the retirements print as not counted."""
-    answer = _plain(
-        cascade={"retired": 0, "deleted": 0, "kept": 0},
-        decisions={"unfrozen": 0, "frozen": 0},
-        counts_withheld=True,
-    )
-    lines = _shown(monkeypatch, capsys, answer)
-    assert (
-        "cascade, decisions, retirements: not counted: your labels may hide a document of "
-        "this namespace" in lines
-    )
-    assert not any(line.startswith(("cascade:", "decisions:", "counts_withheld")) for line in lines)
+    """Fails when an answer whose counts were made prints the uncounted line."""
+    lines = _shown(monkeypatch, capsys, _plain())
+    assert not any("not counted" in line for line in lines)
 
 
 def test_a_chat_source_s_archive_imports_print_a_row_each(

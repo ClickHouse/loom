@@ -479,8 +479,11 @@ async def _counted_scope(org: str, namespace: str) -> label_scope.LabelScope:
     each decision's row by, with no requested version: a count reports on the namespace's
     rows (`label_scope.without_requested`). The count reads a row before the condition
     leaves it out, so the scope and the org decide here, before it, whether the request
-    holds its store figures back (`request_work.withhold_store_parts_under`)."""
-    scope = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    holds its store figures back (`request_work.withhold_store_parts_under`). The count
+    serves no row, so the scope is taken inside `request_work.uncollected()`: the run's
+    record takes none of the sets it lets in."""
+    with request_work.uncollected():
+        scope = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     await request_work.withhold_store_parts_under(org, scope)
     return scope
 

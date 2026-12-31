@@ -109,17 +109,9 @@ export function moveEffects(effects: Effects | null, place: string, count: numbe
   return parts.join(" ");
 }
 
-/** What the confirm says where the server did not count a source's decisions for the caller
- *  (`counts_withheld`): their labels may hide a document of the namespace, so a zero would
- *  not mean none was mined. */
-export const DECISIONS_NOT_COUNTED =
-  "The decisions mined from its documents were not counted, because your labels may hide some documents in this namespace: any a person did not keep are retired with the documents, and come back if they are restored within 14 days.";
-
 /** What a source's retirement with its documents does to their decisions; '' when the
- *  server sent no count or none was mined. `withheld`: the server did not count them for
- *  this caller, which the confirm says rather than reading the zeros. */
-export function retireEffects(decisions: Effects | undefined, withheld = false): string {
-  if (withheld) return DECISIONS_NOT_COUNTED;
+ *  server sent no count or none was mined. */
+export function retireEffects(decisions: Effects | undefined): string {
   if (!decisions) return "";
   const said = decisionsSentence(decisions, "them", false);
   if (!said) return "";
@@ -128,16 +120,9 @@ export function retireEffects(decisions: Effects | undefined, withheld = false):
   }.`;
 }
 
-/** What a source or namespace report says where the server did not count the cascade for
- *  the caller (`counts_withheld`). */
-export const CASCADE_NOT_COUNTED =
-  "Decisions after removals: not counted, because your labels may hide some of this namespace's documents";
-
 /** "Decisions after removals: 3 retired · 1 deleted for good · 2 kept by a person"; '' when
- *  every count is zero or none was sent. `withheld`: the server did not count them for this
- *  caller, which the line says rather than hiding a zero. */
-export function cascadeLine(c: CascadeCounts | null | undefined, withheld = false): string {
-  if (withheld) return CASCADE_NOT_COUNTED;
+ *  every count is zero or none was sent. */
+export function cascadeLine(c: CascadeCounts | null | undefined): string {
   if (!c || (c.retired === 0 && c.deleted === 0 && c.kept === 0)) return "";
   return `Decisions after removals: ${c.retired.toLocaleString()} retired · ${c.deleted.toLocaleString()} deleted for good · ${c.kept.toLocaleString()} kept by a person`;
 }

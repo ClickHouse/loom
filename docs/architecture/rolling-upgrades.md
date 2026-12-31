@@ -29978,8 +29978,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       of the listed rows, whichever build wrote the row and whatever source it names, a
       native one's included. A snapshot's audit tail from N answers every caller so. To a
       caller whose scope of the namespace may leave a copy out, a namespace admin included,
-      N answers no `retirements` and zero `cascade` and `decisions` in
-      `knowledge.source.inspect`, a null `cascade`, `documents_on_hold` and
+      N answers no `retirements` in `knowledge.source.inspect`, a null
       `deferred_deletions` in `knowledge.source.list`, a removal's `documents_on_hold` 0
       with `documents_withheld`, and a narrowing preview's `decisions` null. A mirrored
       source's removal for good answers `documents_on_hold` 0 to every caller and records it
@@ -29999,30 +29998,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_remove_privacy.py` and `tests/unit/test_decision_narrowing.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1140. **Every source's held, retirement and decision counts, and the namespace report's
-      cascade, go only to a caller whose labels keep every row of the namespace** (no
-      migration, no setting, no stored form; wire field `counts_withheld` on a source
-      list entry, on `knowledge.source.inspect` and on `knowledge.inspect`, absent when
-      false; `source_passes.counts_served`, `label_scope.keeps_every_row`). This change
-      stacks on the assigned source counts change and on the legal hold counts change,
-      and may ship in the same release as either, so N-1 may answer every count below for
-      every source, a namespace assignment's included. A document of any source can carry
-      a removal entry, a native source's too, and these counts take every document. To a
-      caller whose scope may hide a row of the namespace or of its derived shadow, whose
-      org's removals are not read (after a failed read, or past `label_removals_max`, a
-      standing state) or whose scope cannot be read, a namespace admin included, N
-      answers a null `held_now` and `cascade` in `knowledge.source.list`, no `retirements`
-      and zero `cascade` and `decisions` in `knowledge.source.inspect` and a null `cascade`
-      in `knowledge.inspect`, each with `counts_withheld: true`, for every source, reading
-      none of them; a namespace assignment's turn, revocation and access counts follow
-      the same decision. N-1 may answer them, over documents that caller cannot read, and
-      sends no `counts_withheld`. While both builds serve, the same caller can be answered
-      the counts from N-1 and none from N; the dashboard and the CLI show whichever build
+1140. **A source's held count, waiting deletions and retirement records go only to a
+      caller whose labels keep every row of the namespace** (no migration, no setting, no
+      stored form; wire field `counts_withheld` on a source list entry and on
+      `knowledge.source.inspect`, absent when false; `source_passes.counts_served`,
+      `label_scope.keeps_every_row`). A document of any source can carry a removal entry,
+      a native source's too, and these counts take every document. To a caller whose
+      scope may hide a row of the namespace or of its derived shadow, whose org's removals
+      are not read (after a failed read, or past `label_removals_max`, a standing state)
+      or whose scope cannot be read, a namespace admin included, N answers a null
+      `held_now` and `deferred_deletions` in `knowledge.source.list` and a null
+      `deferred_deletions` and no `retirements` in `knowledge.source.inspect`, each with
+      `counts_withheld: true`, for every source, reading none of them; a namespace
+      assignment's turn, pass, revocation and access counts follow the same decision. A
+      scope that cannot be read is noted in `degraded` (`label_scope_unread`). N-1 may
+      answer each of these counts over documents that caller cannot read, and sends no
+      `counts_withheld`. While both builds serve, the same caller can be answered the
+      counts from N-1 and none from N; the dashboard and the CLI show whichever build
       answered, N's say the counts were not made where `counts_withheld` is true, and a
-      null `held_now` shows no **Held (N)** link. N-1's clients read the zeros N sends in
-      inspect as none, and ignore the new field. Both builds read and write the same rows.
-      A rollback needs no step. `tests/unit/test_source_live_counts_labels.py` checks N's
-      side; the mixed-version gate does not check this rule.
+      null `held_now` shows no **Held (N)** link. N-1's clients ignore the new field. Both
+      builds read and write the same rows. A rollback needs no step.
+      `tests/unit/test_source_live_counts_labels.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 1143. **`memory.search`'s evidence support counts the links of the memories its hits name**
       (no migration, no setting, no wire field; no stored row changes shape;
@@ -30393,8 +30390,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1158. **A legal hold's counts go whole only to a caller whose labels hide no document of
       its namespace, and a source's hold count covers the documents its caller is served**
-      (no migration, no setting, no stored form; wire fields `counts_withheld` on a hold
-      and on `would_run`, `hold_counts_withheld` on a source entry, and every hold count
+      (no migration, no setting, no stored form; wire fields `counts_withheld` on a hold,
+      on `would_run` and on a source entry, and every hold count
       nullable; `label_scope.keeps_every_row`). For a caller whose label scope may hide a
       row of the namespace or of its derived shadow, N answers
       `knowledge.legal_hold.place`, `update`, `release`, `list` and `get` with every count
@@ -30409,7 +30406,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       builds for a request with no caller (auth off). N lists in `get` and titles in a
       document target only the documents the caller is served, and counts a source's
       `documents_on_hold` over those alone, leaving out its `deferred_deletions` with
-      `hold_counts_withheld: true`; N-1 lists, titles and counts every held document. In an org that may hold a labelled row, or whose label state
+      `counts_withheld: true`; N-1 lists, titles and counts every held document. In an
+      org that may hold a labelled row, or whose label state
       cannot be read (`label_scope.may_hold_labelled_rows`), N records a hold op's counts
       in its audit row as null for every caller, a caller who reads every row included,
       and holds the op's store figures back, so the audit row there keeps no record of

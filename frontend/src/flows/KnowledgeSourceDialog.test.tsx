@@ -19,7 +19,6 @@ import {
 } from "../api/knowledgeSources";
 import type { CodeRepoSummary } from "../api/code";
 import { toast } from "../components/Toast";
-import { DECISIONS_NOT_COUNTED } from "../lib/deletedDocuments";
 import { ApiError } from "../lib/errors";
 import { listTimeTitle } from "../lib/format";
 import { sharedCodeRepos } from "../lib/sharedReads";
@@ -1980,27 +1979,6 @@ describe("RetireSourceDialog", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: REMOVAL_WORDS.forGood }));
     expect(screen.queryByText(said)).not.toBeInTheDocument();
     expect(screen.getByText(REMOVAL_WORDS.forGoodBody)).toBeInTheDocument();
-  });
-
-  // Fails when the confirm reads decisions the server did not count for the caller
-  // (`counts_withheld`) as none mined: it says they were not counted.
-  it("says the decisions were not counted where the server withheld them", async () => {
-    vi.mocked(inspectKnowledgeSource).mockResolvedValueOnce({
-      decisions: { unfrozen: 0, frozen: 0 },
-      counts_withheld: true,
-    } as Awaited<ReturnType<typeof inspectKnowledgeSource>>);
-    render(
-      <RetireSourceDialog
-        open
-        onOpenChange={() => {}}
-        {...NS}
-        name="design-docs"
-        enabled
-        access="mirrored"
-        onRetired={vi.fn()}
-      />,
-    );
-    expect(await screen.findByText(DECISIONS_NOT_COUNTED)).toBeInTheDocument();
   });
 
   // Fails when retiring a source without its documents leaves out that its retention ends

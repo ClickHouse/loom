@@ -33,7 +33,7 @@ from server.knowledge.api.models_legal_holds import (
     KnowledgeLegalHoldReleaseInput,
     KnowledgeLegalHoldUpdateInput,
 )
-from server.knowledge.app import legal_holds, source_governance
+from server.knowledge.app import legal_holds, source_governance, source_passes
 from server.knowledge.domain.legal_holds import Target, target_key, would_run_sha256
 from server.knowledge.store import legal_holds as store
 from tests.unit.legal_holds_fake import NS, ORG, HoldsWorld, _counted
@@ -377,26 +377,37 @@ def test_the_audit_row_records_counts_only_where_no_reader_is_hidden_a_row(
     assert (release["would_run"]["erasures"] is not None) is not labelled
 
 
+async def _source_read(entries: list[Any]) -> bool:
+    """A source list's decision on its counts (`source_passes.counts_served`) and its hold
+    fields on `entries`, filled under that decision; the decision."""
+    op = "knowledge.source.list"
+    counted = await source_passes.counts_served(ORG, NS, op=op)
+    await legal_holds.fill_sources(ORG, NS, entries, counted=counted, op=op)
+    return counted
+
+
 @pytest.mark.parametrize("kind", sorted(SCOPES))
 def test_a_source_read_counts_the_held_documents_the_caller_is_served(
     corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     """Fails when a source read's hold fields differ with a held document the caller is
     not served: `documents_on_hold` counts the documents the caller is served, and
-    `deferred_deletions`, which counts every record, is withheld."""
+    `deferred_deletions`, which counts every record, is withheld by the read's decision
+    (`source_passes.counts_served`)."""
     _install(monkeypatch, kind)
 
-    def read() -> list[dict[str, Any]]:
+    def read() -> tuple[bool, list[dict[str, Any]]]:
         entries = [SimpleNamespace(name="a"), SimpleNamespace(name="b")]
-        asyncio.run(legal_holds.fill_sources(ORG, NS, entries))
-        return [vars(e) for e in entries]
+        counted = asyncio.run(_source_read(entries))
+        return counted, [vars(e) for e in entries]
 
     without = read()
     _hide(corpus, kind)
     assert read() == without
-    assert without[0]["documents_on_hold"] == 3
-    assert without[0]["deferred_deletions"] is None
-    assert without[0]["hold_counts_withheld"] is True
+    counted, fields = without
+    assert counted is False
+    assert fields[0]["documents_on_hold"] == 3
+    assert fields[0]["deferred_deletions"] is None
 
 
 def test_a_source_read_answers_a_whole_reader_every_count(
@@ -407,14 +418,13 @@ def test_a_source_read_answers_a_whole_reader_every_count(
     _install(monkeypatch, None)
     _hide(corpus, "removal")
     entries = [SimpleNamespace(name="a")]
-    asyncio.run(legal_holds.fill_sources(ORG, NS, entries))
+    assert asyncio.run(_source_read(entries)) is True
     assert vars(entries[0]) == {
         "name": "a",
         "on_hold": True,
         "hold_ids": ["H-7"],
         "documents_on_hold": 4,
         "deferred_deletions": {"retention": 2},
-        "hold_counts_withheld": None,
     }
 
 
