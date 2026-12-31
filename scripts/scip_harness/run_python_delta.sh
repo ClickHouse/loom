@@ -165,7 +165,13 @@ PYEOF
     fi
     # a first pass starts it empty; the entry's checkout stays a fetch source below
     ENTRY_CHECKOUT=$CHECKOUT
-    if [[ ! -e "$OWN_CHECKOUT" ]] || [[ -z "$(ls -A "$OWN_CHECKOUT")" ]]; then
+    # only a listing that succeeded says the directory is empty; `.` keeps a name's newline
+    LISTED=.
+    if [[ -e "$OWN_CHECKOUT" ]] && ! LISTED=$(ls -A "$OWN_CHECKOUT" && printf .); then
+      echo "run_python_delta: cannot list $OWN_CHECKOUT, so it may hold work; make it readable to this user" >&2
+      exit 1
+    fi
+    if [[ "$LISTED" == . ]]; then
       # the compiler worker's mode before git writes into it: 0700, or 2770 in the shared group
       (cd "$LOOM_ROOT" && "$PYTHON" -c 'import sys; from server.code.app.index.repo_modes import make_repo_dir; make_repo_dir(sys.argv[1])' "$OWN_CHECKOUT")
       git init -q "$OWN_CHECKOUT"

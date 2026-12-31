@@ -295,6 +295,41 @@ def test_a_linked_python_checkout_is_left_alone(repos, link: str) -> None:
     assert not Path(str(repos["calls"])).exists()
 
 
+@pytest.mark.parametrize("case", ["edited", "empty", "ls-fails", "newline-name"])
+def test_a_python_checkout_not_known_to_be_empty_is_left_alone(repos, case: str) -> None:
+    """A directory at Python's own checkout is started only when a listing that succeeded
+    has no entry. The user may be unable to read it (0300), `ls` may fail for another
+    reason, and `$(...)` drops a name that is only a newline."""
+    if case in ("edited", "empty") and os.geteuid() == 0:
+        pytest.skip("root lists every directory")
+    own = Path(f"{repos['checkout']}.python")
+    own.mkdir()
+    name = {"empty": "", "newline-name": "\n"}.get(case, "a.py")
+    if name:
+        (own / name).write_text("edited\n")
+    want = 0o755 if case == "newline-name" else 0o300
+    extra = {}
+    if case == "ls-fails":
+        want = 0o750
+        ls = Path(str(repos["bin"])) / "ls"
+        ls.write_text("#!/bin/sh\nexit 2\n")
+        ls.chmod(0o755)
+        extra["PATH"] = f"{ls.parent}{os.pathsep}{os.environ['PATH']}"
+    own.chmod(want)
+    ident = ("org", "code-x", str(repos["c1"]), str(repos["c2"]), str(repos["bare"]))
+    done = _script(repos, **_ident(repos, *ident, "manual", str(own)), **extra)
+    mode = stat.S_IMODE(own.stat().st_mode)
+    own.chmod(0o700)
+    assert done.returncode != 0, done.stdout
+    assert oct(mode) == oct(want)
+    assert [p.name for p in own.iterdir()] == ([name] if name else [])
+    if name:
+        assert (own / name).read_text() == "edited\n"
+    said = "is not a standalone git checkout" if case == "newline-name" else f"cannot list {own}"
+    assert said in done.stderr
+    assert not Path(str(repos["calls"])).exists()
+
+
 def test_a_python_checkout_another_entry_names_is_left_alone(repos, monkeypatch, capsys) -> None:
     """The script asks the worker's rule, so an entry that works in `<checkout>.python`
     keeps its commit and its edit."""
