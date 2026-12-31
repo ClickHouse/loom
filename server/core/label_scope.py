@@ -1168,7 +1168,8 @@ class LabelScope:
     `namespace_labels.citing`) refuses. `removals_unverified` says the removals could not
     be read (a failed read, not `label_removals_max`) or the gate check that holds a lapsed
     entry could not verify, so a row this scope hides may be one the caller reads, and a
-    citation refuses it too. `withhold` maps a shadow to the label
+    citation refuses it too, and so does a document write, as under `summary_unread`
+    (`writes.refuse_unjudged`). `withhold` maps a shadow to the label
     sets of no items its caller reads and the request's audience does not: a search whose
     answer counts reads their rows apart (`withheld_scope`) and counts them under `label`,
     and each read that takes the scope marks its count partial for the audience until one

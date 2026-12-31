@@ -174,6 +174,9 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
     target = input.named_namespace or trunk
     await _require_target(org, target, rr=rr)
     await gate_row("code.draft_doc")
+    # Before any document is read or a model asked: a write under a scope that may hide a
+    # document its caller reads would remove it, so the call is refused on the scope alone.
+    await code_drafts.refuse_unjudged(org, target)
     try:
         path = dd.normalize_path(input.path)
     except ValueError as e:

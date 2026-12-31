@@ -33267,41 +33267,51 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_draft_author_label.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1264. **A draft is served by the label it records, and an erasure of a label namespace takes
-      each draft that carries its removal** (no migration; `drafts.label_served`,
+1264. **A draft is served by the label it records, and an erasure of a label namespace
+      takes each draft that carries its removal** (no migration; `drafts.label_served`,
       `document_drafts._served`, `drafts._hidden_from`, `code_drafts.code_draft_states`,
       `code_drafts.write_code_draft`, `code_drafts.refuse_held`,
-      `code_drafts.refuse_protected`, `draft_doc._tree`, `label_reach._erase_drafts`,
-      `label_reach.release_reached`, `label_reach.DRAFT_WAIT_SCOPE`; no setting, no wire
-      field, one `degraded` value of `code.draft_doc`). N serves a draft that records its
-      author's label (`computed`) only to a reader that label admits, in `knowledge.get`,
-      `knowledge.list` (its drafts and its `has_open_draft` and `my_drafts` filters), the
-      counts and listings of waiting drafts, a publish's `outdated_drafts`, the code
-      drafts `code.draft_targets` and `code.draft_doc` answer and decide by, beside the
-      requester's own, and `knowledge.draft_decide`, which answers 404 for a draft its
-      person is not served or one at an address whose live row they are not served. N
-      serves a draft that records no label of its own by the address's row while the
-      address holds its base, and once it no longer does only to a reader whose scope
-      leaves out no row of the namespace; its code drafter answers an address whose newest
-      row the reader is not served as one that holds nothing. N-1 judges every draft by
-      the address's newest row alone and decides any draft its writer gate lets through,
-      so while both run a reader whose labels leave out a draft's label is served it,
-      counts it and may decide it on N-1 and not on N; a reader whose scope leaves out no
-      row of the namespace gets the same answer from both. N-1's code drafter answers
-      `unchanged` or `skipped` at the inputs of another author's code draft that reader is
-      not served, where N writes a draft. At an address whose newest row the reader is not
-      served it answers `unchanged`, `skipped` or `edited_since_draft` by that row and
-      other authors' drafts there, and otherwise writes its draft over the live document
-      the reader is not served, built on that document's revision, or answers `unchanged`
-      where that document holds the drafted text. N writes its draft there under the
-      reader's label scope, as at an address that holds nothing, and removes that document
-      under its claim, or, where a hold covers it, refuses 422 `row_key_held` before any
-      model is asked; a tree of N passes over such a document with `row_key_held_skipped`
-      in `degraded`. A draft N-1 wrote over that document reads outdated on N, whose write
-      stores it `outdated` and writes a new one. N judges a person's protection of that
-      document so too, with a model or without one: where N-1 refuses an agent 423
-      `document_protected`, naming the protector of a document the reader is not served, N
-      holds the draft as at an address that holds nothing and removes that document. N's
+      `code_drafts.refuse_protected`, `code_drafts.refuse_unjudged`, `writes.write_scope`,
+      `draft_doc._tree`, `label_reach._erase_drafts`, `label_reach.release_reached`,
+      `label_reach.DRAFT_WAIT_SCOPE`; no setting, no wire field, one `degraded` value of
+      `code.draft_doc`). N serves a draft that records its author's label (`computed`)
+      only to a reader that label admits, in `knowledge.get`, `knowledge.list` (its drafts
+      and its `has_open_draft` and `my_drafts` filters), the counts and listings of
+      waiting drafts, a publish's `outdated_drafts`, the code drafts `code.draft_targets`
+      and `code.draft_doc` answer and decide by, beside the requester's own, and
+      `knowledge.draft_decide`, which answers 404 for a draft its person is not served or
+      one at an address whose live row they are not served. N serves a draft that records
+      no label of its own by the address's row while the address holds its base, and once
+      it no longer does only to a reader whose scope leaves out no row of the namespace;
+      its code drafter answers an address whose newest row the reader is not served as one
+      that holds nothing. N-1 judges every draft by the address's newest row alone and
+      decides any draft its writer gate lets through, so while both run a reader whose
+      labels leave out a draft's label is served it, counts it and may decide it on N-1
+      and not on N; a reader whose scope leaves out no row of the namespace gets the same
+      answer from both. N-1's code drafter answers `unchanged` or `skipped` at the inputs
+      of another author's code draft that reader is not served, where N writes a draft. At
+      an address whose newest row the reader is not served it answers `unchanged`,
+      `skipped` or `edited_since_draft` by that row and other authors' drafts there, and
+      otherwise writes its draft over the live document the reader is not served, built on
+      that document's revision, or answers `unchanged` where that document holds the
+      drafted text. N writes its draft there under the reader's label scope, as at an
+      address that holds nothing, and removes that document under its claim, or, where a
+      hold covers it, refuses 422 `row_key_held` before any model is asked; a tree of N
+      passes over such a document with `row_key_held_skipped` in `degraded`. A draft N-1
+      wrote over that document reads outdated on N, whose write stores it `outdated` and
+      writes a new one. N judges a person's protection of that document so too, with a
+      model or without one: where N-1 refuses an agent 423 `document_protected`, naming
+      the protector of a document the reader is not served, N holds the draft as at an
+      address that holds nothing and removes that document, outside a protected prefix;
+      under one, N's 423 names the prefix's setter. Under a label scope that cannot tell
+      the documents its caller reads from those it does not (the org's removals unread or
+      past `label_removals_max`, or a gate check of a lapsed entry unverified), N refuses
+      every `knowledge.upsert`, `knowledge.add`, `knowledge.bulk_add` and `code.draft_doc`
+      503 `label_state_unavailable` before it reads a document, past the bound
+      `LabelSetsPastBound`, refused again until the org holds fewer removals. N-1 writes
+      there: its `knowledge.upsert`, `knowledge.add` and `knowledge.bulk_add` decide over
+      a document the scope hides as none and remove it, though its caller may read it, and
+      its code drafter, which passes no scope, decides over that document as read. N's
       erasure of a label namespace deletes, every version, each draft of a reached
       namespace with a version that carries a removal of the erased name and that its plan
       admits, after the documents, and counts the reached drafts its plan leaves in

@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import namespace_labels
 from server.code.api.models_draft_doc import CodeDraftDocInput
 from server.code.api.ops_draft_doc import OPERATIONS
 from server.code.app import common, draft_doc_facts, repo_scope
@@ -159,6 +160,13 @@ class Drafts:
     held: set[str] = field(default_factory=set)
     # addresses where only the write refuses it: a hold placed after `refuse_held` read
     held_at_write: set[str] = field(default_factory=set)
+    # what the caller's label scope refuses every call with (`refuse_unjudged`), if anything
+    unjudged: Exception | None = None
+    reads: list[str] = field(default_factory=list)  # the addresses whose states were read
+
+    async def refuse_unjudged(self, _org: str, _ns: str) -> None:
+        if self.unjudged is not None:
+            raise self.unjudged
 
     async def refuse_protected(self, _org: str, _ns: str, uri: str) -> None:
         if uri in self.protected:
@@ -169,6 +177,7 @@ class Drafts:
             raise ValidationError("held", reason="row_key_held")
 
     async def states(self, _org: str, _ns: str, uris: list[str], *, requester: str):
+        self.reads.extend(uris)
         out = {}
         for uri in uris:
             digests = self.open.get(uri, [])
@@ -310,6 +319,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(code_plane_reads, "decisions_in_scope", decisions)
     monkeypatch.setattr(code_drafts, "code_draft_states", drafts.states)
     monkeypatch.setattr(code_drafts, "write_code_draft", drafts.write)
+    monkeypatch.setattr(code_drafts, "refuse_unjudged", drafts.refuse_unjudged)
     monkeypatch.setattr(code_drafts, "refuse_protected", drafts.refuse_protected)
     monkeypatch.setattr(code_drafts, "refuse_held", drafts.refuse_held)
     monkeypatch.setattr(code_drafts, "purpose_lines", lines)
@@ -1291,6 +1301,33 @@ async def test_a_tree_passes_over_a_document_stored_where_a_hidden_version_is_he
     assert answer.degraded == ["row_key_held_skipped"]
     assert answer.next_cursor is None and answer.remaining == 0
     assert len(model.prompts) == (2 if before_model else 3)
+
+
+@pytest.mark.parametrize(
+    "unjudged",
+    [
+        namespace_labels.LabelStateUnavailable("unread"),
+        namespace_labels.LabelSetsPastBound("past the bound"),
+    ],
+    ids=["unread", "past-bound"],
+)
+async def test_a_scope_that_cannot_judge_the_documents_refuses_before_any_read_or_model(
+    world: World, monkeypatch: pytest.MonkeyPatch, unjudged: Exception
+) -> None:
+    """The caller's label scope of the target cannot tell the documents the caller reads
+    from those it does not (`code_drafts.refuse_unjudged`): a write would remove a
+    document the caller reads as one it is not served. Fails when a one-path call or a
+    tree reads a module's state, asks a model or writes before the refusal, or answers
+    other than that refusal."""
+    world.index.facts = {"svc": (PUBLIC,), **{f"svc/m{i}": (PUBLIC,) for i in range(2)}}
+    world.index.groups = [f"svc/m{i}" for i in range(2)]
+    world.drafts.unjudged = unjudged
+    model = _with_model(monkeypatch, Model("It takes uploads (svc/a.py:10-20)."))
+    for call in ({"path": "svc/m1"}, {"path": "svc", "tree": True}):
+        with pytest.raises(type(unjudged)) as refused:
+            await _call(**call)
+        assert refused.value is unjudged
+    assert (world.drafts.reads, model.prompts, world.drafts.writes) == ([], [], [])
 
 
 @pytest.mark.parametrize("refused_at", ["code-doc:svc/m1", "code-doc-index:svc"])

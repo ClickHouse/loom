@@ -2449,3 +2449,78 @@ async def test_an_add_in_an_org_with_no_labelled_row_keeps_its_store_parts(
     assert re.search(rf'ch;dur=[0-9.]+;desc="{counted} statements?, ', timing)
     assert STORE_PARTS_WITHHELD not in ledger
     assert ledger[event_args.RESULT_PREFIX + "ch_statements"] == str(counted)
+
+
+# Scopes that cannot tell the documents their caller reads from those it does not: the
+# org's removals unread, a gate check of a lapsed entry unverified, or more removals than
+# one read takes. Each hides a row carrying an entry its caller may hold.
+UNJUDGED = pytest.mark.parametrize(
+    ("unjudged", "refusal"),
+    [
+        (
+            {"summary_unread": True, "removals_unverified": True},
+            namespace_labels.LabelStateUnavailable,
+        ),
+        (
+            {"unheld": {NS: (REMOVAL,)}, "removals_unverified": True},
+            namespace_labels.LabelStateUnavailable,
+        ),
+        ({"summary_unread": True}, namespace_labels.LabelSetsPastBound),
+    ],
+    ids=["unread", "unverified", "past-bound"],
+)
+
+
+def _unjudged(monkeypatch: pytest.MonkeyPatch, unjudged: dict[str, Any]) -> None:
+    """The op's label scope of the target, built with `unjudged`."""
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={}, **unjudged)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+
+async def _refused[E: Exception](
+    seam: _Seam, op: Callable[[], Awaitable[Any]], refusal: type[E]
+) -> tuple[E, Sent]:
+    """The refusal `op` answers, of exactly the type `refusal`, and the statements it
+    sent first."""
+    start = len(seam.sent)
+    with pytest.raises(refusal) as refused:
+        await _sent(seam, op)
+    assert type(refused.value) is refusal
+    return refused.value, seam.sent[start:]
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects would run
+@pytest.mark.parametrize(
+    "op", [_upsert_op, _wire_add_op, _batch_op], ids=["upsert", "add", "bulk-add"]
+)
+@UNJUDGED
+async def test_a_scope_that_cannot_judge_the_documents_refuses_the_write_first(
+    monkeypatch: pytest.MonkeyPatch,
+    op: Callable[[], Awaitable[Any]],
+    unjudged: dict[str, Any],
+    refusal: type[namespace_labels.LabelStateUnavailable],
+) -> None:
+    """A labelled write at an address whose live document carries a removal entry, under
+    a label scope that cannot tell whether its caller holds that entry: the scope hides
+    the document though the caller may read it. Fails when the write decides over it as a
+    document its caller is not served, removing it unannounced and landing its row as at
+    an empty address, or when the refusal reads the address first, names it, or differs
+    from the one at an address that holds nothing: it is decided on the scope alone, 503
+    `label_state_unavailable`, the document left live."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, op)
+    _unjudged(monkeypatch, unjudged)
+    served = _doc(HIDDEN[1], namespace=NS, reach_removed=[REMOVAL], superseded_at=None)
+    names[NS][HIDDEN[1]] = served
+    refused, over_document = await _refused(seam, op, refusal)
+    assert names[NS][HIDDEN[1]] == served and len(names[NS]) == 1
+    assert not any("documents." in what for what, _ in over_document)
+    assert HIDDEN[1] not in str(refused)
+    _emptied(docs, seam, names)
+    at_empty, sent = await _refused(seam, op, refusal)
+    assert (str(at_empty), at_empty.extra) == (str(refused), refused.extra)
+    assert over_document == sent
+    assert not names[NS]

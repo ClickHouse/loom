@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth import namespace_labels
 from server.code.domain import draft_doc as dd
 from server.core import label_scope, naming
 from server.core.ch import sequential_reads_active
@@ -689,7 +690,9 @@ async def test_refuse_protected_judges_an_agent_by_the_document_it_is_served(
     passes with no read. Fails when a protected document the agent is not served refuses
     it, naming that document's protector: the write judges that document as none
     (`writes.seen_head`) and holds the draft as at an address that holds nothing, so the
-    check judges it so too, after the same read; a protected prefix still refuses there."""
+    check judges it so too, after the same read. A protected prefix still refuses there,
+    naming the prefix's setter and not that document's protector, as at an empty address
+    under the prefix."""
 
     def doc(uri: str, **over: Any) -> DocumentRow:
         fields: dict[str, Any] = {
@@ -708,7 +711,9 @@ async def test_refuse_protected_judges_an_agent_by_the_document_it_is_served(
     docs = {
         "code-doc:lib": doc("code-doc:lib"),
         "code-doc:hidden": doc("code-doc:hidden", reach_removed=[ENTRY]),
-        "code-doc:svc/hidden": doc("code-doc:svc/hidden", reach_removed=[ENTRY]),
+        "code-doc:svc/hidden": doc(
+            "code-doc:svc/hidden", reach_removed=[ENTRY], protected_by="human:carol"
+        ),
     }
     read: list[str] = []
 
@@ -740,6 +745,61 @@ async def test_refuse_protected_judges_an_agent_by_the_document_it_is_served(
     await code_drafts.refuse_protected("o", "ns", "code-doc:hidden")
     await code_drafts.refuse_protected("o", "ns", "code-doc:other")
     assert read == [*(uri for uri, _ in refusals), "code-doc:hidden", "code-doc:other"]
+
+
+@pytest.mark.parametrize(
+    ("unjudged", "refusal"),
+    [
+        ({"summary_unread": True, "removals_unverified": True}, "LabelStateUnavailable"),
+        ({"unheld": {"ns": (ENTRY,)}, "removals_unverified": True}, "LabelStateUnavailable"),
+        ({"summary_unread": True}, "LabelSetsPastBound"),
+        ({"unheld": {"ns": (ENTRY,)}}, None),
+        ({}, None),
+    ],
+    ids=["unread", "unverified", "past-bound", "leaves-out", "plain"],
+)
+async def test_refuse_unjudged_refuses_on_the_scope_alone(
+    monkeypatch: pytest.MonkeyPatch, unjudged: dict[str, Any], refusal: str | None
+) -> None:
+    """Before anything of a call is read: a label scope of the target that cannot tell the
+    documents its caller reads from those it does not (removals unread or past the
+    bound, or a gate check of a lapsed entry unverified) refuses the code drafter with a
+    label state 503, whatever the address. Fails when such a scope passes, since the write
+    would remove a document its caller reads as one it is not served, when a refusal
+    names the address, reads a document or a hold first, or differs by address, or when
+    a scope that only leaves out removals its caller does not hold is refused."""
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, **unjudged)
+
+    read = AsyncMock()
+    monkeypatch.setattr(code_drafts.documents_repo, "get_one", read)
+    monkeypatch.setattr(code_drafts.writes.legal_holds, "held_set", read)
+    label_scope.install(loader)
+    if refusal is None:
+        await code_drafts.refuse_unjudged("o", "ns")
+        assert not read.called
+        return
+    with pytest.raises(namespace_labels.LabelStateUnavailable) as refused:
+        await code_drafts.refuse_unjudged("o", "ns")
+    assert type(refused.value).__name__ == refusal
+    assert refused.value.extra["reason"] == "label_state_unavailable"
+    assert "ns" not in str(refused.value) and "code-doc" not in str(refused.value)
+    with pytest.raises(type(refused.value)) as again:
+        await code_drafts.write_code_draft(
+            "o",
+            "ns",
+            URI,
+            title="x",
+            content="# x",
+            tags=[],
+            metadata={},
+            change_note="",
+            source_class="derived",
+            expected_draft_sha256=None,
+        )
+    assert (str(again.value), again.value.extra) == (str(refused.value), refused.value.extra)
+    assert not read.called
 
 
 async def test_a_target_row_is_judged_by_its_removals_under_every_per_item_mode(

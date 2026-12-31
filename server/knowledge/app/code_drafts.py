@@ -1,7 +1,7 @@
 """The code drafter's writes and reads of the knowledge plane: a document drafted from
 code is stored only through `write_code_draft`, which holds it as a draft for any caller
 (route `internal:code_draft`), and what to write is decided from `code_draft_states`,
-`refuse_protected` and `refuse_held`."""
+`refuse_unjudged`, `refuse_protected` and `refuse_held`."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal
 
-from server.core import label_scope, naming
+from server.core import label_scope
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
@@ -122,13 +122,12 @@ async def write_code_draft(
     address that holds nothing and answers nothing of that document, and a live one is
     removed under the claim before the draft is written, unannounced, refused 422
     `row_key_held` where a legal hold covers it. Rejecting the draft does not bring it
-    back. The target's holds are read first whatever the address holds
-    (`writes.read_target_holds`), as a labelled write reads them, so a document the
-    caller is not served costs no statement an empty address does not."""
-    scope, _ = await asyncio.gather(
-        label_scope.scope(org, [naming.target_of(namespace)]),
-        writes.read_target_holds(org, namespace),
-    )
+    back. A scope that cannot tell the documents the caller reads from those it does not
+    refuses the write before any row is read (`writes.write_scope`, 503
+    `label_state_unavailable`), and the write reads the target's holds first whatever
+    the address holds, as a labelled write reads them, so a document the caller is not
+    served costs no statement an empty address does not."""
+    scope = await writes.write_scope(org, namespace)
     out = await writes.handle_knowledge_upsert(
         KnowledgeUpsertInput(
             org=org,
@@ -162,6 +161,16 @@ async def write_code_draft(
             drafts_app.review_link(namespace, source_uri, out.draft_id) if out.draft_id else ""
         ),
     )
+
+
+async def refuse_unjudged(org: str, namespace: str) -> None:
+    """Raise the refusal `write_code_draft` answers on the caller's label scope of the
+    target alone (`writes.write_scope`), before anything else of a call is read and before
+    any model is asked: the removals of the org went unread, could not be verified, or are
+    more than one read takes, so the scope may hide a document the caller reads, which the
+    write would remove as one it is not served. 503 `label_state_unavailable` for every
+    address alike, whoever calls."""
+    await writes.write_scope(org, namespace)
 
 
 async def refuse_protected(org: str, namespace: str, source_uri: str) -> None:

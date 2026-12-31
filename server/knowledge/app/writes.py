@@ -39,6 +39,7 @@ from functools import partial
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeGuard
 
+from server.auth import namespace_labels
 from server.auth.machines import is_machine_subject
 from server.core import (
     audit_label,
@@ -1005,14 +1006,38 @@ async def refuse_unserved_held(
         raise _row_key_held()
 
 
-async def read_target_holds(org: str, namespace: str) -> None:
-    """Read the holds of `namespace`'s target for the request (`_target_holds`) whatever
-    the address a write decides over holds, as a labelled write reads them beside the
-    address (`handle_knowledge_upsert_op`): for an in-process writer whose write its
-    request's label scope decides (`code_drafts.write_code_draft`). A write over a
-    document its caller is not served reads them (`_holds_kept`), so without this read it
-    would send one more statement there than at an empty address."""
-    await _target_holds(org, naming.target_of(namespace))
+def refuse_unjudged(scope: LabelScope) -> None:
+    """Refuse a document write under `scope`, its request's label scope of the target,
+    when the scope cannot tell the rows its caller reads from those it does not: the
+    org's removals went unread, or the gate check that holds a lapsed entry could not
+    verify (`removals_unverified`), or the org holds more removals than one read takes
+    (`summary_unread`). The scope then hides rows its caller reads, and the write would
+    decide over such a document as none and remove it unannounced, past its protection,
+    as one its caller is not served. Decided on the scope alone, before any row is read,
+    so the refusal names nothing of a row and every address answers it alike: 503
+    `label_state_unavailable`, sent again once the removals read
+    (`namespace_labels.LabelStateUnavailable`), or past the bound
+    `namespace_labels.LabelSetsPastBound`, which refuses again until the org holds fewer
+    removals."""
+    if scope.removals_unverified:
+        raise namespace_labels.LabelStateUnavailable(
+            "The label removals of the namespace could not be read; nothing was written."
+        )
+    if scope.summary_unread:
+        raise namespace_labels.LabelSetsPastBound(
+            "The org holds more label removals than one read takes; nothing was written."
+        )
+
+
+async def write_scope(org: str, namespace: str) -> LabelScope:
+    """The request's label scope of `namespace`'s target, which a document write decides
+    the rows at its address under (`seen_head`), refused where it cannot tell them apart
+    (`refuse_unjudged`). Every writer that removes a document its caller is not served
+    takes it before it reads a row: `knowledge.upsert`, `knowledge.add`,
+    `knowledge.bulk_add` and the code drafter (`code_drafts`)."""
+    scope = await label_scope.scope(org, [naming.target_of(namespace)])
+    refuse_unjudged(scope)
+    return scope
 
 
 def _row_key_held() -> ValidationError:
@@ -3654,7 +3679,7 @@ async def _write_labelled(
             review_route=review_route,
             stamp=w.stamp,
             before_store=record,
-            scope=await label_scope.scope(org, [target]),
+            scope=await write_scope(org, w.body.namespace),
         )
     except PublicationPending as e:
         if isinstance(e.answer, CommitResult):
@@ -3715,10 +3740,14 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
     hold a labelled row the answer carries no store part in its `Server-Timing`
     (`source_claims.document_pair`, `request_work.withhold_store_parts_in`), decided by the
     org alone: the statements it counts and the bytes they read follow the documents at its
-    address, read before any refusal, which may be ones its caller is not served."""
+    address, read before any refusal, which may be ones its caller is not served. A label
+    scope that cannot tell the documents its caller reads from those it does not refuses
+    the write before any of them is read (`write_scope`)."""
     # A list past its setting is refused before the label reads each of its sources.
     entry = link_targets.LinkEntry(input.source_uri, input.derived_from, input.replaces)
     link_targets.check_lengths([entry], bulk=False)
+    # Refused on the scope alone before any row is read: it may hide rows the caller reads.
+    await write_scope(input.org, input.namespace)
     ctx = write_labels.WriteContext.current(
         input.org,
         input.namespace,
@@ -3960,8 +3989,15 @@ async def handle_knowledge_upsert(
     the writer's; a rewrite keeps the head's. `before_store`: run right before anything of a
     judged and prepared write is stored (a labelled write's label state), so a refused write
     leaves none. `scope`: the request's label scope of the target; a document at the address
-    it does not admit is written over as none (`commit_text`). None is a field of the op."""
+    it does not admit is written over as none (`commit_text`). Before any row is read, a
+    scope that cannot tell those documents apart refuses the write (`refuse_unjudged`), and
+    the target's holds are read whatever the address holds (`_target_holds`), as a labelled
+    write reads them beside the address, so a document the caller is not served costs no
+    statement an empty address does not. None is a field of the op."""
     _refuse_upsert_args(input, stamp, author, moved_from)
+    if scope is not None:
+        refuse_unjudged(scope)
+        await _target_holds(input.org, naming.target_of(input.namespace))
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     input, refused = _with_decisions(input)
     stated = "" if author and author_kind is None else author_kind  # a worker's item: none
@@ -4095,9 +4131,11 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     under the source's claim over the head read there (`commit_text`); with
     `expected_revision`, only over that live revision. An earlier version at the
     address is retired, as an upsert retires it. The caller's label scope of the target,
-    built once, decides over the head before the claim and under it (`seen_head`,
-    `_seen_under_claim`: one the request is not served is written over as none), and the
-    screen reads the decisions on its held values under it. The target's holds are read
+    built once before any row is read and refused where it cannot tell the rows its
+    caller reads from those it does not (`write_scope`), decides over the head before the
+    claim and under it (`seen_head`, `_seen_under_claim`: one the request is not served is
+    written over as none), and the screen reads the decisions on its held values under
+    it. The target's holds are read
     once before the claim whatever the address holds (`_target_holds`), as
     `knowledge.upsert` reads them over the wire: a head the request is not served is
     checked against them (`_holds_kept`), and a read sent only then would tell the caller
@@ -4107,14 +4145,14 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     refusal, as knowledge.upsert's: the reads of the address take the documents there,
     served or not, and their rows and bytes follow them."""
     await request_work.withhold_store_parts_in(input.org)
+    target = naming.target_of(input.namespace)
+    scope = await write_scope(input.org, input.namespace)
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     input, refused = _with_decisions(input)
     stamp = authorship(input)
     embedder = await chunk_embedder()
     writer_kind = await writer_author_kind(stamp)
     input = await _building_on_draft(input, stamp)
-    target = naming.target_of(input.namespace)
-    scope = await label_scope.scope(input.org, [target])
     await _target_holds(input.org, target)
     input, screened = await screened_body(input, scope=scope)
     org, ns, uri = input.org, input.namespace, input.source_uri
@@ -6647,10 +6685,11 @@ async def handle_knowledge_bulk_add(
     together (`_store_bulk_under_claim`); every entry answers its outcome. Each entry is
     screened first (`_screened_entries`). Each entry decides over the document at its
     address as the caller's label scope of the target serves it (`_Bulk.seen`): one the
-    caller is not served is written over as none. A commit not yet published raises its
-    refusal with the answer (`pg_lease.answered`), and with the failure of the links the
-    call sent (`PublicationPending.unapplied`)."""
-    scope = await label_scope.scope(input.org, [naming.target_of(input.namespace)])
+    caller is not served is written over as none, under a scope refused where it cannot
+    tell the documents its caller reads from those it does not (`write_scope`). A commit
+    not yet published raises its refusal with the answer (`pg_lease.answered`), and with
+    the failure of the links the call sent (`PublicationPending.unapplied`)."""
+    scope = await write_scope(input.org, input.namespace)
     b, stored = await _bulk_write(input, scope=scope)
     input = b.input
     uris = [e.source_uri for e in input.entries]
@@ -6993,7 +7032,9 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
     `labels_applied` counts the entries whose `labels` were applied. The batch leaves one
     audit row (`_audit_batch`), each entry written alone its own. A failed read refuses
     the whole call before any write, the target's holds that every entry written alone
-    decides over included (`_target_holds`, read once for them); a 5xx of an entry
+    decides over included (`_target_holds`, read once for them), and so does a label
+    scope that cannot tell the documents its caller reads from those it does not, before
+    any of them is read (`write_scope`); a 5xx of an entry
     written alone fails the call once the batch and every other entry written alone have
     ended, which a retry restates. A write committed but not yet published stops no
     other: once every entry has ended and none failed, the call answers its refusal, which
@@ -7010,6 +7051,8 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
         [link_targets.LinkEntry(e.source_uri, e.derived_from, e.replaces) for e in input.entries],
         bulk=True,
     )
+    # Refused on the scope alone before any row is read: it may hide rows the caller reads.
+    await write_scope(input.org, input.namespace)
     served = await source_claims.served_documents(input.org, input.namespace, uris)
     ctx = write_labels.WriteContext.current(
         input.org,

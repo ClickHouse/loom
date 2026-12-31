@@ -35,6 +35,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import namespace_labels
 from server.core import label_scope
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import (
@@ -68,6 +69,7 @@ from tests.unit.test_hidden_head_write_work import (
     PLAIN,
     REMOVAL,
     THEIRS,
+    UNJUDGED,
     Sent,
     _counted,
     _counted_as,
@@ -75,8 +77,10 @@ from tests.unit.test_hidden_head_write_work import (
     _emptied,
     _held_by_a_hold,
     _op_world,
+    _refused,
     _Seam,
     _sent,
+    _unjudged,
 )
 from tests.unit.test_link_effects import AT, HIDDEN, NS, ORG, _doc
 
@@ -815,3 +819,45 @@ async def test_the_code_drafters_write_judges_a_protected_head_as_its_caller_is_
     assert (out.outcome, out.base_revision) == ("draft", 0)
     assert names[NS][URI].superseded_at is not None
     assert judged and all(prior is None for prior in judged)
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the removal's delete effects would run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("plan", ["model", "no-model"])
+@UNJUDGED
+async def test_a_scope_that_cannot_judge_a_protected_document_refuses_the_code_drafter(
+    monkeypatch: pytest.MonkeyPatch,
+    plan: str,
+    unjudged: dict[str, Any],
+    refusal: type[namespace_labels.LabelStateUnavailable],
+) -> None:
+    """An agent's code draft over a live document a person protected that carries a
+    removal entry, under a label scope that cannot tell whether its caller holds that
+    entry, with a model (every check before the text, then the write) or with none (the
+    write alone). Fails when the drafter decides over that document as one its caller is
+    not served, so that its protection refuses nothing and the draft removes it, or when
+    the refusal judges or reads anything first, names the document or its protector, or
+    differs from the one at an address that holds nothing: it is decided on the scope
+    alone, the document left live and no draft stored."""
+    docs, seam, names, _ = await _world(monkeypatch, _code_draft)
+    judged = _protection_judged(monkeypatch)
+    _unjudged(monkeypatch, unjudged)
+    theirs = _theirs(removed=True, protected_by="human:bob", protected_at=AT)
+    names[NS][URI] = theirs
+
+    async def drafted() -> code_drafts.CodeDraftResult:
+        if plan == "model":
+            await code_drafts.refuse_unjudged(ORG, NS)
+            await code_drafts.refuse_protected(ORG, NS, URI)
+            await code_drafts.refuse_held(ORG, NS, URI)
+        return await _code_draft()
+
+    refused, over_document = await _refused(seam, drafted, refusal)
+    assert names[NS][URI] == theirs
+    assert not seam.tables["document_drafts"]
+    assert (judged, over_document) == ([], [])
+    assert "bob" not in str(refused) and URI not in str(refused)
+    _emptied(docs, seam, names)
+    at_empty, sent = await _refused(seam, drafted, refusal)
+    assert (str(at_empty), at_empty.extra, sent) == (str(refused), refused.extra, [])

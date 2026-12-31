@@ -798,7 +798,8 @@ can be read again. A failed read is logged once until a read succeeds, and tried
 watermark poll interval later rather than on every request. A request with no caller (a
 worker, auth off) has no reader to hide a row from and reads the plain filter; so does a
 process with no loader, such as the CLI. A serving replica reports not ready until the
-loader is installed.
+loader is installed. A document write, which would remove a hidden row its caller may read
+as one it is not served, is refused instead, on the scope alone (`writes.write_scope`).
 
 The condition applies after version resolution: in the `WHERE` of a `FINAL` read, beside the
 fact leg's head test (`fact_sql.head_test_sql`), at the outer level of an `argMax` read, or
@@ -4228,9 +4229,12 @@ builds on no revision, and the live document goes under the write's claim, unann
 when the draft is stored, before any review; a reject does not bring it back. Its
 protection is judged so too, before any model is asked and by the write alike
 (`code_drafts.refuse_protected`): a document the reader is not served refuses no agent 423
-and names no protector. Where a legal hold covers that document the call is refused 422
-`row_key_held` before any model is asked (`code_drafts.refuse_held`), as the write would
-refuse it. The requester's own drafts decide too, served or not, as its write builds on its
+and names no protector, outside a protected prefix, under which the 423 names the prefix's
+setter as at an address that holds nothing. Where a legal hold covers that document the
+call is refused 422 `row_key_held` before any model is asked (`code_drafts.refuse_held`),
+as the write would refuse it. A scope that cannot tell the documents the reader reads from
+those it does not refuses every call before anything is read or a model asked, 503
+`label_state_unavailable` (`code_drafts.refuse_unjudged`), as it refuses the write. The requester's own drafts decide too, served or not, as its write builds on its
 own open draft and answers its own last decision: a rerun at their inputs answers
 `unchanged` or `skipped` and writes nothing, and an `unchanged` row names no draft the
 requester is not served. An index page states no purpose from a draft the reader is not
@@ -7005,6 +7009,16 @@ tombstoned one included.
   columns, original, marks and reusable chunks, which a write under the other name does
   not inherit. A head there the caller is not served is written
   over as none: the write settles, is judged, inherits and answers as over no document.
+  A scope that cannot tell the heads its caller reads from those it does not hides heads
+  the caller reads: the org's removals went unread or are more than
+  `label_removals_max`, or the gate check that holds a lapsed entry could not verify
+  (`summary_unread`, `removals_unverified`). Every write that decides over a head so
+  (`knowledge.upsert`, `knowledge.add`, `knowledge.bulk_add`, the code drafter) is then
+  refused on the scope alone, before it reads a row and whatever its address holds
+  (`writes.write_scope`): 503 `label_state_unavailable`, to be sent again once the
+  removals read, and past the bound `LabelSetsPastBound`, refused again until the org
+  holds fewer. Otherwise such a write would remove a document its caller reads, past that
+  document's protection.
   Under the claim, a head it read that names a person is read whole again as private work
   (`source_claims.heads_under_claim`), and the head is removed unserved before the row is
   stored, as private work with the read of the address after it
