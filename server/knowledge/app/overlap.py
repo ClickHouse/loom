@@ -24,6 +24,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from server.auth import authz
+from server.auth.fail_closed import keeping_unverified
 from server.core.ch import sequential_reads
 from server.core.logging_config import log_value
 from server.knowledge.api.models_sources import KnowledgeSourceOverlap
@@ -171,11 +172,12 @@ async def shown(
     counts = {str(k): v for k, v in stored.items() if type(v) is int and v >= 0}
     rows = await source_store.latest_by_id(src.org, sorted(counts))
     live = [r for r in rows if r.active and r.source_id in counts and counts_shown(r)]
-    readable = set(
-        await authz.readable_among(
-            src.org, [r.namespace for r in live], unverified="source_overlaps_unverified"
+    with keeping_unverified():
+        readable = set(
+            await authz.readable_among(
+                src.org, [r.namespace for r in live], unverified="source_overlaps_unverified"
+            )
         )
-    )
     out = [
         KnowledgeSourceOverlap(
             namespace=r.namespace if r.namespace in readable else "",

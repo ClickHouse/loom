@@ -125,16 +125,28 @@ def test_a_run_is_refused_until_its_drop_its_price_its_corpus_and_its_model_are_
     assert "--texts" in hosted.refusal(_args(*READY, "--model", model))
 
     generator = [*READY, "--corpus", "generator", "--model", model]
-    assert "--rig" in hosted.refusal(_args(*generator))
+    grown = [*generator, "--leg", "growth"]
+    assert "--rig" in hosted.refusal(_args(*grown))
     spec = asdict(corpus.Spec(seed=3))
     checked = [{"name": "rows for recall 0.95", "verdict": "pass", "detail": ""}]
     rig = _file(tmp_path, "rig.json", {"spec": spec, "generator_check": checked})
-    assert hosted.refusal(_args(*generator, "--rig", rig)) is None
-    unchecked = _file(tmp_path, "unchecked.json", {"spec": spec, "generator_check": []})
-    assert hosted.refusal(_args(*generator, "--rig", unchecked)) == (
-        "the rig ran without real vectors, so its generator is unchecked: a corpus drawn "
-        "from it is not evidence"
+    assert hosted.refusal(_args(*grown, "--rig", rig)) is None
+    # The generator is load: one whose check failed or never ran is not refused.
+    failed = [{**checked[0], "verdict": "fail"}]
+    for checks in ([], failed):
+        unchecked = _file(tmp_path, "unchecked.json", {"spec": spec, "generator_check": checks})
+        assert hosted.refusal(_args(*grown, "--rig", unchecked)) is None
+    no_spec = _file(tmp_path, "no_spec.json", {"generator_check": checked})
+    assert hosted.refusal(_args(*grown, "--rig", no_spec)) == (
+        f"{no_spec} names no generator spec: --rig takes the rig's output"
     )
+    # It runs the growth leg alone, whatever its check: no gate keeps a generator's filtered
+    # or latency cells apart from the real corpus's.
+    for extra in ([], ["--leg", "filtered"], ["--leg", "latency"]):
+        argv = [*generator, *extra, "--rig", rig]
+        assert hosted.refusal(_args(*argv)) == (
+            "the generator is load: at H1 it runs the growth leg alone (--leg growth)"
+        )
 
     assert "--hourly-usd" in hosted.refusal(_args(*READY[:-2], "--texts", "c.jsonl"))
     assert "--cloud-org and --service" in hosted.refusal(_args("--hourly-usd", "9"))
@@ -465,18 +477,35 @@ async def test_a_growth_point_records_the_generators_spec_beside_its_facts(
     async def parts(client, ns_id):
         return 3
 
+    tables = {t: {"bytes": 4096, "rows": 380} for t in gates.BYTES_TABLES}
+
+    async def table_bytes(client, org_id, ns_id):
+        entry = run.entries[hosted.FIXED]
+        assert (client, org_id, ns_id) == ("search", entry.org_id, entry.ns_id)
+        return tables
+
     monkeypatch.setattr(hosted, "_lists", lists_of)
     monkeypatch.setattr(hosted, "_clients", clients)
     monkeypatch.setattr(slices, "top_rows", top_rows)
     monkeypatch.setattr(slices, "orders", lambda lists_, queries: "orders")
     monkeypatch.setattr(slices, "records", lambda lists_, orders, ranked, groups: records)
     monkeypatch.setattr(slices, "parts", parts)
+    monkeypatch.setattr(slices, "table_bytes", table_bytes)
 
     await hosted.growth_point(run, 10**5)
 
     [(point, meta)] = run.points
     assert (point.source, point.n) == (run.source.name, 1e5)
-    facts = {"rung": "H1", "rows": 400, "loaded": 350, "lists": 2, "trained_rows": 300, "parts": 3}
+    facts = {
+        "rung": "H1",
+        "rows": 400,
+        "loaded": 350,
+        "lists": 2,
+        "trained_rows": 300,
+        "parts": 3,
+        # Each content table's live rows of the slice, and their compressed bytes.
+        "tables": tables,
+    }
     # `content_scale.py growth` ties a generator's points to the rig that checked its spec.
     assert meta == ({**facts, "spec": asdict(SPEC)} if generator else facts)
     assert run.results["checkpoints"] == [meta]

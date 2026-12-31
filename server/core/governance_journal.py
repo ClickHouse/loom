@@ -1202,6 +1202,7 @@ _PATHS: dict[str, PathRule] = {
             "loom.memory_record_conflicts",
             "loom.memory_doc_stats",
             "loom.memory_reinforcement",
+            "loom.memory_folds",
             "loom.memory_categories",
             "loom.memory_belief_sources",
             "loom.memory_code_links",

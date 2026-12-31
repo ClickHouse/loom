@@ -611,13 +611,11 @@ async def served_revision_heads(
     the newest head the request's label scope admits (`source_claims.served_document_heads`),
     with the size of its text read in the same statement. An address that holds nothing,
     that the read withholds (`copy_freshness.served`) or whose every head the scope leaves
-    out is absent. A head the scope leaves out costs, as in `knowledge.get`, the statements
-    an address that holds nothing costs under the ClickHouse authority, and under the
-    Postgres authority the confirm and purge reads sent for a head in its state. The reads
-    see the caller's own acknowledged write. Each head served is noted on the run's record
-    beside the reply's own rows, with its label columns
-    (`read_receipts.note_served_rows_aside`): every reply that reads it, whichever rows it
-    notes, records the heads' sets."""
+    out is absent. A head the scope leaves out counts, as in `knowledge.get`, the
+    statements an address that holds nothing counts. The reads see the caller's own
+    acknowledged write. Each head served is noted on the run's record beside the reply's
+    own rows, with its label columns (`read_receipts.note_served_rows_aside`): every reply
+    that reads it, whichever rows it notes, records the heads' sets."""
     heads = await source_claims.served_document_heads(org, namespace, list(addresses))
     note_served_rows_aside(heads.values())
     return {

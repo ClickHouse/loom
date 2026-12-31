@@ -29,7 +29,6 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import tenant_pool
 from server.core.datetimes import naive_utc_now
 from server.core.errors import caller_text
 from server.core.single_flight import SingleFlight
@@ -194,13 +193,12 @@ async def _audit(
     again after at most `memory_namespace_health_failure_ttl_s`: it keeps the `stale` health
     it was to replace while that health is younger than twice the TTL, or else is cached as
     None with its reason."""
-    from server.auth.context import org_quota_key
-    from server.core.ch import set_query_tag, set_quota_key
+    from server.auth.context import set_org_keys
+    from server.core.ch import set_query_tag
 
     org, namespace = key
     set_query_tag("memory.namespace_health")
-    set_quota_key(org_quota_key(org))
-    tenant_pool.set_key(org)
+    set_org_keys(org)
     started = time.monotonic()
     retry_s = min(ttl, settings.memory_namespace_health_failure_ttl_s)
     advice_key = stored_advice.AdviceKey(

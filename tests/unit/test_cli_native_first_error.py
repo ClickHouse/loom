@@ -1,5 +1,6 @@
 """The native command lifetime preserves its first failure through owned cleanup."""
 
+import argparse
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -330,6 +331,68 @@ def test_actual_deferred_descendant_and_role_producer_end_before_certificate(nat
     assert native.events.index("descendant") < native.events.index("certificate")
     assert native.gate.quiescent and native.model_gate.active == 0
     assert native.events[-3:] == ["pg", "certificate", "ch"]
+
+
+def test_the_sync_command_ends_both_token_loops_before_its_certificate_and_records_no_root(
+    native, monkeypatch, capsys
+):
+    """`loom knowledge sync` through `run_connected`, with its pass, its status row and
+    the keyring's reader row stood in. Fails when a refresh loop the command started is
+    still running when its participant row is certified retired, or when the command,
+    which holds no workers lease, counts as the leader or writes the root's row on a
+    keyring that holds none."""
+    from server.auth import keyring
+    from server.cli import knowledge as cli
+    from server.knowledge.app import source_sync
+    from server.settings import settings
+
+    loops = ("loom-revocation-refresh", "loom-keyring-refresh")
+    written, announced, at_pass = [], [], {}
+    authority = native.client.query_one
+
+    # The revocation list, the keyring and this host's stopped participants: no row.
+    async def no_rows(_sql, params=None):
+        return []
+
+    async def query_one(sql, params=None):  # the keyring holds no root row
+        return None if "loom.signing_keys" in sql else await authority(sql, params)
+
+    async def insert(table, _rows, **_settings):
+        written.append(table)
+
+    async def announce():  # the keyring loop's reader row, after its root step
+        announced.append(keyring._view.root_row)
+
+    async def one_pass(**_kw):
+        await asyncio.sleep(0)  # both loops run to their first wait
+        running = {t.get_name(): t for t in asyncio.all_tasks() if t.get_name() in loops}
+        for name, task in running.items():
+            task.add_done_callback(
+                lambda t, name=name: native.events.append(
+                    f"{name}:{'cancelled' if t.cancelled() else 'ended'}"
+                )
+            )
+        at_pass.update(running=sorted(running), leader=keyring._is_leader())
+        return source_sync.PassResult()
+
+    native.client.query_all, native.client.insert = no_rows, insert
+    native.client.query_one = query_one
+    # A deployment's host with a root secret of its own: only a workers lease is missing.
+    monkeypatch.setattr(settings, "deployment", True)
+    monkeypatch.setattr(settings, "jwt_secret", "unit-test-root-secret")
+    monkeypatch.setattr(keyring, "_announce_refresh", announce)
+    monkeypatch.setattr(source_sync, "run_sync", one_pass)
+    monkeypatch.setattr(cli, "_record", AsyncMock())
+
+    args = argparse.Namespace(org="org-a", namespace="a", source="", full=False)
+    assert cli._cmd_sync(args) == 0
+    assert at_pass == {"running": sorted(loops), "leader": False}
+    for name in loops:
+        assert native.events.index(f"{name}:cancelled") < native.events.index("certificate")
+    assert native.events[-3:] == ["pg", "certificate", "ch"]
+    # The keyring loop's first round read a keyring with no root row and wrote nothing.
+    assert announced == ["absent"] and written == []
+    assert capsys.readouterr().err == ""
 
 
 @pytest.mark.parametrize("first_class", [SystemExit, KeyboardInterrupt])
