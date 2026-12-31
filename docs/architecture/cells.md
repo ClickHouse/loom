@@ -2450,9 +2450,13 @@ ClickHouse tables (`server/cli/cell_move_content.py`):
   whose service does not answer. No C1 process reaches them again, and without this they
   would keep the org's documents past the backup window erasure counts on.
 - **The passes.** Between the fences a pooled shard both cells hold has two masking passes,
-  compactions, hold release legs and org list checks walking it; each leaves out an org its
-  cell's registry lists in a state that refuses work, so only the cell that serves the org
-  works on its rows.
+  compactions, retired-version purges, hold release legs and org list checks walking it;
+  each leaves out an org its cell's registry lists in a state that refuses work, and every
+  org while its cell gate is shut, when that listing may be older than a fence, so only the
+  cell that serves the org works on its namespaces. The passes' shard-wide steps still run,
+  each with the same result whichever cell runs it: masking deletes the `placement` rows
+  below a dropped namespace's `dropped` row, and compaction deletes done hold waits by age
+  and rewrites and merges parts.
 
 A shard both cells hold is backed up by each cell that backs it up itself, under its own
 directory ([backups](content-shards.md#backups)): until removal an org's dedicated shards

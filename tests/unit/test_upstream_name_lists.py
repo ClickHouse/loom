@@ -13,7 +13,8 @@ way. The worklist's change read finds a change between an identity's versions un
 name and between its versions under both names taken together. Each name's line of a row
 is ended under its own name alone, by a delete or a supersession judged where it lands,
 or by a stated end passing on its newest version: the other name's alive text takes its
-place, and the row leaves when its last line leaves.
+place, and the row leaves when its last line leaves. The worklist's walk takes no edge out
+of a row the reader may not read, so its answer is the same with and without one.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ from server.core import label_scope, naming, pg
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_upstream import UpstreamFlag
-from server.memory.app import decision_targets, upstream, upstream_settle
+from server.memory.app import decision_targets, upstream, upstream_settle, upstream_worklist
 from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.domain.upstream import Edge, Successor, standing_lines
 from server.memory.store import operator_edges, past_time, records, upstream_reads
@@ -1084,12 +1085,18 @@ async def test_a_name_s_line_that_reaches_its_stated_end_hands_the_row_to_the_ot
     )
 
 
-def _recorded(monkeypatch: pytest.MonkeyPatch, ch: KeptCH, sent: list[str]) -> KeptCH:
-    """`ch`, each statement it answers appended to `sent`."""
+def _recorded(
+    monkeypatch: pytest.MonkeyPatch, ch: KeptCH, sent: list[Any], *, with_params: bool = False
+) -> KeptCH:
+    """`ch`, each statement it answers appended to `sent`; with `with_params`, as its text
+    with its whitespace collapsed beside its parameters, sorted, as text."""
     answer = ch.query_all
 
     async def query_all(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
-        sent.append(sql)
+        if with_params:
+            sent.append((" ".join(sql.split()), repr(sorted((params or {}).items()))))
+        else:
+            sent.append(sql)
         return await answer(sql, params, **kw)
 
     monkeypatch.setattr(ch, "query_all", query_all)
@@ -1399,3 +1406,83 @@ async def test_a_holder_s_delete_after_the_kept_version_s_stated_end_restarts_th
         {},
         checked,
     )
+
+
+# A dependent the reader may not read: a record of the kept label set, stored in the
+# shadow, its edge under the namespace's own name; and the key it rests on.
+SECRET, SECRET_ID = "secret", "00000000-0000-0000-0000-00000000000e"
+OTHER, OTHER_ID = "other", "00000000-0000-0000-0000-00000000000f"
+
+
+def _edge_into(from_key: str, to_key: str) -> str:
+    """A `depends_on` edge of the namespace, written at `WRITTEN`."""
+    return (
+        "INSERT INTO loom.operator_edges (org, namespace, from_key, to_key, relation, author, "
+        f"created_at) VALUES ('{ORG}', '{NS}', '{from_key}', '{to_key}', 'depends_on', "
+        f"'human:a', '{WRITTEN:%Y-%m-%d %H:%M:%S}')"
+    )
+
+
+# What each read answers over the reader's rows: the notes and whether the walk was capped,
+# or `memory.health`'s count, its floor and whether the namespace holds a counted edge.
+_WALK_ANSWERS: dict[str, Any] = {
+    "list": ([(DEP, KEY)], False),
+    "count": ([(DEP, KEY)], False),
+    "health": (1, False, True),
+}
+
+
+@pytest.mark.upstream_edges
+@pytest.mark.parametrize("read", sorted(_WALK_ANSWERS))
+async def test_the_walk_answers_and_reads_alike_with_and_without_an_edge_out_of_a_row_hidden_from_it(
+    reader: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, read: str
+) -> None:
+    """The dependent rests on `KEY`, and a row the reader may not read on `OTHER`; both
+    changed after their edges. Fails when the walk takes the hidden row's edge into its
+    prefilter, or into where a window ends: with a prefilter of two keys, `OTHER` fills it
+    and the walk answers capped, where without that row and its edge it answers whole; and
+    with windows of one edge row, the hidden edge row ends a window the reader's edge does
+    not, so the walk sends one statement more. The worklist's list and count and
+    `memory.health`'s count, with its floor, answer the same either way, after the same
+    statements with the same parameters."""
+
+    async def labelled(org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(label_scope, "_labels_possible", labelled)
+    monkeypatch.setattr(upstream_worklist, "SCAN_UPSTREAMS", 2)
+    monkeypatch.setattr(upstream_worklist, "SCAN_ROWS", 1)
+    # Statements on clickhouse-local take longer than the count's slice.
+    monkeypatch.setattr(upstream_worklist, "HEALTH_SLICE_S", 60.0)
+    _no_records(monkeypatch)
+
+    async def walk(hidden: bool) -> tuple[Any, list[tuple[str, str]]]:
+        rows = [
+            _row(NS, V0, "D", key=DEP, agent="d", memory_id=DEP_ID),
+            _row(NS, V1, "A"),
+            _row(NS, V3, "B"),
+            _row(NS, V1, "X", key=OTHER, memory_id=OTHER_ID),
+            _row(NS, V3, "Y", key=OTHER, memory_id=OTHER_ID),
+        ]
+        edges = [_edge_into(DEP, KEY)]
+        if hidden:
+            rows.append(_row(SHADOW, V0, "S", key=SECRET, agent="s", memory_id=SECRET_ID))
+            edges.append(_edge_into(SECRET, OTHER))
+        kept = _kept(tmp_path / str(hidden), *rows)
+        kept.create(ddl("operator_edges"), *edges)
+        sent: list[tuple[str, str]] = []
+        ch = _recorded(monkeypatch, kept, sent, with_params=True)
+        for module in (upstream_reads, past_time, operator_edges):
+            monkeypatch.setattr(module, "_default_client", lambda: ch)
+        if read == "health":
+            count = await upstream_worklist.count_upstream_flagged(ORG, NS, scope=WHOLE_NAMESPACE)
+            return (count.flagged, count.lower_bound, count.edges), sent
+        found = await upstream_worklist.evaluate(
+            ORG, NS, scope=WHOLE_NAMESPACE, slice_s=60.0, mode=read, op="namespace.worklist"
+        )
+        notes = [(f.row.memory_key, f.note.edge.to_key) for f in found.flagged]
+        return (notes, found.capped), sent
+
+    (with_hidden, sent_hidden), (alone, sent_alone) = await walk(hidden=True), await walk(False)
+    assert with_hidden == alone == _WALK_ANSWERS[read]
+    assert sent_hidden == sent_alone

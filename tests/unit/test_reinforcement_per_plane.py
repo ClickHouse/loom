@@ -28,7 +28,7 @@ def _fact(key: str, score: float, base: int = 1) -> dict:
 
 def _folded(**counts: int) -> dict:
     """Each key folded for the memory its row holds (`_apply`), in the row's namespace."""
-    return {("n", "a", "-", k): Folded(n, NOW, f"memory-{k}") for k, n in counts.items()}
+    return {("n", "a", "-", k, f"memory-{k}"): Folded(n, NOW) for k, n in counts.items()}
 
 
 def _apply(rows: list[dict], folded: dict) -> int:

@@ -1730,7 +1730,7 @@ async def _purge_whole(change: _Change, read: _Read, seen: _Seen) -> str:
             )
             change.unasked.update(missed)
             if q is not None:
-                await decision_rederive.purged_whole(org, key, q, CAUSE)
+                await decision_rederive.purged_whole(org, key, q, CAUSE, head=read.head)
     except OverloadedError:
         return "busy"
     return ""
@@ -1771,10 +1771,10 @@ async def _settle(change: _Change, read: _Read, seen: _Seen) -> tuple[str, froze
                 if q is not None and plan.rederived:
                     held = {v.version_id: v.memory_versions for v in fresh.versions}
                     await decision_rederive.queue(org, key, plan, q, CAUSE, held=held)
-            await decision_purge.settle_versions(org, key, plan)
+            await decision_purge.settle_versions(org, key, plan, row=fresh.head)
             await decision_purge.purge_versions(org, key, plan)
             if q is not None:
-                await decision_rederive.after_purge(org, key, q, CAUSE, utc_now())
+                await decision_rederive.after_purge(org, key, q, CAUSE, utc_now(), head=fresh.head)
             if plan.dropped:
                 await decision_sources.drop_edges(
                     org, list(plan.dropped), wait=True, any_state=True

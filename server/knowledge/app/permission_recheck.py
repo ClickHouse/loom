@@ -49,7 +49,7 @@ from typing import Final
 
 from server.auth.jwt import AuthInfo
 from server.core import cut_deadline, request_work
-from server.core.fresh import Fresh, RecheckOutcome
+from server.core.fresh import Fresh, FreshItem, RecheckOutcome
 from server.core.read_envelope import Applied, CoverageNotes
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app import hit_documents
@@ -93,6 +93,34 @@ def one_page() -> Iterator[None]:
         yield
     finally:
         _asked.reset(token)
+
+
+@dataclasses.dataclass
+class Deferred:
+    """Whether a recheck inside `deferring` left a copy unasked that it would have asked
+    its source about (`recheck`)."""
+
+    due: bool = False
+
+
+_deferred: ContextVar[Deferred | None] = ContextVar("loom_recheck_deferred", default=None)
+
+
+@contextmanager
+def deferring() -> Iterator[Deferred]:
+    """Inside the block, in this task and the tasks it starts, a recheck asks no source
+    and keeps nothing for the request: each copy the request holds no outcome for is
+    `unavailable`, as when the deadline is too close to ask, and the record the block
+    yields notes that a source was due to be asked. For a read whose answer the request
+    may not serve (`document_reads._marks_apart`): asking would run a leg, file its
+    `live.leg` audit row and keep its outcome for the request whatever the answer serves,
+    so a read whose answer is served and that left a source unasked is read again."""
+    held = Deferred()
+    token = _deferred.set(held)
+    try:
+        yield held
+    finally:
+        _deferred.reset(token)
 
 
 def _take_ask(most: int) -> bool:
@@ -170,7 +198,9 @@ async def recheck(
     items its renders asked about is `unavailable` with no call, and is not kept, so
     another page of the request asks. At most `RECHECK_CEILING` rechecks are in flight at
     once, the most a round of one search's `recheck_permissions` asks about, so a read
-    that asks about many copies holds no more upstream calls open."""
+    that asks about many copies holds no more upstream calls open. Inside `deferring` it
+    asks nothing and keeps nothing, and notes there when a copy it would ask about is
+    due."""
     reach = broker.request_reach(auth)
     if reach.audience:
         return ["unavailable"] * len(targets)
@@ -183,10 +213,8 @@ async def recheck(
         return reader, bot, row["namespace"], row["source_uri"]
 
     async def one(namespace: str, row: PageDocument) -> RecheckOutcome | None:
-        item = fresh.item_of(org, namespace, row)
-        # A kind with no reader, or a copy outside a mirror, whose audit row would be
-        # filed under the collection: never asked.
-        if item is None or not item.mirrored:
+        item = _asked_item(org, namespace, row)
+        if item is None:
             return "unavailable"
         # Counted before the first await, so concurrent asks never pass `most`; one past it
         # is not kept, so another page of the request asks.
@@ -202,11 +230,24 @@ async def recheck(
     # A leg cut before its upstream call would still file a failed row under the mirror,
     # which the alert counts against the source.
     if todo and broker.reaches_upstream(deadline):
+        if (deferred := _deferred.get()) is not None:
+            deferred.due |= any(
+                _asked_item(org, namespace, row) is not None for namespace, row in todo.values()
+            )
+            return [done.get(at(row), "unavailable") for _, row in targets]
         got = await asyncio.gather(*(one(namespace, row) for namespace, row in todo.values()))
         done.update(
             (key, outcome) for key, outcome in zip(todo, got, strict=True) if outcome is not None
         )
     return [done.get(at(row), "unavailable") for _, row in targets]
+
+
+def _asked_item(org: str, namespace: str, row: PageDocument) -> FreshItem | None:
+    """The copy `row` as `recheck` asks its source about it: one a reader re-reads in a
+    mirror. None for a kind with no reader, or a copy outside a mirror, whose audit row
+    would be filed under the collection: never asked."""
+    item = fresh.item_of(org, namespace, row)
+    return item if item is not None and item.mirrored else None
 
 
 def revoked(auth: AuthInfo | None) -> set[Key]:
@@ -396,9 +437,11 @@ def _unadmitted(refs: Sequence[str], n: int, notes: CoverageNotes) -> list[str]:
 
 __all__ = [
     "RECHECK_TAIL_S",
+    "Deferred",
     "asks",
     "clamp",
     "deadline",
+    "deferring",
     "item_notes",
     "kept_of",
     "left_out",
