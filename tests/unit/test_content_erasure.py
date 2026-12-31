@@ -11,6 +11,7 @@ import random
 import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -23,10 +24,16 @@ from server.erasure.app import saga, saga_steps
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store import mutations, steps_pg
 from server.knowledge.app import content_erasure as ce
-from server.knowledge.app import content_holds, content_writer
+from server.knowledge.app import content_holds, content_move_abort, content_writer
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.content_holds import ShardHolds
-from server.knowledge.store import permission_feeds, shard_erasure, shard_holds, source_keys
+from server.knowledge.store import (
+    content_moves,
+    permission_feeds,
+    shard_erasure,
+    shard_holds,
+    source_keys,
+)
 from server.settings import settings
 from server.workers import pass_context
 from tests.unit.clock_fake import ManualClock
@@ -59,6 +66,17 @@ class _Fakes:
         self.owners: dict[str, str] = {}
         # Whether the holds a read finds have targets that apply to the namespace.
         self.targets = True
+        # The source shards of the namespace's flipped move, the move an abort sets
+        # `aborted`, and the namespace's open move.
+        self.draining: list[int] = []
+        self.aborted: content_moves.Move | None = None
+        self.open: content_moves.Move | None = None
+        # What each read of an aborted move's announced write finds, and the state of its
+        # target shard.
+        self.sending: list[datetime | None] = []
+        self.target_state = "active"
+        # The row the key step finds under its lock, when not the one the step read.
+        self.locked: Directory | None = None
 
 
 @pytest.fixture
@@ -132,8 +150,9 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
         f.calls.append("rule")
         return 0
 
-    async def begin_key_step(_w: Any, entry: Directory) -> None:
+    async def begin_key_step(_w: Any, entry: Directory) -> Directory:
         f.calls.append("key_step")
+        return f.locked or entry
 
     async def end_key_step(_w: Any, entry: Directory) -> None:
         f.calls.append("key_step cleared")
@@ -189,6 +208,41 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
     monkeypatch.setattr(source_keys, "delete_namespace_keys", delete_keys)
     monkeypatch.setattr(permission_feeds, "delete_namespaces", delete_feeds)
     monkeypatch.setattr(content_placement, "insert_placement", insert_placement)
+
+    async def draining(_org: str, _ns: str, _ns_id: int) -> list[int]:
+        return f.draining
+
+    async def abort_move(_w: Any, _org: str, ns: str, _ns_id: int) -> None:
+        f.calls.append("abort_move")
+        f.entries = [
+            Directory(**{**e.__dict__, "state": "active", "target": ()}) for e in f.entries
+        ]
+
+    async def abort(_conn: Any, _org: str, _ns: str, _ns_id: int) -> None:
+        f.calls.append("abort")
+        f.open = f.aborted
+
+    async def open_move(_org: str, _ns: str) -> content_moves.Move | None:
+        return f.open
+
+    async def sending_until(_org: str, _move_id: Any) -> datetime | None:
+        f.calls.append("sending?")
+        return f.sending.pop(0) if f.sending else None
+
+    async def end_aborted(move: content_moves.Move) -> None:
+        f.calls.append(f"ended:{move.step}")
+        f.open = None
+
+    async def read_shard(shard_id: int) -> content_directory.Shard:
+        return content_directory.Shard(shard_id, "pooled", "", "w", "db", f.target_state, 1)
+
+    monkeypatch.setattr(content_directory, "read_shard", read_shard)
+    monkeypatch.setattr(content_moves, "draining", draining)
+    monkeypatch.setattr(content_directory, "abort_move", abort_move)
+    monkeypatch.setattr(content_moves, "abort", abort)
+    monkeypatch.setattr(content_moves, "open_move", open_move)
+    monkeypatch.setattr(content_moves, "sending_until", sending_until)
+    monkeypatch.setattr(content_moves, "end_aborted", end_aborted)
     return f
 
 
@@ -445,14 +499,103 @@ async def test_a_failed_take_hands_back_every_lease_taken_and_changes_nothing(
     assert fakes.calls == ["take:0", "hand_back:0"]
 
 
-@pytest.mark.parametrize("state", ["moving", "restoring"])
-async def test_a_namespace_moved_or_restored_meanwhile_is_dropped_on_a_later_run(
-    fakes: _Fakes, state: str
+def _aborted(target: int = 2) -> content_moves.Move:
+    return content_moves.Move("acme", uuid.uuid4(), "team", 11, TEAM.shards, target, "aborted")
+
+
+async def test_a_moving_namespace_has_its_move_aborted_then_its_target_copy_dropped(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fakes.entries = [Directory(**{**TEAM.__dict__, "state": state})]
+    moving = Directory(**{**TEAM.__dict__, "state": "moving", "target": (ShardRange(0, 1, 2),)})
+    fakes.entries = [moving]
+    fakes.aborted = _aborted()
+    # The write the run announced is still running at the first read, answered at the next.
+    fakes.sending = [datetime.now(UTC) + timedelta(seconds=30), None]
+    monkeypatch.setattr(content_move_abort, "POLL_S", 0.0)
+    assert await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes), saga="s1") == 1
+    assert fakes.calls[:10] == [
+        # Under the namespace's leases, which the move's run holds from its handover on.
+        "take:0",
+        "take:1",
+        "abort_move",
+        "abort",
+        "hand_back:0",
+        "hand_back:1",
+        # The run's last write waited for without the leases, then the target's copy
+        # dropping, which its masking pass drops, and the move ended.
+        "sending?",
+        "sending?",
+        "placement:11:dropping:4",
+        "ended:aborted",
+    ]
+    # Then the namespace drops as any active one does.
+    assert fakes.calls[10:13] == ["take:0", "take:1", "claim:team"]
+    assert "renumber" in fakes.calls
+
+
+async def test_a_move_an_earlier_attempt_aborted_has_its_target_copy_dropped_first(
+    fakes: _Fakes,
+) -> None:
+    fakes.open = _aborted()
+    assert await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes), saga="s1") == 1
+    assert fakes.calls[:4] == ["sending?", "placement:11:dropping:4", "ended:aborted", "take:0"]
+    # A copy already dropping is left as it is: the move only ends.
+    fakes.calls.clear()
+    fakes.holds = [0, 0]
+    fakes.open = _aborted()
+    fakes.placed[11] = content_placement.Placed(7, 11, 4, "dropping", 0, "acme", "team")
+    assert await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes), saga="s1") == 1
+    assert fakes.calls[:3] == ["sending?", "ended:aborted", "take:0"]
+
+
+async def test_an_aborted_move_whose_target_a_restore_replaced_only_ends(
+    fakes: _Fakes,
+) -> None:
+    """No pass reaches a replaced shard, nor any write the move announced to it: the move
+    ends without the wait and without a row on the lost shard, and the step goes on."""
+    fakes.open = _aborted()
+    fakes.target_state = content_directory.REPLACED
+    fakes.sending = [datetime.now(UTC) + timedelta(hours=1)]
+
+    async def lost(shard_id: int) -> str:
+        assert shard_id != 2, "the lost target was reached"
+        return f"shard{shard_id}"
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(content_directory, "writer_client", lost)
+        assert await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes), saga="s1") == 1
+    assert fakes.calls[:2] == ["ended:aborted", "take:0"]
+    assert fakes.open is None and "sending?" not in fakes.calls
+
+
+async def test_a_namespace_moved_away_drops_its_source_copy_too_until_the_moves_drop(
+    fakes: _Fakes,
+) -> None:
+    fakes.draining = [5]
+    assert await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes), saga="s1") == 1
+    assert fakes.calls.count("placement:11:dropping:4") == 2
+
+
+async def test_a_move_that_flipped_while_the_step_waited_for_the_leases_drops_the_target(
+    fakes: _Fakes,
+) -> None:
+    """The key step's read under the leases, not the first one, places the namespace: one
+    that flipped meanwhile is dropped one generation above its flip, on its target and its
+    draining source copy."""
+    fakes.locked = Directory(**{**TEAM.__dict__, "shards": (ShardRange(0, 1, 2),), "generation": 4})
+    fakes.draining = [1]
+    assert await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes), saga="s1") == 1
+    assert fakes.calls.count("placement:11:dropping:5") == 2
+    assert "placement:11:dropping:4" not in fakes.calls
+
+
+async def test_a_namespace_restored_meanwhile_is_dropped_on_a_later_run(
+    fakes: _Fakes,
+) -> None:
+    fakes.entries = [Directory(**{**TEAM.__dict__, "state": "restoring"})]
     with pytest.raises(BackendUnavailableError) as e:
         await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes))
-    assert e.value.extra["reason"] == f"namespace_{state}"
+    assert e.value.extra["reason"] == "namespace_restoring"
     assert fakes.calls == []
 
 
