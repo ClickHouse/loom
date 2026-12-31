@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from datetime import date, datetime
 from typing import Any, Final, NamedTuple, Protocol
@@ -101,6 +101,7 @@ from server.memory.app.upstream import RowRef
 from server.memory.domain.decision_digest import NO_OUTCOME, claims_digest, outcome_digest
 from server.memory.domain.decision_filters import DecisionFilter, passes
 from server.memory.domain.decision_people import (
+    FIELD_KEYS,
     MINING_PROCESS,
     NAME_CHARS,
     People,
@@ -122,7 +123,7 @@ from server.memory.domain.decision_schema import (
     SUCCESS_TAG,
     Basis,
 )
-from server.memory.domain.decision_scope import Scope, decision_key, scope_of, scope_value
+from server.memory.domain.decision_scope import Scope, decision_key, scope_of
 from server.memory.domain.decision_statement import alternatives, memory_value
 from server.memory.domain.entity_kinds import names_entity_address
 from server.memory.domain.graph_quality import MAX_ROW_ENTITIES, canonical_entities
@@ -449,17 +450,19 @@ def _category_tag(category: str) -> str:
 
 
 def _decision_tags(
-    category: str | None, *, outcome_known: bool = False, success: bool | None = None
+    category: str | None, *, outcome_known: bool = False, success: object = None
 ) -> list[str]:
     """The `decision` tags of a decision's memory row: the marker and the category its
     record stores (none for a record that stores none), and after `decision.outcome` the
-    outcome-known mark and its success or failure."""
+    outcome-known mark and its success or failure. `success` is the record's value: a
+    verdict is a boolean, as every read of a decision takes it, and any other value the
+    record stores there tags neither."""
     tags = [DECISION_TAG]
     if category and category.strip():
         tags.append(_category_tag(category))
     if outcome_known:
         tags.append(OUTCOME_KNOWN_TAG)
-        if success is not None:
+        if isinstance(success, bool):
             tags.append(SUCCESS_TAG if success else FAILURE_TAG)
     return tags
 
@@ -736,10 +739,6 @@ def _made_at(at: datetime | None) -> str:
     return (to_naive_utc(at) if at else _now()).isoformat()
 
 
-# The fields a version a source states keeps from the decision's current record.
-_VERSION_KEEPS: Final = frozenset({"category", "scenario", "scope", "origin_item"})
-
-
 def version_payload(
     inp: DecisionRecordInput,
     people: People | None,
@@ -752,9 +751,12 @@ def version_payload(
     fields and the `people` the extractor checked, and the target's scope and item. A
     value it keeps from the target that its field refuses is left out (`svc.restated`),
     so the row's tags and the proposal built from the record follow what it stores."""
+    # What the version keeps from the target, None where the target holds none; every
+    # other value is the statement's.
+    kept = {n: target.get(n) or None for n in ("category", "scenario", "scope", "origin_item")}
     payload: dict[str, Any] = {
-        "category": str(target.get("category") or inp.category).strip(),
-        "scenario": str(target.get("scenario") or inp.scenario).strip(),
+        "category": str(kept["category"] or inp.category).strip(),
+        "scenario": str(kept["scenario"] or inp.scenario).strip(),
         "reasoning": inp.reasoning.strip(),
         "outcome": inp.outcome.strip(),
         "alternatives": svc.clean_alternatives(inp.alternatives),
@@ -762,12 +764,12 @@ def version_payload(
         "decision_maker": (people.decision_maker.name if people and people.decision_maker else ""),
         "run_id": None,
         "made_at": _made_at(said_at),
-        "scope": target.get("scope") or None,
-        "origin_item": target.get("origin_item") or None,
+        "scope": kept["scope"],
+        "origin_item": kept["origin_item"],
     }
     if people is not None:
         payload |= to_record(people)
-    return svc.restated(payload, target, sent=payload.keys() - _VERSION_KEEPS)
+    return svc.restated(payload, sent=payload.keys() - {n for n, v in kept.items() if v})
 
 
 async def check_version_blacklist(org: str, namespace: str, payload: Mapping[str, Any]) -> None:
@@ -844,6 +846,7 @@ async def copy_version(
     key: str,
     record: Mapping[str, Any],
     *,
+    sent: Collection[str],
     tags: Sequence[str],
     said_at: datetime | None,
     source_class: DeclaredSourceClass | None,
@@ -859,8 +862,10 @@ async def copy_version(
     the copy's row a later version is written over, which makes the write conditional, or
     `absent` for the copy's first; `label` the label the copied decision's row stored;
     `carried_pin` the copied decision's pin (`provenance.carried_pin`), None when it holds
-    none. A value of `record` its field refuses is left out of the copy (`svc.restated`)."""
-    payload = svc.restated({k: v for k, v in record.items() if k != "revision"}, record)
+    none. `sent` names the fields of `record` the caller set itself (a narrowing: the
+    copy's `scope` and `origin_item`), which the write judges; any other value of `record`
+    its field refuses is left out of the copy (`svc.restated`)."""
+    payload = svc.restated({k: v for k, v in record.items() if k != "revision"}, sent=sent)
     agent, user_id, session_id = EXTRACTOR_WRITER
     return await _write_decision(
         org=org,
@@ -1105,6 +1110,7 @@ async def handle_decision_record(
         if maker == MINING_PROCESS == input.agent:
             maker = ""  # the extractor is no person, so it never stands in for one
     made_at = _made_at(input.valid_at)
+    kept = _kept_scope(prior)
     payload: dict[str, Any] = {
         "category": input.category.strip(),
         "scenario": input.scenario.strip(),
@@ -1119,10 +1125,15 @@ async def handle_decision_record(
         "answered_via": provenance.answered_via or None,
         "addressed_to": provenance.addressed_to or None,
         "question_id": provenance.question_id or None,
-        **_scope_fields(prior or {}, scope, origin_item),
+        **_scope_fields(kept, scope, origin_item),
     }
+    # Before anything is built from the record: the call set every field but those kept.
+    payload = svc.restated(payload, sent=payload.keys() - kept.keys())
     hint = ""
     if people is None:
+        # Before the people step, which can call a model: a value of a field that step
+        # does not set ends the call here.
+        svc.check_values({k: v for k, v in payload.items() if k not in _PEOPLE_KEYS})
         # The writer decided: the server proved the maker (an answer to a question, or one
         # in its person's session), or the maker is the calling agent or the writing
         # principal.
@@ -1133,8 +1144,6 @@ async def handle_decision_record(
         people = None
     if people is not None:
         payload |= to_record(people)
-    # Before anything is built from the record: the call set every field but these two.
-    payload = svc.restated(payload, prior, sent=payload.keys() - _SCOPE_FIELDS)
     prior_claims = claims_digest(prior) if prior is not None else ""
     # A caller's own decision:proposed tag never stands in for the stage.
     # Compared as a later tags-only write stores it: in lower case.
@@ -1236,20 +1245,21 @@ async def _recorded_at(
     return key, svc.parse_record_json(prior.record_json) if prior is not None else None
 
 
-# The fields a record of a decision keeps from its active record (`_scope_fields`).
-_SCOPE_FIELDS: Final = frozenset({"scope", "origin_item"})
+# The record keys the people step sets (`to_record`), judged once it has run.
+_PEOPLE_KEYS: Final = frozenset(key for keys in FIELD_KEYS.values() for key in keys)
 
 
-def _scope_fields(
-    prior: Mapping[str, Any], scope: Scope, origin_item: str
-) -> dict[str, str | None]:
-    """The record's `scope` and `origin_item`: those of the decision's active record
-    `prior` when it names them, since a decision keeps what it was first written with
-    (`version_payload`), else `scope`'s list origin and `origin_item`; None for none."""
-    return {
-        "scope": scope_value(prior) or scope.value or None,
-        "origin_item": str(prior.get("origin_item") or origin_item) or None,
-    }
+def _kept_scope(prior: Mapping[str, Any] | None) -> dict[str, str]:
+    """The `scope` and `origin_item` the decision's active record `prior` names (None for
+    a new decision): a decision keeps what it was first written with (`version_payload`),
+    so a record written over it sets only the one `prior` names none of."""
+    return {n: str(prior[n]) for n in ("scope", "origin_item") if prior and prior.get(n)}
+
+
+def _scope_fields(kept: Mapping[str, str], scope: Scope, origin_item: str) -> dict[str, str | None]:
+    """The record's `scope` and `origin_item`: those `kept` from the decision's active
+    record (`_kept_scope`), else `scope`'s list origin and `origin_item`; None for none."""
+    return {"scope": scope.value or None, "origin_item": origin_item or None, **kept}
 
 
 _EVIDENCE_UNREAD = (
@@ -1765,7 +1775,7 @@ def _outcome_payload(input: DecisionOutcomeInput, writer: WriterRecord) -> dict[
     if input.success is not None:
         sent["success"] = input.success
     payload = {**held, **sent, "made_at": writer.created_at.isoformat()}
-    return svc.restated(payload, held, sent=sent)
+    return svc.restated(payload, sent=sent)
 
 
 def _outcome_tags(row: MemoryRow, payload: dict[str, Any]) -> list[str]:

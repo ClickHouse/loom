@@ -53,11 +53,15 @@ starts one asyncio task per enabled spec and owns its loop:
   (`trigger = 'manual'`) sets no due time.
 - **A pass a stop cut.** Its row records no wait, so the next pass is due at
   once, plus the same name phase, and resumes from its cursor; a sharded worker
-  on a workers pod with no cursor of its own starts over. When a stop cuts that
-  rerun too, its row records its interval, so a pass that keeps losing the
-  workers lease does not stop the workers every few minutes. A pass that did
-  work in a private source scope records only `ok` or `failed`, at its start,
-  with its interval as its wait, so it waits its interval from that start.
+  on a workers pod with no cursor of its own starts over. A rerun a stop cuts
+  again is due at once too, unless a lapse of the workers lease cut it when a
+  hold of the event loop may have caused the lapse: then it records its
+  interval. A pass a lapse cuts shortly after it held the loop itself is
+  recorded `failed` with `LoopHeld` and waits at least its interval
+  ([background workers](../architecture/failure-and-recovery.md#background-workers)
+  gives the rule). A pass that did work in a private source scope records only
+  `ok` or `failed`, at its start, with its interval as its wait, so it waits its
+  interval from that start.
 - **Boot stagger.** A worker with no recorded pass waits
   `crc32(name) % interval` seconds, a hash stable across processes and
   restarts, so the workers do not all query ClickHouse in the same boot tick. A

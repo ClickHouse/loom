@@ -840,6 +840,14 @@ the method inside the class. This applies to Python `__init__` and JavaScript
 or TypeScript `constructor`. The file order stays the same. An ambiguous match,
 a question about the class itself or a file preview keeps the usual order.
 
+For a question about one Go method, the first result can be a method that
+only returns a call on its receiver. When both searches find it, the default
+ranking can bring the method it calls onto the page. The helper must be a
+unique match from the same file and receiver type in the ranked pool. It
+can take another method's place from that type. The first result and the
+file order stay the same. The displaced method moves to the helper's old
+position in the pool.
+
 A client that still sees inline source can pass `delivered_ranges` to
 `code.search` through HTTP or the SDK. Send at most 16 ranges. Each has a
 repository-relative `path`, inclusive `start_line` and `end_line` (1-based,
@@ -1106,8 +1114,8 @@ results. Use `bodies: "auto"` for the regular page and its cursor.
 
 Over MCP a `code.search` reply lists places unless the call passes
 `bodies: "auto"`, `bodies: "paths"` or `bodies: "preview"`.
-A place has `path`, `start_line`, `end_line`, `symbol`, `kind`, a `reason` and up to
-two matching `lines` of at most 120 characters:
+A place has `path`, `start_line`, `end_line`, `symbol`, `kind` and a `reason`.
+It normally shows up to two matching `lines` of at most 120 characters each.
 
 ```json
 {
@@ -1133,6 +1141,42 @@ two matching `lines` of at most 120 characters:
   and it is the only result or its score is at least twice the second's. The body
   must cover the source span line for line and fit alongside every place before
   MCP adds matching lines.
+- A question about one function's behavior, such as `How does Account.apply_quota reject a request?`,
+  can use the space for matching lines to show more of that function. The name
+  must pick out one result and any written owner must match. A class name can
+  distinguish two methods. MCP keeps the locations in order and tries the
+  indexed source span first, up to 30 lines. A large definition can span chunks.
+  If the span does not fit, MCP can show up to 14 numbered `lines` around a matching branch,
+  assignment or return. A separate option or comment can bring its neighbors too.
+  The lines keep their indentation and source order. A jump in numbers means
+  lines were omitted. Use `code.read` for the surrounding code.
+- When a Python docstring leaves a branch cut off, the excerpt can instead
+  show all nonblank lines after the docstring in the indexed span. It keeps
+  matching documentation. A signature match with default values stays
+  unless the question supplies those arguments by name.
+- Caller questions keep the ordinary matches. For a behavior question, MCP
+  reserves matching lines in possible helpers before expanding the source.
+  Other results can still show matching lines that mention the function by name.
+  A mention alone does not establish a call.
+- A test can supply the inputs. For example,
+  `In my test I await Queue.message(). What happens if the next item is an exception?`
+  can show the method's source. Asking which tests cover it keeps the ordinary matches.
+- When a short Python method takes its result from another method on `self`,
+  MCP can include that method's body too. It must already appear later in the
+  results under the same class and in the same file. Both bodies must fit.
+- For a Go method whose only statement returns a call on its receiver, MCP
+  can show the other method's body in its own place. Both must have the same
+  receiver type and path. When there is room, the helper's `reason` also gives
+  the caller and line of the call.
+- For a Python spelling such as `client.message`, Loom can follow explicit
+  imports through up to two package initializers to a function already on the
+  page. It checks the package files and definition against the indexed commit
+  in the local mirror. This check needs a whole-repository index and an
+  unfiltered search. A wildcard, conflicting binding or unavailable source
+  leaves the ordinary matches in place.
+- This choice fits within the ordinary page's estimated cost. It applies only
+  with a finite budget, one namespace in the results and no `cursor` or `bodies`
+  option. `LOOM_CODE_SEARCH_PLACES_SOURCE_MAX_LINES` caps both forms of extra source.
 - A place also has `description` on the first three results when the index holds one,
   `lessons` when memories are linked to it, `lessons_unread` when the read of them did
   not finish, and `namespace` in a search across repositories. They count toward the
@@ -1142,8 +1186,8 @@ two matching `lines` of at most 120 characters:
 - The places fit 600 tokens by the server's estimate of four characters a token.
   Matching lines leave the last places first, then the last places leave and
   `has_more` is true. A call's `token_budget` replaces the 600; `0` is no limit.
-  The budget bounds the places alone: the op reads every body without one, so a place
-  that fits keeps its lines, and `LOOM_CODE_SEARCH_TOKEN_BUDGET` does not apply.
+  The budget bounds the places alone. The op reads every body without a budget,
+  and `LOOM_CODE_SEARCH_TOKEN_BUDGET` does not apply.
 - The reply has no `next_cursor` unless the call passes `cursor`, a fresh index is
   `as_of.commit` alone, and `abstain` and `matched_files` appear when set. A stale or
   lagging index keeps every `as_of` field.
@@ -1402,6 +1446,12 @@ missing one, and a role that could not be checked answers 503.
 | `code.examples`         | real call sites of a symbol                                                                                                                                                                                                            |
 | `code.setting_facts`    | what the tree says about one ClickHouse setting (declaration, change history, CI randomization); meaningful only for a ClickHouse source tree                                                                                          |
 | `code.rename_plan`      | rename a definition: a diff for `git apply`, and the references the plan could not bind                                                                                                                                                |
+
+In an MCP graph reply, read each edge from `from_symbol` to `to_symbol`.
+When every caller points to the same unambiguous seed, `code.callers` can
+name that destination once in `seed` and omit `to_symbol` on each edge.
+`code.callees` keeps the destination on the edge even for a single call.
+When different symbols share a name in the reply, their IDs distinguish them.
 
 `code.callers` / `code.callees` take `min_confidence` to drop parser-tier edges below a
 grade (compiler edges are always 1.0). `candidate_sites` lists apart from the edges the

@@ -17,6 +17,7 @@ from typing import Any, Final, Literal
 from fastapi import HTTPException
 
 from server.auth.authz import row_in_scope
+from server.auth.context import current_auth
 from server.core import label_scope, naming, request_work
 from server.core.ch import decision_reads
 from server.core.datetimes import as_aware_utc, utc_now
@@ -296,24 +297,25 @@ async def cited_heads(
 async def removal_effects(
     org: str, doc_namespace: str, uris: Sequence[str]
 ) -> dict[str, tuple[int, int]]:
-    """uri → (unfrozen, frozen): the served decisions mined from it that its removal would
-    retire or delete, and those it would keep as "source gone". A key with another live
-    document, an unknown author, an earlier incarnation's edge here, a namespace the
-    caller may not read, or a row the caller's label scope leaves out (`_admitted_heads`)
-    counts in neither."""
+    """uri → (unfrozen, frozen): the decisions mined from it whose row the caller is served
+    that its removal would retire or delete, and those it would keep as "source gone". A
+    key with another live document, an unknown author, an earlier incarnation's edge here,
+    a namespace the caller may not read, or a row the caller's label scope leaves out
+    (`_admitted_heads`) counts in neither. With a caller, the request's store figures are
+    held back before the first read (`_hold_figures`)."""
     if len(uris) > REMOVAL_EFFECTS_MAX:
         raise ValueError(f"at most {REMOVAL_EFFECTS_MAX} documents per removal preview")
     counts = dict.fromkeys(uris, (0, 0))
     called = set(uris)
+    if called:
+        _hold_figures()
     mined: dict[MemoryKey, list[LineageEdge]] = defaultdict(list)
     for e in await store.edges_of_documents(org, doc_namespace, list(called)):
         if e.state in _SERVED_EDGES:
             mined[e.key].append(e)
-    readable = {
-        ns: await row_in_scope(org, ns, Role.VIEWER) for ns in sorted({k[0] for k in mined})
-    }
+    readable = await _readable(org, {k[0] for k in mined})
     heads = await _admitted_heads(
-        org, [k for k in mined if readable[k[0]]], include_tombstoned=False
+        org, [k for k in mined if k[0] in readable], include_tombstoned=False
     )
     frozen = await _frozen_alone(org, doc_namespace, called, mined, heads)
     for k, is_frozen in frozen.items():
@@ -341,10 +343,9 @@ async def _admitted_heads(
     not served answers as a key with no row, and no later read or write asks for it. A
     count reports on the namespace's rows, so the scope lets in no version a publication
     request names (`without_requested`). The scope of every target of `keys` is read
-    before the heads, whatever the read finds, a namespace the caller may not read
-    included: the loader builds it as for any other, and memory.restore reads its key
-    under the same scope. The heads read reads a row before it is judged, so each scope
-    and the org decide, before it, whether the request holds its store figures back
+    before the heads, whatever the read finds; memory.restore reads its key under the
+    same scope. The heads read reads a row before it is judged, so each scope and the org
+    decide, before it, whether the request holds its store figures back
     (`request_work.withhold_store_parts_under`)."""
     scopes = {
         ns: label_scope.without_requested(await label_scope.scope(org, [ns]))
@@ -358,6 +359,15 @@ async def _admitted_heads(
         for k, row in found.items()
         if label_scope.admits(row, scopes[naming.target_of(k[0])], table="loom.memory")
     }
+
+
+def _hold_figures() -> None:
+    """With a caller, hold the request's store figures back before the first read of the
+    edges at a document's address: they are of decisions in any namespace and of any
+    label, so the statements, rows and bytes would tell one it is not served from none.
+    With no caller (a worker, auth off) no row is hidden."""
+    if current_auth() is not None:
+        request_work.withhold_store_parts()
 
 
 async def _frozen_alone(
@@ -706,7 +716,8 @@ async def mark_source(
 
 
 async def _readable(org: str, namespaces: Collection[str]) -> set[str]:
-    """The namespaces the caller may read: a count never names a decision it may not."""
+    """The namespaces the caller may read: a count never names a decision in another
+    (`_admitted_heads` then leaves out the rows of these it is not served)."""
     return {
         ns
         for ns in sorted(namespaces)
@@ -724,9 +735,11 @@ async def restorable_counts(
     and the `live` edges of the served unfrozen rows the cascade will retire for it
     (restorable until the deletion plus the window). An earlier incarnation's edge
     restores nothing, a frozen row is kept rather than retired, and an edge marked for
-    privacy is purged: none of them counts."""
+    privacy is purged: none of them counts. With a caller, the request's store figures
+    are held back before the first read (`_hold_figures`)."""
     if not deleted:
         return {}
+    _hold_figures()
     edges = [
         e
         for e in await store.edges_of_documents(org, doc_namespace, list(deleted))
@@ -772,32 +785,42 @@ RestoreOutcome = Literal["restored", "replaced", "expired", "deferred"]
 async def restore_for_document(
     org: str, doc_namespace: str, source_uri: str
 ) -> tuple[int, int, int]:
-    """(restored, replaced, expired) of the decisions the cascade retired for this
-    document, counted for readable decision namespaces only (one the caller may not read
-    is restored all the same). Reads only `retired` edges (never a refused one) and skips
-    those with their own privacy cause, which the cascade purges. An earlier
-    incarnation's edge counts `replaced`: memory.restore restores the key's head, a later
-    row mined from another document. So does a decision whose row the caller's label
-    scope leaves out (`_admitted_heads`), as a key with no row: memory.restore, which
-    reads the key under that scope, would restore none of it, and nothing is read or
-    written for it. A restore that failed counts in none: its edge stays `retired` and
-    the lineage worker revives the row (R3)."""
+    """(restored, replaced, expired) of the decisions the cascade retired for this document
+    whose row the caller is served, at most RESTORE_DECISIONS_MAX of them in key order:
+    those it restores and counts. A retired decision the caller is not served, in a
+    namespace it may not read or left out by its label scope (`_admitted_heads`), is
+    neither restored nor counted, and no audit row names it: memory.restore restores no
+    row its caller is not served, and the cascade's next pass revives it only while an own
+    edge's retirement is within MEMORY_RESTORE_WINDOW and `decision_cascade_enabled` is on
+    (R3). Reads only `retired` edges (never a refused one) and skips those with their own
+    privacy cause, which the cascade purges. An earlier incarnation's edge counts
+    `replaced`: memory.restore restores the key's head, a later row mined from another
+    document. An edge whose row is gone counts in none, as in `restorable_counts`, and so
+    does a restore that failed: its edge stays `retired`, and the cascade's next pass
+    revives the row under the same conditions (R3). With a caller, the request's store
+    figures are held back before the first read (`_hold_figures`)."""
+    _hold_figures()
     edges = [
         e
         for e in await store.edges_of_documents(org, doc_namespace, [source_uri])
         if e.state == "retired" and e.cause not in PRIVACY_CAUSES
-    ][:RESTORE_DECISIONS_MAX]
+    ]
     if not edges:
         return 0, 0, 0
     readable = await _readable(org, {e.key[0] for e in edges})
-    heads = await _admitted_heads(org, {e.key for e in edges}, include_tombstoned=True)
+    heads = await _admitted_heads(
+        org, {e.key for e in edges if e.key[0] in readable}, include_tombstoned=True
+    )
+    # The cap is taken after the decisions the caller is not served are left out, so none
+    # of them takes the place of one it is served.
+    served = sorted((e for e in edges if e.key in heads), key=lambda e: (e.key, e.memory_id))
+    counted = served[:RESTORE_DECISIONS_MAX]
     sem = asyncio.Semaphore(RESTORE_CONCURRENCY)
     versions: dict[MemoryKey, int] = {}
 
     async def one(e: LineageEdge) -> RestoreOutcome:
-        head = heads.get(e.key)
-        if head is None or str(head.memory_id) != e.memory_id:
-            return "replaced"  # an earlier edge, or the row is gone or not served
+        if str(heads[e.key].memory_id) != e.memory_id:
+            return "replaced"  # an earlier incarnation's edge
         async with sem:
             try:
                 return await _restore_one(org, e, versions)
@@ -807,17 +830,16 @@ async def restore_for_document(
                 return "deferred"
 
     async with asyncio.TaskGroup() as group:
-        tasks = [group.create_task(one(e)) for e in edges]
+        tasks = [group.create_task(one(e)) for e in counted]
     results = [t.result() for t in tasks]
-    restored = [e for e, r in zip(edges, results, strict=True) if r == "restored"]
+    restored = [e for e, r in zip(counted, results, strict=True) if r == "restored"]
     # Conditional on each edge's read version: one stamped since the read stays as
     # stored, and the cascade judges it.
     await store.set_edge_state(
         restored, state="live", judged_version={e.key: versions.get(e.key, 0) for e in restored}
     )
     await _audit_restored(org, restored)
-    counted = [r for e, r in zip(edges, results, strict=True) if e.key[0] in readable]
-    return counted.count("restored"), counted.count("replaced"), counted.count("expired")
+    return results.count("restored"), results.count("replaced"), results.count("expired")
 
 
 async def _restore_one(org: str, e: LineageEdge, versions: dict[MemoryKey, int]) -> RestoreOutcome:

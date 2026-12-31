@@ -21,12 +21,14 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
+from server.auth import namespace_labels
 from server.auth.authz import Role, note_admitted, row_reach
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.auth.reach import note_withheld, withheld_held
 from server.code.domain.index.repo_documents import repo_document_of
-from server.core import ch_params, request_work
+from server.core import ch_params, naming, request_work
+from server.core.ch import uncounted_in_request
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.read_envelope import WithheldReason
 from server.knowledge.api.models_anchors import DerivedFromIn
@@ -44,7 +46,7 @@ from server.knowledge.domain.document_links import (
 )
 from server.knowledge.domain.mark_notes import refusal_text
 from server.knowledge.store import document_links, document_parses, documents
-from server.knowledge.store.document_links import BOTH_KINDS
+from server.knowledge.store.document_links import BOTH_KINDS, LinkRow
 from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
 from server.observability.invocation import call_transport
 from server.settings import settings
@@ -185,6 +187,49 @@ async def readable(org: str, targets: Iterable[Address], *, verified: bool = Fal
     wanted = set(targets)
     reach = await _reach(org, (ns for ns, _ in wanted), verified=verified)
     return await _not_withheld(org, (t for t in wanted if reach[t[0]]))
+
+
+async def replacing(org: str, docs: Iterable[Address], *, judged: bool) -> list[LinkRow]:
+    """The live replaces edges naming one of `docs`, at most `NAMING_MAX`: what decides
+    whether a live document replaces one a write plans marks for or raises a source part
+    on, and whose marks or sources its effects close or observe. With `judged`, for a
+    write's own planning and effects, an edge counts only when the label scope of the
+    request's caller over its declaring document's own namespace admits that document
+    (`namespace_labels.each_scope_apart`), the edges it leaves out judged in the read so
+    they take no place of the limit: a write whose only replacer is hidden from its writer
+    answers and writes as for a document no one replaces. Without `judged` (a leg that
+    writes for no one: the follow leg, the links leg), or with no caller, every live edge
+    counts, whatever its declaring document's label. Inside a request the reads count in
+    none of its work (`uncounted_in_request`) and the scope builds note nothing on it, as
+    rows the caller may not read decide them, but the unverified mark of a build that
+    failed (`namespace_labels.each_scope_apart`)."""
+    wanted = sorted(set(docs))
+    if not wanted:
+        return []
+    if not judged or current_auth() is None:
+        with uncounted_in_request():
+            return await document_links.naming(
+                org, wanted, kind="replaces", limit=document_links.NAMING_MAX
+            )
+    with uncounted_in_request():
+        declaring = await document_links.declaring_namespaces(org, wanted, kind="replaces")
+    scopes = await namespace_labels.each_scope_apart(org, {naming.target_of(n) for n in declaring})
+    if not scopes:
+        return []
+    with uncounted_in_request():
+        return await document_links.naming(
+            org,
+            wanted,
+            kind="replaces",
+            limit=document_links.NAMING_MAX,
+            declared_under=list(scopes.values()),
+        )
+
+
+async def replaced(org: str, docs: Iterable[Address], *, judged: bool) -> set[Address]:
+    """Those of `docs` a live replaces edge that counts names (`replacing`)."""
+    edges = await replacing(org, docs, judged=judged)
+    return {(e["target_namespace"], e["target_uri"]) for e in edges}
 
 
 @dataclass(frozen=True)
