@@ -6877,7 +6877,9 @@ the clock. A listing's or a file's refusal is an item's access and starts no clo
 purge files one `knowledge.source.copies_purged` audit row, with cause `source_removed`
 or `credential_revoked`
 ([revocation of a rolling source](../architecture/source-governance.md#revocation-of-a-rolling-source)).
-A regression suite cannot pin a rolling source's document (`pin_rolling`,
+A reader whose labels may hide one of the namespace's documents reads the receipt without
+its counts, and so does anyone but a namespace admin when the source's copies were in the
+namespace's mirror. A regression suite cannot pin a rolling source's document (`pin_rolling`,
 [regression suites](regression-suites.md)).
 
 ### Source failures and the worker's health
@@ -7886,9 +7888,11 @@ time under the namespace's sources lease, a held document waiting for its hold's
 `sync.revoked_purge_at` says when that is due. A copy the source had already retired stays
 restorable until its restore window ends. The first turn that finds no live copy left
 writes one `knowledge.source.copies_purged` audit row naming the source, the cause and
-the documents removed and deferred. A rotation, a turn whose token passes, or a refusal
-with any other word clears the clock; a turn with no answer about the token keeps it
-([when the token is revoked](../guides/slack-channels.md#when-the-token-is-revoked)).
+the documents removed and deferred. A reader whose labels may hide one of the namespace's
+documents reads the receipt without its counts, and so does anyone but a namespace admin
+when the source's copies were in the namespace's mirror. A rotation, a turn whose token passes, or a
+refusal with any other word clears the clock; a turn with no answer about the token keeps
+it ([when the token is revoked](../guides/slack-channels.md#when-the-token-is-revoked)).
 
 **Rate limits and bounds.** Each method draws from the source's budget at Slack's
 published tier for it. A `Retry-After` ends the turn `rate_limited` and pauses the

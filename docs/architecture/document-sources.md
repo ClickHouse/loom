@@ -6877,10 +6877,10 @@ changed since `revoked_since` in states `removed` and `purged` (`removed`) and
 `deferred` (`deferred`), `done_at`, and `mirrored`, true when the source's copies are in
 the namespace's mirror. A reader whose labels may hide a row of the namespace reads both
 counts null, and so does anyone but an admin of the namespace when `mirrored` is not false
-([reading labelled rows](labels.md#reading-labelled-rows)).
-Right after the row it sets `revoked_purged_at`
-under the sources lease, while the stored `revoked_since` is unchanged, rather than with
-the turn's state at its end, so a later failure of the turn does not lose the mark. A
+([reading labelled rows](labels.md#reading-labelled-rows)). Right after the row it sets
+`revoked_purged_at` under the sources lease, while the stored `revoked_since` is
+unchanged, rather than with the turn's state at its end, so a later failure of the turn
+does not lose the mark. A
 receipt that could not be written is written by a later turn; only a failure between the
 row and its mark writes the row a second time.
 
