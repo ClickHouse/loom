@@ -34790,8 +34790,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_draft_author_label.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1114. **A search trace row names the row each key came from, and a read judges each hit by
-      that row** (`533_search_trace_returned_rows.sql` adds
+1320. **A search trace row names the row each key came from, and a read judges each hit by
+      that row** (`552_search_trace_returned_rows.sql` adds
       `loom.search_trace_log.returned_rows`, default `[]`; no setting, no wire field). N
       writes, for each key of `returned_keys` and in its order, the namespace the hit's row
       is stored in (a labelled row's derived shadow) and the memory id the search's head
@@ -34801,7 +34801,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `memory.search_trace_log`, `run.get`, `run.complete` and `memory.outcome_run` on N
       judge a hit by the row its trace row names (`key_holders.trace_hits_read`), serve no
       hit of a row stored in another namespace, and serve a hit with no row named, such as
-      each hit of a row N-1 or a build before 533 logged and each recalled key a run's row
+      each hit of a row N-1 or a build before 552 logged and each recalled key a run's row
       stores, only to a reader whose labels hide no row of the namespace and its shadow
       (`LabelScope.hides_none_of`, with the shadow's label sets read again past the
       replica's copy, and no shadow row of a set no longer stored), and then, for a memory
