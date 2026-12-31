@@ -5018,7 +5018,11 @@ requested run counts what its caller was answered. A scheduled run's row, which 
 caller, counts what each copy at a candidate's key decided, a copy no request reads
 included. Its count of stopped copies covers those under the destination's own name.
 Either row's `pending` counts only the undecided proposals every reader of the destination
-reads, which carry no label ([copy rules](copy-rules.md#answer)). `erasure.export` reads
+reads, which carry no label ([copy rules](copy-rules.md#answer)). The
+`curator.opinions_request` row of a filed request names no proposal and counts those it
+asks about in `asked`, `passed_over` and its estimate, so it carries the entry of each
+labelled proposal it asks about ([filing a request](curator.md#filing-a-request)); a
+proposal it passes over counts as a missing id does. `erasure.export` reads
 no shadow (every export read leaves the reserved names out), but it reads the label
 columns of the memory rows it exports, so its row carries the entry of each `high` row
 there that carries a removal. A subject whose rows carry no label stores no `row_labels`.

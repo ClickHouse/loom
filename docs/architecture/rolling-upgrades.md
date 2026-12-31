@@ -34376,6 +34376,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_restore_labelled_key.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1306. **The audit row of a filed `curator.opinions_request` carries the label of each
+      proposal it asks about** (no migration, no setting, no stored form, no wire field;
+      `curator_requests._plan`, `curator.chosen_rows`). N's row carries in `row_labels`
+      the entry of each proposal stored with a label that its `asked`, `passed_over` and
+      estimate count, read with the chosen rows in the same statement. N-1's carries
+      none, and every reader of the namespace is served it, counts of a proposal its
+      label scope hides included. Both builds judge `row_labels` the same way, so a row is
+      served alike by either build, and only the rows each build writes differ. Rows
+      already written, by N-1 or before the upgrade, are not rewritten. Both builds answer
+      the same body and file the same request row. A rollback needs no step, and no
+      operator step is needed. `tests/unit/test_curator_requests.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

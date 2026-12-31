@@ -19,7 +19,9 @@ holds every revision the namespace committed (`pg_validation.published_reads`); 
 that wait, or with Postgres down, the call answers that 503.
 
 The request row holds ids, keyed hash prefixes and counts. The requester is named in
-the audit row alone, which holds counts and the request's id (docs/architecture/curator.md).
+the audit row alone, which holds counts and the request's id, and carries the label of
+each proposal asked about that is stored with one, so that no reader the label hides is
+served counts of it (docs/architecture/curator.md).
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.core import audit_label
 from server.core.ch import sequential_reads
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.leases import LeaseBusy, cluster_lease
@@ -86,6 +89,9 @@ class _Plan:
     chosen: list[tuple[str, str]] = field(default_factory=list)
     # The cut text of each proposal asked about, in the order of `asked`.
     texts: list[str] = field(default_factory=list)
+    # Every row read of each proposal asked about: what the counts and the estimate of
+    # the audit row turn on. A proposal passed over counts as a missing id does.
+    counted: list[Mapping[str, Any]] = field(default_factory=list)
 
 
 async def handle_curator_opinions_request(
@@ -132,6 +138,7 @@ async def _request(input: CuratorOpinionsRequestInput) -> CuratorOpinionsRequest
             "estimate_calls": estimate.calls,
             "estimate_usd": estimate.usd,
             "priced": estimate.priced,
+            **audit_label.subject_field(*plan.counted),
         },
     )
     return out.model_copy(update={"request_id": request_id, "state": codes.REQUEST_QUEUED})
@@ -250,6 +257,8 @@ async def _plan(
         plan.asked.append(CuratorAsked(memory_id=memory_id, memory_key=row["memory_key"]))
         plan.chosen.append((memory_id, prefix))
         plan.texts.append(text or "")
+    asked = {a.memory_id for a in plan.asked}
+    plan.counted = [r for r in found if r["id"] in asked]
     return plan
 
 

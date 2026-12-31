@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from server.core import pg
+from server.core import audit_label, label_scope, naming, pg
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.leases import LeaseBusy
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
@@ -658,12 +658,54 @@ async def test_the_plan_writes_no_audit_row_and_an_applied_request_writes_one(
                 "estimate_calls": 2,
                 "estimate_usd": plan.estimate.usd,
                 "priced": True,
+                audit_label.FIELD: [],
             },
         }
     ]
     stored = json.dumps([world.audits, metadata])
     assert "deploy/fact" not in stored and "PROPOSAL-MARK" not in stored
     assert not any(_id(n) in json.dumps(world.audits) for n in (1, 2, 3))
+
+
+async def test_the_audit_row_carries_the_label_of_each_proposal_it_asks_about(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the audit row of a filed request counts a proposal stored with a label
+    and does not carry that label: `audit.list` would serve its `asked`, `passed_over` and
+    estimate to a reader whose label scope hides the proposal. A labelled proposal passed
+    over counts as a missing id does, so its label rides no row, and a request that asks
+    about no labelled proposal stores no label."""
+    shadow = naming.shadow_of(NS)
+    asked = {"namespace": shadow, "input_namespaces": ["fin#0"], "label_set_id": 7}
+    passed = {"namespace": shadow, "input_namespaces": ["hr#0"], "label_set_id": 8}
+    world.proposals = [_proposal(1, **asked), _proposal(2), _proposal(3, high=True, **passed)]
+    sent = await _call([_id(1), _id(2), _id(3)], dry_run=False)
+    assert [a.memory_id for a in sent.asked] == [_id(1), _id(2)]
+    (row,) = world.audits
+    label = {**asked, "reach_removed": []}
+    assert row["subject"][audit_label.FIELD] == [label]
+    subject = json.dumps(audit_label.stored_subject(ORG, NS, row["subject"]), sort_keys=True)
+
+    def reads(scope: label_scope.LabelScope) -> None:
+        async def load(org: str, targets: Any) -> label_scope.LabelScope:
+            return scope
+
+        monkeypatch.setattr(label_scope, "_loader", load)
+
+    reads(label_scope.LabelScope(targets=(NS,), shadows={shadow: (7,)}))
+    assert await audit_label.served(ORG, [subject]) == [True]
+    for scope in (
+        label_scope.LabelScope(targets=(NS,)),
+        label_scope.LabelScope(targets=(NS,), shadows={shadow: (8,)}),
+    ):
+        reads(scope)
+        assert await audit_label.served(ORG, [subject]) == [False]
+
+    world.audits.clear()
+    world.requests.clear()
+    await _call([_id(2), _id(3)], dry_run=False)
+    (row,) = world.audits
+    assert audit_label.FIELD not in audit_label.stored_subject(ORG, NS, row["subject"])
 
 
 async def test_the_wait_is_the_workers_tick(world: _World) -> None:
@@ -722,16 +764,28 @@ def _memory(n: int, **kw: Any) -> str:
         "memory_id": f"'{_id(n)}'",
         "content_sha256": f"'{_sha(n)}'",
         "tombstoned_at": "now()" if kw.get("deleted") else "NULL",
+        "input_namespaces": str(kw.get("input_namespaces", [])),
+        "label_set_id": str(kw.get("label_set_id", 0)),
     }
     return f"INSERT INTO loom.memory ({', '.join(cols)}) VALUES ({', '.join(cols.values())})"
 
 
 @needs_clickhouse
-async def test_the_statement_reads_the_chosen_pending_rows_with_their_mark_and_scope() -> None:
+async def test_the_statement_reads_the_chosen_pending_rows_with_their_mark_scope_and_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Fails when the chosen-rows statement returns a row of another namespace, a
-    decided or a deleted one or one that was not named, drops a row for its mark or its
-    scope, misreads either flag, or names the value column."""
+    decided or a deleted one, one that was not named or one of a label set the caller
+    does not read, drops a row for its mark or its scope, misreads either flag, names
+    the value column, or answers a row without the name it is stored under and its label
+    columns, which the filed request's audit row carries."""
     assert "value" not in store._CHOSEN_ROWS_SQL
+    shadow = naming.shadow_of(NS)
+
+    async def load(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=(NS,), shadows={shadow: (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
     ch = LocalCH(
         ddl("memory"),
         "SYSTEM STOP MERGES loom.memory",
@@ -744,9 +798,18 @@ async def test_the_statement_reads_the_chosen_pending_rows_with_their_mark_and_s
         _memory(6, version=2, deleted=True),
         _memory(7, ns="other"),
         _memory(8),
+        _memory(9, ns=shadow, input_namespaces=["fin#0"], label_set_id=7),
+        _memory(10, ns=shadow, input_namespaces=["hr#0"], label_set_id=8),
     )
-    rows = await store.chosen_rows(ORG, NS, [_id(n) for n in range(1, 8)], ch=ch)
-    marks = ((1, False, False), (2, True, False), (3, False, True), (4, False, True))
+    rows = await store.chosen_rows(ORG, NS, [_id(n) for n in (*range(1, 8), 9, 10)], ch=ch)
+    plain = {"namespace": NS, "input_namespaces": [], "label_set_id": 0}
+    marks = (
+        (1, False, False, plain),
+        (2, True, False, plain),
+        (3, False, True, plain),
+        (4, False, True, plain),
+        (9, False, False, {"namespace": shadow, "input_namespaces": ["fin#0"], "label_set_id": 7}),
+    )
     assert sorted(rows, key=lambda r: r["id"]) == [
         {
             "id": _id(n),
@@ -755,7 +818,9 @@ async def test_the_statement_reads_the_chosen_pending_rows_with_their_mark_and_s
             "content_sha256": _sha(n),
             "high": high,
             "scoped": scoped,
+            **label,
+            "reach_removed": [],
         }
-        for n, high, scoped in marks
+        for n, high, scoped, label in marks
     ]
     assert await store.chosen_rows(ORG, NS, [], ch=ch) == []

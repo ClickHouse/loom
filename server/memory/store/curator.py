@@ -917,7 +917,8 @@ _OPINION_TEXTS_SQL = """
 _CHOSEN_ROWS_SQL = """
     SELECT toString(memory_id) AS id, memory_key, version, content_sha256,
            sensitivity = 'high' AS high,
-           (user_id != '-' OR session_id != '-') AS scoped
+           (user_id != '-' OR session_id != '-') AS scoped,
+           namespace, input_namespaces, label_set_id, reach_removed
     FROM loom.memory FINAL
     WHERE org = {org:String} AND /*label*/
       AND memory_id IN {ids:Array(UUID)}
@@ -931,9 +932,11 @@ async def chosen_rows(
 ) -> list[dict[str, Any]]:
     """The namespace's pending proposals among `ids`, each a UUID: each with its `id`,
     `memory_key`, live `version`, the stored `content_sha256` as text, whether it is
-    marked `high` and whether it is `scoped`, filed under a user or a session. An id of
-    a decided or deleted row, or of another namespace, answers nothing. No value is
-    read."""
+    marked `high` and whether it is `scoped`, filed under a user or a session, and the
+    `namespace` it is stored under with its label columns, which the audit row of a
+    filed request carries (`audit_label.subject_field`). An id of a decided or deleted
+    row, of another namespace, or of a row the caller's label scope leaves out, answers
+    nothing. No value is read."""
     if not ids:
         return []
     params: dict[str, Any] = {"org": org, "ids": list(ids), "lim": len(ids)}
@@ -949,6 +952,10 @@ async def chosen_rows(
             "content_sha256": hash_text(r["content_sha256"]),
             "high": bool(r["high"]),
             "scoped": bool(r["scoped"]),
+            "namespace": str(r["namespace"]),
+            "input_namespaces": list(r["input_namespaces"]),
+            "label_set_id": int(r["label_set_id"]),
+            "reach_removed": list(r["reach_removed"]),
         }
         for r in rows
     ]
