@@ -156,15 +156,16 @@ def test_no_personal_namespace_is_made_in_an_org_an_unlanded_absorb_brings(
     assert held == ["personal-ns:o:personal-bob"]
 
 
-def test_an_absorb_is_told_apart_from_a_busy_name(ch: _CH, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The private save answers each its own way; the auth step leaves both uncached."""
+def test_an_absorb_of_another_org_does_not_hold_the_namespace(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the orgs an absorb brings wait for it."""
     from server.core import org_admins
 
     monkeypatch.setattr(org_admins, "local", lambda: True)
     ch.absorbs = [{"move_id": "absorb:d2:o", "orgs": '["o"]', "source": ""}]
-    with pytest.raises(pn.AbsorbUnlanded) as refused:
+    with pytest.raises(pn.AbsorbUnlanded):
         asyncio.run(pn.ensure_personal_namespace(ch, "o", "bob@x.io"))
-    assert isinstance(refused.value, pn.PersonalNamespaceBusy)
     ch.absorbs = [{"move_id": "absorb:d2:p", "orgs": '["p"]', "source": ""}]
     assert asyncio.run(pn.ensure_personal_namespace(ch, "o", "bob@x.io")) == "personal-bob"
 

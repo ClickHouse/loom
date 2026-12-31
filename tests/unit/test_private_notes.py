@@ -23,6 +23,7 @@ from server.core import request_work
 from server.core.errors import (
     BackendUnavailableError,
     KeyInUseError,
+    LoomServerError,
     OverloadedError,
     PrivateUnavailableError,
 )
@@ -140,14 +141,18 @@ def test_the_dashboard_drops_the_step_meant_for_an_agent() -> None:
 
 
 @pytest.mark.parametrize(
-    ("raised", "answered", "wait"),
+    ("raised", "answered", "wait", "said"),
     [
-        (PersonalNamespaceBusy("personal-ann"), OverloadedError, 1),
-        (AbsorbUnlanded(ORG), BackendUnavailableError, 60),
+        (PersonalNamespaceBusy("personal-ann"), OverloadedError, 1, "busy"),
+        (AbsorbUnlanded(ORG), BackendUnavailableError, 60, "absorb"),
     ],
 )
 def test_a_home_not_made_yet_says_why(
-    monkeypatch: pytest.MonkeyPatch, raised: Exception, answered: type, wait: int
+    monkeypatch: pytest.MonkeyPatch,
+    raised: Exception,
+    answered: type[LoomServerError],
+    wait: int,
+    said: str,
 ) -> None:
     """Another request making the namespace clears in a second; an absorb that brings the
     org may take hours."""
@@ -165,7 +170,6 @@ def test_a_home_not_made_yet_says_why(
         asyncio.run(private_notes._home_or_new(ORG, ANN))
     detail = refused.value.to_detail()
     assert (refused.value.status_code, detail["retry_after_s"]) == (503, wait)
-    said = "absorb" if wait == 60 else "busy"
     assert detail["message"] == private_notes.refusal(said)
 
 
