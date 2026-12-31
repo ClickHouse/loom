@@ -1229,9 +1229,10 @@ then by symbol, before memory namespace, so `code_links.for_paths` reads the lin
 memory namespace linked to the file, a shadow's and those of namespaces the caller cannot
 reach among them: its namespace term prunes nothing inside the path's granules, and the
 statement's rows and bytes grow with the links other namespaces' rows hold to the file. So
-a `memory.for_file` reports the same figures whether or not another namespace's rows link to
-the file. An operator finds the links read in `system.query_log` under the op's name, with
-no request id.
+a `memory.for_file` reports the same statement count, rows and bytes whether or not another
+namespace's rows link to the file; only the request's time (`app` and `handler` in
+`Server-Timing`, the ledger row's latency) grows with the links the read takes. An operator
+finds the links read in `system.query_log` under the op's name, with no request id.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no

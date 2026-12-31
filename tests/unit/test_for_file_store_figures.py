@@ -234,14 +234,24 @@ class _LinkCH:
     answers the links of the memory namespaces it names and notes on the request what it
     read, as the client folds a statement's summary. The table sorts by code path before
     memory namespace, so a read of the file takes each of its links, 1 kB a link, whatever
-    namespace the link's memory is in. Records the namespaces each statement named."""
+    namespace the link's memory is in. Records the namespaces each statement named. The
+    read of the found links' memories at their identity (`code_links.heads_by_identity`)
+    answers `heads` and notes one 4 kB row, and is counted in `heads_read`."""
 
-    def __init__(self, links: list[dict[str, Any]]) -> None:
+    def __init__(self, links: list[dict[str, Any]], heads: list[dict[str, Any]]) -> None:
         self.links = links
+        self.heads = heads
         self.asked: list[tuple[str, ...]] = []
+        self.heads_read = 0
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
-        assert "FROM loom.memory_code_links" in sql, sql
+        if "FROM loom.memory_code_links" not in sql:
+            assert "FROM loom.memory FINAL" in sql, sql
+            self.heads_read += 1
+            request_work.note_ch_summary(
+                {"read_rows": 1, "read_bytes": 4096, "elapsed_ns": 1_000_000}
+            )
+            return [dict(h) for h in self.heads]
         assert params["path"] == [PATH], params
         self.asked.append(tuple(params["namespace"]))
         read = len(self.links)
@@ -263,11 +273,16 @@ def _links_elsewhere(n: int) -> list[dict[str, Any]]:
     ]
 
 
-def _linked_repository(links: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> _LinkCH:
-    """The request is about a repository whose trunk holds `links` to the file."""
+def _linked_repository(
+    links: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    heads: list[dict[str, Any]] | None = None,
+) -> _LinkCH:
+    """The request is about a repository whose trunk holds `links` to the file, made from
+    the memories whose heads are `heads`."""
     from server.memory.store import code_links
 
-    ch = _LinkCH(links)
+    ch = _LinkCH(links, heads or [])
     monkeypatch.setattr(mff, "_request_trunks", lambda input: ["code-x"])
     monkeypatch.setattr(code_links, "_default_client", lambda: ch)
     return ch
@@ -391,6 +406,90 @@ async def test_another_namespaces_links_to_the_file_leave_the_figures_as_they_ar
     else:
         assert 'ch;dur=4.0;desc="4 statements, 16 kB"' in timing, timing
         assert columns["out_ch_statements"] == "4" and columns["out_ch_read_rows"] == "4"
+
+
+MID = "00000000-0000-0000-0000-0000000000a1"
+# The head of the caller's memory `k` in `NS`, which names the file, as the read at its
+# identity answers it.
+OWN_HEAD: dict[str, Any] = {
+    "org": ORG,
+    "namespace": NS,
+    "agent": "a",
+    "user_id": "-",
+    "session_id": "-",
+    "memory_key": "k",
+    "mid": MID,
+    "sha": "s",
+    "files": [PATH],
+    "tags": [],
+    "status": "active",
+}
+
+
+def _own_link() -> dict[str, Any]:
+    """A link of `OWN_HEAD`'s memory to code in the file, made from it as it is now."""
+    from server.memory.app.code_link_reads import inputs_hash
+    from server.memory.store import code_links
+
+    return dict(
+        code_links.link_row(
+            org=ORG,
+            code_namespace="code-x",
+            path=PATH,
+            qualified_name="f",
+            namespace=NS,
+            memory_id=MID,
+            memory_key="k",
+            agent="a",
+            state="fresh",
+            inputs_hash=inputs_hash("s", [PATH], "code-x", "-"),
+        )
+    )
+
+
+@pytest.mark.usefixtures("world")
+@pytest.mark.parametrize("postgres", AUTHORITIES)
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
+async def test_a_file_the_callers_own_rows_link_to_holds_its_figures_where_labels_may_be(
+    possible: bool,
+    postgres: bool,
+    scope_of: Callable[[Scope], None],
+    org_labels: Callable[[bool], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller's namespace links to the file, so the links read is followed by counted
+    reads: the head of the memory the link is made from, at its identity, and the row it
+    reaches, under the plain filter of the namespace, whose granules can hold a derived
+    shadow's rows. In an org that may hold a labelled row the request holds its figures
+    back, as the reads of `loom.memory` beside the links read decide (`_held_terms`); in
+    one that holds none it keeps the figures of both, and of no read of the links."""
+    from server.memory.app import code_link_reads
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda org, ns, tags: "code-x")
+    scope_of(_plain)
+    org_labels(possible)
+    links = _linked_repository([_own_link()], monkeypatch, heads=[OWN_HEAD])
+    store = _StoreCH()
+    monkeypatch.setattr(mff, "get_client", lambda: store)
+    with _request() as work:
+        out = await mff.handle_memory_for_file(_input(include_taken_up=True))
+        timing = server_timing_header(1, narrowed=False)
+    columns = request_work_columns(work)
+    assert out.total == 0
+    assert sorted(links.asked) == sorted([(NS,), (OTHER,)])
+    # the head of the caller's link, and the four reads of `loom.memory` with the row the
+    # link reaches in the request's namespace
+    assert links.heads_read == 1 and len(store.held) == 5, (links.heads_read, store.held)
+    if possible:
+        assert all(store.held), store.held
+        assert timing == "app;dur=1"
+        assert not any(k.startswith("out_ch_") for k in columns), columns
+        assert columns.get("store_parts_withheld") == "true"
+    else:
+        assert 'ch;dur=6.0;desc="6 statements, 25 kB"' in timing, timing
+        assert columns["out_ch_statements"] == "6" and columns["out_ch_read_rows"] == "6"
+        assert "store_parts_withheld" not in columns
 
 
 class _Recording:
