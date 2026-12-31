@@ -6,7 +6,8 @@ body for the named cell's own credential, so no email is ever in a URL:
 - `.../identity/personal_org` {email}: the first cell's shared-host sign-in makes the
   email's personal org;
 - `.../identity/add` {rows: [{email, org, role, verified}], t0?}, `.../identity/remove`
-  {email, org} and `.../identity/check` {email, org}: an org's own cell writes its rows and
+  {email, org, settled?} and `.../identity/check` {email, org}: an org's own cell writes its
+  rows, a settled remove keeping a row an add refreshed within the reconcile's grace, and
   asks what admits an email to the org (`owner`, the owner row of a personal org; `domain`,
   a domain the org verified);
 - `.../identity/reconcile_begin` {org} and `.../identity/reconcile_finish` {org, t0,
@@ -107,11 +108,13 @@ def _add(body: dict[str, Any]) -> Work | str:
 
 
 def _remove(body: dict[str, Any]) -> Work | str:
-    if (pair := _email_org(body)) is None:
-        return "a remove posts an email and an org"
+    settled = body.get("settled", False)
+    pair = _email_org({k: v for k, v in body.items() if k != "settled"})
+    if pair is None or type(settled) is not bool:
+        return "a remove posts an email, an org and an optional settled flag"
 
     async def work(cell: str, presented: str) -> Any:
-        return {"removed": await identity.remove(cell, presented, *pair)}
+        return {"removed": await identity.remove(cell, presented, *pair, settled=settled)}
 
     return work
 

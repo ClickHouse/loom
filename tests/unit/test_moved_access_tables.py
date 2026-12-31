@@ -430,6 +430,7 @@ GRANT_SITES = {
     "server/core/pg_grants.py::person_grants": "pg: the head, one person's grants per spelling, in the reads that call it",
     "server/core/pg_grants.py::put": "pg: the head's own statements",
     "server/core/pg_grants.py::subject_candidates": "pg: the head's own statements",
+    "server/core/pg_grants.py::subjects": "pg: the head's own statements",
     "server/erasure/app/ledger_reads.py::pg_answered_tables": "mention: PG_IN_USE_FROZEN, the legs in_use leaves out under Postgres",
     "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
     "server/erasure/app/storage_clear.py::_deleted_tables": "mention: the erasure census's step tables",

@@ -10,7 +10,8 @@ removes it from the setting.
 
 The cells write rows only for the orgs placed on them: `add` raises a row's role and
 verified flag and never lowers them, but with a reconcile pass's `t0` writes them as sent
-to a row last seen before it; `remove` deletes. The first cell reads them all (`lookup`)
+to a row last seen before it; `remove` deletes, but `settled` keeps a row seen within
+RECONCILE_GRACE_S, as the reconcile does. The first cell reads them all (`lookup`)
 and creates personal orgs (`orgs.create_personal`); a later cell reads those of its own
 orgs; an org's own cell asks `check` whether an email is the owner of a personal org or at
 a domain the org verified. The reconcile begins with `t0` and finishes by deleting what its
@@ -43,7 +44,8 @@ ADD_MAX = 500  # not a setting: rows one add writes, a reconcile page
 EMAIL_MAX_BYTES = 320  # not a setting: the longest address SMTP carries
 # How far before a reconcile pass's start its `t0` lies: ten times the bound an account
 # writer runs its add and its write within (`self_signup.CLAIM_TTL_S`), so a write that
-# lands after the pass read its page keeps the row its add made.
+# lands after the pass read its page keeps the row its add made. A settled remove keeps a
+# row seen within it for the same reason.
 RECONCILE_GRACE_S = 600  # not a setting: a correctness margin, not a capacity
 # How long the owner row of a personal org that never got an account outlives the org's
 # creation: its owner's first sign-in finishes within minutes, or comes back later. Past
@@ -216,18 +218,22 @@ async def add(
     return len(written)
 
 
-async def remove(cell_name: str, presented: str, email: str, org: str) -> int:
-    """Delete `email`'s row of `org`, under every key, for the org's cell. The rows
-    deleted."""
+async def remove(
+    cell_name: str, presented: str, email: str, org: str, *, settled: bool = False
+) -> int:
+    """Delete `email`'s row of `org`, under every key, for the org's cell; with `settled`
+    only one last seen before RECONCILE_GRACE_S, so an add the caller's reads did not see
+    keeps its row. The rows deleted."""
     keys = _all(email)
+    sql = "DELETE FROM loom_router.identity_orgs WHERE email_key = ANY($1::bytea[]) AND org = $2"
+    args: list[Any] = [keys, org]
+    if settled:
+        sql += " AND seen_at < now() - make_interval(secs => $3)"
+        args.append(RECONCILE_GRACE_S)
     async with directory.session() as conn:
         await orgs.calling_cell(conn, cell_name, presented)
         await _refuse_unplaced(conn, cell_name, {org}, lock=False)
-        status = await conn.execute(
-            "DELETE FROM loom_router.identity_orgs WHERE email_key = ANY($1::bytea[]) AND org = $2",
-            keys,
-            org,
-        )
+        status = await conn.execute(sql, *args)
     return int(status.split()[-1])
 
 

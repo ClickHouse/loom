@@ -174,7 +174,7 @@ async def test_an_account_gone_keeps_the_row_another_account_still_names(
     monkeypatch.setattr(identity_index, "granted", AsyncMock(return_value=False))
     await identity_index.account_gone("a@x.com", "acme")
     await shielded.drain()
-    assert router == [("remove", {"email": "a@x.com", "org": "acme"})]
+    assert router == [("remove", {"email": "a@x.com", "org": "acme", "settled": True})]
 
 
 async def test_an_account_gone_removes_a_personal_orgs_owner_row(
@@ -188,7 +188,7 @@ async def test_an_account_gone_removes_a_personal_orgs_owner_row(
     monkeypatch.setattr(identity_index, "admissions", AsyncMock(return_value=["owner"]))
     await identity_index.account_gone("a@x.com", "u-abcdefghijkl")
     await shielded.drain()
-    assert router == [("remove", {"email": "a@x.com", "org": "u-abcdefghijkl"})]
+    assert router == [("remove", {"email": "a@x.com", "org": "u-abcdefghijkl", "settled": True})]
 
 
 async def test_an_account_gone_lowers_the_row_a_live_email_grant_holds_to_invited(
@@ -201,7 +201,8 @@ async def test_an_account_gone_lowers_the_row_a_live_email_grant_holds_to_invite
     monkeypatch.setattr(identity_index, "granted", AsyncMock(return_value=True))
     await identity_index.account_gone("Inv@x.com", "acme")
     row = {"email": "inv@x.com", "org": "acme", "role": "invited", "verified": False}
-    assert router == [("remove", {"email": "inv@x.com", "org": "acme"}), ("add", {"rows": [row]})]
+    removed = {"email": "inv@x.com", "org": "acme", "settled": True}
+    assert router == [("remove", removed), ("add", {"rows": [row]})]
 
 
 @pytest.mark.parametrize(
@@ -224,6 +225,23 @@ async def test_a_grant_gone_keeps_the_row_another_grant_or_an_account_holds(
     await identity_index.grant_gone("inv@x.com", "acme")
     await shielded.drain()
     assert router == posted
+
+
+async def test_only_an_account_gone_spares_a_row_an_add_just_refreshed(
+    monkeypatch: pytest.MonkeyPatch, router: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """An account_gone read that no account names the address, which another writer's add
+    and account write may follow before its remove lands: the router keeps a row seen
+    within the reconcile's grace. A revoked invitation's row goes at once, and an unlink's
+    too, which posts its own add after."""
+    monkeypatch.setattr(settings, "oidc_jit_org_mode", "personal")  # posts in order
+    monkeypatch.setattr(identity_index, "named", AsyncMock(return_value=False))
+    monkeypatch.setattr(identity_index, "granted", AsyncMock(return_value=False))
+    await identity_index.account_gone("a@x.com", "acme")
+    await identity_index.grant_gone("a@x.com", "acme")
+    await identity_index.unlinked("a@x.com", "acme")
+    plain = {"email": "a@x.com", "org": "acme"}
+    assert router == [("remove", {**plain, "settled": True}), ("remove", plain), ("remove", plain)]
 
 
 async def test_an_unreadable_holder_leaves_the_row_to_the_reconcile(
@@ -249,11 +267,14 @@ async def test_a_live_email_grant_is_read_from_clickhouse(
         " ('acme', 'docs', 'Inv@x.com', 'viewer', 'op', NULL, 1, 'active', NULL),"
         " ('acme', 'docs', 'gone@x.com', 'viewer', 'op', now(), 1, 'active', NULL),"
         " ('acme', 'docs', 'old@x.com', 'viewer', 'op', NULL, 1, 'active', now() - 60),"
-        " ('acme', 'docs', 'asked@x.com', 'viewer', 'op', NULL, 1, 'pending', NULL)"
+        " ('acme', 'docs', 'asked@x.com', 'viewer', 'op', NULL, 1, 'pending', NULL),"
+        " ('acme', 'docs', '\uff41\uff4e\uff4e@x.com', 'viewer', 'op', NULL, 1, 'active', NULL)"
     )
     client = LocalCH(ddl("namespace_grants"), grants)
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
     assert await identity_index.granted("acme", " inv@X.com ")
+    # Under a spelling only NFKC folds, which the router keys as ann@x.com.
+    assert await identity_index.granted("acme", "Ann@x.com")
     assert not await identity_index.granted("other", "inv@x.com")
     for ended in ("gone@x.com", "old@x.com", "asked@x.com"):
         assert not await identity_index.granted("acme", ended)
@@ -302,13 +323,21 @@ async def _in_request(gone: Callable[[str, str], Awaitable[None]]) -> request_wo
     return bag
 
 
+# Each gone's remove: an account_gone's spares a row an add just refreshed.
+_GONE = [
+    (identity_index.account_gone, {"email": "inv@x.com", "org": "o", "settled": True}),
+    (identity_index.grant_gone, {"email": "inv@x.com", "org": "o"}),
+]
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-@pytest.mark.parametrize("gone", [identity_index.account_gone, identity_index.grant_gone])
+@pytest.mark.parametrize(("gone", "removed"), _GONE)
 async def test_other_principals_rows_count_no_work_on_the_request(
     monkeypatch: pytest.MonkeyPatch,
     router: list[tuple[str, dict[str, Any]]],
     tmp_path: Path,
     gone: Callable[[str, str], Awaitable[None]],
+    removed: dict[str, Any],
 ) -> None:
     """Fails when the reads of who still holds an address count on the request that took it
     off: under ClickHouse-only each takes in every account or every grant row of the org, so
@@ -329,14 +358,15 @@ async def test_other_principals_rows_count_no_work_on_the_request(
     assert crowded == alone
     # Both reads ran in each world.
     assert alone_statements == crowded_statements == 2
-    assert router == [("remove", {"email": "inv@x.com", "org": "o"})] * 2
+    assert router == [("remove", removed)] * 2
 
 
-@pytest.mark.parametrize("gone", [identity_index.account_gone, identity_index.grant_gone])
+@pytest.mark.parametrize(("gone", "removed"), _GONE)
 async def test_under_postgres_the_holders_reads_count_no_work_on_the_request(
     monkeypatch: pytest.MonkeyPatch,
     router: list[tuple[str, dict[str, Any]]],
     gone: Callable[[str, str], Awaitable[None]],
+    removed: dict[str, Any],
 ) -> None:
     """Under Postgres the reads run as private work too: the account read's rows are every
     active account of the org whose address holds the key."""
@@ -351,11 +381,39 @@ async def test_under_postgres_the_holders_reads_count_no_work_on_the_request(
         return read
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_grants, "exists", noted(False))
+    monkeypatch.setattr(pg_grants, "subjects", noted([]))
     monkeypatch.setattr(pg_registry, "select", noted([]))
     bag = await _in_request(gone)
-    assert len(reads) == 2 and bag.pg_statements == 0
-    assert router == [("remove", {"email": "inv@x.com", "org": "o"})]
+    assert len(reads) == 2
+    assert bag.pg_statements == 0
+    assert router == [("remove", removed)]
+
+
+@pytest.mark.parametrize(
+    ("email", "narrowed"),
+    [("ann@x.com", True), ("\u00e5sa@x.com", False)],  # an ASCII address, and one past it
+)
+async def test_under_postgres_a_grant_is_found_as_the_router_keys_its_subject(
+    monkeypatch: pytest.MonkeyPatch, email: str, narrowed: bool
+) -> None:
+    """The org's live grants are read, narrowed for an ASCII address to the subjects that
+    hold it once NFKC'd and ASCII-lowered, and each is compared as the router keys it, so a
+    spelling only NFKC folds still matches."""
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+    stored = ["annie@x.com", "\uff21NN@x.com", " \u00c5SA@x.com "]
+
+    async def subjects(where: str, *args: Any) -> list[str]:
+        asked.append((where, args))
+        return stored
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_grants, "subjects", subjects)
+    assert await identity_index.granted("acme", email.upper())
+    stored.pop(1 if narrowed else 2)
+    assert not await identity_index.granted("acme", email)
+    where, args = asked[0]
+    assert "org = $1" in where and "status = 'active'" in where
+    assert ("strpos(" in where, args) == (narrowed, ("acme", email) if narrowed else ("acme",))
 
 
 async def test_a_reactivated_account_posts_a_member_row_verified_when_linked(

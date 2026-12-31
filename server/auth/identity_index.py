@@ -132,10 +132,14 @@ async def invited(email: str, org: str) -> None:
         await _best_effort("index add", "add", {"rows": [row]}, org)
 
 
-async def removed(email: str, org: str) -> None:
-    """`email`'s row of `org` (best effort; the reconcile deletes what this misses)."""
+async def removed(email: str, org: str, *, settled: bool = False) -> None:
+    """`email`'s row of `org` (best effort; the reconcile deletes what this misses). With
+    `settled` the router keeps a row an add refreshed within the reconcile's grace
+    (`identity.RECONCILE_GRACE_S`), as the reconcile keeps it."""
     if on() and email:
-        body = {"email": index_email(email), "org": org}
+        body: dict[str, Any] = {"email": index_email(email), "org": org}
+        if settled:
+            body["settled"] = True
         await _best_effort("index remove", "remove", body, org)
 
 
@@ -191,25 +195,30 @@ async def holds_registry_rows(org: str) -> bool:
 
 
 async def granted(org: str, email: str) -> bool:
-    """Whether a live grant of `org` is stored under `email`, read past every write that
-    landed. Private work inside a request, as `named` is: under ClickHouse-only the read
-    takes in every grant row of the org, `loom.namespace_grants` being sorted by `(org,
-    namespace, subject)`."""
+    """Whether a live grant of `org` is stored under `email`, as the router keys an address,
+    read past every write that landed. Private work inside a request, as `named` is: the
+    read takes in every live grant of the org, `loom.namespace_grants` being sorted by
+    `(org, namespace, subject)`, under Postgres narrowed as `named` narrows its accounts."""
     from server.core import pg_grants
     from server.core.ch import get_client, own_write_reads, uncounted_in_request
     from server.core.grant_sql import LIVE_GRANT
 
-    subject = email.strip().lower()
+    key = index_email(email)
     with uncounted_in_request():
         if pg.enabled():
-            return await pg_grants.exists(
-                f"org = $1 AND lower(subject) = $2 AND {LIVE_GRANT}", org, subject
-            )
+            where, args = f"org = $1 AND {LIVE_GRANT}", [org]
+            if key.isascii():
+                subject = pg_registry.folded("normalize(subject, NFKC)")
+                where += f" AND strpos({subject}, $2) > 0"
+                args.append(key)
+            subjects = await pg_grants.subjects(where, *args)
+            return any(index_email(s) == key for s in subjects)
         with own_write_reads():
             row = await get_client().query_one(
                 "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
-                f"AND lower(subject) = {{email:String}} AND {LIVE_GRANT} LIMIT 1",
-                params={"org": org, "email": subject},
+                "AND lowerUTF8(trimBoth(normalizeUTF8NFKC(subject))) = {email:String} "
+                f"AND {LIVE_GRANT} LIMIT 1",
+                params={"org": org, "email": key},
             )
     return row is not None
 
@@ -218,7 +227,10 @@ async def account_gone(email: str, org: str) -> None:
     """After an account write that took `email` off an active account of `org` (a release,
     a delete, a relink): its row goes unless another active account still names it, and
     comes back invited while a live grant of the org is stored under it, as the reconcile
-    writes it (an add never lowers a row)."""
+    writes it (an add never lowers a row). Another writer's add of `email` may land before
+    the remove while its account write, which these reads did not see, is in flight. That
+    write lands within CLAIM_TTL_S of its add (`bounded`), so the remove is `settled`: the
+    router keeps a row seen within the reconcile's grace, ten times that."""
     if not on() or not email:
         return
     try:
@@ -228,7 +240,7 @@ async def account_gone(email: str, org: str) -> None:
     except Exception as e:  # noqa: BLE001 — the account write stands; the reconcile repairs
         _skipped("index remove", e)
         return
-    await removed(email, org)
+    await removed(email, org, settled=True)
     if held:
         await invited(email, org)
 

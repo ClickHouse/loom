@@ -632,10 +632,16 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   address off an account removes its row unless another active account of the org names it,
   and posts it back invited while a live grant of the org is stored under it; the retry of a
   claim release cut off after it cleared the account does so for each address the account
-  keeps in `released_aliases`. Under `personal` a writer that gives an account its row posts
-  it before the write and runs both within `CLAIM_TTL_S`, so a failure leaves at most a row
-  with no account. Only an add posted before its account write fails that write; every post
-  that follows a write already stored is best effort. An owner claim's redeem posts the
+  keeps in `released_aliases`. The cell compares each address, and each grant's subject, as
+  the router keys an address (NFKC, trimmed, lowercased). Such a removal keeps a row an add
+  refreshed within the reconcile's grace: under `personal` another writer's add of the
+  address may land after the removal's read found no account naming it, and that writer's
+  account write lands within `CLAIM_TTL_S` of its add, a tenth of the grace. A row so kept
+  that should go is left to the reconcile. The removal that follows a revoked grant, or an
+  unlink, takes the row at once. Under `personal` a writer that gives an account its row
+  posts it before the write and runs both within `CLAIM_TTL_S`, so a failure leaves at most
+  a row with no account. Only an add posted before its account write fails that write; every
+  post that follows a write already stored is best effort. An owner claim's redeem posts the
   owner's row before it spends the claim. Under `fixed` every post is best effort and runs
   on its own, so no write waits for the router; a failed one is counted on
   `loom.identity_index.posts_skipped`. A deleted org's rows and verified domains go with its

@@ -234,9 +234,12 @@ async def test_the_index_reads_a_live_grant_stored_under_an_address(dsn: str) ->
             _grant(subject="gone@example.com", revoked_at=AT),
             _grant(subject="ended@example.com", expires_at=ended),
             _grant(subject="asked@example.com", status="pending"),
+            # A spelling only NFKC folds, which the router keys as wide@example.com.
+            _grant(namespace="wide", subject="\uff37IDE@example.com"),
         ]
     )
     assert await identity_index.granted(ORG, " ann@EXAMPLE.com ")
+    assert await identity_index.granted(ORG, "wide@example.com")
     assert not await identity_index.granted(unique_org("grants-none"), "ann@example.com")
     for subject in ("gone@example.com", "ended@example.com", "asked@example.com"):
         assert not await identity_index.granted(ORG, subject)
