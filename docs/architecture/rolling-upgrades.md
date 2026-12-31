@@ -33470,7 +33470,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_code_lesson_links_figures.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1268. **A document rule resolves its address under the caller's label scope** (no
+1272. **A document rule resolves its address under the caller's label scope** (no
       migration, no setting, no wire field; no stored row changes shape;
       `source_set_rules._resolve_documents`, `sources.document_addresses_in`). Of a
       source whose copies live in its namespace, `knowledge.source.set_rules` on N
