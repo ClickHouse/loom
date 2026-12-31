@@ -958,8 +958,10 @@ flowchart TD
   and each spelling alike, with ClickHouse's `lowerUTF8`. Python's lower-casing keeps a
   few capitals that `lowerUTF8` lowers, such as U+A7DC, so a spelling is folded again in
   the statement, and a user whose id holds such a capital is matched under it as under any
-  other. Under the Postgres authority, its own tables compare a spelling with a stored
-  name lower-cased as Python lowers both.
+  other. A name the server stores lowered as Python lowers it (a miss's asker, the holder
+  of a kept line, a question's readers, a run's read subjects) is compared with the
+  spellings as they are bound. Under the Postgres authority, its own tables compare a
+  spelling with a stored name lower-cased as Python lowers both.
 - **A person's name on memories other people wrote.** A user erasure writes
   `human:<erased>` where a memory of any writer, in any namespace of the org, names the
   user under any of their spellings (`process:<erased>` where it names a service-account

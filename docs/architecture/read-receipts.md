@@ -520,10 +520,10 @@ Those compare a lower-cased column with `has` (`hasAny` for the audience entries
 bound spellings, each folded with `lowerUTF8` in the query too (`trust.spelled`), or of an
 array built from them, such as a person erasure's `has(SPEAKER_NAMES, lowerUTF8(actor))`:
 forms the indexes serve, where `IN` of an array built in the query, or a term on the raw
-column, reads every granule. Filters on
-`bot` and `source_id` serve those filters. Neither table carries a projection: their
-erasure deletes are lightweight, which a projection would refuse. Parts written before the
-indexes existed are not indexed; they are read whole until retention drops them.
+column, reads every granule. Filters on `bot` and `source_id` serve those filters. Neither
+table carries a projection: their erasure deletes are lightweight, which a projection would
+refuse. Parts written before the indexes existed are not indexed; they are read whole until
+retention drops them.
 
 | Column                              | Meaning                                                                                                                                                                                                                                                                                                                                          |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -2019,10 +2019,10 @@ flowchart LR
   (`person`) or a member of its audience (`user:<spelling>` in `audience`), under any
   spelling the directory ties to the user that their account alone holds, all compared
   lower-cased (`RECEIPT_READER` in `server/erasure/store/predicates.py`). Each term
-  compares a column folded with `lowerUTF8` with `has` of the bound spellings folded alike,
-  or the folded audience entries with `hasAny`, forms the `*_lc_bloom_idx` indexes serve. An unmapped
-  person is erased as the user `unmapped:<id>`. It fails closed when the directory cannot
-  be read.
+  compares a column folded with `lowerUTF8` with `has` of the bound spellings folded
+  alike, or the folded audience entries with `hasAny`, forms the `*_lc_bloom_idx` indexes
+  serve. An unmapped person is erased as the user `unmapped:<id>`. It fails closed when
+  the directory cannot be read.
 - A receipt filed under a token's subject with user `-`
   ([a read scope that does not resolve](#a-read-scope-that-does-not-resolve)) names no
   end user and holds none of a user's content, so the erasure of an end user served

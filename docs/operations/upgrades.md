@@ -3097,6 +3097,18 @@ Upgrading to the first release after 1.4 does not roll: it is
     `stale_term` worklist kind. Until every live replica runs the migration, a register
     that sends `code_refs` answers 503 `rollout_incomplete`
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 588).
+28. Moving to a build whose user and speaker erasures fold the spellings they bind with
+    `lowerUTF8`, a roll forward after a rollback included: once the newer build serves
+    alone, request again each user erasure and each speaker erasure that completed while
+    a replica of an older build served since the newer build first served. `erasure.list`
+    with `status: "completed"` lists an org's sagas newest first, each with its
+    `scope_type` (`user_id`, `speaker`) and `completed_at`; a speaker erasure is requested
+    again from a new `erasure.speaker_preview`. An older build compares a stored name
+    folded with `lowerUTF8` with the spellings as Python lowered them, and Python keeps a
+    few capitals `lowerUTF8` lowers, U+A7DC among them: for a user or person whose id or
+    spelling holds one, its saga can complete with their rows in place
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1163). As in step 10,
+    a user erasure requested again also erases what the user wrote since.
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
@@ -4363,6 +4375,10 @@ fed; request again each one run without `purge` once the newer build serves, as 
 An erasure the previous build runs leaves the user's principal and run on the usage
 labels, or the namespace's usage events; run it again once the newer build serves, as in
 step 19 (rule 72).
+
+A user or speaker erasure the previous build completes can leave the rows of a user or
+person whose id or spelling holds a capital Python keeps and `lowerUTF8` lowers; request
+it again once the newer build serves, as in step 28 (rule 1163).
 
 An erasure the previous build completes once entity types exist leaves the type rows in
 its scope, which hold entity names from the erased memories; once the newer build serves

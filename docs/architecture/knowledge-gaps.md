@@ -312,8 +312,8 @@ that reaches the floor only with its other misses.
   in `server/erasure/app/saga_steps.py`: those the directory ties to the named subject
   that the user's account alone holds), all compared lower-cased (the asker is stored that
   way; `user_id` and the spellings are both folded with `lowerUTF8`), and fails closed
-  when the directory cannot be read. Its census row counts the same predicate over the same spellings, so a
-  miss the step left fails the saga's verify.
+  when the directory cannot be read. Its census row counts the same predicate over the
+  same spellings, so a miss the step left fails the saga's verify.
 - `loom.knowledge_gaps` keeps counts, not askers, so no op or page names who asked. It has
   a namespace step, and the user's miss step, before it deletes the misses, deletes the
   builds of every namespace the user has misses in, as the person erasure's step does for

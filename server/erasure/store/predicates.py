@@ -701,12 +701,20 @@ EVENT_NS_UP_TO = f"({NS_EQ} AND toStartOfSecond(ts) <= {{recorded_at:DateTime}})
 # user's spellings. A read records a person audience under their login handle,
 # whichever spelling the request sent.
 EVENT_AUDIENCE_USER = f"has({_USER_AUDIENCES}, lowerUTF8(audience))"
+
+
+def _with_user_principals(names: str) -> str:
+    """The names of the array `names` (SQL), and each as the principal `user:<s>` names it:
+    folded with lowerUTF8 (`folded_names`) where they are compared with a column folded so,
+    as bound where the column holds names the server lowered in Python."""
+    return f"arrayConcat({names}, arrayMap(s -> concat('{USER}', s), {names}))"
+
+
 # Each spelling that names the user and nobody else (`naming`, lower-cased) as an `args`
 # entry holds a user: alone, and as the principal `user:<s>`, folded with lowerUTF8 as
-# the entry it is compared with is (`folded_names`). An entry holds what its caller typed,
-# so it is matched by a list of its own, not by `spellings`.
-_NAMING = folded_names("naming")
-EVENT_USER_FORMS = f"arrayConcat({_NAMING}, arrayMap(s -> concat('{USER}', s), {_NAMING}))"
+# the entry it is compared with is. An entry holds what its caller typed, so it is matched
+# by a list of its own, not by `spellings`.
+EVENT_USER_FORMS = _with_user_principals(folded_names("naming"))
 # A ledger row of a call made with a token whose `subject` is one of `naming`, or carried
 # for them: its `subject` is a spelling that names the user and nobody else (`naming`),
 # in any letter case. An end user's subject, `user:<id>`, is matched apart, by the id:
@@ -727,14 +735,13 @@ EVENT_CARRIED_BY_USER = (
 # The person's spellings (`sp`), and each as a principal names the person (`user:<s>`):
 # an audience entry, and an end-user token's subject (`AuthInfo.subject`), which a row
 # stores as its `actor` or `subject`, compared with the column folded with lowerUTF8 and
-# so folded alike (`folded_names`). Matched with `has`, which a bloom index on the column
-# serves, as `IN` of this expression is not.
+# so folded alike. Matched with `has`, which a bloom index on the column serves, as `IN`
+# of this expression is not.
 _SP = folded_names("sp")
-SPEAKER_NAMES = f"arrayConcat({_SP}, arrayMap(s -> concat('{USER}', s), {_SP}))"
-# The same as a run's read stores them in `subjects`: lower-cased in Python, as `sp` is.
-_SPEAKER_SUBJECTS = (
-    f"arrayConcat({{sp:Array(String)}}, arrayMap(s -> concat('{USER}', s), {{sp:Array(String)}}))"
-)
+SPEAKER_NAMES = _with_user_principals(_SP)
+# The same as a run's read stores them in `subjects`: lower-cased in Python, as `sp` is,
+# so bound as they are.
+_SPEAKER_SUBJECTS = _with_user_principals("{sp:Array(String)}")
 
 
 def _other_principal(column: str) -> str:

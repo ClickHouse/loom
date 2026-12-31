@@ -1,26 +1,47 @@
-"""A user erasure matches a stored name under each of the user's spellings as `lowerUTF8`
-folds both. The spellings are lowered in Python, and `str.lower()` keeps some capitals
-that `lowerUTF8` lowers (`clickhouse_local.NEWER_CAPITAL`), so a term that folds the column
-alone matches no row of a user whose id holds one: the step leaves the row and a census by
-the same term counts none. The census and a step run as real SQL on clickhouse-local; the
-last case reads every term the erasure's store modules build."""
+"""A user or person erasure matches a stored name under each of the erased spellings as
+`lowerUTF8` folds both. The spellings are lowered in Python, and `str.lower()` keeps some
+capitals that `lowerUTF8` lowers (`clickhouse_local.NEWER_CAPITAL`), so a term that folds
+the column alone matches no row of a user or person whose name holds one: the step leaves
+the row and a census by the same term counts none. A column the server stores lowered by
+`str.lower()` is compared with the spellings as bound, and folding them there misses the
+same rows. The census, the person census and the steps' selection run as real SQL on
+clickhouse-local; the last case reads every term the erasure's store modules build."""
 
 from __future__ import annotations
 
+import ast
 import importlib
+import inspect
 import pkgutil
 import re
-from collections.abc import Iterator
+from collections.abc import Coroutine, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
 
 import server.erasure.store as erasure_store
+from server.erasure.domain.scopes import MEMORY_ACTS
 from server.erasure.store import census as erasure_census
-from server.erasure.store import steps_discussion_turns
+from server.erasure.store import (
+    memory_names,
+    predicates,
+    speaker_code_rows,
+    steps_discussion_turns,
+    steps_ledgers,
+    steps_living_documents,
+    steps_memory,
+    steps_principals,
+    writes_left,
+)
+from server.erasure.store.exports import Shown
 from server.erasure.store.predicates import UID, user_params
+from server.memory.domain import trust
+from server.memory.domain.run_reads import subjects_of
 from server.memory.domain.trust import names_user
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import (
     CLICKHOUSE,
     NEWER_CAPITAL,
@@ -167,6 +188,197 @@ async def test_the_users_discussion_turns_go_whatever_capital_their_id_holds(
     assert kept == [{"user_id": "bob"}]
 
 
+# The living-document tables, whose census counts the rows filed under the user id as
+# stored (`UID`; a link's target user's too), and whose user step selects them by the
+# user's spellings: a row by its writer (`_USER_IN`; a link target by its link's) or a
+# link by the user its target names (`_TARGET_USER`).
+LIVING = (
+    "document_parses",
+    "document_anchors",
+    "document_open_marks",
+    "document_marks",
+    "document_mark_events",
+    "document_links",
+    "document_link_targets",
+)
+_LINK_TABLES = ("document_links", "document_link_targets")
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("uid", [ASCII_ID.capitalize(), NEWER_ID], ids=["ascii", "newer capital"])
+def test_the_living_document_step_selects_each_row_its_census_counts(uid: str) -> None:
+    """A row filed under the user's id, or a link to their document, is counted by the
+    census of each living-document table and selected by the term the step deletes it by,
+    and another user's row by neither. Fails for an id that starts with `NEWER_CAPITAL`
+    when the step's term compares `lowerUTF8(user_id)` with the spellings as Python
+    lowered them: the step selects nothing, and the census, which counts by the id as
+    stored, fails the saga at every run."""
+    assert_folds_apart()
+    census = {s.table.removeprefix("loom."): s.counted("user_id") for s in erasure_census._CENSUS}
+    selected = f"({steps_living_documents._USER_IN} OR {steps_living_documents._TARGET_USER})"
+    rows = (
+        [
+            f"INSERT INTO loom.{t} (org, source_uri, user_id) VALUES"
+            f" ('o', 'doc://mine', {_quoted(uid)}), ('o', 'doc://bobs', 'bob')"
+            for t in LIVING
+            if t != "document_mark_events"
+        ]
+        + [
+            # A mark event's day inside its table's TTL, which drops an older one as it lands.
+            "INSERT INTO loom.document_mark_events (org, source_uri, user_id, day) VALUES"
+            f" ('o', 'doc://mine', {_quoted(uid)}, today()), ('o', 'doc://bobs', 'bob', today())"
+        ]
+        + [
+            f"INSERT INTO loom.{t} (org, source_uri, target_user_id) VALUES"
+            f" ('o', 'doc://to-mine', {_quoted(uid)}), ('o', 'doc://to-bobs', 'bob')"
+            for t in _LINK_TABLES
+        ]
+    )
+    counts = " UNION ALL ".join(
+        f"SELECT '{t}' AS t, countIf({' OR '.join(census[t])}) AS census,"
+        f" countIf({selected if t in _LINK_TABLES else steps_living_documents._USER_IN}) AS step"
+        f" FROM loom.{t} WHERE org = {{org:String}}"
+        for t in LIVING
+    )
+    params = {"org": ORG, "uid": uid, "uids": [uid.lower()]}
+    found = run([*(ddl(t) for t in LIVING), *rows], counts, params)
+    each = {t: (2, 2) if t in _LINK_TABLES else (1, 1) for t in LIVING}
+    assert {r["t"]: (int(r["census"]), int(r["step"])) for r in found} == each
+
+
+# A person's address that starts with a capital Python keeps and `lowerUTF8` lowers, and
+# one of ASCII alone; a person erasure binds it as `sp`, lowered by `str.lower()`.
+ASCII_ADDRESS, NEWER_ADDRESS = "Emile@Example.com", f"{NEWER_CAPITAL}mile@Example.com"
+# The person tables `steps_ledgers._SPEAKER_CENSUS` counts by `SPEAKER_RECEIPT_SQL`,
+# `SPEAKER_EVENT_SQL` and `SPEAKER_RUN_READ_SQL`.
+SPEAKER_TABLES = ("read_receipts", "agent_events", "run_reads")
+
+
+def _speaker_rows(address: str) -> list[str]:
+    """Per table of `SPEAKER_TABLES`, the rows a person erasure of `address` takes, each
+    naming the person in another role (read for, as the end user, as their end-user token's
+    principal `user:<address>` and as the audience), and one that also names a Loom user,
+    which stays. A run's read stores `subjects` as `subjects_of` writes it."""
+    a, principal = _quoted(address), _quoted(f"user:{address}")
+    subjects = subjects_of(
+        user_id=address, actor=f"user:{address}", family=f"user:{address}", principal_set=""
+    )
+    listed = "[" + ", ".join(_quoted(s) for s in subjects) + "]"
+    read = (
+        "INSERT INTO loom.run_reads (org, run_key, kind, namespace, user_id, actor, family,"
+        " subjects, delegator, expires_at) VALUES"
+        f" ('o', 'r1', 'read', 'ns', {a}, {principal}, {principal}, {listed}, '',"
+        " '2100-01-01 00:00:00'),"
+        f" ('o', 'r2', 'read', 'ns', {a}, {principal}, {principal}, {listed}, 'bob',"
+        " '2100-01-01 00:00:00')"
+    )
+    return [
+        "INSERT INTO loom.read_receipts (org, namespace, item_key, person, user_id, actor,"
+        " audience) VALUES"
+        f" ('o', 'ns', 'k1', {a}, '-', '', []),"
+        f" ('o', 'ns', 'k2', '', '-', {principal}, [{principal}]),"
+        f" ('o', 'ns', 'k3', {a}, 'bob', '', [])",
+        "INSERT INTO loom.agent_events (org, namespace, user_id, subject, audience) VALUES"
+        f" ('o', 'ns', {a}, '', ''),"
+        f" ('o', 'ns', '-', {principal}, {principal}),"
+        f" ('o', 'ns', {a}, 'bob', '')",
+        read,
+    ]
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("address", [ASCII_ADDRESS, NEWER_ADDRESS], ids=["ascii", "newer capital"])
+def test_a_person_census_counts_an_address_whose_capital_python_keeps(address: str) -> None:
+    """A person erasure's census of the receipts, the ledger and a run's reads counts the
+    rows naming the person's address in each role and leaves the row that also names a
+    Loom user, whatever capital the address starts with. Fails when a term compares
+    `lowerUTF8` of a column with the spellings as Python lowered them (`person`,
+    `user_id`, `actor`, `subject`, `audience`), which counts none of an address that
+    starts with `NEWER_CAPITAL` and judges its own principal another's; or when a run's
+    `subjects`, stored lowered by `str.lower()`, are compared with the spellings folded
+    with `lowerUTF8`."""
+    assert_folds_apart()
+    params = {
+        "org": ORG,
+        "ns": ["ns"],
+        "sp": [address.lower()],
+        "recorded_at": "2100-01-01 00:00:00",
+    }
+    counts = " UNION ALL ".join(
+        f"SELECT '{t}' AS t, count() AS n FROM loom.{t}"
+        f" WHERE {steps_ledgers._SPEAKER_CENSUS[f'loom.{t}']}"
+        for t in SPEAKER_TABLES
+    )
+    tables = [ddl_less_vector_codec(t) for t in SPEAKER_TABLES]
+    found = run([*tables, *_speaker_rows(address)], counts, params)
+    assert {r["t"]: int(r["n"]) for r in found} == {
+        "read_receipts": 2,
+        "agent_events": 2,
+        "run_reads": 1,
+    }
+
+
+# The tables of a user census that compare a name the server stored lowered by
+# `str.lower()` with the spellings as bound: a miss's `asker`, a kept line's
+# `kept_person`, a question's `readers` and a run's read's `subjects`.
+LOWERED_TABLES = ("search_misses", "tasks", "task_events", "run_reads")
+
+
+def _lowered_rows(uid: str) -> list[str]:
+    """Rows filed under another user (`bob`) that name `uid` only in a column the server
+    stores lowered by `str.lower()`: per table of `LOWERED_TABLES`, the count a census
+    of `uid` finds is in `LOWERED_COUNTS`."""
+    name = _quoted(uid.lower())
+    subjects = subjects_of(user_id="bob", actor="human:bob", family="bob", principal_set=uid)
+    listed = "[" + ", ".join(_quoted(s) for s in subjects) + "]"
+    return [
+        f"INSERT INTO loom.search_misses (org, namespace, user_id, asker) VALUES"
+        f" ('o', 'ns', 'bob', {name})",
+        "INSERT INTO loom.tasks (org, inbox, task_id, kind, from_subject, kept_person, readers)"
+        f" VALUES ('o', 'i', generateUUIDv4(), 'todo', 'bob', {name}, []),"
+        f" ('o', 'i', generateUUIDv4(), 'question', 'bob', '', [{name}])",
+        "INSERT INTO loom.task_events (org, inbox, seq, user_id, kept_person, readers) VALUES"
+        f" ('o', 'i', 1, 'bob', {name}, []), ('o', 'i', 2, 'bob', '', [{name}])",
+        "INSERT INTO loom.run_reads (org, run_key, kind, namespace, user_id, principal_set,"
+        f" subjects, expires_at) VALUES ('o', 'r', 'read', 'ns', 'bob', {_quoted(uid)},"
+        f" {listed}, '2100-01-01 00:00:00')",
+    ]
+
+
+LOWERED_COUNTS = {"search_misses": 1, "tasks": 2, "task_events": 2, "run_reads": 1}
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("uid", [ASCII_ID.capitalize(), NEWER_ID], ids=["ascii", "newer capital"])
+def test_a_name_stored_lowered_in_python_is_compared_with_the_spellings_as_bound(
+    uid: str,
+) -> None:
+    """A user census counts a row that names the user only as the server stored the name,
+    lowered by `str.lower()`, whatever capital their id starts with. Fails when a term
+    folds the spellings with `lowerUTF8` to compare them with such a column (`asker`,
+    `kept_person`, `readers`, `subjects`): `lowerUTF8` lowers `NEWER_CAPITAL`, which the
+    stored name keeps, so the census counts none and the step that deletes by the same
+    term leaves the row."""
+    assert_folds_apart()
+    where = {
+        s.table.removeprefix("loom."): " OR ".join(s.counted("user_id"))
+        for s in erasure_census._CENSUS
+        if s.table.removeprefix("loom.") in LOWERED_TABLES and s.counted_in("user_id")
+    }
+    params = {
+        "org": ORG,
+        "recorded_at": "2100-01-01 00:00:00",
+        **user_params(ORG, uid, [uid.lower()], []),
+    }
+    counts = " UNION ALL ".join(
+        f"SELECT '{t}' AS t, count() AS n FROM loom.{t} WHERE org = {{org:String}} AND ({w})"
+        for t, w in where.items()
+    )
+    tables = [_CONSTRAINT.sub("", ddl_less_vector_codec(t)) for t in LOWERED_TABLES]
+    found = run([*tables, *_lowered_rows(uid)], counts, params)
+    assert {r["t"]: int(r["n"]) for r in found} == LOWERED_COUNTS
+
+
 # --------------------------------------------------------------- every term
 
 
@@ -251,16 +463,107 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(v)
 
 
-def test_no_erasure_term_folds_a_column_and_not_the_names_it_compares_it_with() -> None:
-    """Every term the erasure's store modules hold that folds a column with `lowerUTF8`
-    folds the bound names it compares that column with too (`trust.folded_names`), as does the
-    principal term they share (`trust.names_user`). Fails when a term compares
-    `lowerUTF8(column)` with the spellings as Python lowered them."""
+def _store_modules() -> list[ModuleType]:
+    return [
+        importlib.import_module(f"{erasure_store.__name__}.{info.name}")
+        for info in pkgutil.iter_modules(erasure_store.__path__)
+    ]
+
+
+# The `trust` helpers that build a term folding with `lowerUTF8`.
+_FOLDING_HELPERS = ("spelled", "folded_names", "names_user")
+
+
+def _folds_in_body(module: ModuleType, fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Whether the body of `fn` builds a term that folds with `lowerUTF8` itself: holds a
+    literal naming it, or calls a `trust` helper that folds (`_FOLDING_HELPERS`)."""
+    body = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
+    for node in (n for statement in body for n in ast.walk(statement)):
+        if isinstance(node, ast.Constant) and "lowerUTF8" in str(node.value):
+            return True
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in _FOLDING_HELPERS
+            and getattr(module, node.func.id, None) is getattr(trust, node.func.id, False)
+        ):
+            return True
+    return False
+
+
+def _functions_that_fold() -> set[str]:
+    """`<module>.<function>` of each module-level function of the store whose body builds
+    a term that folds with `lowerUTF8` (`_folds_in_body`)."""
+    return {
+        f"{module.__name__.rsplit('.', 1)[1]}.{node.name}"
+        for module in _store_modules()
+        for node in ast.parse(inspect.getsource(module)).body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and _folds_in_body(module, node)
+    }
+
+
+async def _built_in_functions() -> dict[str, list[str]]:
+    """Per function of `_functions_that_fold`, what it returns, or the statements it sends
+    to a recording client that answers every read with no row, called as its callers call
+    it."""
+    ch = RecordingCH(strict=False)
+
+    async def sent(*calls: Coroutine[Any, Any, object]) -> list[str]:
+        start = len(ch.calls)
+        for call in calls:
+            await call
+        return [s.sql for s in ch.calls[start:]]
+
+    columns = ("actor", "user_id")
+    before = datetime(2100, 1, 1, tzinfo=UTC)
+    return {
+        "memory_names._theirs": [memory_names._theirs(c) for c in columns],
+        "predicates.memory_act": [
+            predicates.memory_act(c, before=b) for c in MEMORY_ACTS for b in (False, True)
+        ],
+        "predicates._other_principal": [predicates._other_principal(c) for c in columns],
+        "predicates._user_named": [predicates._user_named("audience")],
+        "predicates._names_other_user": [predicates._names_other_user("audience")],
+        "steps_ledgers._admin": [steps_ledgers._admin(c) for c in columns],
+        "steps_living_documents._people": [
+            *steps_living_documents._people(None).values(),
+            *steps_living_documents._people(before).values(),
+        ],
+        "speaker_code_rows.logins_of": await sent(
+            speaker_code_rows.logins_of(ORG, ["ns"], ["h"], prefix="p", ch=ch)
+        ),
+        "steps_memory.count_principals": await sent(
+            steps_memory.count_principals(ORG, ["ada"], ch=ch),
+            steps_memory.count_principals(ORG, ["ada"], before=before, ch=ch),
+        ),
+        "steps_principals.delete_person_aliases_by_user": await sent(
+            steps_principals.delete_person_aliases_by_user(ORG, ["ada"], ["ada@example.com"], ch=ch)
+        ),
+        "writes_left.memories_written_left": await sent(
+            writes_left.memories_written_left(ORG, "ada", ["ada"], shown=Shown(), ch=ch)
+        ),
+    }
+
+
+@pytest.mark.asyncio
+async def test_no_erasure_term_folds_a_column_and_not_the_names_it_compares_it_with() -> None:
+    """Every term the erasure's store modules build that folds a column with `lowerUTF8`
+    folds the bound names it compares that column with too (`trust.folded_names`). Read:
+    every string a store module holds, in a tuple, list, set or dict too; the principal
+    term they share (`trust.names_user`); and what each module-level function whose own
+    body builds such a term (`_functions_that_fold`) returns or sends. Not read: a
+    function that only joins the terms of those, a class's methods, and a branch the
+    recorded run does not take. Fails when a term compares
+    `lowerUTF8(column)` with the spellings as Python lowered them, or when a function
+    whose body builds a fold is not run here."""
+    built = await _built_in_functions()
+    assert sorted(built) == sorted(_functions_that_fold())
     found: set[str] = set()
-    for info in pkgutil.iter_modules(erasure_store.__path__):
-        module = importlib.import_module(f"{erasure_store.__name__}.{info.name}")
+    for module in _store_modules():
         for value in vars(module).values():
             for sql in _strings(value):
                 found.update(_unfolded_terms(sql))
-    found.update(_unfolded_terms(names_user("actor")))
+    for sql in [names_user("actor"), *(s for sent in built.values() for s in sent)]:
+        found.update(_unfolded_terms(sql))
     assert sorted(found) == []

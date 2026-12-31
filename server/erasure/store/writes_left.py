@@ -9,12 +9,12 @@ made, directly or below a token of theirs, revoked or expired ones included: a p
 leaving revokes every token they made before their erasure runs. Under ClickHouse-only the
 tokens are read inside the statement from `loom.service_accounts`, which shares the memory's
 store. Under the Postgres authority they are read from it first: the creator is matched on
-the column the server lowers, and a lineage is lowered in Python, each as lowerUTF8 lowers
-it, whatever the database's locale. The heads' writers are matched folded under "C". A
+the column the server lowers, and a lineage is lowered in Python, each as `str.lower()`
+lowers it, whatever the database's locale. The heads' writers are matched folded under "C". A
 writer longer in bytes than in characters, which that fold may leave a capital in, is read
 once when its fold matches a pattern of a kind prefix followed by a spelling, or of a token
 (`pg_spellings.like_pattern`), and lowered in Python, and the count matches those that are
-the person's, so a writer is matched as lowerUTF8 matches it there too. When no spelling or
+the person's, so a writer is matched as `str.lower()` lowers it there too. When no spelling or
 token has a pattern, each writer lowering to one folds to it, and that read is skipped.
 Nothing is cached and no list is cut. A revoked token whose name a later token took has no
 row there (`ORDER BY (org, name)`), and its writes are not counted.
@@ -114,8 +114,8 @@ async def _pg_counts(
     # keeps those that lower to one, which the count then matches as stored. A name with no
     # pattern needs no such read: every writer lowering to it folds to it, which the count
     # matches.
-    spelled = [p for p in map(like_pattern, held) if p is not None]
-    patterns = [kind + p for p in spelled for kind in _KIND_PREFIXES]
+    named = [p for p in map(like_pattern, held) if p is not None]
+    patterns = [kind + p for p in named for kind in _KIND_PREFIXES]
     patterns += [p for p in map(like_pattern, tokens) if p is not None]
     mine: list[str] = []
     if patterns:
@@ -148,8 +148,8 @@ async def _pg_counts(
 
 
 def _wrote(actor: str, spellings: set[str], tokens: set[str]) -> bool:
-    """Whether the writer `actor` is one of `spellings` or `tokens`, lowered as lowerUTF8
-    lowers it."""
+    """Whether the writer `actor` is one of `spellings` or `tokens`, lowered by
+    `str.lower()`."""
     return lowers_to(principal_subject(actor), spellings) or lowers_to(actor, tokens)
 
 
