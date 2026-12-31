@@ -33519,7 +33519,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_set_rules.py` and `tests/unit/test_document_address.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1273. **A check of a page's reads that could not verify inside private work marks the
+1275. **A check of a page's reads that could not verify inside private work marks the
       answer the server's** (no migration, no setting, no stored form, no wire field;
       `decision_targets.reader_view`, `reader_states`, `profile._refused_sets`,
       `id_namespace._live_holders`). On N, the reader's check of a decision's namespace
