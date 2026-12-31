@@ -179,6 +179,42 @@ async def test_heads_for_identity_reads_nothing_for_unstorable_text(fake: _PG) -
 
 
 @pytest.mark.asyncio
+async def test_served_ids_at_reads_the_served_heads_at_exact_identities(fake: _PG) -> None:
+    """The ids of the heads served at exact identities: each key one lookup under the name
+    its head is stored under, inside the label condition, a deleted head and a head of a
+    status no read serves left out."""
+    fake.rows = [{"mid": "b"}, {"mid": "a"}]
+    idents = [("n", "a", "-", "-", "k"), ("n", "a", "u", "s", "k2"), (NUL, "a", "-", "-", "k")]
+    assert await pg_memory.served_ids_at("o", idents, LabelScope(targets=("n",))) == ["a", "b"]
+    sql, args = fake.only()
+    assert args == (
+        "o",
+        ["n", "n"],
+        ["a", "a"],
+        ["-", "u"],
+        ["-", "s"],
+        ["k", "k2"],
+        ["active", "conflicted"],
+        ["n"],
+    )
+    assert "FROM loom.memory_current c JOIN unnest($2::text[], $3::text[]," in sql
+    assert "USING (namespace, agent, user_id, session_id, memory_key)" in sql
+    assert "WHERE c.org = $1 AND (namespace = ANY($8::text[])) AND" in sql
+    assert "row->>'tombstoned_at' IS NULL" in sql
+    assert "coalesce(row->>'status', 'active') = ANY($7::text[])" in sql
+
+
+@pytest.mark.asyncio
+async def test_served_ids_at_reads_nothing_for_unstorable_text(fake: _PG) -> None:
+    ident = ("n", "a", "-", "-", "k")
+    assert await pg_memory.served_ids_at("o", [(NUL, *ident[1:])], LabelScope(targets=("n",))) == []
+    assert await pg_memory.served_ids_at(NUL, [ident], LabelScope(targets=("n",))) == []
+    assert await pg_memory.served_ids_at("o", [ident], LabelScope(targets=(NUL,))) == []
+    assert await pg_memory.served_ids_at("o", [], LabelScope(targets=("n",))) == []
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
 async def test_a_page_of_live_heads_narrows_and_continues_after_a_key(fake: _PG) -> None:
     fake.rows = [_record(_head())]
     after = ("o", "n", "a", "u", "s", "k0")

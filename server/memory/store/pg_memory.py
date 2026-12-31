@@ -3702,6 +3702,33 @@ async def live_ids_by_keys(keys: Sequence[IdentityKey]) -> dict[IdentityKey, str
     return {identity_key(r): str(r["mid"]) for r in rows}
 
 
+async def served_ids_at(
+    org: str, idents: Sequence[tuple[str, str, str, str, str]], label: LabelScope
+) -> list[str]:
+    """The memory ids of the heads `label` serves at these (namespace, agent, user_id,
+    session_id, memory_key) of `org`, each namespace the name its head is stored under:
+    not deleted, of a served status (`SERVED_STATUSES`), expired ones included, inside
+    `label` (`label_scope.pg_namespaces`). A name Postgres cannot store holds no head."""
+    idents = [i for i in idents if not pg.unstorable((org, *i))]
+    storable = tuple(ns for ns in label.targets or () if not pg.unstorable(ns))
+    if not idents or not storable:
+        return []
+    args: list[Any] = [org, *([i[n] for i in idents] for n in range(5)), list(SERVED_STATUSES)]
+    names = label_scope.pg_namespaces(
+        replace(label, targets=storable), label_scope.binder(args), table="loom.memory"
+    )
+    rows = await pg.fetch(
+        "SELECT DISTINCT c.memory_id::text AS mid FROM loom.memory_current c "
+        "JOIN unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) "
+        "AS k(namespace, agent, user_id, session_id, memory_key) "
+        "USING (namespace, agent, user_id, session_id, memory_key) "
+        f"WHERE c.org = $1 AND {names} AND row->>'tombstoned_at' IS NULL "
+        "AND coalesce(row->>'status', 'active') = ANY($7::text[])",
+        *args,
+    )
+    return sorted(str(r["mid"]) for r in rows)
+
+
 async def key_rows_left(keys: Sequence[IdentityKey]) -> dict[str, int]:
     """The rows of exact keys still in `memory_current` (a deleted head too) and
     `memory_journal`, by table; a table with none is absent."""

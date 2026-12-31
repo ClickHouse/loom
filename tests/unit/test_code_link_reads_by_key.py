@@ -9,8 +9,10 @@ from pathlib import Path
 
 import pytest
 
+from server.core import pg, request_work
+from server.core.ch_params import FIELD_BYTES, rendered_width
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
-from server.memory.store import code_links, code_plane_reads
+from server.memory.store import code_links, code_plane_reads, pg_memory
 from tests.unit import clickhouse_local
 from tests.unit.test_event_refs_store import _primary_keys
 from tests.unit.test_event_refs_store import _Recording as _Statements
@@ -162,6 +164,82 @@ async def test_the_links_at_identities_are_those_of_the_memories_served_there() 
     idents = [("n", "a", "-", "-", "k"), ("n", "a", "-", "-", "gone")]
     got = await code_links.live_links("o", idents, ch=ch)
     assert [(r["namespace"], r["memory_key"], r["memory_id"]) for r in got] == [("n", "k", ID["a"])]
+
+
+async def test_under_postgres_the_links_are_those_of_the_heads_the_authority_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the link read under the Postgres authority reads loom.memory in
+    ClickHouse (the store here holds no such table) or asks for more than the links of
+    the ids the authority serves at the identities, under the scope of their targets,
+    with the request's store figures held back first: the link of the id a restore
+    replaced and of another namespace's memory under the same key are not answered, and
+    with no served head ClickHouse is not asked."""
+    asked: list[tuple[str, list[tuple[str, ...]], tuple[str, ...] | None]] = []
+    order: list[str] = []
+    served = [ID["a"]]
+
+    async def served_ids_at(org: str, idents: list[tuple[str, ...]], label: object) -> list[str]:
+        asked.append((org, list(idents), label.targets))  # type: ignore[attr-defined]
+        order.append("ids")
+        return served
+
+    async def withhold(org: str, label: object) -> None:
+        order.append("figures held")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "served_ids_at", served_ids_at)
+    monkeypatch.setattr(request_work, "withhold_store_parts_under", withhold)
+    ch = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("memory_code_links"),
+        _link_of("n", "k", ID["a"]),
+        _link_of("n", "k", ID["d"]),
+        _link_of("other", "k", ID["b"]),
+        _link_of("n", "gone", ID["c"]),
+    )
+    idents = [("n", "a", "-", "-", "k"), ("n", "a", "-", "-", "gone")]
+    got = await code_links.live_links("o", idents, ch=ch)
+    assert [(r["namespace"], r["memory_key"], r["memory_id"]) for r in got] == [("n", "k", ID["a"])]
+    assert asked == [("o", sorted(idents), ("n",))]
+    assert order == ["figures held", "ids"]
+    reads: list[str] = []
+    await code_links.live_links("o", idents, ch=_Recording(reads))
+    by_key = f"({code_links._KEY}) IN (SELECT {code_links._KEY} FROM loom.memory_code_links WHERE"
+    assert [sql.split(by_key)[1].strip() for sql in reads] == [
+        "org = {org:String} AND memory_id IN {mids:Array(UUID)})"
+    ]
+    served.clear()
+    assert await code_links.live_links("o", idents, ch=_Recording(reads)) == []
+    assert len(reads) == 1
+
+
+async def test_under_postgres_a_long_identity_list_is_read_in_slices_that_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """3,000 short identities, each with a served memory: the ids of a slice take more
+    bytes than its identities, and every statement's two lists fit a field."""
+    idents = [("n", "a", "-", "-", f"{n:04d}") for n in range(3000)]
+    ids = {i: f"00000000-0000-0000-0000-{n:012d}" for n, i in enumerate(idents)}
+
+    async def served_ids_at(org: str, part: list[tuple[str, ...]], label: object) -> list[str]:
+        return [ids[i] for i in part]
+
+    sent: list[dict[str, list[object]]] = []
+
+    class _Sizes:
+        async def query_all(self, sql: str, params: dict[str, list[object]]) -> list:
+            sent.append(params)
+            return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "served_ids_at", served_ids_at)
+    assert await code_links.live_links("o", idents, ch=_Sizes()) == []  # type: ignore[arg-type]
+    assert len(sent) > 1
+    assert [i for params in sent for i in params["ids"]] == idents
+    for params in sent:
+        assert [ids[i] for i in params["ids"]] == params["mids"]  # type: ignore[index]
+        for name in ("ids", "mids"):
+            assert sum(map(rendered_width, params[name])) + 2 <= FIELD_BYTES
 
 
 async def test_the_reads_by_memory_take_their_keys_from_the_index_first() -> None:
