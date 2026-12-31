@@ -30664,7 +30664,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1143. **The state of a decision that left is read over the rows its reader reads** (no
+1170. **The state of a decision that left is read over the rows its reader reads** (no
       migration, no setting, no stored form, no wire field;
       `decision_targets.reader_states`, `decision_targets.resolve_refs`). N reads how a
       decision a document's Rests on list or a write's `decisions` warnings name left, and
