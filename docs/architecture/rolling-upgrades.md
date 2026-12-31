@@ -31490,7 +31490,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_past_document_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1198. **A cached `memory.ask` response and a precedent list the row that replaced a
+1198. **A `memory.record.write` with no key takes an identity value that is an integer
+      past a float's range** (no migration, setting or wire field; the answer differs by
+      build). N answers the 400 its coercion answers for the value (`BAD_FIELD_VALUE`,
+      naming the field) when the identity field is a number, an integer or a boolean, and
+      stores the record of a text identity field under the key of the integer's digits,
+      the key the same digits sent as text have; N-1 answers an error and stores nothing.
+      The key of every other value is the same on both builds. A record N stores this way
+      is an ordinary record to N-1, which reads it and writes over it by its key or by the
+      digits sent as text. `tests/unit/test_memory_record_write_validation.py` and
+      `tests/unit/test_record_identity.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1199. **A cached `memory.ask` response and a precedent list the row that replaced a
       superseded row they rank, and a `memory.ask` stores no precedent over a superseded
       hit that names a row whose key no hit of its window has** (no migration, setting or
       wire field; a cache row and a precedent row keep their shape, and neither a call's

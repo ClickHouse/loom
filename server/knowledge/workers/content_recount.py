@@ -20,6 +20,9 @@ async def run_pass() -> dict[str, Any]:
 
 
 async def first_pass_due() -> bool:
-    """Always: a marked namespace is recounted at boot, not up to a day later, and a pass
-    with no mark reads only each shard's small `pass_marks`."""
-    return True
+    """A namespace marked on any serving shard, as a writer that recovers from a crash marks
+    it, is recounted at start, not up to a day later; with no mark the first pass keeps the
+    due time the last one set."""
+    from server.knowledge.app import content_recount
+
+    return await content_recount.marked_anywhere()
