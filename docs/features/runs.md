@@ -49,7 +49,7 @@ It counts the distinct keys returned by the searches logged under the `run_id` f
 before the run began; a search labelled with the id more than a minute before its `run.begin`
 is not counted. Under the [Postgres memory authority](../architecture/storage-authority.md),
 `run.get` first waits for ClickHouse to hold what the namespace committed and answers 503
-when it lags past the wait, whatever keys the run recalled. `run.complete` with the log on
+when it lags past the wait, whatever keys the run was served. `run.complete` with the log on
 waits the same way but is never refused for it: when the wait fails, the close is stored as
 usual and answers `recalled: -1`.
 

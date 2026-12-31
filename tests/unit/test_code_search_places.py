@@ -391,6 +391,125 @@ def _quota_places(source: str, *, preface: str = "") -> list[dict[str, Any]]:
     return [quota, *[_unit(f"other{i}.py", notes) for i in range(4)]]
 
 
+def test_short_python_logic_can_fit_after_a_long_docstring() -> None:
+    source = (
+        "def apply_quota(request):\n"
+        '    """Limits.\n' + "    Usage examples and exceptions.\n" * 24 + '    """\n'
+        "    available = request.quota\n"
+        "    if available is None:\n"
+        "        return False\n"
+        "    used = request.count\n"
+        "    extra = request.extra\n"
+        "    allowed = available - used\n"
+        "    if extra > 0:\n"
+        "        allowed += extra\n"
+        "    if allowed <= 0:\n"
+        "        return False\n"
+        "    return True\n"
+    )
+    args = {"query": "How does apply_quota use the quota on a request?"}
+    rows = _quota_places(source, preface="Limits.\n")
+    ordinary = _served({**args, "token_budget": 0}, rows)["results"]
+    places = _served(args, rows)["results"]
+    lines = places[0]["lines"]
+    assert lines[-11:] == [f"{i}: {text}" for i, text in enumerate(source.splitlines()[27:], 37)]
+    assert len(lines) <= 14
+    assert estimate_json_tokens(places) <= estimate_json_tokens(ordinary)
+
+
+def test_docstring_matches_stay_when_the_complete_body_would_displace_them() -> None:
+    source = (
+        "def apply_quota(request):\n"
+        '    """\n'
+        "    incoming byte quota: the size of a request.\n"
+        "    outgoing byte quota: the size of a response.\n" + "    Examples.\n" * 24 + '    """\n'
+        "    quota = request.size\n" + "    quota -= 1\n" * 11 + "    return quota\n"
+    )
+    args = {"query": "How does apply_quota handle incoming byte quota and outgoing byte quota?"}
+    lines = _served(args, _quota_places(source))["results"][0]["lines"]
+    assert "12:     incoming byte quota: the size of a request." in lines
+    assert "13:     outgoing byte quota: the size of a response." in lines
+
+
+def test_an_explanation_visible_beside_a_matching_line_stays() -> None:
+    source = (
+        "def apply_quota(request):\n"
+        '    """\n' + "    Examples.\n" * 24 + "    A zero quota means that\n"
+        "    the account has no limit.\n"
+        '    """\n'
+        "    quota = request.quota\n"
+        "    if not quota:\n"
+        "        return None\n" + "    quota -= 1\n" * 9 + "    return quota\n"
+    )
+    args = {"query": "How does apply_quota treat a zero quota on a request?"}
+    lines = _served(args, _quota_places(source))["results"][0]["lines"]
+    assert "36:     A zero quota means that" in lines
+    assert "37:     the account has no limit." in lines
+
+
+def test_the_end_of_a_multiline_signature_can_carry_the_only_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_search_places_source_max_lines", 6)
+    source = (
+        "def apply_quota(request,\n"
+        "                reset=False):\n"
+        '    """Apply a limit."""\n'
+        "    quota = request.quota\n"
+        "    if reset:\n"
+        "        quota = 1\n"
+        "    quota -= request.count\n"
+        "    return quota\n"
+    )
+    args = {"query": "How does apply_quota handle quota reset on a request?"}
+    lines = _served(args, _quota_places(source))["results"][0]["lines"]
+    assert "11:                 reset=False):" in lines
+
+
+@pytest.mark.parametrize(
+    ("signature", "question", "explicit"),
+    [
+        ("def send(value=0, *, mode=False):", "send(value=1, mode=True)", True),
+        ("def send(value=0, *, mode=False):", "send(value=1)", False),
+        ("def send(value=0):", "send(value=1) then send()", False),
+        ("def send(value=0):", "send(make()) then send(value=1)", False),
+        ("def send(value=0):", "How does send(value=1) differ from the default?", False),
+        ("def send(value=0):", "send(value=)", False),
+        ("def send(value=0):", 'send(name="value=1")', False),
+        ("@cached\ndef send(value):", "send(value=1)", False),
+    ],
+)
+def test_signatures_with_omitted_defaults_stay(
+    signature: str, question: str, explicit: bool
+) -> None:
+    assert code_place_source._defaults_supplied(signature, question) is explicit
+
+
+def test_a_short_block_can_replace_a_signature_only_when_the_default_is_supplied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_search_places_source_max_lines", 6)
+    source = (
+        "def apply_quota(request, reset=False):\n"
+        '    """Check the limit.\n' + "    Notes.\n" * 12 + '    """\n'
+        "    quota = request.quota\n"
+        "    if reset:\n"
+        "        quota = 1\n"
+        "    if quota:\n"
+        "        return True\n"
+        "    return False\n"
+    )
+    rows = _quota_places(source)
+    implicit = _served({"query": "How does apply_quota reset the quota?"}, rows)["results"]
+    explicit = _served(
+        {"query": "How does apply_quota(request, reset=True) handle the quota?"}, rows
+    )["results"]
+    assert implicit[0]["lines"][0] == "10: def apply_quota(request, reset=False):"
+    assert explicit[0]["lines"] == [
+        f"{n}: {text}" for n, text in enumerate(source.splitlines()[-6:], 25)
+    ]
+
+
 def test_a_named_behavior_gets_source_within_the_cost_of_ordinary_places() -> None:
     source = "def apply_quota(request):\n    if request.quota <= 0:\n        return False\n    return True\n"
     rows = _quota_places(source, preface="Apply the quota to a request.\n")
@@ -495,6 +614,135 @@ def test_a_call_in_the_setup_does_not_ask_for_callers() -> None:
     assert _served(query, rows)["results"][0]["body"] == source
 
 
+def _message_places() -> list[dict[str, Any]]:
+    notes = "# The next message from the queue can contain a value or an exception.\n" * 2
+    method = "async def message(self):\n    data = await self.read()\n    return decode(data)\n"
+    helper = (
+        "async def read(self):\n    data = await self.queue.get()\n"
+        "    if isinstance(data, Exception):\n        raise data\n    return data\n"
+    )
+    return [
+        _unit("guide.py", notes),
+        _unit("queue.py", method, symbol="queue::Queue::message"),
+        _unit("client.py", notes),
+        _unit("queue.py", helper, 42, symbol="queue::Queue::read", unit_id="read"),
+        _unit("event.py", notes),
+    ]
+
+
+def test_a_test_scenario_can_show_a_named_call_and_its_short_helper() -> None:
+    rows = _message_places()
+    query = {"query": "In a test I await Queue.message(). What if the next value is an exception?"}
+    ordinary = _served({**query, "token_budget": 0}, rows)["results"]
+    places = _served(query, rows)["results"]
+    assert [p["path"] for p in places] == [r["path"] for r in rows]
+    assert [p["body"] for p in places if "body" in p] == [rows[1]["body"], rows[3]["body"]]
+    assert estimate_json_tokens(places) <= estimate_json_tokens(ordinary)
+
+
+def test_test_setup_retains_the_test_that_calls_the_named_method() -> None:
+    rows = _message_places()
+    rows[0] = _unit("socket.test.ts", "function testNext() { return socket.message(); }\n")
+    source = "message() {\n  return this.queue.shift();\n}\n"
+    rows[1] = _unit("socket.ts", source, symbol="socket::Socket::message")
+    query = {"query": "My test calls Socket.message(). Which value does it return from the queue?"}
+    places = _served(query, rows)["results"]
+    assert "socket.message()" in places[0]["lines"][0]
+    assert places[1]["body"] == source
+
+
+def test_test_setup_can_set_a_named_argument_and_describe_several_steps() -> None:
+    rows = _message_places()
+    question = (
+        "My test calls Queue.message(path='/tmp'). The next item is an exception. "
+        "What happens when the queue receives it?"
+    )
+    places = _served({"query": question}, rows)["results"]
+    assert places[1]["body"] == rows[1]["body"]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "My test calls Queue.message(). Which tests cover the exception?",
+        "My test calls Queue.message(). Which callers handle the exception?",
+        "My test calls Queue.message(). Where is the method defined?",
+        "My test calls Queue.message(). How can I test the returned value?",
+        "My test calls Queue.message(). What does Queue.read return?",
+        "My test calls Other.message(). What is the next value?",
+        "My test calls message(). What is the next value?",
+        "Find the test that calls Queue.message(). What does it assert?",
+        "My test calls Queue.message(). Show the tests. What does it return?",
+        "In my test I call Queue.message(). Find callers. What does it return?",
+        "In my test I call Queue.message(). Show its docs. What does it return?",
+        "My test calls Queue.message() in tests/socket.py. What does it return?",
+        "The test suite is flaky. I call Queue.message(). What is the next value?",
+        "Our test calls Queue.message() and Server.notify(). What value do I get?",
+        "In our test I call Queue.message(). Which call sites handle the exception?",
+        "I'm writing a test for Queue.message(). What does it return?",
+        "My test calls Queue.message(). Which functions call it?",
+        "My test calls Queue.message(). What other code calls this method?",
+        "My test calls Queue.message(). When is it invoked?",
+        "My test calls Queue.message(). List call sites. What does it return?",
+        "In test.py I call Queue.message(). What error does my assertion expect?",
+        "In test.py I call Queue.message(). What is the next value?",
+        "My test calls Queue.message(). What error does my assertion expect?",
+        "My test calls Queue.message(), then close(). What result does the second call return?",
+    ],
+)
+def test_a_request_for_tests_or_another_method_keeps_ordinary_matches(query: str) -> None:
+    rows = _message_places()
+    ordinary = _served({"query": query, "token_budget": 0}, rows)["results"]
+    assert _served({"query": query}, rows)["results"] == ordinary
+
+
+@pytest.mark.parametrize(
+    "other",
+    ["Queue.close()", "Queue.close", "close()", ".close()", "`.close()`", "Other.message()"],
+)
+def test_a_competing_method_can_be_absent_from_the_results(other: str) -> None:
+    rows = _message_places()
+    rows[0] = _unit(
+        "test_queue.py",
+        "async def test_close(self):\n    result = await self.queue.close()\n    assert result == 'closed'\n",
+        symbol="test_queue::TestQueue::test_close",
+    )
+    query = f"My test calls Queue.message(). What result does {other} return?"
+    ordinary = _served({"query": query, "token_budget": 0}, rows)["results"]
+    assert _served({"query": query}, rows)["results"] == ordinary
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "different owner",
+        "ambiguous",
+        "elided",
+        "not a call",
+        "discarded result",
+        "different source",
+    ],
+)
+def test_only_an_unambiguous_short_helper_can_gain_a_body(reason: str) -> None:
+    rows = _message_places()
+    if reason == "different owner":
+        rows[3]["symbol"] = "queue::Other::read"
+    if reason == "ambiguous":
+        rows[4] = {**rows[3], "symbol": "queue::Queue::read#2", "unit_id": "again"}
+    if reason == "elided":
+        rows[3]["elided"] = True
+    if reason == "not a call":
+        rows[1]["body"] = rows[1]["body"].replace("await self.read()", "'self.read()'")
+    if reason == "discarded result":
+        rows[1]["body"] = rows[1]["body"].replace("decode(data)", "None")
+    if reason == "different source":
+        rows[3]["body"] = rows[3]["body"].replace("def read(", "def poll(")
+    query = {"query": "In my test I await Queue.message(). What if the next value is an exception?"}
+    places = _served(query, rows)["results"]
+    assert places[1]["body"] == rows[1]["body"]
+    assert "body" not in places[3]
+
+
 @pytest.mark.parametrize("call", ["allowed", "self.allowed"])
 def test_a_wrapper_cannot_displace_the_answer_from_its_helper(call: str) -> None:
     rows = [
@@ -569,6 +817,155 @@ def test_a_clipped_match_keeps_its_indentation_inside_a_branch() -> None:
     lines = _served(query, rows)["results"][0]["lines"]
     assert "12: " + long_line[:120] in lines
     assert "13:     return True" in lines
+
+
+@pytest.mark.parametrize(
+    "setup,literal",
+    [
+        ("", "'/static/logo.png'"),
+        ("", '"rules.py"'),
+        ("I changed the download folder. ", "'config.json'"),
+    ],
+)
+def test_a_quoted_path_can_supply_an_input_to_a_method(setup: str, literal: str) -> None:
+    rows = _quota_places(
+        "def apply_quota(self, path):\n    if not path:\n        return False\n    return True\n"
+    )
+    rows[0]["symbol"] = "rate::Bucket::apply_quota"
+    query = f"{setup}What does Bucket.apply_quota({literal}) return when the quota is empty?"
+    old = _served({"query": query, "token_budget": 0}, rows)["results"]
+    new = _served({"query": query}, rows)["results"]
+    assert new[0]["body"] == rows[0]["body"] and "body" not in old[0]
+    assert estimate_json_tokens(new) <= estimate_json_tokens(old)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "What does Bucket.apply_quota('a.csv') return if the file is missing?",
+        "My test calls Bucket.apply_quota('a.csv'). What does it return when the quota is empty?",
+    ],
+)
+def test_an_input_without_file_intent_keeps_the_method_body(query: str) -> None:
+    rows = _quota_places("def apply_quota(self, path):\n    return bool(path)\n")
+    rows[0]["symbol"] = "rate::Bucket::apply_quota"
+    assert _served({"query": query}, rows)["results"][0]["body"] == rows[0]["body"]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where does Bucket.apply_quota('notes.txt') read its quota?",
+        "Which file handles Bucket.apply_quota('/dir/a.txt')?",
+        "Which functions call Bucket.apply_quota('notes.txt')?",
+        "How does Bucket.apply_quota('notes.txt') handle the quota in quota.py?",
+        "What does Bucket.apply_quota(path) return for a quota in 'rules.py'?",
+        "Which tests cover Bucket.apply_quota('notes.txt') and its quota?",
+        "I call Bucket.apply_quota('rules.py'). What does reset() return?",
+        "I call Bucket.apply_quota('rules.py'). What does Bucket.reset return?",
+        "I call Bucket.apply_quota('rules.py'). List call sites. What does it return?",
+        "Which directory contains the config passed into Bucket.apply_quota('config.json')?",
+        "What is the location of the config passed to Bucket.apply_quota('config.json')?",
+        "List the folders for Bucket.apply_quota('config.json'). What does it return?",
+        "What is the filename of the module that implements Bucket.apply_quota('config.json')?",
+        "What is the pathname of the module implementing Bucket.apply_quota('config.json')?",
+        "Which module contains the implementation of Bucket.apply_quota('config.json')?",
+        "How do I get the filename of the module for Bucket.apply_quota('config.json')?",
+        "apply_quota = Cache.load('config.json'). What does it return if there is no quota?",
+        "I set apply_quota=False. What does Cache.load('config.json') return for this request?",
+    ],
+)
+def test_a_file_request_keeps_ordinary_places_even_with_a_literal_argument(query: str) -> None:
+    rows = _quota_places("def apply_quota(self, path):\n    return bool(path)\n")
+    rows[0]["symbol"] = "rate::Bucket::apply_quota"
+    assert (
+        _served({"query": query}, rows)["results"]
+        == _served({"query": query, "token_budget": 0}, rows)["results"]
+    )
+
+
+@pytest.mark.parametrize("receiver", ["self", "this", "cls"])
+def test_a_literal_argument_cannot_supply_a_missing_owner(receiver: str) -> None:
+    rows = _quota_places("def go(self, path):\n    return bool(path)\n")
+    rows[0]["symbol"] = "rate::Other::go"
+    query = f'What does {receiver}.go("Other.go") return when the quota is empty?'
+    assert (
+        _served({"query": query}, rows)["results"]
+        == _served({"query": query, "token_budget": 0}, rows)["results"]
+    )
+
+
+_ARGUMENT_QUERY = (
+    "What happens if I set _enabled to false in apply_quota when _policy is present? "
+    "How does the request get the default quota?"
+)
+
+
+def _quota_guard(guard: str) -> list[dict[str, Any]]:
+    return _quota_places(
+        "def apply_quota(_enabled=None, _policy=None):\n"
+        "    if _enabled is None:\n"
+        "        _enabled = _policy is not None\n"
+        + "    recalculate()\n" * 31
+        + guard
+        + "    return result\n"
+    )
+
+
+_QUOTA_ERROR = '    if _policy is not None and not _enabled:\n        raise ValueError("policy")\n'
+
+
+def test_a_default_and_the_later_guard_on_its_inputs_share_the_excerpt() -> None:
+    rows = _quota_guard(_QUOTA_ERROR)
+    args = {"query": _ARGUMENT_QUERY}
+    ordinary = _served({**args, "token_budget": 0}, rows)["results"]
+    places = _served(args, rows)["results"]
+    lines = places[0]["lines"]
+    assert "11:     if _enabled is None:" in lines
+    assert "12:         _enabled = _policy is not None" in lines
+    assert "44:     if _policy is not None and not _enabled:" in lines
+    assert '45:         raise ValueError("policy")' in lines
+    assert estimate_json_tokens(places) <= estimate_json_tokens(ordinary)
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        _QUOTA_ERROR.replace("_policy", "_other"),
+        _QUOTA_ERROR.replace("_policy is not None", "any(_policy for _policy in options)"),
+        _QUOTA_ERROR.replace("_policy is not None", "(lambda _policy: _policy)(other)"),
+        _QUOTA_ERROR.replace("ValueError(", "ValueError(\n            "),
+        _QUOTA_ERROR.replace('ValueError("policy")', 'ValueError("' + "policy" * 40 + '")'),
+        _QUOTA_ERROR + _QUOTA_ERROR,
+        '    """\n' + _QUOTA_ERROR + '    """\n',
+    ],
+)
+def test_a_partial_ambiguous_or_unrelated_guard_cannot_take_the_window(guard: str) -> None:
+    lines = _served({"query": _ARGUMENT_QUERY}, _quota_guard(guard))["results"][0]["lines"]
+    assert "12:         _enabled = _policy is not None" in lines
+    assert all("raise " not in s for s in lines)
+
+
+def test_a_tight_line_limit_keeps_the_ordinary_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "code_search_places_source_max_lines", 3)
+    lines = _served({"query": _ARGUMENT_QUERY}, _quota_guard(_QUOTA_ERROR))["results"][0]["lines"]
+    assert len(lines) <= 3
+    assert all("raise " not in s and not s.startswith("44:") for s in lines)
+
+
+def test_an_inner_default_cannot_claim_the_outer_functions_guard() -> None:
+    rows = _quota_places(
+        "def apply_quota(_enabled=None, _policy=None):\n"
+        "    def retry(_enabled=None, _policy=None):\n"
+        "        if _enabled is None:\n"
+        "            _enabled = _policy is not None\n"
+        + "    recalculate()\n" * 31
+        + _QUOTA_ERROR
+        + "    return result\n"
+    )
+    lines = _served({"query": _ARGUMENT_QUERY}, rows)["results"][0]["lines"]
+    assert "13:             _enabled = _policy is not None" in lines
+    assert all("raise " not in s for s in lines)
 
 
 def test_a_statement_in_a_docstring_cannot_center_the_excerpt() -> None:

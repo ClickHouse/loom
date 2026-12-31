@@ -54,6 +54,7 @@ from typing import Any
 from clickhouse_connect.driver.binding import bind_query
 
 from server.memory.app.reinforcement import Folded, FoldKey, apply_folded_reinforcement
+from server.memory.store.reads import Hold, HoldKey, hold_key
 from server.memory.workers import usage_fold
 from server.settings import settings
 
@@ -343,6 +344,9 @@ def top(
     now: datetime,
 ) -> frozenset[FoldKey]:
     rows: list[dict[str, Any]] = []
+    # Each row holds its identity's memory, as the search's hold read names it: a fold
+    # counts for the memory it was written for alone.
+    holds: dict[HoldKey, Hold] = {}
     for ident, score in pool:
         m = base[ident]
         rows.append(
@@ -359,12 +363,14 @@ def top(
                 "ident": ident,
             }
         )
+        holds[hold_key(rows[-1])] = Hold(pinned=False, held=False, memory_id=str(m["mid"]))
     apply_folded_reinforcement(
         rows,
         folded,
         weight=float(settings.memory_search_reinforcement_weight),
         half_life_days=float(settings.memory_search_reinforcement_half_life_days),
         use_scale=0.0,
+        holds=holds,
         now=now.replace(tzinfo=UTC),
     )
     rows.sort(key=lambda r: -float(r["rank_score"]))

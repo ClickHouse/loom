@@ -577,7 +577,7 @@ _FACET = (
 
 def _carrying_setup() -> list[str]:
     """Every counted table, where a document and three field rows carry one entry, two
-    field rows alone carry another and a facet row alone a third."""
+    field rows carry another, a facet carries a third and a held value a fourth."""
     return [
         "SET enable_quantized_codec = 1",
         *(ddl(t.removeprefix("loom.")) for t in store.counted_tables()),
@@ -586,6 +586,9 @@ def _carrying_setup() -> list[str]:
         _FIELDS.format(org=ORG, entry="n#0:everyone", n=3),
         _FIELDS.format(org=ORG, entry="m#1:public", n=2),
         _FACET.format(org=ORG, entry="d#0:everyone"),
+        "INSERT INTO loom.knowledge_held_items"
+        " (org, namespace, source_uri, match_hmac, label_carried, reach_removed)"
+        f" VALUES ('{ORG}', 't', 'u1', 'match', 1, ['h#0:everyone'])",
     ]
 
 
@@ -598,13 +601,14 @@ def test_a_count_tells_head_rows_from_dependent_ones_against_the_tables() -> Non
         "org": ORG,
         "t": "t",
         "shadow": shadow_of("t"),
-        "entries": ["n#0:everyone", "m#1:public", "d#0:everyone"],
+        "entries": ["n#0:everyone", "m#1:public", "d#0:everyone", "h#0:everyone"],
     }
     rows = run(_carrying_setup(), store.count_sql(store.counted_tables()), params)
     assert {r["entry"]: (int(r["heads"]), int(r["carried"])) for r in rows} == {
         "n#0:everyone": (1, 4),
         "m#1:public": (0, 2),
         "d#0:everyone": (0, 1),
+        "h#0:everyone": (0, 1),
     }
 
 
@@ -615,7 +619,12 @@ def test_the_read_of_what_a_target_carries_finds_an_entry_only_a_derived_row_car
     gain it, and the row would be read as if its removal held."""
     params = {"org": ORG, "t": "t", "shadow": shadow_of("t"), "cap": store.CARRIED_MAX}
     rows = run(_carrying_setup(), store.carried_sql(store.counted_tables()), params)
-    assert {r["entry"] for r in rows} == {"n#0:everyone", "m#1:public", "d#0:everyone"}
+    assert {r["entry"] for r in rows} == {
+        "n#0:everyone",
+        "m#1:public",
+        "d#0:everyone",
+        "h#0:everyone",
+    }
 
 
 # A version of head `k`; the version a test writes carries `{entry}`.

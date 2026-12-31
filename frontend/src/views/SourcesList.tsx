@@ -126,11 +126,13 @@ import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
 import type { LegalHold } from "../api/legalHolds";
 import { schemesFor } from "../api/sourcePush";
 import {
+  DEFERRED_WITHHELD,
   holdLink,
   openHoldItems,
   placeHoldItems,
   useHoldFacts,
   usePlacement,
+  WAITING_WITHHELD,
   waitingDeletions,
 } from "../lib/legalHolds";
 import { momentAhead } from "../lib/format";
@@ -654,12 +656,22 @@ function SourceRow({
             )}
           </div>
         )}
-        {deferred.total > 0 && (
+        {s.hold_counts_withheld && s.on_hold ? (
+          // Deferred deletions count every document's records, read or not: a withheld count
+          // is never shown as none.
           <div className="text-xs text-text-muted">
-            <TipTarget tip={deferred.byCause} underline>
-              {deferred.total} {deferred.total === 1 ? "deletion" : "deletions"} deferred by legal holds
+            <TipTarget tip={WAITING_WITHHELD} underline>
+              {DEFERRED_WITHHELD}
             </TipTarget>
           </div>
+        ) : (
+          deferred.total > 0 && (
+            <div className="text-xs text-text-muted">
+              <TipTarget tip={deferred.byCause} underline>
+                {deferred.total} {deferred.total === 1 ? "deletion" : "deletions"} deferred by legal holds
+              </TipTarget>
+            </div>
+          )
         )}
         {waits && <div className="text-xs text-text-muted break-words">{waits}</div>}
         {tipLine && <div className="text-xs text-text-muted break-words">{tipLine}</div>}

@@ -512,7 +512,8 @@ def _rung_l(args: argparse.Namespace) -> int:
     if args.resume:
         # The run being resumed saved its spec and draw before loading: a stack loaded from
         # another generator or count holds documents the truth would not, and rows of other
-        # readers, queries or writer rate are not one run with the new ones.
+        # readers, queries, writer rate or lexical weight are not one run with the new ones.
+        # No flag sets the weight, so a file saved at another one needs a fresh run.
         earlier = json.loads(out.read_text()) if out.exists() else {}
         if earlier.get("spec") != asdict(spec):
             print(f"refused: {args.out} holds no run of this rig's generator", file=sys.stderr)
