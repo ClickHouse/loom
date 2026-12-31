@@ -1384,9 +1384,11 @@ async def key_of_id(
 ) -> KeyId | None:
     """The key in `namespace` whose newest version under `memory_id` is the newest of
     the id there, found by the id's skip index; None when the history holds none in
-    scope. The namespace is read by its names alone: the key's versions are read again
-    under the whole label condition, and the read holds the request's store figures back
-    by its scope (`request_work.withhold_store_parts_under`)."""
+    scope. Of a key of the namespace and one of its derived shadow at one version, the
+    namespace's own, whose name sorts first, as the read by id answers that tie
+    (`reads._row_by_id`). The namespace is read by its names alone: the key's versions
+    are read again under the whole label condition, and the read holds the request's
+    store figures back by its scope (`request_work.withhold_store_parts_under`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "mid": memory_id}
     sql = f"""
@@ -1394,7 +1396,7 @@ async def key_of_id(
         FROM loom.memory_versions
         WHERE org = {{org:String}} AND /*key*/
           AND memory_id = {{mid:UUID}}{scope_and(scope, params)}
-        ORDER BY version DESC
+        ORDER BY version DESC, namespace
         LIMIT 1
         """
     label = await label_scope.scope(org, [namespace])

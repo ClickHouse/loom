@@ -14,6 +14,14 @@ under the claim it checks that the document and the snapshot are still the
 ones reviewed, then writes the catalog row that switches to it. Under the
 Postgres authority the catalog is loom.knowledge_datasets, and the switch
 commits in the transaction that holds the source's head.
+
+An approval of a document the request's label scope of the target leaves out
+at the first read answers as one at an address that holds nothing: it reads
+nothing further and writes nothing. One hidden only under the claim answers as
+for a document deleted there: it writes no catalog row, and a retype's rows,
+already written, are deleted. The document is read whatever label columns it
+carries, so the request holds its store figures back by that scope and the org
+before its first read.
 """
 
 from __future__ import annotations
@@ -27,7 +35,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
-from server.core import governance_journal, label_scope, pg
+from server.core import audit_label, governance_journal, label_scope, naming, pg, request_work
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     BackendUnavailableError,
@@ -341,16 +349,23 @@ async def _approve(input: KnowledgeDatasetApproveInput) -> KnowledgeDatasetAppro
     from server.memory.domain.provenance import source_class_for
 
     org, ns, uri = input.org, input.namespace, input.source_uri
+    # The document is read whatever label columns it carries and judged after, so the
+    # request's store figures are held back by the target's scope and the org first.
+    scope = await label_scope.scope(org, [naming.target_of(ns)])
+    await request_work.withhold_store_parts_under(org, scope)
     if await copy_freshness.hidden(org, ns, uri):  # not read: as an absent document
         return KnowledgeDatasetApproveOutput(found=False)
     with own_write_reads():
         doc = await documents_repo.get_one(org, ns, uri)
-        found = (
-            await datasets_repo.at_version(org, ns, uri, doc.version, dataset_id=input.dataset_id)
-            if doc is not None
-            else []
+        # One the caller's labels leave out answers as an absent document, before any
+        # other read, judgement or refusal.
+        if doc is None or not label_scope.admits(doc, scope):
+            return KnowledgeDatasetApproveOutput(found=False)
+        audit_label.note(doc)  # the approval's audit row names it to its label's readers
+        found = await datasets_repo.at_version(
+            org, ns, uri, doc.version, dataset_id=input.dataset_id
         )
-        if doc is None or not found:
+        if not found:
             return KnowledgeDatasetApproveOutput(found=False)
         # An agent's approval on a protected document is refused (423).
         await document_rules.judge(
@@ -382,7 +397,7 @@ async def _approve(input: KnowledgeDatasetApproveInput) -> KnowledgeDatasetAppro
         if not retyped:
             asks = [c for c in json.loads(row["clarifications"]) if c["code"] == "past_capacity"]
             new = datasets_repo.dataset_row(row, clarifications=json.dumps(asks), **approval)
-            return await _switch(input, doc.version, row, new, retyped=False)
+            return await _switch(input, scope, doc.version, row, new, retyped=False)
         # The rows copy their authorship from the base: the uploader's, as the live
         # document row the ingest wrote holds it (the catalog row may be an earlier
         # approver's write); `_switch` checks that row is still the live one.
@@ -395,7 +410,7 @@ async def _approve(input: KnowledgeDatasetApproveInput) -> KnowledgeDatasetAppro
         except BaseException:
             await _forget_quietly(base)  # the rows it wrote serve nothing
             raise
-        return await _switch(input, doc.version, row, new, retyped=True)
+        return await _switch(input, scope, doc.version, row, new, retyped=True)
 
 
 def _no_longer_served(snapshot_id: str) -> PreconditionFailedError:
@@ -420,6 +435,7 @@ async def _forget_quietly(catalog: dict[str, Any]) -> None:
 
 async def _switch(
     input: KnowledgeDatasetApproveInput,
+    scope: label_scope.LabelScope,
     doc_version: int,
     row: dict[str, Any],
     new: dict[str, Any],
@@ -428,13 +444,13 @@ async def _switch(
 ) -> KnowledgeDatasetApproveOutput:
     """Under the source's claim: write `new` over `row` when the document and
     the snapshot are still the ones read: 409 when they moved, found=False when the
-    source has no document row any more. Under the Postgres authority the
-    write commits in the transaction that holds the source's head
-    (`pg_datasets.approve`), which checks both again. A retype's rows go when nothing
-    committed (refused, failed, or cut off before it was sent); they stay when the write
-    may have committed (sent, its answer lost). Once committed, the replaced snapshot's
-    rows go, unless the projection into loom.datasets failed: that table still names
-    them."""
+    source has no document row any more, or one the request's label `scope` of the target
+    leaves out. Under the Postgres authority the write commits in the transaction that
+    holds the source's head (`pg_datasets.approve`), which checks both again. A retype's
+    rows go when nothing committed (refused, failed, or cut off before it was sent); they
+    stay when the write may have committed (sent, its answer lost). Once committed, the
+    replaced snapshot's rows go, unless the projection into loom.datasets failed: that
+    table still names them."""
     # not served: the revision alone; datasets come from the artifact
     from server.knowledge.store import documents as documents_repo
 
@@ -452,8 +468,9 @@ async def _switch(
             again = await datasets_repo.at_version(
                 org, ns, uri, doc_version, dataset_id=input.dataset_id
             )
-            if live is None:
+            if live is None or not label_scope.admits(live, scope):
                 return KnowledgeDatasetApproveOutput(found=False)
+            audit_label.note(live)
             if (
                 live.version != doc_version
                 or not again

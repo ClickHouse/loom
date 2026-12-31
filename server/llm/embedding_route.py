@@ -585,7 +585,6 @@ async def _keep_error(route: Route, why: str) -> None:
     since."""
     from server.auth.grant_claims import embedding_route_change
     from server.core.ch import set_query_tag
-    from server.core.datetimes import naive_utc_now
 
     set_query_tag("embedding_route.last_error")
     try:
@@ -595,7 +594,7 @@ async def _keep_error(route: Route, why: str) -> None:
                 return
             if row["last_error"] == why:
                 return  # another process's answer cleared it, or its failure kept the same
-            await embedding_routes.write({**row, "last_error": why, "updated_at": naive_utc_now()})
+            await embedding_routes.write({**row, "last_error": why})
     except Exception as e:  # noqa: BLE001 — a lost note leaves the log line, never a call
         log.warning("embedding routes: the last error was not kept (%s)", type(e).__name__)
 

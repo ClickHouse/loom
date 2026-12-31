@@ -6,10 +6,11 @@ each call, under a label scope that serves or hides the shadow's label set."""
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from collections.abc import Awaitable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 import pytest
@@ -33,6 +34,8 @@ from server.memory.domain.labels import SUPERSEDED_TRACE, LabelSet
 from tests.unit.memory_store import MemoryStore, wire_memory_store
 
 ORG, NS, SHADOW, KEY = "acme", "c", "c~derived", "k"
+# How a refusal of a kind's row stored apart says to save the text instead.
+_NO_KIND = "under a type of no kind and without the `decision` tag."
 WHO = {"agent": "a", "user_id": "-", "session_id": "-"}
 LABELLED = LabelSet(("r1#0",), (), "bot", "agent")
 
@@ -167,9 +170,10 @@ X = "x@example.com"
 KEPT = LabelSet(("r1#0", label_scope.kept_entry(X)), (), "person", "person")
 
 
-def _kept_scope(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The request reads as x, and reads x's kept label set, which the shadow holds."""
-    kept = KEPT.label_set_id
+def _kept_scope(monkeypatch: pytest.MonkeyPatch, label: LabelSet = KEPT) -> None:
+    """The request reads as x, and reads x's kept label set `label`, which the shadow
+    holds."""
+    kept = label.label_set_id
     shadows = {SHADOW: (kept,)}
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
@@ -288,10 +292,10 @@ async def test_a_delete_judges_the_summaries_once_the_key_is_gone_under_both_nam
 async def test_a_kind_record_goes_under_the_target_with_a_row_deleted_in_the_shadow(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A kind row stored in the shadow, by a previous build's record op or by a copy, has
-    its key's records under the target, where every record op writes them. Fails when
-    they are retired under the shadow's name, which holds none: the records would keep
-    serving the deleted text under the target."""
+    """A kind row stored in the shadow, by a previous build's record op or by
+    namespace.restore, has its key's records under the target, where every record op
+    writes them. Fails when they are retired under the shadow's name, which holds none:
+    the records would keep serving the deleted text under the target."""
     from server.core import pg
 
     asked: list[str] = []
@@ -989,7 +993,8 @@ def _kind_write_reads(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 
 async def _in_shadow(value: Any, memory_type: str) -> None:
     """A row of `memory_type` stored in the shadow under `LABELLED` by an in-process write
-    that sets no `_kind_row`, as a previous build or a copy stored a kind's row there."""
+    that sets no `_kind_row`, as a previous build or namespace.restore stored a kind's row
+    there."""
     await mem.handle_memory_set(_body(value, label=LABELLED, memory_type=memory_type))
 
 
@@ -1129,8 +1134,9 @@ async def test_a_decision_set_under_a_label_stored_apart_is_refused(
 ) -> None:
     """memory.set of a decision, or of a row tagged one, under a label that narrows its
     readers is refused 422 `label_too_wide`, cause `record`, with nothing stored, as a
-    decision's record op is. The same label on a fact stores the row in the shadow. Fails
-    when the decision row lands in the shadow."""
+    decision's record op is, saying to save it under a type of no kind and without the
+    `decision` tag. The same label on a fact stores the row in the shadow. Fails when the
+    decision row lands in the shadow."""
     from server.core.errors import LabelTooWideError
 
     _scope(monkeypatch, served=True)
@@ -1143,6 +1149,8 @@ async def test_a_decision_set_under_a_label_stored_apart_is_refused(
             await write.handle_memory_set_op(sent)
         extra = refused.value.extra
         assert (extra["cause"], extra["namespaces"]) == ("record", ["r1"])
+        # What to do: a type of no kind, and no `decision` tag, which a tagged fact carries.
+        assert refused.value.message.endswith(_NO_KIND)
     assert store.versions == []
     await write.handle_memory_set_op(_body("the queue holds a day", memory_type="semantic"))
     assert list(_live(store)) == [SHADOW]
@@ -1258,9 +1266,9 @@ async def test_a_revision_of_a_kind_row_in_the_shadow_is_refused(
 ) -> None:
     """memory.update_by_id of a decision's row stored in the shadow, or of a shadow row it
     would tag a decision, is refused 422 `label_too_wide`, cause `record`, naming no
-    namespace, with nothing stored: a previous build or a copy stored such a row there.
-    Fails when the revision stores a decision version in the shadow, apart from the
-    namespace's record."""
+    namespace, with nothing stored: a previous build or namespace.restore stored such a
+    row there. Fails when the revision stores a decision version in the shadow, apart from
+    the namespace's record."""
     from server.core.errors import LabelTooWideError
 
     _scope(monkeypatch, served=True)
@@ -1274,6 +1282,796 @@ async def test_a_revision_of_a_kind_row_in_the_shadow_is_refused(
         await update_mod.handle_memory_update_by_id(sent)
     extra = refused.value.extra
     assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, [])
+    assert store.versions == before
+
+
+# Where the key's row stands before a server rewrite, its type and its tags.
+_REWRITTEN = {
+    "kind_in_shadow": (SHADOW, "decision", []),
+    "tagged_in_shadow": (SHADOW, "semantic", ["decision"]),
+    "kind_under_target": (NS, "decision", []),
+    "fact_in_shadow": (SHADOW, "semantic", []),
+}
+# The columns a correction's revise changes on the row it revises; every other column is
+# carried from the version it replaces.
+_REVISED = {
+    "version",
+    "value",
+    "content_sha256",
+    "updated_at",
+    "last_reinforced_at",
+    "source_class",
+    "source_trace",
+}
+
+
+async def _stored_at(where: str, memory_type: str, tags: list[str], **who: str) -> None:
+    """The key's row of `memory_type` and `tags` under `where`, written by an in-process
+    write that sets no `_kind_row`: in the shadow, as a previous build or namespace.restore
+    stored a kind's row there."""
+    body = MemorySetInput(
+        org=ORG,
+        namespace=NS,
+        memory_key=KEY,
+        value="we chose the queue",
+        memory_type=memory_type,
+        tags=tags,
+        classify=False,
+        **{**WHO, **who},
+    )
+    body._label = LABELLED if where == SHADOW else None
+    await mem.handle_memory_set(body)
+
+
+def _revise_of(found: Any) -> dict[str, Any]:
+    """A correction plan's `revise` item on `found`, the row its writer reads by id, as
+    the plan stores it."""
+    from server.core.hashing import served_content_sha256
+
+    target = {"memory_id": str(found.memory_id), "version": int(found.version or 0)}
+    target |= {"content_sha256": served_content_sha256(found.value), "memory_key": KEY}
+    target |= {"memory_type": found.memory_type, **WHO}
+    item = {"item": "fix", "action": "revise", "target": target, "value": "we chose the log"}
+    return item | {"citations": [], "conflicting": [], "supports": [], "resolves": []}
+
+
+def _applied_over(prior: dict[str, Any], row: dict[str, Any]) -> None:
+    """`row`, the version a correction's revise stored, compared field by field with
+    `prior`, the version it replaced: the revise changes only `_REVISED`, to the item's
+    value under the item's trace, and stores the row where `prior` stood."""
+    from server.core.hashing import served_content_sha256
+
+    assert {c for c in row if row[c] != prior[c]} == _REVISED
+    assert int(row["version"]) > int(prior["version"])
+    assert (row["value"], row["content_sha256"]) == (
+        '"we chose the log"',
+        served_content_sha256("we chose the log"),
+    )
+    assert (row["source_class"], row["source_trace"]) == ("derived", "correction:c1:fix")
+
+
+@pytest.mark.parametrize("held", list(_REWRITTEN))
+async def test_a_correction_revise_of_a_kind_row_in_the_shadow_is_refused(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    """A correction plan's `revise` writes under the row's type and tags and the label of
+    the version its writer is served. Over a decision's row served in the shadow, or a
+    row tagged a decision, the plan's check refuses it 422 `label_too_wide`, cause
+    `record`, naming the item, and the accept records the item `refused` with that
+    reason, with nothing stored. A decision under the target and a fact in the shadow are
+    revised where they stand. Fails when the revise stores a decision version in the
+    shadow, apart from the namespace's record."""
+    from server.core.errors import LabelTooWideError
+    from server.knowledge.app import correction_plan as plans
+    from server.knowledge.app import corrections_apply
+
+    where, memory_type, tags = _REWRITTEN[held]
+    _scope(monkeypatch, served=True)
+    await _stored_at(where, memory_type, tags)
+    before = list(store.versions)
+    prior = _live(store)[where]
+    found = await mem.live_row_by_id(ORG, NS, str(prior["memory_id"]))
+    assert found is not None
+    item = _revise_of(found)
+    correction = {"org": ORG, "namespace": NS, "correction_id": "c1"}
+    # The accept writes from the head its read serves, here the row the check read.
+    if where == SHADOW and labels.is_kind_row(memory_type, tags):
+        with pytest.raises(LabelTooWideError) as refused:
+            await plans._dry_run(correction, item, found)
+        extra = refused.value.extra
+        assert (extra["cause"], extra["limit"], extra["item"]) == ("record", 0, "fix")
+        outcome = await corrections_apply._publish(correction, item, found)
+        assert (outcome["state"], outcome["code"], outcome["reason"]) == (
+            "refused",
+            "VALIDATION_FAILED",
+            "label_too_wide",
+        )
+        assert store.versions == before
+        return
+    await plans._dry_run(correction, item, found)
+    assert store.versions == before
+    outcome = await corrections_apply._publish(correction, item, found)
+    assert outcome["state"] == "applied"
+    (row,) = _live(store).values()
+    _applied_over(prior, row)
+
+
+async def test_a_correction_revise_of_a_shadow_version_its_writer_is_not_served_lands_in_the_target(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision's version in the shadow that the plan's author and its reviewer are not
+    served answers as no version: the item they read is the decision under the target,
+    the check passes and the accept revises it there, judged on that version alone, and
+    retires the version under the other name as any keyed write does. Fails when the
+    hidden version refuses the item, or the revise lands in the shadow."""
+    from server.knowledge.app import correction_plan as plans
+    from server.knowledge.app import corrections_apply
+
+    _scope(monkeypatch, served=True)
+    await _stored_at(NS, "decision", [])
+    prior = _live(store)[NS]
+    hidden = {
+        **prior,
+        "namespace": SHADOW,
+        "version": int(prior["version"]) + 1,
+        "label_set_id": LABELLED.label_set_id,
+        "input_namespaces": list(LABELLED.entries),
+    }
+    store.insert("loom.memory", [hidden])
+    _scope(monkeypatch, served=False)
+    found = await mem.live_row_by_id(ORG, NS, str(prior["memory_id"]))
+    assert found is not None and found.namespace == NS
+    item = _revise_of(found)
+    correction = {"org": ORG, "namespace": NS, "correction_id": "c1"}
+    await plans._dry_run(correction, item, found)
+    outcome = await corrections_apply._publish(correction, item, found)
+    assert outcome["state"] == "applied"
+    # The hidden version under the other name goes after the answer.
+    await after_write.drain()
+    live = _live(store)
+    assert list(live) == [NS]
+    _applied_over(prior, live[NS])
+
+
+def _corrections(monkeypatch: pytest.MonkeyPatch, person: str) -> Any:
+    """The corrections store in process (`test_corrections.installed_store`), with the
+    calls made by `person`, an admin of the namespace."""
+    from tests.unit.test_corrections import installed_store
+
+    held = installed_store(monkeypatch)
+    _as_person(monkeypatch, person)
+    return held
+
+
+def _as_person(monkeypatch: pytest.MonkeyPatch, person: str) -> None:
+    """The calls are made by `person`'s token, an admin of the namespace."""
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+
+    auth = AuthInfo(
+        subject=person,
+        org=ORG,
+        namespaces=(NS,),
+        roles=(Role.ADMIN,),
+        is_service_account=False,
+    )
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
+
+
+async def _opened_with_plan(memory_id: str) -> tuple[str, Any]:
+    """A correction opened on a report and the row `memory_id`, and the close that submits
+    its plan of one `revise` of that row, as the row's id read serves it."""
+    from server.core.hashing import served_content_sha256
+    from server.knowledge.api.models_corrections import (
+        CorrectionPlanItem,
+        KnowledgeCorrectionsCloseInput,
+        KnowledgeCorrectionsOpenInput,
+    )
+    from server.knowledge.app import corrections
+
+    opened = await corrections.handle_knowledge_corrections_open(
+        KnowledgeCorrectionsOpenInput(
+            org=ORG, namespace=NS, inputs=["report:r1", f"memory:{memory_id}"]
+        )
+    )
+    found = await mem.live_row_by_id(ORG, NS, memory_id)
+    assert found is not None
+    target = {"memory_id": memory_id, "version": int(found.version or 0)}
+    target |= {"content_sha256": served_content_sha256(found.value)}
+    item = {"item": "fix", "action": "revise", "target": target, "value": "we chose the log"}
+    item |= {"supports": ["report:r1"]}
+    close = KnowledgeCorrectionsCloseInput(
+        org=ORG,
+        namespace=NS,
+        correction_id=opened.correction.correction_id,
+        result="awaiting_review",
+        reason="The handbook says the log.",
+        plan=[CorrectionPlanItem.model_validate(item)],
+    )
+    return opened.correction.correction_id, close
+
+
+async def test_a_close_with_a_revise_of_a_kind_row_in_the_shadow_stores_no_plan(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`knowledge.corrections.close` with a plan whose `revise` falls on a decision served
+    in the shadow is refused 422 `label_too_wide`, cause `record`, naming the item: the
+    correction stays open with no plan, and no memory row is stored. Fails when the plan
+    is stored, its check having passed over the decision."""
+    from server.core.errors import LabelTooWideError
+    from server.knowledge.app import corrections
+
+    _scope(monkeypatch, served=True)
+    await _stored_at(SHADOW, "decision", [])
+    memory_id = str(_live(store)[SHADOW]["memory_id"])
+    held = _corrections(monkeypatch, "ana")
+    correction_id, close = await _opened_with_plan(memory_id)
+    opened = dict(held.rows[correction_id])
+    before = list(store.versions)
+    with pytest.raises(LabelTooWideError) as refused:
+        await corrections.handle_knowledge_corrections_close(close)
+    extra = refused.value.extra
+    assert (extra["cause"], extra["limit"], extra["item"]) == ("record", 0, "fix")
+    assert held.rows[correction_id] == opened
+    assert (opened["state"], opened["plan"]) == ("open", "")
+    assert store.versions == before
+
+
+async def test_an_accept_of_a_revise_of_a_kind_row_moved_into_the_shadow_records_it_refused(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A plan checked while its decision stood under the target, accepted once a write
+    moved the decision into the shadow (`knowledge.corrections.apply`), records the item
+    `refused` with the code and the reason alone, no namespace of the label among them;
+    the plan stays `awaiting_review` and no memory row is stored. Fails when the accept
+    stores the decision's next version in the shadow, or its outcome names the label."""
+    from server.identity.app.reviewers import Reviewer
+    from server.knowledge.api.models_corrections import (
+        Correction,
+        KnowledgeCorrectionsApplyInput,
+    )
+    from server.knowledge.app import correction_plan as plans
+    from server.knowledge.app import corrections, corrections_apply
+
+    _scope(monkeypatch, served=True)
+    await _stored_at(NS, "decision", [])
+    memory_id = str(_live(store)[NS]["memory_id"])
+    held = _corrections(monkeypatch, "ana")
+    correction_id, close = await _opened_with_plan(memory_id)
+    await corrections.handle_knowledge_corrections_close(close)
+    submitted = held.rows[correction_id]
+    assert submitted["plan_state"] == "awaiting_review"
+    await _stored_at(SHADOW, "decision", [])
+    assert list(_live(store)) == [SHADOW]
+    before = list(store.versions)
+
+    async def reviewing(*_a: Any, **_kw: Any) -> Reviewer:
+        return Reviewer(frozenset({"erin"}))
+
+    async def independent(*_a: Any, **_kw: Any) -> str:
+        return ""
+
+    async def by_id(row: Any, target: dict[str, Any], **_kw: Any) -> Any:
+        # The accept's memory.get, which the store in process reads under the target
+        # alone: the version in the shadow the reviewer is served, its id as memory.get
+        # serves it.
+        found = await mem.live_row_by_id(ORG, SHADOW, memory_id)
+        return None if found is None else found.model_copy(update={"memory_id": memory_id})
+
+    async def served(*_a: Any, **_kw: Any) -> Correction:
+        return Correction.model_construct()
+
+    monkeypatch.setattr(corrections_apply, "reviewer_subjects", reviewing)
+    monkeypatch.setattr(corrections, "not_independent", independent)
+    monkeypatch.setattr(corrections, "served_to", served)
+    monkeypatch.setattr(plans, "exact_row", by_id)
+    _as_person(monkeypatch, "erin")
+    sent = KnowledgeCorrectionsApplyInput(
+        org=ORG,
+        namespace=NS,
+        correction_id=correction_id,
+        approved_sha256=submitted["plan_sha256"],
+    )
+    await corrections_apply.handle_knowledge_corrections_apply(sent)
+    stored = held.rows[correction_id]
+    (outcome,) = json.loads(stored["outcomes"])
+    assert (outcome["item"], outcome["state"]) == ("fix", "refused")
+    assert (outcome["code"], outcome["reason"]) == ("VALIDATION_FAILED", "label_too_wide")
+    assert stored["plan_state"] == "awaiting_review"
+    assert "r1" not in stored["outcomes"]
+    assert store.versions == before
+
+
+@pytest.mark.parametrize("held", [*_REWRITTEN, "held_kind_restated"])
+async def test_a_curator_drafts_rewrite_never_stores_a_kind_row(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    """A curator draft's rewrite (`learnings.review` `rewrite`) stores the reviewer's text
+    as a `semantic` row with no tags under the draft's key, only where the reviewer is
+    served no live row there (`if_match_sha256: absent`). Over a decision or a row tagged
+    one served in the shadow, a decision under the target and a fact in the shadow it
+    answers 409 and stores nothing. A text that restates a decision a person stands
+    behind in the shadow takes its type (`_as_held`) and is refused 422 `label_too_wide`
+    before the precondition, with nothing stored. Fails when the rewrite writes over the
+    row it is served, or stores a decision in the shadow."""
+    from server.core.errors import LabelTooWideError
+    from server.memory.app import curator_draft_review
+    from server.memory.store import protection_gate
+    from server.tasks.domain.session_runs import PASS_AGENT
+
+    restated = held == "held_kind_restated"
+    where, memory_type, tags = _REWRITTEN["kind_in_shadow" if restated else held]
+    _scope(monkeypatch, served=True)
+    await _stored_at(where, memory_type, tags, agent=PASS_AGENT)
+    before = list(store.versions)
+    draft = {"memory_key": KEY, "candidate_id": "d1", "evidence": ""}
+    text = "we chose the queue" if restated else "we chose the log"
+    sent = curator_draft_review.rewrite_fact(ORG, NS, draft, text)
+    assert (sent.memory_type, sent.tags, sent.if_match_sha256) == ("semantic", [], "absent")
+    if restated:
+        monkeypatch.setattr(protection_gate, "holds", lambda head: True)
+        with pytest.raises(LabelTooWideError) as refused:
+            await write.handle_memory_set(sent)
+        assert refused.value.extra["cause"] == "record"
+    else:
+        with pytest.raises(HTTPException) as conflict:
+            await write.handle_memory_set(sent)
+        assert conflict.value.status_code == 409
+    assert store.versions == before
+
+
+@pytest.mark.parametrize("held", list(_REWRITTEN))
+async def test_an_amend_of_a_kind_row_in_the_shadow_is_refused(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    """memory.amend stores a past span's text, and a copy of the head above it, where the
+    key's head is stored. A decision's row, or one tagged a decision, in the shadow, where
+    a previous build or namespace.restore stored it, is refused 422 `label_too_wide`, cause
+    `record`, naming no namespace, with nothing stored, saying to write the current text
+    again from a call that reads none of the label and amend that; a decision under the
+    target and a fact in the shadow are amended where they stand. Fails when the amend
+    stores a decision version in the shadow, apart from the namespace's record, or advises
+    memory.set, whose corrected text would replace the current belief."""
+    from server.core.errors import LabelTooWideError
+    from server.memory.api.models_crud import MemoryAmendInput
+    from server.memory.app import amend
+
+    where, memory_type, tags = _REWRITTEN[held]
+    _scope(monkeypatch, served=True)
+    await _stored_at(where, memory_type, tags)
+    stored: list[dict[str, Any]] = []
+
+    async def insert(rows: list[dict[str, Any]], heads: Any, **_kw: Any) -> None:
+        # The insert's fences are not this case's subject: the rows land as sent.
+        stored.extend(rows)
+        store.insert("loom.memory", rows)
+
+    async def passes(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def candidates(input: Any, _ch: Any) -> list[dict[str, Any]]:
+        # The key's live rows under the target and the shadow's sets the scope admits, as
+        # memory.update's resolution reads them (`label_scope.where`).
+        scope = await label_scope.scope(ORG, [NS])
+        return [
+            r
+            for r in store.final().values()
+            if r["memory_key"] == KEY
+            and r["namespace"] in (NS, SHADOW)
+            and r["tombstoned_at"] is None
+            and label_scope.admits(r, scope, table="loom.memory")
+        ]
+
+    monkeypatch.setattr(amend, "live_rows_for_key", candidates)
+    monkeypatch.setattr(amend, "refuse_blacklisted", passes)
+    monkeypatch.setattr(amend, "refuse_hidden_text", passes)
+    monkeypatch.setattr(amend, "_mirror_start", passes)
+    monkeypatch.setattr(mr, "insert_versions_over_heads", insert)
+    before = list(store.versions)
+    now = datetime.now(UTC)
+    sent = MemoryAmendInput(
+        org=ORG,
+        namespace=NS,
+        memory_key=KEY,
+        value="we chose the log",
+        valid_from=now - timedelta(days=9),
+        valid_to=now - timedelta(days=5),
+        **WHO,
+    )
+    if held in ("kind_in_shadow", "tagged_in_shadow"):
+        with pytest.raises(LabelTooWideError) as refused:
+            await amend.handle_memory_amend(sent)
+        extra = refused.value.extra
+        assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, [])
+        # What to do: the current text written again where it pairs with a record, then
+        # amended; never memory.set with the corrected text, which replaces the current one.
+        message = refused.value.message
+        assert "memory.amend" in message and "memory.set" not in message
+        assert message.endswith(
+            "Write the key's current text again from a call that reads none of the label and "
+            "is served no labelled version of the key, then amend that."
+        )
+        assert (stored, store.versions) == ([], before)
+        return
+    head = store.head(memory_key=KEY, namespace=where)
+    assert head is not None
+    out = await amend.handle_memory_amend(sent)
+    assert out.amended
+    # Read back: the correction and the head's copy above it, both of the head's id under
+    # its namespace, type and tags, every other column the head's but those the amend sets.
+    correction, copy = store.versions[len(before) :]
+    assert store.head(memory_key=KEY, namespace=where) == copy
+    assert (correction["version"], copy["version"]) == (
+        out.correction_version,
+        out.head_version,
+    )
+    assert head["version"] < correction["version"] < copy["version"]
+    assert {c for c in head if correction[c] != head[c]} == {
+        "version",
+        "value",
+        "content_sha256",
+        "updated_at",
+        "valid_at",
+        "valid_to",
+        "source_trace",
+    }
+    span = (sent.valid_from, sent.valid_to)
+    assert (correction["valid_at"], correction["valid_to"]) == tuple(
+        t.astimezone(UTC).replace(tzinfo=None, microsecond=0) for t in span
+    )
+    assert (correction["value"], correction["content_sha256"]) == (
+        '"we chose the log"',
+        out.content_sha256,
+    )
+    assert correction["source_trace"] == "amend:"
+    assert {c for c in head if copy[c] != head[c]} == {"version"}
+
+
+# x's kept label with no namespace entry: a disclosure's copy of a row under it is stored in
+# the target.
+KEPT_ALONE = LabelSet((label_scope.kept_entry(X),), (), "person", "person")
+# The label a disclosure's copy of a row kept under `KEPT` is stored under, in the shadow.
+_DISCLOSED = {SHADOW: LabelSet(("r1#0",), (), "person", "person")}
+# The columns a disclosure's copy changes on the kept row whose text it restates, beside its
+# namespace when it lands in the target.
+_COPIED = {
+    "version",
+    "label_set_id",
+    "input_namespaces",
+    "updated_at",
+    "last_reinforced_at",
+    "mentioned_at",
+    "reinforcement_count",
+}
+
+
+# A kept row by its label, type and tags, and where its disclosure's copy lands: '' where
+# the disclosure is refused.
+_DISCLOSED_ROWS = pytest.mark.parametrize(
+    ("kept", "memory_type", "tags", "lands"),
+    [
+        (KEPT, "decision", [], ""),
+        (KEPT, "semantic", ["decision"], ""),
+        (KEPT, "semantic", [], SHADOW),
+        (KEPT_ALONE, "decision", [], NS),
+    ],
+    ids=["kind_apart", "tagged_apart", "fact_apart", "kind_under_target"],
+)
+
+
+async def _kept_held(
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    kept: LabelSet,
+    memory_type: str,
+    tags: list[str],
+) -> tuple[dict[str, Any], Any]:
+    """x's kept version of the key under `kept`, in the shadow over the shared version it
+    retired, as stored and as the disclosure reads it by id, under its own name."""
+    _scope(monkeypatch, served=True)
+    await mem.handle_memory_set(_body("we chose the queue", memory_type=memory_type, tags=tags))
+    shared = _live(store)[NS]
+    held = {
+        **shared,
+        "namespace": SHADOW,
+        "version": int(shared["version"]) + 1,
+        "label_set_id": kept.label_set_id,
+        "input_namespaces": list(kept.entries),
+    }
+    gone = datetime(2030, 1, 1, tzinfo=UTC)
+    store.insert(
+        "loom.memory", [held, {**shared, "version": held["version"], "tombstoned_at": gone}]
+    )
+    _kept_scope(monkeypatch, kept)
+    row = await mem.live_row_by_id(ORG, SHADOW, str(held["memory_id"]))
+    assert row is not None and row.namespace == SHADOW
+    return held, row
+
+
+@_DISCLOSED_ROWS
+async def test_a_kept_kind_rows_disclosure_stored_apart_is_refused(
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    kept: LabelSet,
+    memory_type: str,
+    tags: list[str],
+    lands: str,
+) -> None:
+    """A kept row's disclosure copies it into the target over memory.set, keeping its type
+    and tags, under its label without the kept entry: in the target's shadow where that
+    label still names a namespace. A decision's row, or one tagged a decision, whose copy
+    would be stored there is refused 422 `label_too_wide`, cause `record`, with nothing
+    stored; a fact's copy is stored there, and a decision whose label names only its
+    person is copied into the target. Fails when the copy stores a decision version in the
+    shadow, apart from the namespace's record."""
+    from server.core.errors import LabelTooWideError
+    from server.memory.app import disclose_row
+
+    held, row = await _kept_held(store, monkeypatch, kept, memory_type, tags)
+    before = list(store.versions)
+    if not lands:
+        with pytest.raises(LabelTooWideError) as refused:
+            await disclose_row._publish_copy(row, NS, ())
+        extra = refused.value.extra
+        assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["r1"])
+        assert store.versions == before
+        return
+    await disclose_row._publish_copy(row, NS, ())
+    # The copy, the one live row the write stored, compared column by column with the kept
+    # row: its next version under the label without the kept entry, its text restated.
+    (copied,) = [r for r in store.versions[len(before) :] if r["tombstoned_at"] is None]
+    assert set(copied) == set(held)
+    changed = {c for c in held if held[c] != copied[c]}
+    assert changed == _COPIED | ({"namespace"} if lands == NS else set())
+    assert copied["namespace"] == lands and int(copied["version"]) > int(held["version"])
+    published = _DISCLOSED.get(lands, LabelSet((), (), "person", "person"))
+    assert (copied["label_set_id"], copied["input_namespaces"]) == (
+        published.label_set_id,
+        list(published.entries),
+    )
+    assert copied["reinforcement_count"] == held["reinforcement_count"] + 1
+    assert (copied["source_class"], copied["source_trace"]) == ("asserted", "")
+    assert (copied["memory_type"], copied["tags"], copied["value"]) == (
+        memory_type,
+        tags,
+        '"we chose the queue"',
+    )
+
+
+ITEM = label_scope.ItemRef("docs~mirror", "doc://plan")
+# The disclosure's own words for a kind's row it would store apart: its label's namespaces,
+# nothing published, and how to publish the text.
+_KIND_ROW_REFUSED = labels.KIND_ROW_STORED + (
+    " Published, this row would be stored under its label, which names namespaces not every "
+    "reader of the target reads: r1. Nothing was published. Save the text with memory.set "
+    "under a type of no kind and without the `decision` tag to publish it."
+)
+
+
+def _disclosing(
+    monkeypatch: pytest.MonkeyPatch, row: Any, *, writes: bool | None = None, kept: bool = True
+) -> dict[str, list[Any]]:
+    """`handle_disclosure_by_id` over x's kept `row` (labelled, not kept, unless `kept`),
+    its target `c`, every check of the disclosure passed (`disclosure.decide`, a preview
+    for a dry run): each item set stored (`labels.record_opaque_item_set`), each disclosure
+    recorded and each request closed. With `writes`, `disclosure.decide` runs as it is,
+    over facts that pass each check it reads but writer on the target, held as `writes`
+    says, readers it cannot name and the hash `_disclosure`'s confirm sends."""
+    from server.memory.api.models_labels import DisclosurePreview
+    from server.memory.app import disclose_row, disclosure
+    from server.memory.domain.labels import RevisedRow
+
+    seen: dict[str, list[Any]] = {"item_sets": [], "recorded": [], "closed": []}
+
+    async def read_row(input: Any) -> Any:
+        return disclose_row._Read(row, NS, ())
+
+    async def gate(op: str) -> None:
+        return None
+
+    async def revised(org: str, r: Any) -> RevisedRow:
+        return RevisedRow(items=(ITEM,), kept=kept, person=X if kept else "", home=NS)
+
+    async def decide(subject: Any, sent: Any, *, dry_run: bool, preview_sha256: Any) -> Any:
+        return DisclosurePreview(item_count=1, preview_sha256="0" * 64) if dry_run else None
+
+    async def insert_items(org: str, set_id: int, items: Any) -> None:
+        seen["item_sets"].append(tuple(items))
+
+    async def record(subject: Any, published: Any) -> None:
+        seen["recorded"].append(published)
+
+    async def close(org: str, memory_id: str, target: str) -> None:
+        seen["closed"].append(memory_id)
+
+    monkeypatch.setattr(disclose_row, "_read_row", read_row)
+    monkeypatch.setattr(disclose_row, "gate_row", gate)
+    monkeypatch.setattr(disclose_row.labels, "revised_row", revised)
+    if writes is None:
+        monkeypatch.setattr(disclosure, "decide", decide)
+    else:
+
+        async def ready() -> bool:
+            return True
+
+        async def may_disclose(org: str, items: Any, *, decision: bool = False) -> bool:
+            return True
+
+        async def writes_target(org: str, target: str, **_kw: Any) -> bool:
+            return writes
+
+        async def people_reading(org: str, target: str) -> None:
+            return None  # too many to name: the preview runs no item check
+
+        monkeypatch.setattr(disclosure.labels, "per_item_ready", ready)
+        monkeypatch.setattr(disclosure, "person_session", lambda: True)
+        monkeypatch.setattr(disclosure, "may_disclose", may_disclose)
+        monkeypatch.setattr(disclosure, "writes_target", writes_target)
+        monkeypatch.setattr(disclosure.readers, "people_reading", people_reading)
+        monkeypatch.setattr(disclosure, "preview_hash", lambda subject, people: "0" * 64)
+    monkeypatch.setattr(labels, "_insert_items", insert_items)
+    monkeypatch.setattr(disclosure, "record", record)
+    monkeypatch.setattr(disclose_row.publish_requests, "close_on_disclosure", close)
+    return seen
+
+
+def _disclosure(row: Any, *, confirm: bool) -> Any:
+    """`memory.update_by_id` with `disclosure` of `row` to `c`: the preview, or its confirm."""
+    from server.memory.api.models_labels import Disclosure
+    from server.memory.app import disclose_row, disclosure
+
+    if confirm:
+        fields: dict[str, Any] = {
+            "disclosure": Disclosure(target=NS, disclose_items=[disclosure.item_id(ITEM)]),
+            "preview_sha256": "0" * 64,
+        }
+    else:
+        fields = {"disclosure": Disclosure(target=NS), "dry_run": True}
+    input = MemoryUpdateByIdInput(org=ORG, memory_id=str(row.memory_id), **fields)
+    assert input.disclosure is not None
+    return disclose_row.handle_disclosure_by_id(input, input.disclosure)
+
+
+@_DISCLOSED_ROWS
+async def test_a_kept_kind_rows_disclosure_is_refused_at_its_preview(
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    kept: LabelSet,
+    memory_type: str,
+    tags: list[str],
+    lands: str,
+) -> None:
+    """The preview of a kept decision's, or a kept row tagged a decision, whose copy would
+    be stored apart is refused 422 `label_too_wide`, cause `record`, naming the label's
+    namespaces, as its confirm is, before the confirm stores the item set its record would
+    name; the others are previewed, and their confirm copies the row where it lands,
+    records the disclosure under the copy and closes the row's requests to the target.
+    Fails when a preview answers a disclosure its confirm is refused, or the confirm stores
+    anything first."""
+    from server.core.errors import LabelTooWideError
+
+    held, row = await _kept_held(store, monkeypatch, kept, memory_type, tags)
+    seen = _disclosing(monkeypatch, row)
+    before = list(store.versions)
+    if lands:
+        out = await _disclosure(row, confirm=False)
+        assert (out.updated, out.dry_run, out.disclosure_preview.item_count) == (False, True, 1)
+        assert store.versions == before
+        out = await _disclosure(row, confirm=True)
+        assert (out.updated, out.dry_run) == (True, False)
+        (copied,) = [r for r in store.versions[len(before) :] if r["tombstoned_at"] is None]
+        assert (copied["namespace"], copied["memory_id"]) == (lands, held["memory_id"])
+        assert int(copied["version"]) > int(held["version"])
+        (published,) = seen["recorded"]
+        assert (published["namespace"], published["version"]) == (lands, copied["version"])
+        assert seen["item_sets"] == [(ITEM,)]
+        assert seen["closed"] == [str(held["memory_id"])]
+        return
+    for confirm in (False, True):
+        with pytest.raises(LabelTooWideError) as refused:
+            await _disclosure(row, confirm=confirm)
+        extra = refused.value.extra
+        assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["r1"])
+        assert refused.value.message == _KIND_ROW_REFUSED
+    assert seen == {"item_sets": [], "recorded": [], "closed": []}
+    assert store.versions == before
+
+
+@pytest.mark.parametrize("confirm", [False, True], ids=["preview", "confirm"])
+async def test_a_kept_kind_rows_disclosure_is_refused_after_the_disclosures_own_checks(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, confirm: bool
+) -> None:
+    """`disclosure.decide` runs as it is: a caller who does not write the target is refused
+    403 `disclosure_not_allowed`, not the 422 that names the kept decision's label, and
+    one who writes it is refused the 422; neither refusal stores, records or closes
+    anything. Fails when the kind's refusal comes before the disclosure's own checks."""
+    from server.core.errors import AuthInsufficientError, LabelTooWideError
+
+    _, row = await _kept_held(store, monkeypatch, KEPT, "decision", [])
+    seen = _disclosing(monkeypatch, row, writes=False)
+    before = list(store.versions)
+    with pytest.raises(AuthInsufficientError) as denied:
+        await _disclosure(row, confirm=confirm)
+    assert (denied.value.status_code, denied.value.extra["reason"]) == (
+        403,
+        "disclosure_not_allowed",
+    )
+    assert "namespaces" not in denied.value.extra
+    assert seen == {"item_sets": [], "recorded": [], "closed": []}
+    assert store.versions == before
+    seen = _disclosing(monkeypatch, row, writes=True)
+    with pytest.raises(LabelTooWideError) as refused:
+        await _disclosure(row, confirm=confirm)
+    assert (refused.value.extra["cause"], refused.value.extra["namespaces"]) == ("record", ["r1"])
+    assert seen == {"item_sets": [], "recorded": [], "closed": []}
+    assert store.versions == before
+
+
+async def test_a_kept_kind_rows_confirm_over_a_version_that_moved_is_refused_at_its_write(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """x's kept decision, read under a label that names only x, has a newer kept version
+    under a label naming a namespace by the confirm's write: the write, served that
+    version, would store the copy in the shadow, and is refused 422 `label_too_wide`,
+    cause `record`, in the disclosure's own words. No disclosure is recorded and no request
+    closed; the item set the confirm stored before its write stays, named by nothing. Fails
+    when the confirm's write judges the row as read rather than the version it is
+    served."""
+    from server.core.errors import LabelTooWideError
+
+    held, row = await _kept_held(store, monkeypatch, KEPT_ALONE, "decision", [])
+    moved = {
+        **held,
+        "version": int(held["version"]) + 1,
+        "label_set_id": KEPT.label_set_id,
+        "input_namespaces": list(KEPT.entries),
+    }
+    store.insert("loom.memory", [moved])
+    _kept_scope(monkeypatch, KEPT)
+    seen = _disclosing(monkeypatch, row)
+    before = list(store.versions)
+    with pytest.raises(LabelTooWideError) as refused:
+        await _disclosure(row, confirm=True)
+    extra = refused.value.extra
+    assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["r1"])
+    assert refused.value.message == _KIND_ROW_REFUSED
+    assert seen == {"item_sets": [(ITEM,)], "recorded": [], "closed": []}
+    assert store.versions == before
+    assert _live(store) == {SHADOW: moved}
+
+
+@pytest.mark.parametrize(
+    ("memory_type", "tags"),
+    [("decision", []), ("semantic", ["decision"]), ("semantic", [])],
+    ids=["kind", "tagged", "fact"],
+)
+async def test_a_labelled_kind_rows_disclosure_in_the_shadow_is_refused(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, memory_type: str, tags: list[str]
+) -> None:
+    """A labelled row's disclosure rewrites it in place under its label without its item
+    set (`declassify.drop_items`): in the shadow while that label still names a namespace.
+    A decision's row, or one tagged a decision, labelled so is refused 422
+    `label_too_wide`, cause `record`, at the preview and the confirm, in the disclosure's
+    own words, before the confirm stores the item set its record would name; a fact is
+    previewed. Fails when the rewrite stores a decision version in the shadow, apart from
+    the namespace's record."""
+    from server.core.errors import LabelTooWideError
+
+    label = _DISCLOSED[SHADOW]
+    _, row = await _kept_held(store, monkeypatch, label, memory_type, tags)
+    seen = _disclosing(monkeypatch, row, kept=False)
+    before = list(store.versions)
+    if not tags and memory_type == "semantic":
+        out = await _disclosure(row, confirm=False)
+        assert (out.updated, out.dry_run, out.disclosure_preview.item_count) == (False, True, 1)
+    else:
+        for confirm in (False, True):
+            with pytest.raises(LabelTooWideError) as refused:
+                await _disclosure(row, confirm=confirm)
+            extra = refused.value.extra
+            assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["r1"])
+            assert refused.value.message == _KIND_ROW_REFUSED
+    assert seen == {"item_sets": [], "recorded": [], "closed": []}
     assert store.versions == before
 
 

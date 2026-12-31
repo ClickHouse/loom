@@ -427,7 +427,9 @@ async def canonical_refs(
     ch: _CHClient | None = None,
 ) -> dict[str, DuplicateRef]:
     """Display fields for a page of duplicate groups, including live, non-active
-    originals a person must review individually. No memory text is needed."""
+    originals a person must review individually. No memory text is needed. An id the
+    namespace and its derived shadow hold at one version answers with the namespace's own
+    row, whose name sorts first, as the read by id answers that tie (`reads._row_by_id`)."""
     if not memory_ids:
         return {}
     ch = ch or _default_client()
@@ -445,7 +447,7 @@ async def canonical_refs(
           AND {in_label}
           AND memory_id IN {{ids:Array(UUID)}}
           AND tombstoned_at IS NULL
-        ORDER BY version DESC
+        ORDER BY version DESC, namespace
         LIMIT 1 BY memory_id
         """,
         params=params,

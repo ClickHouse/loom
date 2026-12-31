@@ -4892,15 +4892,22 @@ the collection tree, the groups or the labels), the gate's read of one namespace
 (`authz.read_grant_role`), the subject reads of `server.auth.aliases` (`aliases._rows`,
 `aliases._tie_rows`, `aliases.account_handles`) and every read in `server.auth.alias_rows`,
 the account check of a namespace admin's person export (`aliases.held_by_loom_principal`
-with its namespaces), the statement that folds each granted spelling onto its person for
-a grant listing, a member count and a grant resolution (`grants._PERSON_OF`), a reader's
+with its namespaces), the statement that folds each granted spelling onto its person for a
+grant listing, a member count and a grant resolution (`grants._PERSON_OF`), a reader's
 contact rows (`reader_identity.resolve_reader` and `resolve_readers`), the mail guard's
 person stores (`mail_guard.facts_for`), three other reads that check a verified email
 (`namespaces.login_emails`, `admin_users._contacts` and the whole-org statement of
 `aliases.held_by_loom_principal`), `person.remove`'s read of the links of the account it
-releases (`sso_links.forget_account`), the reads before a link write (`sso_links._write`)
-and, under ClickHouse-only, the read of the namespaces a caller's grants name
-([sharing](sharing.md#read-cost)).
+releases (`sso_links.forget_account`), the reads before a link write (`sso_links._write`),
+the mail limits' counts (`Attempts.counts_apart` in `server.auth.attempts`), all of a join
+request's or a source removal's search for the admins to mail (`invites.tell_admins`,
+`admin_mail.tell_source_admins`), under ClickHouse-only every read of a bot's row or a
+subject's revocations by key (`revocation.stored`, `revocation._next_version`,
+`revocation.revoked_outright`, `revocation._read_revocations`, `machines._stored`,
+`machines._save`) and the read of the bots that name a namespace (`machines.naming`), the
+router index's reads of who still holds an address once an account or grant write took it
+off (`identity_index.named`, `identity_index.granted`) and, under ClickHouse-only, the
+read of the namespaces a caller's grants name ([sharing](sharing.md#read-cost)).
 
 A readiness check is the exception: its answer is cached for every probe and op, so its
 statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
@@ -5174,8 +5181,10 @@ the audit verifier's walk (a window it closes holds every row Postgres published
 the pass; [audit](../features/observability/audit.md#the-verifier-worker)), the facet read
 of a `knowledge.get` that explains its facets or may leave text out (the item's derivation
 record, then its facet values, which a derive writes before the record;
-[links](links.md#facets)), a knowledge delete's read after a restore and, under the
-Postgres authority, five more: the read that confirms a knowledge head ClickHouse does
+[links](links.md#facets)), a knowledge delete's read after a restore, under the
+ClickHouse authority the read that settles whether a failed text write's document row
+landed ([knowledge](../features/knowledge.md#concurrent-edits)) and, under the Postgres
+authority, five more: the read that confirms a knowledge head ClickHouse does
 not hold, the erasure's read of the document ids it refuses afterwards, a publication's
 read of the privacy removal records in state `purged` at the addresses it claimed, which
 decides the deliveries it sends
@@ -5193,7 +5202,9 @@ process to one replica, which covers each of them, the facet read included;
 `loom.auth_attempts`, `loom.signing_keys` or `loom.chunk_vector_state`, and under the
 Postgres authority `loom.conversation_states`, has more than one. A save's tombstone
 check does not rest on this: on such a cluster it asks every replica and refuses the save
-when one does not answer.
+when one does not answer. Nor does a text write's settle: on such a cluster it asks every
+replica `LOOM_CH_CLUSTER` lists, finds the row absent only when none holds it, and keeps
+the write's chunks when one does not answer.
 
 **A delete that empties the last quorum part.** On ReplicatedMergeTree, Keeper names the
 last part an insert with `insert_quorum_parallel = 0` wrote to each partition, and a
