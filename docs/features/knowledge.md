@@ -12905,8 +12905,11 @@ which no decision is mined; and `deleted_reason`, the first that holds:
 | `""`             | Nothing read says why.                                   | `knowledge.restore`.                                                                             |
 
 A document deleted in the namespace and one deleted at the same address in its derived
-shadow are two rows, and each reads the delete or move of its own deletion. A row reads
-its own move only, and a delete of the address only up to the other row's later
+shadow are two rows, and each reads the delete or move of its own deletion. One delete
+removes both, as a rule in the same second: of two rows deleted in one second at one
+address the shadow's is listed first, and a page that ends between them leaves the other
+to the next page. The `cursor` tells the two apart without naming the shadow. A row
+reads its own move only, and a delete of the address only up to the other row's later
 deletion, when that came more than a minute after its own: one delete that removes both
 counts for both. The shadow's row of a document a declassification moved into the
 namespace reads `moved`, with `moved_to` the namespace itself. A delete whose audit row

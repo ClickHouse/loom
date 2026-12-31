@@ -2610,21 +2610,26 @@ async def list_deleted(
     namespace: str,
     *,
     window_start: datetime,
-    before: tuple[datetime, str] | None,
+    before: tuple[datetime, str, str] | None,
     uri_prefixes: Sequence[str] = (),
     exclude: Callable[[dict[str, Any]], str] | None = None,
     limit: int = 50,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The namespace's deleted documents deleted since `window_start`, newest deletion
-    first (then address, descending), from past `before` (deleted_at, source_uri); a
-    mirrored copy is left out. `exclude` as `list_with_chunk_counts` takes it. No text and
-    no preview is read."""
+    first, then address and name, each descending, from past `before` (deleted_at,
+    source_uri, namespace); a mirrored copy is left out. The name keeps apart the
+    namespace's row and its derived shadow's at one address, which one delete tombstones
+    in the same second, so a page that ends on the first leaves the second to the next.
+    `exclude` as `list_with_chunk_counts` takes it. No text and no preview is read."""
     params: dict[str, Any] = {"lim": int(limit)}
     where = await _deleted_kept(params, org, namespace, window_start, uri_prefixes, exclude)
     if before is not None:
-        params["c_at"], params["c_uri"] = before
-        where += " AND (superseded_at, source_uri) < ({c_at:DateTime}, {c_uri:String})"
+        params["c_at"], params["c_uri"], params["c_ns"] = before
+        where += (
+            " AND (superseded_at, source_uri, namespace)"
+            " < ({c_at:DateTime}, {c_uri:String}, {c_ns:String})"
+        )
     return await (ch or _default_client()).query_all(
         f"""SELECT namespace, source_uri, title, toString(source_class) AS source_class,
                description, tags, ingested_at,
@@ -2638,7 +2643,7 @@ async def list_deleted(
                JSONExtractString(metadata, 'source_created_at') AS source_created_at
         FROM loom.documents FINAL
         WHERE {where}
-        ORDER BY superseded_at DESC, source_uri DESC
+        ORDER BY superseded_at DESC, source_uri DESC, namespace DESC
         LIMIT {{lim:UInt32}}""",
         params=params,
     )

@@ -4210,7 +4210,7 @@ async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG,
         NS,
         window_start=since,
-        before=(_dt.datetime(2026, 2, 1), "b.md"),
+        before=(_dt.datetime(2026, 2, 1), "b.md", shadow_of(NS)),
         uri_prefixes=["notes/", "specs/"],
         limit=51,
         ch=ch,

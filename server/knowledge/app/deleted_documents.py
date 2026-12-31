@@ -15,16 +15,17 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Collection, Mapping, Sequence
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.auth.authz import row_in_scope
 from server.core.ch import own_write_reads
-from server.core.cursors import decode_bound_key, encode_bound_key
+from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import CursorOrderChangedError, ValidationError
-from server.core.naming import is_shadow
+from server.core.naming import is_shadow, shadow_of
 from server.knowledge.api.models_knowledge import (
     KnowledgeListInput,
     KnowledgeListOutput,
@@ -331,26 +332,39 @@ def _entry(
     )
 
 
-def _scope(org: str, ns: str, prefixes: Sequence[str]) -> list[str]:
-    """What a deleted-documents cursor holds for: the namespace and the prefixes."""
-    return ["knowledge.list:deleted", org, ns, *sorted(prefixes)]
+# A deleted-documents cursor holds its row's deleted_at and address and, under
+# `_SHADOW_FLAG`, 1 for a row of the derived shadow, else 0: that tells the two rows at one
+# address apart without naming the shadow, which a reply names by its target. The form
+# under `_ADDRESS_ONLY` holds the first two alone. The other build of a rolling upgrade
+# writes it, and it reads as a cursor of the namespace's row, which leaves out both rows at
+# its time and address as that build does (docs/architecture/rolling-upgrades.md).
+_SHADOW_FLAG = "knowledge.list:deleted+shadow"
+_ADDRESS_ONLY = "knowledge.list:deleted"
+
+
+def _scope(form: str, org: str, ns: str, prefixes: Sequence[str]) -> list[str]:
+    """What a deleted-documents cursor of `form` holds for: the namespace and the
+    prefixes."""
+    return [form, org, ns, *sorted(prefixes)]
 
 
 def _cursor(last: Mapping[str, Any], org: str, ns: str, prefixes: Sequence[str]) -> str:
-    bound = [last["deleted_at"].isoformat(), last["source_uri"]]
-    return encode_bound_key(_scope(org, ns, prefixes), json.dumps(bound, separators=(",", ":")))
+    bound = [last["deleted_at"].isoformat(), last["source_uri"], int(is_shadow(last["namespace"]))]
+    return encode_bound_key(
+        _scope(_SHADOW_FLAG, org, ns, prefixes), json.dumps(bound, separators=(",", ":"))
+    )
 
 
-def _position(cursor: str, org: str, ns: str, prefixes: Sequence[str]) -> tuple[datetime, str]:
-    """The (deleted_at, source_uri) a deleted-documents cursor carries. An ordinary list's
-    cursor of this namespace answers CURSOR_ORDER_CHANGED; any other one, 422."""
-    try:
-        key = decode_bound_key(cursor, _scope(org, ns, prefixes))
-    except ValidationError:
-        if document_reads.list_cursor_reads(cursor, org, [ns]):
-            raise CursorOrderChangedError(
-                "Start again without a cursor to list deleted documents."
-            ) from None
-        raise
-    at, uri = json.loads(key)
-    return datetime.fromisoformat(at).astimezone(UTC).replace(tzinfo=None), uri
+def _position(cursor: str, org: str, ns: str, prefixes: Sequence[str]) -> tuple[datetime, str, str]:
+    """The (deleted_at, source_uri, namespace) a deleted-documents cursor carries. An
+    ordinary list's cursor of this namespace answers CURSOR_ORDER_CHANGED; any other one,
+    422."""
+    for form in (_SHADOW_FLAG, _ADDRESS_ONLY):
+        with suppress(ValidationError):
+            key = decode_bound_key(cursor, _scope(form, org, ns, prefixes))
+            at, uri, *shadow = json.loads(key)
+            name = shadow_of(ns) if shadow == [1] else ns
+            return datetime.fromisoformat(at).astimezone(UTC).replace(tzinfo=None), uri, name
+    if document_reads.list_cursor_reads(cursor, org, [ns]):
+        raise CursorOrderChangedError("Start again without a cursor to list deleted documents.")
+    raise not_issued()

@@ -4,6 +4,7 @@ brings back, a privacy removal left out, and its cursor, over fakes of every rea
 
 from __future__ import annotations
 
+import base64
 import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.core import audit_label, label_scope, request_work
+from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.errors import CursorOrderChangedError, ValidationError
 from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import (
@@ -33,8 +35,11 @@ from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 NOW = datetime.now(UTC).replace(microsecond=0)
 AT = (NOW - timedelta(days=2)).replace(tzinfo=None)
-# The removal events as the server reads them, kept before a world fakes them.
+# The removal events, the page and the address read as the server runs them, kept before a
+# world fakes them.
 _READ_EVENTS = document_state.removal_events
+_READ_PAGE = documents.list_deleted
+_READ_ADDRESSES = documents.addresses_deleted_at
 
 
 def doc(
@@ -69,6 +74,11 @@ def doc(
     }
 
 
+def _place(row: dict[str, Any]) -> tuple[datetime, str, str]:
+    """A deleted row's place in the page's order, as a cursor bounds it."""
+    return row["deleted_at"], row["source_uri"], row["namespace"]
+
+
 class _World:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.rows: list[dict[str, Any]] = []
@@ -91,9 +101,10 @@ class _World:
 
         async def list_deleted(org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
             self.page_calls.append(kw)
-            rows = sorted(self.rows, key=lambda r: (r["deleted_at"], r["source_uri"]), reverse=True)
+            # the page's order: deletion, address, then the name, each descending
+            rows = sorted(self.rows, key=_place, reverse=True)
             if kw["before"] is not None:
-                rows = [r for r in rows if (r["deleted_at"], r["source_uri"]) < kw["before"]]
+                rows = [r for r in rows if _place(r) < kw["before"]]
             return [dict(r) for r in rows[: kw["limit"]]]
 
         async def addresses_deleted_at(org: str, ns: str, uris: Any, **kw: Any) -> Any:
@@ -298,6 +309,20 @@ async def test_an_ordinary_lists_cursor_says_the_order_changed(
     monkeypatch.setattr(document_reads, "list_cursor_reads", lambda cursor, org, nss: True)
     with pytest.raises(CursorOrderChangedError):
         await world.page(cursor="an-ordinary-cursor")
+
+
+async def test_a_cursor_names_no_shadow_and_is_one_the_other_form_refuses(world: _World) -> None:
+    """The cursor of a page that ends on the derived shadow's row tells the two rows at its
+    address apart without naming the shadow, whose row a reply names by its target. A build
+    that reads only (deletion time, address) under its own scope refuses it as one it did
+    not issue, a 422, and does not take it for an ordinary list's."""
+    world.rows = [doc("a.md", namespace="eng~derived"), doc("a.md")]
+    first = await world.page(limit=1)
+    assert [r["namespace"] for r in first.rows] == ["eng~derived"] and first.next_cursor
+    assert "~derived" not in base64.urlsafe_b64decode(first.next_cursor).decode()
+    with pytest.raises(ValidationError):
+        decode_bound_key(first.next_cursor, ["knowledge.list:deleted", "acme", "eng"])
+    assert not document_reads.list_cursor_reads(first.next_cursor, "acme", ["eng"])
 
 
 async def test_the_page_reads_inside_the_restore_window(world: _World) -> None:
@@ -780,10 +805,99 @@ async def test_each_page_row_reads_its_addresss_newest_tombstone_from_any_page(
         seen.append(
             (r["namespace"], r["source_uri"], str(r["deleted_at"]), str(last[r["source_uri"]]))
         )
-        before = (datetime.fromisoformat(str(r["deleted_at"])), r["source_uri"])
+        before = (datetime.fromisoformat(str(r["deleted_at"])), r["source_uri"], r["namespace"])
     at, five, ten = (f"{t:%Y-%m-%d %H:%M:%S}" for t in (AT, AT + timedelta(minutes=5), later))
     expected = [("eng", "b.md", five, five), ("eng", "a.md", at, at)]
     if served:
         expected = [("eng~derived", "a.md", ten, ten), ("eng", "b.md", five, five)]
         expected.append(("eng", "a.md", at, ten))
     assert seen == expected
+
+
+class _Dated(LocalCH):
+    """A `LocalCH` that reads the deleted list's times back as datetimes, as the driver
+    does."""
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        rows = await super().query_all(sql, params, **kw)
+        for r in rows:
+            for name in ("deleted_at", "ingested_at"):
+                if isinstance(r.get(name), str):
+                    r[name] = datetime.fromisoformat(r[name])
+        return rows
+
+
+def _stored_world(world: _World, monkeypatch: pytest.MonkeyPatch, *rows: str, served: bool) -> None:
+    """The page and address reads by the server's statements over `rows`, the whole of
+    `loom.documents`, under a label scope that serves the derived shadow's set 21 when
+    `served`; the other reads stay the world's."""
+
+    async def load(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=targets, shadows={"eng~derived": (21,)} if served else {}
+        )
+
+    local = _Dated(ddl("documents"), *rows)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(documents, "list_deleted", _READ_PAGE)
+    monkeypatch.setattr(documents, "addresses_deleted_at", _READ_ADDRESSES)
+    monkeypatch.setattr(documents, "_default_client", lambda: local)
+
+
+async def _walk(
+    world: _World, cursor: str | None = None
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """Every row of the deleted list in pages of one, from `cursor`, and each page's cursor."""
+    seen: list[tuple[str, str]] = []
+    cursors: list[str] = []
+    for _ in range(5):
+        page = await world.page(limit=1, **({"cursor": cursor} if cursor else {}))
+        seen += [(r["namespace"], r["source_uri"]) for r in page.rows]
+        if page.next_cursor is None:
+            return seen, cursors
+        cursor = page.next_cursor
+        cursors.append(cursor)
+    raise AssertionError("the list did not end")
+
+
+# One `knowledge.delete` of a.md tombstones the namespace's row and the derived shadow's
+# in the same second; b.md was deleted a minute before.
+_ONE_DELETE = (
+    _stored("eng", "a.md", AT),
+    _stored("eng~derived", "a.md", AT, label_set_id=21),
+    _stored("eng", "b.md", AT - timedelta(minutes=1)),
+)
+
+
+@_SQL
+@pytest.mark.parametrize("served", [True, False], ids=["shadow served", "shadow not served"])
+async def test_a_page_that_ends_between_the_two_rows_of_one_delete_leaves_the_second_to_the_next(
+    world: _World, monkeypatch: pytest.MonkeyPatch, served: bool
+) -> None:
+    """Fails when the page is ordered and bounded by deletion time and address alone: the
+    namespace's row and the derived shadow's at one address share both, so a page that
+    ends on one of them skips the other. A caller not served the shadow reads the same
+    pages and cursors as from a store that holds no shadow row."""
+    _stored_world(world, monkeypatch, *_ONE_DELETE, served=served)
+    seen, cursors = await _walk(world)
+    if served:
+        assert seen == [("eng~derived", "a.md"), ("eng", "a.md"), ("eng", "b.md")]
+        return
+    assert seen == [("eng", "a.md"), ("eng", "b.md")]
+    _stored_world(world, monkeypatch, _ONE_DELETE[0], _ONE_DELETE[2], served=False)
+    assert await _walk(world) == (seen, cursors)
+
+
+@_SQL
+async def test_a_cursor_of_time_and_address_alone_reads_on_past_both_rows_there(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cursor that holds the deletion time and address alone, under its own scope, the
+    form the other build of a rolling upgrade writes, reads on past both rows at that time
+    and address, as that build does."""
+    _stored_world(world, monkeypatch, *_ONE_DELETE, served=True)
+    position = [AT.replace(tzinfo=UTC).isoformat(), "a.md"]
+    cursor = encode_bound_key(
+        ["knowledge.list:deleted", "acme", "eng"], json.dumps(position, separators=(",", ":"))
+    )
+    assert await _walk(world, cursor) == ([("eng", "b.md")], [])
