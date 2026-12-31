@@ -734,9 +734,9 @@ order:
    anything changes: make another one first.
 2. Every spelling of the person is revoked in the org up to the current time, as an org
    admin's `/v1/admin/revoke_subject` does: their sign-in sessions, every token they made,
-   the service accounts they created and their connected accounts. The revocation is never
-   outright, since no request lifts one: whether the person signs in to the org again stays
-   with its identity provider and sign-in settings.
+   the service accounts they created and their connected accounts, all in the org alone.
+   The revocation is never outright, since no request lifts one: whether the person signs
+   in to the org again stays with its identity provider and sign-in settings.
 3. Every grant a spelling holds in the org is revoked, whatever its letter case.
 4. Their own namespaces are erased in one `namespace_list` erasure, external backends
    included: the account namespace named after them, the `personal-…` namespace Loom made
