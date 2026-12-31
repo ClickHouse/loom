@@ -380,9 +380,9 @@ async def test_health_starts_no_walk_after_a_check_that_took_its_slice(
     store: Store, monkeypatch: pytest.MonkeyPatch, took: float, left: float, walks: bool
 ) -> None:
     """Fails when `memory.health` starts the walk after a counted-edge check that took the
-    whole slice: each window of the walk reads at least what the check read, so the walk
-    is cut before its first window answers, and the count answers the floor the cut walk
-    would, with no read sent."""
+    whole slice: a walk started then is cut before its first window answers (the comment
+    in `count_upstream_flagged` says why on each path), so the count answers the floor the
+    cut walk would, with no read sent."""
     store.rests("dep/0", "up/0", 1)
     clock = ManualClock()
     slices: list[float] = []
