@@ -54015,6 +54015,8 @@ pub struct ErasureListRow {
     pub residue_count: Integer,
     #[serde(default = "default_erasure_list_row_verified_at")]
     pub verified_at: Option<String>,
+    #[serde(default = "default_erasure_list_row_counts_withheld")]
+    pub counts_withheld: bool,
     #[serde(default = "default_erasure_list_row_held_skipped")]
     pub held_skipped: Option<Integer>,
     #[serde(default = "default_erasure_list_row_waiting_on_holds")]
@@ -54286,6 +54288,8 @@ pub struct ErasureRequestOutput {
     pub failure_reason: String,
     #[serde(default = "default_erasure_request_output_steps_completed")]
     pub steps_completed: Vec<String>,
+    #[serde(default = "default_erasure_request_output_counts_withheld")]
+    pub counts_withheld: bool,
     #[serde(default = "default_erasure_request_output_ignored_args")]
     pub ignored_args: Vec<String>,
     #[serde(default = "default_erasure_request_output_memories_written_left")]
@@ -55376,6 +55380,8 @@ pub struct ErasureStatusOutput {
     pub census: Option<std::collections::HashMap<String, Integer>>,
     #[serde(default = "default_erasure_status_output_copies_reached")]
     pub copies_reached: Option<Vec<CopyReachedOut>>,
+    #[serde(default = "default_erasure_status_output_counts_withheld")]
+    pub counts_withheld: bool,
     #[serde(default = "default_erasure_status_output_storage_clear_at")]
     pub storage_clear_at: Option<String>,
     #[serde(default = "default_erasure_status_output_keys_retired")]

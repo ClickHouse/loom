@@ -18,7 +18,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
-from tests.analyzer.cases._common import ORG, rows_by_substring
+from tests.analyzer.cases._common import ORG, label_for, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
 
 STEP_MODULES = (
@@ -508,8 +508,14 @@ async def _writes_left(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.erasure.store import writes_left
     from server.erasure.store.exports import Shown
 
+    # A caller with a principal counts under its org-wide label scope.
     await writes_left.memories_written_left(
-        ORG, "alice", ["alice"], shown=Shown(hidden=("h",), collections=("c",)), ch=ch
+        ORG,
+        "alice",
+        ["alice"],
+        shown=Shown(hidden=("h",), collections=("c",)),
+        label=label_for(None) if c["label"] else None,
+        ch=ch,
     )
 
 
@@ -1143,7 +1149,7 @@ def cases() -> list[Case]:
             "erasure.writes_left",
             "server.erasure.store.writes_left",
             _writes_left,
-            {},
+            {"label": (False, True)},
             rows=_ROWS,
         ),
         Case(
