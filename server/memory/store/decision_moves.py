@@ -26,6 +26,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, NamedTuple
 
+from server.core import request_work
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.decision_rederive import PENDING as REDERIVE_PENDING
 from server.memory.domain.lineage import EXTRACTOR_AGENT, EXTRACTOR_ROWS_SQL, SUPPORTING_STATES
@@ -229,7 +230,11 @@ async def source_keys(
     """The keys of the extractor's decisions of `namespace` with an edge in one of `states`
     from a document of `source_name` in that namespace whose address ends in `uri_suffix`
     (a mirrored source's id, by which a mirror's documents are its own), the first `limit`
-    by key."""
+    by key. The edges are read whatever their decisions' rows the caller is served, and the
+    heads read next are those of the keys found, so in an org that may hold a labelled row
+    the request holds its store figures back before the read
+    (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     rows = await (ch or _default_client()).query_all(
         _SOURCE_KEYS,
         {

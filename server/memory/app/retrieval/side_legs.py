@@ -23,6 +23,7 @@ from server.memory.domain.search_sql import (
     _build_where,
     bind_unspaced,
     identity_bounds,
+    label_of,
     names_sql,
 )
 from server.memory.domain.search_text import _GENERIC_ENTITY_FILTER
@@ -37,7 +38,7 @@ from server.memory.domain.search_types import (
     row_label,
     row_namespace,
 )
-from server.memory.store import lexical_pool
+from server.memory.store import lexical_pool, records
 from server.memory.store.rows import key_in_namespace
 from server.observability import degradations
 
@@ -212,16 +213,25 @@ async def _pool_page(
     return [*head, *tied]
 
 
-def _record_identity_where(q: SearchQuery, params: dict[str, Any]) -> list[str]:
-    """The records leg's identity terms, binding their parameters into `params`: agent (a
+def _record_identity_where(
+    q: SearchQuery,
+    params: dict[str, Any],
+    *,
+    alias: str = "r",
+    agent_column: str = "identity_agent",
+) -> list[str]:
+    """The records leg's identity terms over the table alias `alias` ('' for none),
+    binding their parameters into `params`: the agent, in the column `agent_column` (a
     record written without one stays readable), and the fact leg's user and session terms
     (`identity_bounds`): the user, the read's session bound (an own_session read scope,
-    the caller's session pick) and its session set."""
+    the caller's session pick) and its session set. Over a memory row (`agent_column`
+    "agent"), they hold of the writer's row of every record the leg keeps."""
+    col = f"{alias}." if alias else ""
     where: list[str] = []
     if q.scope == "private" and q.agent not in ("*", "-"):
-        where.append("r.identity_agent IN {record_agents:Array(String)}")
+        where.append(f"{col}{agent_column} IN {{record_agents:Array(String)}}")
         params["record_agents"] = [q.agent, ""]
-    return [*where, *identity_bounds(q, params, alias="r")]
+    return [*where, *identity_bounds(q, params, alias=alias)]
 
 
 async def _search_memory_records(
@@ -262,7 +272,8 @@ async def _search_memory_records(
         "limit": int(limit),
     }
     # The search's label scope, after FINAL: a record whose newest version it leaves out
-    # is not served, nor one past its `valid_to`, as memory.record.query serves it.
+    # is not served, nor one past its `valid_to`, as memory.record.query serves it, nor
+    # one whose writer's memory row at the key it leaves out (`records.writer_hidden`).
     where = [
         "r.org = {org:String}",
         names_sql(q, params, alias="r", table=""),
@@ -270,6 +281,11 @@ async def _search_memory_records(
         "r.tombstoned_at IS NULL",
         current_record_sql("r"),
     ]
+    writer_bounds = _record_identity_where(q, params, alias="", agent_column="agent")
+    if hidden := records.writer_hidden(
+        label_of(q), params, alias="r", keyed=False, row_terms=writer_bounds
+    ):
+        where.append(hidden)
     where += _record_identity_where(q, params)
     recency_expr, temporal_expr = _record_rank_terms(q, params)
     where_sql = " AND ".join(where)

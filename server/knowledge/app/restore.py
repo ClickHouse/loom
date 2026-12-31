@@ -275,13 +275,13 @@ async def _served_row(
 
 async def _restore_decisions(doc: DocumentRow) -> tuple[int, int, int]:
     """The decisions the cascade retired with the document: (restored, replaced,
-    expired). Never fails the restore, which stands; the lineage worker restores the rest
-    within 14 days."""
+    expired). Never fails the restore, which stands; the cascade's next pass revives the
+    rest only within the restore window and while `decision_cascade_enabled` is on (R3)."""
     from server.memory.app import decision_lineage
 
     try:
         counts = await decision_lineage.restore_for_document(doc.org, doc.namespace, doc.source_uri)
-    except Exception as e:  # noqa: BLE001 — the document restore stands; the lineage worker restores them
+    except Exception as e:  # noqa: BLE001 — the document restore stands; the cascade revives them
         degradations.partial("knowledge.restore", "decisions_deferred", e)
         return 0, 0, 0
     if any(counts):

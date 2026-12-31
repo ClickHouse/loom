@@ -690,8 +690,10 @@ The `content_recount` worker runs under the Postgres authority, every
 of an org that takes work, a pass running up to `knowledge_content_recount_pass_seconds`
 (`server/knowledge/app/content_recount.py`), on each shard's writer service
 ([warehouse services](content-directory.md#warehouse-services)), since it writes the
-corrections its reads decide. It reads the marks of `active` namespaces whose org takes work
-and recounts each in steps, but leaves the mark of a namespace a
+corrections its reads decide. The start check reads every serving shard side by side, each
+for at most half the check's 30 s bound, so a shard that does not answer hides no other
+shard's mark. A pass reads the marks of `active` namespaces whose org takes work and
+recounts each in steps, but leaves the mark of a namespace a
 [split](#a-namespace-larger-than-a-shard) moved buckets off the shard until its drop, since
 the split took those buckets out of the counts at its flip and their rows wait there for the
 drop. What `term_df` should hold of a term is counted from the postings of the namespace's
@@ -1591,7 +1593,7 @@ yet. For a namespace it:
    keeps main's hash. Any other head, such as a live one whose chunks under the served model
    are missing or hold other text, is left out with its document's versions, and once every
    page is copied `CutoverMismatch` names how many were and the first of them, up to five,
-   within the bound on listed names, and the copy stops there;
+   within the bound on listed names, and the namespace's copy stops there;
 3. copies the source sync consumer's members into `sync_entries`,
    `content_cutover_page_members` at a time; the heads stay in `loom.cursors`, and a head
    whose source id is no UUID keys no entry;
@@ -1610,7 +1612,18 @@ yet. For a namespace it:
    later run skips it.
 
 A namespace whose directory row a stopped copy made is copied again from the start: its rows
-on the shard are deleted first. ClickHouse-only and Loom Lite never run it.
+on the shard are deleted first. An org's cutover (`cutover_org`) copies its namespaces in
+name order. A namespace whose copy raises `CutoverMismatch` does not stop the others: its
+refusal is logged as a warning when it is found, and after the last namespace one
+`CutoverMismatch` counts the namespaces that did not verify and names the leading ones,
+within the bound on listed names, so a single run finds every namespace to fix. Any other
+failure ends the run at once. ClickHouse-only and Loom Lite never run it.
+
+A `done` mark holds only while main takes no write. A run that fails leaves the marks of the
+namespaces it verified, so main must take no write before the next run, or that run must
+clear the org's marks first: a namespace marked done is not copied again, and its shard copy
+would miss what main took in between, such as a fix of main's data made by serving the
+previous release again.
 
 ## Stale readers
 
@@ -2180,36 +2193,41 @@ and Loom Lite have no content shard:
    configuration, so a cell that cannot read it waits with every database in place: the
    backup configuration of each ClickHouse Cloud service that may have held the org's rows,
    those of the pooled warehouses and the org's own (another org's dedicated warehouse never
-   did), and each dedicated warehouse's caches. Each service of a dedicated warehouse drops
-   its filesystem cache on every replica of `LOOM_CH_CLUSTER` (`ON CLUSTER`) and reads it
-   back from each (`clusterAllReplicas`). A replica that does not answer, or a cluster name
-   the service does not know, fails the read, and the step waits rather than read one
-   replica alone; a ClickHouse Cloud warehouse waits while `LOOM_CH_CLUSTER` is empty, since
-   its endpoint balances over its replicas. Then each dedicated shard's namespaces get
-   `dropped` rows, ids only and naming the cell, on the cell's first pooled shard, read
-   back, so a Postgres restore's reconcile still finds the ids; then its database is dropped
-   (`DROP DATABASE … SYNC`) and, where Loom backs it up rather than a ClickHouse Cloud
-   service, its backups deleted once no backup of it runs. The caches are dropped again and
-   must read back empty. The deletion records the dedicated warehouses, `dropped_at`, and
-   `backups_expire_at`, by when every backup that held the org's rows has expired: the
-   longest of two `content_backup_window_days` where Loom backs shards up and each of those
-   Cloud services' backup period and retention together. Then `content_directory.forget_org`
-   deletes the org's lease rows, `content_moves` rows, `content_namespaces` rows, dedicated
-   `content_shards` rows, the warehouses left with no shard, and `content_orgs` last.
+   did), and each dedicated warehouse's caches. Each org at this step has an even share of
+   the pass's time, as at the key step. Each service of a dedicated warehouse drops its
+   filesystem cache on every replica of `LOOM_CH_CLUSTER` (`ON CLUSTER`), waiting for them
+   at most the shorter of the time left in the org's share and three seconds less than the
+   client's own cut for a DDL statement (`ch_timeout_ddl_s`, or with none the driver's read
+   timeout), so the error names the replicas that did not finish. It then reads the cache
+   back from each replica (`clusterAllReplicas`). A replica that does not answer or finish
+   the drop in that time, or a cluster name the service does not know, fails the read, and
+   the step waits rather than read one replica alone; a ClickHouse Cloud warehouse waits
+   while `LOOM_CH_CLUSTER` is empty, since its endpoint balances over its replicas. Then
+   each dedicated shard's namespaces get `dropped` rows, ids only and naming the cell, on
+   the cell's first pooled shard, read back, so a Postgres restore's reconcile still finds
+   the ids; then its database is dropped (`DROP DATABASE … SYNC`) and, where Loom backs it
+   up rather than a ClickHouse Cloud service, its backups deleted once no backup of it runs.
+   The caches are dropped again and must read back empty. The deletion records the dedicated
+   warehouses, `dropped_at`, and `backups_expire_at`, by when every backup that held the
+   org's rows has expired: the longest of two `content_backup_window_days` where Loom backs
+   shards up and each of those Cloud services' backup period and retention together. Then
+   `content_directory.forget_org` deletes the org's lease rows, `content_moves` rows,
+   `content_namespaces` rows, dedicated `content_shards` rows, the warehouses left with no
+   shard, and `content_orgs` last.
 
 The org's batch logs on the cell's service go with the job's ClickHouse tables, by the
 content id the deletion recorded. Both steps can run again, so a deletion stopped anywhere
 resumes. The key step goes on after the namespace its record keeps; `loom org erase`, which
 runs a deletion again, clears that and starts the step from the first namespace. The shard
-step repeats from the start. A failure runs the deletion's next round; a wait (a key step
-out of time in the pass, the masking pass, a backup, a cache, a Cloud configuration not
-read) counts none, leaves the org for the next pass, is logged, and counts in the
+step repeats from the start. A failure runs the deletion's next round; a wait (a step out
+of time in the pass, the masking pass, a backup, a cache, a Cloud configuration not read)
+counts none, leaves the org for the next pass, is logged, and counts in the
 `loom.org_delete.waiting_orgs` gauge. Once `backups_expire_at` has passed, the
 `deleted_org_warehouses` line of `loom doctor` warns about each dropped dedicated warehouse
-whose services still answer: they hold no database, and are the operator's to delete. A
-pooled shard's backups keep the org's plaintext rows until they expire; its sealed rows
-there cannot be opened from step 1 on. The deletion's [receipt](cells.md#deleting-an-org)
-answers `unreadable_at` and `backups_expire_at`.
+whose services still answer, probing the warehouses side by side: they hold no database,
+and are the operator's to delete. A pooled shard's backups keep the org's plaintext rows
+until they expire; its sealed rows there cannot be opened from step 1 on. The deletion's
+[receipt](cells.md#deleting-an-org) answers `unreadable_at` and `backups_expire_at`.
 
 ## Backups
 

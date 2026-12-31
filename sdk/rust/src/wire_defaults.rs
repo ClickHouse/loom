@@ -15254,15 +15254,6 @@ fn default_source_extractor_read_in_part() -> Integer {
 fn default_source_extractor_serving() -> Option<SourceExtractorServing> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_source_extractor_labels() -> Option<Integer> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_source_extractor_lower_bound() -> Option<f64> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_source_extractor_labels_to_promote() -> Option<Integer> {
-    serde_json::from_str("null").expect("schema default")
-}
 fn default_knowledge_source_entry_extractors() -> Vec<SourceExtractor> {
     serde_json::from_str("[]").expect("schema default")
 }

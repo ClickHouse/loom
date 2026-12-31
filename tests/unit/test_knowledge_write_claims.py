@@ -19,6 +19,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.naming import shadow_of
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.api.models_knowledge import (
     KnowledgeBulkAddInput,
@@ -307,26 +308,30 @@ def test_a_metadata_edit_stores_and_answers_no_name_an_erasure_replaced_before_i
 def test_only_a_source_that_names_a_person_is_read_whole_under_the_claim(
     monkeypatch: pytest.MonkeyPatch, route: str, named: bool
 ) -> None:
-    """Fails when a write of a document that names no person reads its whole row under
-    the claim (every write would pay for the text again), or when one that names a person
-    does not: one read of the rows that name one, and none for the others."""
+    """Only a source that names a person needs its whole row read again under the claim.
+    An add also checks the other namespace for a live copy at the same address."""
     store = _Claimed(monkeypatch)
+    shadow = shadow_of("n")
+    store.apart[shadow] = {}
     asyncio.run(_bulk_add("first text"))
     if named:
         _name_people(store, ANA, monkeypatch)
     make, _uris = ROUTES[route]
     write = make(store, monkeypatch)
-    whole: list[list[str]] = []
+    whole: dict[str, list[list[str]]] = {}
     get_many_by_uris = store.get_many_by_uris
 
     async def recorded(org: str, ns: str, uris: list[str], **kw: Any) -> Any:
         if store.claims.held and uris:
-            whole.append(list(uris))
+            whole.setdefault(ns, []).append(list(uris))
         return await get_many_by_uris(org, ns, uris, **kw)
 
     monkeypatch.setattr(documents_repo, "get_many_by_uris", recorded)
     asyncio.run(write())
-    assert whole == ([[URI]] if named else [])
+    expected = {"n": [[URI]]} if named else {}
+    if route == "add":
+        expected[shadow] = [[URI]]
+    assert whole == expected
 
 
 def _answer(out: Any) -> tuple[str, int, bool, bool]:

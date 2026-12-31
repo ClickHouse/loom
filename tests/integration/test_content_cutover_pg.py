@@ -3,24 +3,25 @@ own (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#the-cutover-co
 org's documents as main keeps them, each chunk's vector in `loom.chunk_ivf` and none in its
 chunk row, copied onto their shards and verified against main. Every retained version keeps
 its content version as a head at epoch 0; a metadata edit's and a delete's heads hold the
-chunks they kept, with their vectors; only live heads have code rows; a get serves the
-newest and an earlier revision's text, the earlier one with the head's title and tags and
-its chunks' writer; the head's description and change note are sealed in its `enc`, an
-earlier version's without the change note; a tombstone the retired purge emptied and a head
-stored without a hash verify with main's hash, and live heads whose chunks do not hold their
-text are left out and named in one refusal; a mirrored copy in its namespace's mirror and an
-inactive source's document are sealed under their own sources; the shard heads answer as
-their Postgres twins; the sync consumer's members read the same, a head with no source id
-left out; a copy verified is not run again, one stopped before it verified copies again from
-the start, and one that built fewer rows than main holds or a shard that holds other rows
-does not verify."""
+chunks they kept, with their vectors; only live heads have code rows, and a live chunk main
+never embedded is queued; a get serves the newest and an earlier revision's text, the
+earlier one with the head's title and tags and its chunks' writer; the head's description
+and change note are sealed in its `enc`, an earlier version's without the change note; a
+tombstone the retired purge emptied and a head stored without a hash verify with main's
+hash, and live heads whose chunks do not hold their text are left out with their earlier
+versions and named in one refusal, which counts the names past the bound on listed names; a
+mirrored copy in its namespace's mirror and an inactive source's document are sealed under
+their own sources; the shard heads answer as their Postgres twins; the sync consumer's
+members read the same, a head with no source id left out; a copy verified is not run again,
+one stopped before it verified copies again from the start, and one that built fewer rows
+than main holds or a shard that holds other rows does not verify."""
 
 from __future__ import annotations
 
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Collection, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -30,6 +31,7 @@ import pytest
 from server.core import ch, content_directory, pg, pg_cursors, shard_replaced_tables
 from server.core.content_directory import Entry
 from server.core.hashing import sha256_document_text
+from server.core.listed_names import LISTED_BYTES, quoted_name
 from server.core.naming import is_mirror_name, new_mirror_name
 from server.core.vectors.prefix import parse_prefix_label
 from server.knowledge.app import content_cutover, content_search, shard_reads
@@ -135,13 +137,14 @@ async def _main_chunks(
     ns: str = NS,
     model: str = "",
     embedded: bool = True,
+    unembedded: Collection[int] = (),
     who: Mapping[str, str] | None = None,
 ) -> None:
     """The chunks main keeps of `text` at `version` of `uri`, one a line, under `model` (the
     served model for ''), written by importer/ana unless `who` names other columns: each
     chunk's vector in its `loom.chunk_ivf` row and, but in a mirror, none in the chunk row
-    (`vector_copy.drops_vector`), or no vector at all if not `embedded`; a chunk holding
-    `hidden` is marked hidden."""
+    (`vector_copy.drops_vector`), or no vector at all if not `embedded`, nor for a chunk
+    `unembedded` numbers; a chunk holding `hidden` is marked hidden."""
     parsed = parse_prefix_label(settings.content_provider_model())
     assert parsed is not None
     rows = []
@@ -171,10 +174,11 @@ async def _main_chunks(
             }
         )
     cell = ch.get_client()
-    if embedded:
-        await cell.insert("chunk_ivf", copy_rows(rows))
-    if not (embedded and is_mirror_name(ns)):
-        rows = [{**r, "embedding": []} for r in rows]
+    vectored = [r for r in rows if embedded and r["chunk_idx"] not in unembedded]
+    if vectored:
+        await cell.insert("chunk_ivf", copy_rows(vectored))
+    kept = {r["chunk_idx"] for r in vectored} if is_mirror_name(ns) else set()
+    rows = [r if r["chunk_idx"] in kept else {**r, "embedding": []} for r in rows]
     await cell.insert("chunks", rows)
 
 
@@ -480,6 +484,31 @@ async def test_a_namespace_of_deleted_documents_alone_verifies(shards: Shards) -
     assert await _versions(entry, "vector_codes") == {}
 
 
+async def test_a_live_heads_chunk_main_never_embedded_is_queued_alone(shards: Shards) -> None:
+    """Fails when a live head's chunk that main never embedded gets no queue row, so it is
+    never embedded, or when its chunk that main embedded is queued as well."""
+    org = unique_org("cutover-queue")
+    v = time.time_ns()
+    text = "embedded line\nnever embedded\n"
+    await _document(org, NS, "doc://half", v, text, revision=1)
+    await _main_chunks(org, "doc://half", v, text, revision=1, unembedded={1})
+    await _main_head(org, "doc://half", v, text, revision=1, chunks=v)
+    assert await content_cutover.cutover_namespace(org, NS)
+    entry = await _entry(org)
+    queued = await _shard_rows(
+        entry,
+        "SELECT doc_key, content_version, chunk, model FROM embed_queue "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",
+    )
+    held = (doc_address("doc://half"), v)
+    assert [
+        (bytes(r["doc_key"]), int(r["content_version"]), int(r["chunk"]), r["model"])
+        for r in queued
+    ] == [(*held, 1, entry.models[0])]
+    assert await _versions(entry, "vectors") == {held: 1}
+    assert await _versions(entry, "vector_codes") == {held: 1}
+
+
 async def test_a_purged_tombstone_and_an_unhashed_head_verify_with_mains_hash(
     shards: Shards,
 ) -> None:
@@ -515,8 +544,9 @@ async def test_live_heads_whose_chunks_do_not_hold_their_text_are_named_in_one_r
     for such a head lands, or when the first such head ends the copy: heads with no chunks,
     with chunks under another model only (an embedder changed since), or with chunks of
     other text, for which the copy builds postings and vectors or, for chunks main never
-    embedded, queue rows, on pages either side of a document it copies. The rest is copied,
-    and one refusal after the last page counts them all and names the first."""
+    embedded, queue rows, on pages either side of a document it copies, the first with an
+    earlier version, which is left out with its head. The rest is copied, and one refusal
+    after the last page counts them all and names the first."""
     monkeypatch.setattr(settings, "content_cutover_page_documents", 1)
     monkeypatch.setattr(content_cutover, "_NAMED", 1)
     org = unique_org("cutover-unchunked")
@@ -524,17 +554,19 @@ async def test_live_heads_whose_chunks_do_not_hold_their_text_are_named_in_one_r
     text = "main keeps\nthis text\n"
     await _main_version(org, "doc://b-kept", v, text, revision=1)
     await _main_head(org, "doc://b-kept", v, text, revision=1, chunks=v)
-    for uri in ("doc://a-refused", "doc://c-refused"):
-        await _document(org, NS, uri, v, text, revision=1)
+    # doc://a-refused's head is its second revision, after an earlier draft.
+    await _main_version(org, "doc://a-refused", v - 10, "an earlier draft\n", revision=1)
+    # In the "other text" case doc://c-refused's chunks carry no vector, so the copy would
+    # queue them.
+    for uri, revision, embedded in (("doc://a-refused", 2, True), ("doc://c-refused", 1, False)):
+        await _document(org, NS, uri, v, text, revision=revision)
         if chunked == "other model":
-            await _main_chunks(org, uri, v, text, revision=1, model="other-model")
+            await _main_chunks(org, uri, v, text, revision=revision, model="other-model")
         elif chunked == "other text":
-            # doc://c-refused was never embedded, so the copy builds queue rows for it.
-            embedded = uri == "doc://a-refused"
             await _main_chunks(
-                org, uri, v, "chunked once\nlong ago\n", revision=1, embedded=embedded
+                org, uri, v, "chunked once\nlong ago\n", revision=revision, embedded=embedded
             )
-        await _main_head(org, uri, v, text, revision=1, chunks=v)
+        await _main_head(org, uri, v, text, revision=revision, chunks=v)
     refusal = (
         "heads whose chunks under the served model do not hold their text, "
         r"2 in all: 'doc://a-refused', \.\.\.$"
@@ -549,6 +581,26 @@ async def test_live_heads_whose_chunks_do_not_hold_their_text_are_named_in_one_r
     assert await _posted(entry) == {(doc_key8(k), cv) for k, cv in copied}
     assert await _versions(entry, "embed_queue") == {}
     assert await _versions(entry, "vector_codes") == {}
+
+
+async def test_refused_heads_past_the_bound_on_listed_names_are_counted(shards: Shards) -> None:
+    """Fails when a refusal lists an address past what is left of the bound on listed
+    names, or ends its list with no sign that more were left out: two live heads with no
+    chunks, whose quoted addresses fit the bound alone but not together."""
+    org = unique_org("cutover-long")
+    v = time.time_ns()
+    first, second = (f"doc://{c}-" + "x" * (LISTED_BYTES // 2) for c in "ab")
+    for uri in (first, second):
+        await _document(org, NS, uri, v, "text\n", revision=1)
+        await _main_head(org, uri, v, "text\n", revision=1, chunks=v)
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        await content_cutover.cutover_namespace(org, NS)
+    entry = await _entry(org)
+    assert str(refused.value) == (
+        f"{entry.quoted()}: heads whose chunks under the served model do not hold their "
+        f"text, 2 in all: {quoted_name(first)}, ..."
+    )
+    assert await _versions(entry, "heads") == {}
 
 
 async def test_a_stopped_copy_copies_again_from_the_start(

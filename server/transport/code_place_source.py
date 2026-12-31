@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import re
+from collections.abc import Iterator
 from io import StringIO
 from typing import Any
 
@@ -176,7 +178,7 @@ def _test_scenario(query: str) -> tuple[str, str] | None:
     return request, call[1]
 
 
-def _named_function(rows: list[dict[str, Any]], query: str) -> int | None:
+def _named_function(symbols: list[str], query: str) -> int | None:
     question, tested = query, ""
     if not asks_for_implementation(query):
         if not (scenario := _test_scenario(query)):
@@ -186,7 +188,6 @@ def _named_function(rows: list[dict[str, Any]], query: str) -> int | None:
         not _RESULT_QUESTION.search(question.rpartition("?")[0]) or _LOOKUP.search(question)
     ):
         return None
-    symbols = [row.get("symbol") or "" for row in rows]
     names = named_targets(
         query, symbols, require_all_within=settings.code_search_places_query_max_words
     )
@@ -195,7 +196,7 @@ def _named_function(rows: list[dict[str, Any]], query: str) -> int | None:
         for i, symbol in enumerate(symbols)
         if (owners := names.get(bare_name(symbol))) is not None and (not owners or symbol in owners)
     ]
-    if len(matches) != 1 or rows[matches[0]].get("kind") != "function":
+    if len(matches) != 1:
         return None
     name = bare_name(symbols[matches[0]])
     if tested and (tested != name or not names[name]):
@@ -209,6 +210,28 @@ def _named_function(rows: list[dict[str, Any]], query: str) -> int | None:
     if any(asks_for_named_callers(s, name) for s in requests or [query]):
         return None
     return matches[0]
+
+
+def public_spelling(query: str) -> tuple[str, str] | None:
+    """Only look up an import if its spelling could focus this question."""
+    if "." not in query or "?" not in query or not settings.code_search_places_source_max_lines:
+        return None
+    names, _ = spelled_names(query, settings.code_search_places_query_max_words + 1)
+    qualified = {parts for parts in names if len(parts) > 1}
+    if len(qualified) != 1 or len(parts := qualified.pop()) != 2:
+        return None
+    package, name = parts
+    if not all(p.isascii() and p.isidentifier() and not p.startswith("_") for p in parts):
+        return None
+    spelling = ".".join(parts)
+    # General symbol matching drops receivers and treats several separators alike.
+    if package != package.lower() or not re.search(
+        rf"(?<![\w.:>]){re.escape(spelling)}(?!\w|\.\w|::|->)", query
+    ):
+        return None
+    if _named_function([spelling], query) is None:
+        return None
+    return package, name
 
 
 def _focus_order(
@@ -234,6 +257,71 @@ def _focus_order(
     return order
 
 
+def _defaults_supplied(signature: str, query: str) -> bool:
+    """Keep defaults unless one explicit call supplies them all by name."""
+    if signature.lstrip().startswith("@"):
+        return False
+    if "=" not in signature:
+        return True
+    if len(signature) > 1024 or len(query) > 1024 or re.search(r"\bdefaults?\b", query, re.I):
+        return False
+    try:
+        node = ast.parse(signature.strip() + "\n    pass").body[0]
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.decorator_list:
+            return False
+        # Count nested calls too. Only a single, simple call can replace a default.
+        starts = list(re.finditer(rf"\b{re.escape(node.name)}\s*\(", query))
+        if len(starts) != 1:
+            return False
+        text, end, _ = query[starts[0].start() :].partition(")")
+        call = ast.parse(text + end, mode="eval").body
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    if not isinstance(call, ast.Call) or node.args.posonlyargs:
+        return False
+    args = node.args
+    defaults = {a.arg for a in args.args[len(args.args) - len(args.defaults) :]}
+    defaults.update(
+        a.arg for a, v in zip(args.kwonlyargs, args.kw_defaults, strict=True) if v is not None
+    )
+    return defaults <= {kw.arg for kw in call.keywords}
+
+
+def _complete_after_docstring(
+    lines: list[str],
+    prefix: int,
+    doc: range,
+    kept: dict[int, str],
+    hits: list[tuple[int, int, bool]],
+    cap: int,
+    query: str,
+) -> Iterator[list[int]]:
+    """Try the executable lines together before settling for a cut branch."""
+    body = {i for i in range(doc.stop, len(lines)) if lines[i].strip()}
+    if body <= kept.keys() or not PLACE_MATCHING_LINES < len(body) <= cap:
+        return
+    if any(len(lines[i]) > PLACE_LINE_CHARS for i in body | kept.keys()):
+        return
+    if len(body | kept.keys()) <= cap:
+        yield sorted(body | kept.keys())
+    # A match can start an explanation that wraps onto a line with no match.
+    visible = {i for i in kept if i in doc and lines[i].strip() not in {'"""', "'''"}}
+    keep_doc = any(
+        i in visible and (specific or rank < PLACE_MATCHING_LINES)
+        for rank, (_, i, specific) in enumerate(hits)
+    )
+    required = body | visible if keep_doc else body
+    signature = {i for i in kept if i < doc.start}
+    if len(required | signature) <= cap:
+        yield sorted(required | signature)
+    if (
+        signature
+        and len(required) <= cap
+        and _defaults_supplied("\n".join(lines[prefix : doc.start]), query)
+    ):
+        yield sorted(required)
+
+
 def _statement_window(
     physical: list[str],
     prefix: int,
@@ -241,12 +329,14 @@ def _statement_window(
     places: list[dict[str, Any]],
     budget: int,
     target: int,
+    query: str,
 ) -> bool:
     """Keep the source matches, then expand around the strongest matching statement."""
     place = places[target]
     # A docstring can describe the nearby branch, but a code example inside
     # it must not draw the excerpt away from the implementation.
     doc = range(0)
+    header = None
     if place["path"].endswith(PYTHON_SUFFIXES):
         header = python_definition_header(physical[prefix:])
         if header:
@@ -278,10 +368,16 @@ def _statement_window(
         kept[i] = lines[i]
         place["lines"] = [f"{first + j}: {text}" for j, text in sorted(kept.items())]
         if estimate_json_tokens(places) > budget:
+            del kept[i]
             break
         accepted = place["lines"]
         if len(accepted) == cap:
             break
+    if doc and header and header.closed and len(accepted) > PLACE_MATCHING_LINES:
+        for selection in _complete_after_docstring(lines, prefix, doc, kept, hits, cap, query):
+            place["lines"] = [f"{first + j}: {lines[j]}" for j in selection]
+            if estimate_json_tokens(places) <= budget:
+                return True
     place["lines"] = accepted
     return len(accepted) > PLACE_MATCHING_LINES
 
@@ -376,7 +472,12 @@ def _helper_source(
 
 
 def focus_named_function(
-    rows: list[dict[str, Any]], places: list[dict[str, Any]], query: Any, words: list[str]
+    rows: list[dict[str, Any]],
+    places: list[dict[str, Any]],
+    query: Any,
+    words: list[str],
+    *,
+    public_import: tuple[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """A question about one named function can spend the page's match budget on it."""
     if (
@@ -387,8 +488,18 @@ def focus_named_function(
         or not isinstance(query, str)
     ):
         return places
-    target = _named_function(rows, query)
-    if target is None or target >= len(places) or not places[target].get("lines"):
+    symbols = [row.get("symbol") or "" for row in rows]
+    if public_import:
+        # Match on the public spelling. Keep the defining symbol in the answer.
+        owner, public = public_import
+        symbols = [public if symbol == owner else symbol for symbol in symbols]
+    target = _named_function(symbols, query)
+    if (
+        target is None
+        or target >= len(places)
+        or rows[target].get("kind") != "function"
+        or not places[target].get("lines")
+    ):
         return places
     lines, prefix = _source_lines(rows[target])
     if prefix is None or any(_CHUNK_MARKER.match(line.strip()) for line in lines):
@@ -411,7 +522,9 @@ def focus_named_function(
         place["body"] = source
         if estimate_json_tokens(focused) > budget:
             del place["body"]
-    if "body" not in place and not _statement_window(lines, prefix, words, focused, budget, target):
+    if "body" not in place and not _statement_window(
+        lines, prefix, words, focused, budget, target, query
+    ):
         return places
     _related_matches(rows, places, focused, budget, target)
     _helper_source(rows, focused, target, budget)

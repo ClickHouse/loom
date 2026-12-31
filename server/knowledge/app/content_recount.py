@@ -693,24 +693,35 @@ async def _count_unembedded(shards: Sequence[int], refused: Collection[str], res
     return marked
 
 
-async def marked_anywhere() -> bool:
+async def marked_anywhere(shard_bound_s: float) -> bool:
     """Whether a serving shard holds a mark of an org that takes work, for the recount or
     for the count of chunks without a vector, read on each shard's writer service as
-    `recount` reads them. It stops at the first mark and skips, with a warning, a shard
-    that does not answer. False while this process may pick no org (`work_refused`)."""
+    `recount` reads them: every shard side by side, each for at most `shard_bound_s`. A
+    shard that does not answer in that time, or raises, is skipped with a warning, so it
+    hides no other shard's mark. False while this process may pick no org
+    (`work_refused`)."""
     refused = await org_registry.work_refused()
     if refused is None:
         return False
-    for shard in await content_directory.serving_shards():
-        try:
+    shards = await content_directory.serving_shards()
+    found = await asyncio.gather(*(_shard_marked(s, refused, shard_bound_s) for s in shards))
+    return any(found)
+
+
+async def _shard_marked(shard: int, refused: Collection[str], shard_bound_s: float) -> bool:
+    """Whether `shard` holds a mark of an org that takes work, read for at most
+    `shard_bound_s`, connect, both reads and a reconnect included; False, with a warning,
+    when it raises or does not answer in time."""
+    try:
+        async with asyncio.timeout(shard_bound_s):
             c = await content_directory.writer_client(shard)
             for pass_name in (store.RECOUNT, store.UNEMBEDDED):
                 marks = await store.marks(c, pass_name)
                 if any(org_registry.takes_work(m.org, refused) for m in marks):
                     return True
-        except Exception as e:  # noqa: BLE001 — a shard that does not answer must not hide the rest
-            # Its marks wait for the next pass, which notes the shard if it still fails.
-            log.warning("content_recount: shard %s did not answer the start check: %r", shard, e)
+    except Exception as e:  # noqa: BLE001 — a shard that does not answer must not hide the rest
+        # Its marks wait for the next pass, which notes the shard if it still fails.
+        log.warning("content_recount: shard %s did not answer the start check: %r", shard, e)
     return False
 
 
