@@ -31189,7 +31189,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_label_blind_scan_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1146. **An erasure preview's document heads, a namespace-wide citation's heads, a
+1186. **An erasure preview's document heads, a namespace-wide citation's heads, a
       declassification and the labelled lists hold the request's store figures back
       before they read** (no migration, no setting, no stored form, no wire field;
       `speaker_documents.served_heads` and `citations.first_unshared` call
