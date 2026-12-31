@@ -4884,11 +4884,17 @@ request read first:
 
 Those access reads are every read of the grant cache (a grant map, or an org value such as
 the collection tree, the groups or the labels), the gate's read of one namespace's grants
-(`authz.read_grant_role`), the account registry's reads of a subject's accounts and
-aliases (`aliases._rows`, `aliases._tie_rows`, `aliases.account_handles`,
-`alias_rows.admitted`, `alias_rows.holders_of`, and the account check of a namespace
-admin's person export, `aliases.held_by_loom_principal` with its namespaces) and, under
-ClickHouse-only, the read of the namespaces a caller's grants name
+(`authz.read_grant_role`), the subject reads of `server.auth.aliases` (`aliases._rows`,
+`aliases._tie_rows`, `aliases.account_handles`) and every read in `server.auth.alias_rows`,
+the account check of a namespace admin's person export (`aliases.held_by_loom_principal`
+with its namespaces), the statement that folds each granted spelling onto its person for
+a grant listing, a member count and a grant resolution (`grants._PERSON_OF`), a reader's
+contact rows (`reader_identity.resolve_reader` and `resolve_readers`), the mail guard's
+person stores (`mail_guard.facts_for`), three other reads that check a verified email
+(`namespaces.login_emails`, `admin_users._contacts` and the whole-org statement of
+`aliases.held_by_loom_principal`), `person.remove`'s read of the links of the account it
+releases (`sso_links.forget_account`), the reads before a link write (`sso_links._write`)
+and, under ClickHouse-only, the read of the namespaces a caller's grants name
 ([sharing](sharing.md#read-cost)).
 
 A readiness check is the exception: its answer is cached for every probe and op, so its
