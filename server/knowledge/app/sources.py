@@ -2026,27 +2026,34 @@ async def _fill_access_counts(
         entry.access_stale = stale.get(s.source_id, 0)
 
 
-# The budget shape of a source list whose request holds its store figures back
+# The budget shape of an admin's source list whose request holds its store figures back
 # (OP_SHAPE_BUDGETS_P99_MS).
 HELD_LABELS_SHAPE: Final = "held_labels"
 
 
 async def _count_held(
-    org: str, namespace: str, found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry]
+    org: str,
+    namespace: str,
+    found: list[KnowledgeSource],
+    entries: list[KnowledgeSourceEntry],
+    *,
+    admin: Callable[[], Awaitable[bool]],
 ) -> None:
     """Set `held_now` of every listed namespace source to the values its documents hold
-    aside, counted to one past a held list's page: one grouped statement for the list.
-    It counts no value of a document whose newest row the caller's labels hide, as the
-    held list lists none (`held_items.held_counts`). The statement reads past those
-    values, so the request's store figures are held back before it by the caller's scope
-    and the org (`documents.judged_scope`). Where they are held back, the request is
-    priced as the `held_labels` shape, since the count may then read its documents'
-    labels: noted by the hold, not by whether the scope leaves a row out, the shape tells
-    nothing the hold hides. A mirrored source's stays None: its held list leaves out the
-    documents a reader may not read, and a count would tell of them. A failed read, the
-    scope's included, and a count past its rows budget leave every one None."""
+    aside, counted to one past a held list's page: one grouped statement for the list,
+    sent only for a namespace `admin`, who alone may list them (`knowledge.source.held`).
+    Any other caller costs no statement and is answered None. It counts no value of a
+    document whose newest row the caller's labels hide, as the held list lists none
+    (`held_items.held_counts`). The statement reads past those values, so the request's
+    store figures are held back before it by the caller's scope and the org
+    (`documents.judged_scope`). Where they are held back, the request is priced as the
+    `held_labels` shape, since the count may then read its documents' labels: noted by
+    the hold, not by whether the scope leaves a row out, the shape tells nothing the hold
+    hides. A mirrored source's stays None: its held list leaves out the documents a reader
+    may not read, and a count would tell of them. A failed read, the scope's included,
+    and a count past its rows budget leave every one None."""
     names = [s.name for s in found if s.access == domain.NAMESPACE_ACCESS]
-    if not names:
+    if not names or not await admin():
         return
     try:
         scope = await documents_repo.judged_scope(org, namespace)
@@ -2520,7 +2527,13 @@ async def handle_knowledge_source_list(
     await _fill_access_counts(
         input.org, input.namespace, found, entries, states, viewer, now, op="knowledge.source.list"
     )
-    await _count_held(input.org, input.namespace, found, entries)
+    await _count_held(
+        input.org,
+        input.namespace,
+        found,
+        entries,
+        admin=lambda: viewer.admin_in(input.org, input.namespace),
+    )
     mail = await _mail_cards(found, viewer, synced, op="knowledge.source.list")
     await _fill_mailboxes(found, entries, states, viewer, mail, cards.contracts)
     await legal_holds.fill_sources(input.org, input.namespace, entries)
@@ -3114,10 +3127,32 @@ async def registered_source_ids(org: str, namespace: str, kind: str, *, limit: i
     return await store.registered_source_ids(org, namespace, kind, limit=limit)
 
 
-async def document_address(org: str, namespace: str, value: str) -> str | None:
-    """The address of the stored document `value` names (`document_addresses_in`); None
-    when it names none."""
-    return (await document_addresses_in(org, namespace, [value]))[value]
+async def document_address(
+    org: str, namespace: str, value: str, *, scope: LabelScope | None = None
+) -> str | None:
+    """The address of the stored document `value` names (`document_addresses_in`, a form
+    the label scope `scope` leaves out holding nothing); None when it names none."""
+    return (await document_addresses_in(org, namespace, [value], scope=scope))[value]
+
+
+async def document_address_forms(
+    org: str, namespace: str, values: Sequence[str], *, src: KnowledgeSource | None = None
+) -> dict[str, list[str]]:
+    """For each of `values`, keyed as given, the addresses it may name a document of the
+    namespace by, most likely first, each once (`source_links.document_addresses`; with
+    `src`, as `src` stores its copy). Read from the text and the namespace's Slack team
+    ids, one read of them only when a value is a Slack message link, and from no
+    document, so what is stored at any form changes nothing."""
+    teams = await slack_team_ids(org, namespace) if any(map(is_slack_message_link, values)) else ()
+    return {
+        v: list(
+            dict.fromkeys(
+                domain.stored_uri(src, a) if src is not None else a
+                for a in document_addresses(v, slack_team_ids=teams)
+            )
+        )
+        for v in values
+    }
 
 
 async def document_addresses_in(
@@ -3130,7 +3165,7 @@ async def document_addresses_in(
 ) -> dict[str, str | None]:
     """For each of `values`, keyed as given, the address of the stored document of the
     namespace it names, live or a tombstone still in its restore window: the first of
-    its `source_links.document_addresses` that is one, else None. One value names one
+    its forms (`document_address_forms`) that is one, else None. One value names one
     document, and its forms come most likely first (the thread a Slack link points at
     before its channel-day). With `src`, each form is read as `src` stores its copy
     (`domain.stored_uri`: a mirrored source's, in its mirror, with its suffix). With
@@ -3143,16 +3178,7 @@ async def document_addresses_in(
     # in-body: restore's own imports reach this module
     from server.knowledge.app import restore
 
-    teams = await slack_team_ids(org, namespace) if any(map(is_slack_message_link, values)) else ()
-    candidates = {
-        v: list(
-            dict.fromkeys(
-                domain.stored_uri(src, a) if src is not None else a
-                for a in document_addresses(v, slack_team_ids=teams)
-            )
-        )
-        for v in values
-    }
+    candidates = await document_address_forms(org, namespace, values, src=src)
     addresses = sorted({a for found in candidates.values() for a in found})
     heads = await document_state.head_facts(org, namespace, addresses)
     hidden: set[str] = set()

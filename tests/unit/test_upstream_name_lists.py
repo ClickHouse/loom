@@ -13,7 +13,8 @@ way. The worklist's change read finds a change between an identity's versions un
 name and between its versions under both names taken together. Each name's line of a row
 is ended under its own name alone, by a delete or a supersession judged where it lands,
 or by a stated end passing on its newest version: the other name's alive text takes its
-place, and the row leaves when its last line leaves.
+place, and the row leaves when its last line leaves. The worklist's walk takes no edge out
+of a row the reader may not read, so its answer is the same with and without one.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ from server.core import label_scope, naming, pg
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_upstream import UpstreamFlag
-from server.memory.app import decision_targets, upstream, upstream_settle
+from server.memory.app import decision_targets, upstream, upstream_settle, upstream_worklist
 from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.domain.upstream import Edge, Successor, standing_lines
 from server.memory.store import operator_edges, past_time, records, upstream_reads
@@ -1399,3 +1400,60 @@ async def test_a_holder_s_delete_after_the_kept_version_s_stated_end_restarts_th
         {},
         checked,
     )
+
+
+# A dependent the reader may not read: a record of the kept label set, stored in the
+# shadow, its edge under the namespace's own name; and the key it rests on.
+SECRET, SECRET_ID = "secret", "00000000-0000-0000-0000-00000000000e"
+OTHER, OTHER_ID = "other", "00000000-0000-0000-0000-00000000000f"
+
+
+def _edge_into(from_key: str, to_key: str) -> str:
+    """A `depends_on` edge of the namespace, written at `WRITTEN`."""
+    return (
+        "INSERT INTO loom.operator_edges (org, namespace, from_key, to_key, relation, author, "
+        f"created_at) VALUES ('{ORG}', '{NS}', '{from_key}', '{to_key}', 'depends_on', "
+        f"'human:a', '{WRITTEN:%Y-%m-%d %H:%M:%S}')"
+    )
+
+
+@pytest.mark.upstream_edges
+@pytest.mark.parametrize("mode", ["list", "count"])
+async def test_the_walk_answers_alike_with_and_without_an_edge_out_of_a_row_hidden_from_it(
+    reader: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, mode: upstream_worklist.Mode
+) -> None:
+    """The dependent rests on `KEY`, and a row the reader may not read on `OTHER`; both
+    changed after their edges. Fails when the walk takes the hidden row's edge into its
+    prefilter: with a prefilter of two keys, `OTHER` fills it and the walk answers capped,
+    where without that row and its edge it answers whole. The notes are the same either
+    way, since the walk judges only rows the reader reads."""
+
+    async def labelled(org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(label_scope, "_labels_possible", labelled)
+    monkeypatch.setattr(upstream_worklist, "SCAN_UPSTREAMS", 2)
+    _no_records(monkeypatch)
+
+    async def walk(hidden: bool) -> tuple[list[tuple[str, str]], bool]:
+        rows = [
+            _row(NS, V0, "D", key=DEP, agent="d", memory_id=DEP_ID),
+            _row(NS, V1, "A"),
+            _row(NS, V3, "B"),
+            _row(NS, V1, "X", key=OTHER, memory_id=OTHER_ID),
+            _row(NS, V3, "Y", key=OTHER, memory_id=OTHER_ID),
+        ]
+        edges = [_edge_into(DEP, KEY)]
+        if hidden:
+            rows.append(_row(SHADOW, V0, "S", key=SECRET, agent="s", memory_id=SECRET_ID))
+            edges.append(_edge_into(SECRET, OTHER))
+        ch = _kept(tmp_path / str(hidden), *rows)
+        ch.create(ddl("operator_edges"), *edges)
+        for module in (upstream_reads, past_time, operator_edges):
+            monkeypatch.setattr(module, "_default_client", lambda: ch)
+        found = await upstream_worklist.evaluate(
+            ORG, NS, scope=WHOLE_NAMESPACE, slice_s=60.0, mode=mode, op="namespace.worklist"
+        )
+        return [(f.row.memory_key, f.note.edge.to_key) for f in found.flagged], found.capped
+
+    assert await walk(hidden=True) == await walk(hidden=False) == ([(DEP, KEY)], False)

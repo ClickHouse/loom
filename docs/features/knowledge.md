@@ -11020,11 +11020,14 @@ value, or a purge of a released one, is refused (422, `reason` `held_item_purged
 [labels](../architecture/labels.md#reading-labelled-rows) hide it from the admin, a
 deleted one included, and on a mirrored source a value of a document the admin may not
 read, answer 404 alike, before the confirm and the legal holds are checked. The list leaves
-out such values with no count. `held_now` is null for a mirrored source, and on a namespace
-source it counts no value of a document the caller's labels hide, judged as the list's
+out such values with no count. `knowledge.source.list` counts `held_now` only for a
+namespace admin, who alone may list the values, in a request no audience narrows. Any
+other caller gets null with no note in `degraded`, and its list sends no count and
+loads no label scope for it. `held_now` is null for a mirrored source, and on a namespace
+source it counts no value of a document the admin's labels hide, judged as the list's
 pages are, under the same rows budget: past it `held_now` is null and `degraded` names
 `held_counts_unread`. Where labels can hide a document of the namespace, the call's
-`Server-Timing` carries no `ch` or `pg` part, and neither does that of
+`Server-Timing` carries no `ch` or `pg` part, and neither does that of an admin's
 `knowledge.source.list`. A value that cannot be opened, because the secret it was sealed
 under is not set, answers 503 `BACKEND_UNAVAILABLE` with `reason: "sealing_unavailable"`,
 `retryable: false` and no retry hint; nothing is written. Until every replica screens,
@@ -14267,9 +14270,10 @@ which takes the viewer role: `remove_what` `item` keeps the meeting, thread or p
 Loom, and `my_words` removes the requester's words from it. Those are the documents a
 person erasure acts on. The target is the item's address, a Slack or Drive link to it, or
 a decision's memory id, read as the caller reads it; one they cannot read answers as not
-found. The request is a report of kind `remove`, and it reaches the admins with the
-requester's name and verified email. Asking again returns the same request, and a
-declined one opens again with the new note.
+found, and a Slack message link whose thread they cannot read names its channel-day, as
+one with no thread stored does. The request is a report of kind `remove`, and it reaches
+the admins with the requester's name and verified email. Asking again returns the same
+request, and a declined one opens again with the new note.
 
 An admin resolves it with what was done, sent as `resolution_action` on
 `knowledge.reports.update`: `excluded`, `deleted_for_good`, `rule_added` (with the rule's

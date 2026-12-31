@@ -634,6 +634,32 @@ hold ops' store figures back from `Server-Timing` and the request ledger before 
 first statement (`request_work.withhold_store_parts`), since their reads cover rows the
 caller may not read.
 
+A namespace admin's labels can hide a document of the namespace: one whose head carries a
+removal entry the admin does not hold ([labels](labels.md#reading-labelled-rows)). For an
+admin whose labels may hide a row of the namespace, a document in `targets` or
+`add_targets` is held as every address it may name a document by: the value as typed,
+then its other forms (a web link without its query, a Docs or Drive file's `/edit` and
+`/view` forms, a Slack message link's thread and channel-day in each Slack workspace of
+the namespace), among which is any address it resolves to. They come from the text and
+the namespace's Slack workspaces alone, so no document is read to take them: a copy at
+any form is held whether or not the admin reads it, and no document target is refused.
+One link can so answer several document targets, and adding a value the hold names adds
+the forms of it the hold lacks. A value in `remove_targets` or get's `if_removed` that the
+hold names is that target alone, as for any admin, so removing a link's text keeps its
+other forms. Another value names each of its forms that is a target of the hold, less any
+form a target the removal keeps also gives: two links in one channel-day keep that day
+held while either stays. A value that names none of them is refused as `unknown_target`.
+When another admin changed the hold between an update's first pass and its lease, the
+update takes its removal again from the stored hold, whoever the caller: a value added
+meanwhile is then that target alone, and a link added meanwhile keeps the forms it shares
+with a narrowed caller's removal, whose confirm, bound to the targets removed, then
+answers `preview_stale`. Only an admin whose labels hide no row of the namespace has a
+link held as the one address it resolves to, and is refused a value that names no
+document with `unknown_document`, the answer a mistyped address gets. An admin whose
+labels may hide a row of the namespace is answered every count null
+([counts and labels](#counts-and-labels)), and a document target's title as they are
+served its head, so a copy they cannot read answers as an address that holds nothing.
+
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
 the org that the caller may read. It needs an org admin signed in itself or a platform
 admin, reads the visible namespaces before its `LIMIT`, and answers `partial` when
