@@ -1023,6 +1023,7 @@
  "knowledge_source_feed_listing_max_age_seconds": 604800,
  "knowledge_source_follow_max_channels": 500,
  "knowledge_source_governance_behind_interval_seconds": 30,
+ "knowledge_source_held_max_rows_to_read": 5000000,
  "knowledge_source_linear_comment_reconcile_days": 7,
  "knowledge_source_max_documents": 50000,
  "knowledge_source_mining_daily_budget_usd": 25.0,
