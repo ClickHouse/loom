@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 import { scriptedPlugin } from "./hook-session.mjs";
 import { FAILURES, SESSION_GATES, replay, replaySessions, sessionNumbers, sessionTable } from "./replay/run.mjs";
 
-const measured = replaySessions();
+// A replay starts a hook process per event. Leave the local server time to answer each one.
+const measured = replaySessions({ atOnce: 3 });
 
 for (const [gate, faultsIn] of Object.entries(SESSION_GATES)) {
   test(gate, async () => assert.deepEqual(faultsIn(await measured), []));
@@ -47,15 +48,18 @@ test("a recall that the server cuts short, refuses or never answers is no silenc
   const answers = [
     [(res) => res.end('{"coverage": {"complete": false, "summary": "Out of time."}}'), /in part: Out of time\.$/],
     [(res) => res.writeHead(503).end('{"error": "busy"}'), /with 503: {"error":"busy"}$/],
-    // On a busy machine the launcher's wait ends before the hook's own.
-    [() => {}, /(?:too late|no answer within 2000 ms)$/],
+    // The launcher can stop waiting for this hook before the hook records its own timeout.
+    [() => {}, /(?:too late|loom-error-recall\.mjs: Error: no answer within 2000 ms)$/],
   ];
-  await Promise.all(
-    answers.map(async ([answer, said]) => {
-      const upstream = await serverOf(t, answer);
-      await assert.rejects(replay({ script, env: { LOOM_ERROR_RECALL: "on" }, server: { upstream } }), said);
-    }),
-  );
+  for (const [answer, said] of answers) {
+    let reached = false;
+    const upstream = await serverOf(t, (res) => {
+      reached = true;
+      answer(res);
+    });
+    await assert.rejects(replay({ script, env: { LOOM_ERROR_RECALL: "on" }, server: { upstream } }), said);
+    assert.ok(reached, "the recall reached the server");
+  }
 });
 
 test("a recall whose trigger no count holds is no silence of the hook's", async (t) => {

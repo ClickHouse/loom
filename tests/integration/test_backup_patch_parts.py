@@ -49,7 +49,7 @@ def _statement(days: int) -> Statement:
 async def _restamp(ch: Any, days: int) -> None:
     """The restamp's lightweight UPDATE, sent past the worker and so past its pause."""
     set_clause, where, params = restamp_sql(_statement(days), retention=True, warm=False)
-    await lightweight_update(TABLE, set_clause, where, params, ch=ch)
+    await lightweight_update(TABLE, set_clause, where, params, orgs={ORG}, ch=ch)
 
 
 async def _write(ch: Any, uris: list[str], days: int = 30) -> None:

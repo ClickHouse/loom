@@ -669,6 +669,13 @@ def test_the_journal_files() -> None:
         "533_import_chunks_apart_gate.sql",
         "534_decision_narrowing_keys_gate.sql",
         "535_decision_review_version.sql",
+        "536_org_embedding_endpoints.sql",
+        "537_ledger_reserved_namespace_index.sql",
+        "538_namespace_embedding_route_host.sql",
+        "539_document_mark_labels.sql",
+        "540_held_item_labels.sql",
+        "541_org_reads_reserved_namespace_index.sql",
+        "542_memory_key_bloom.sql",
     ]
 
 

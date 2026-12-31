@@ -287,11 +287,15 @@ async def test_a_request_with_no_caller_reads_the_heads_sets_by_id(
     async def supersede_other_name(rows: Any, op: str) -> None:
         removed.append(tuple(rows))
 
+    def supersede_hidden(rows: Any, op: str) -> None:
+        removed.append(tuple(rows))
+
     monkeypatch.setattr(labels, "supersede_other_name", supersede_other_name)
+    monkeypatch.setattr(labels, "supersede_hidden", supersede_hidden)
     stored = SimpleNamespace(pair=pairs[0], memory_row={"namespace": T}, label=None)
     stored.input = SimpleNamespace(proposed=False)
     await write._supersede_other_name(stored)  # type: ignore[arg-type]
-    assert removed == [()]
+    assert removed and set(removed) == {()}
 
 
 def test_a_shadows_loaded_sets_name_their_kept_ones_once() -> None:

@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
+from tests.integration._eventually import eventually  # noqa: E402
 from tests.integration._resources import auth_on, unique_org  # noqa: E402
 from tests.integration.test_mcp import _session_call  # noqa: E402
 
@@ -91,14 +92,18 @@ async def _run(url: str, people: dict[str, Any], who: str) -> str:
 
 
 async def _precedent(url: str, token: str, org: str, scenario: str) -> dict[str, Any]:
-    """The decision of `scenario` read back as a precedent."""
-    found = await _call(
-        url,
-        token,
-        "decision.precedents",
-        {"org": org, "namespace": NS, "query": scenario, "category": "deploy", "top_k": 25},
-    )
-    (row,) = [p for p in found["precedents"] if p["scenario"] == scenario]
+    """The decision of `scenario` once the search mirror has its row."""
+
+    async def matches() -> list[dict[str, Any]]:
+        found = await _call(
+            url,
+            token,
+            "decision.precedents",
+            {"org": org, "namespace": NS, "query": scenario, "category": "deploy", "top_k": 25},
+        )
+        return [p for p in found["precedents"] if p["scenario"] == scenario]
+
+    (row,) = await eventually(matches, description="the recorded decision in precedent search")
     return dict(row)
 
 

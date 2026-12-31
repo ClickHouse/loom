@@ -448,6 +448,12 @@ answers, as [the attribution opt-out](#attribution-opt-out) shows.
 | `declassify_review`                                     | Governance | admin     | no      | `declassify_review=true`                   |
 | `decision_categories`                                   | Governance | admin     | no      | `decision_categories:='["billing"]'`       |
 | `mine_uploads`                                          | Governance | admin     | no      | `mine_uploads=true`                        |
+| `embedding_route_host`                                  | (none)     | admin     | no      | `embedding_route_host=embed.example.com`   |
+
+`embedding_route_host` lets the org's embedding route at that host embed a collection, a
+restricted namespace, a repository or a namespace with a default label; only the
+namespace's own admin sets it, never an org admin through the org-wide reach
+([opting in](../architecture/embedding-routes.md#opting-in)).
 
 The five label fields are explained in [labels](../architecture/labels.md#default-label):
 `working_for` needs a default label, `declassify_role` takes `group:<id>` on a collection
@@ -804,7 +810,11 @@ server only its own machine reaches ([the one user](../architecture/security.md#
 sign-in off refuses it. With sign-in on, `memory.copy_to` and `memory.cross_promote` label the copy as the caller's
 write into the target that read the source row: it carries the source namespace's [default
 label](../architecture/labels.md#default-label) and every label and removal the row carries
-([labels](../architecture/labels.md#lapsed-removals)). The Python SDK reaches it through `agent.client`:
+([labels](../architecture/labels.md#lapsed-removals)). A copy keeps the source's type and tags, so a copy of a
+decision's, requirement's, hypothesis's or experiment's row, or of one tagged a decision, whose label names a namespace
+or a person is refused 422 `label_too_wide` with `detail.cause` `record`: such a row is stored in its namespace, beside
+its typed record ([typed records](../architecture/labels.md#typed-records)). The Python SDK reaches it through
+`agent.client`:
 
 ```python
 from loom import Agent
@@ -1287,8 +1297,9 @@ switch of **Add memory** on, is about the team's namespace and is kept out of it
 
 - **Where it lives.** In the person's own namespace, whatever namespace the call names. A
   person who has none gets one with the first note. The save says `private: true` and names
-  the namespace; an answer without it did not keep the note private. A service account
-  cannot keep one: 403 `PRIVATE_UNAVAILABLE`.
+  the namespace; an answer without it did not keep the note private. A service account, or
+  an operator of the deployment in an org other than its own, cannot keep one: 403
+  `PRIVATE_UNAVAILABLE`.
 - **Who can read it.** The person, the agents that use their token, the organisation's
   admins, and anyone the person gave access to that namespace. The team cannot, its
   namespace's admins included. A read of the team's namespace by the note's owner shows

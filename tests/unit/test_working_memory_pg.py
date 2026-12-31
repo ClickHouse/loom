@@ -21,6 +21,7 @@ from server.core.set_ids import pg_int64, set_id
 from server.erasure.domain import stored_hold
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_working_memory import (
+    DEFAULT_CHAR_LIMIT,
     WorkingMemoryAppendInput,
     WorkingMemoryDeleteInput,
     WorkingMemoryGetInput,
@@ -468,12 +469,13 @@ async def test_an_overflowing_append_of_text_postgres_cannot_store_archives_noth
 async def test_an_addition_over_the_default_limit_to_a_missing_block_is_refused_for_its_size(
     store: Store, option: str
 ) -> None:
-    """Fails when an addition to a missing block that holds a NUL character and is longer
-    than the default `char_limit` answers what the store answers one that fits, or a size
-    refusal that names `on_overflow="compact"`: a missing block has nothing to archive,
-    whatever the option. Fails too when one of exactly the default limit is refused for
-    its size, or when either writes a row or takes a lease (`store`)."""
-    limit = wm.DEFAULT_CHAR_LIMIT
+    """Fails when an addition to a missing block is checked against the default
+    `char_limit` after the store sees its text: one longer than the limit, with a NUL
+    character in it, answers what the store answers one that fits. Fails too when its
+    size refusal names `on_overflow="compact"`, as a missing block has nothing to
+    archive, whatever the option; when one of exactly the default limit is refused for
+    its size; or when either writes a row or takes a lease (`store`)."""
+    limit = DEFAULT_CHAR_LIMIT
     at_limit = "\x00" + "y" * (limit - 1)
 
     with pytest.raises(ValidationError) as fits:
