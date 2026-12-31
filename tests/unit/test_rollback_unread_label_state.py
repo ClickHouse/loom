@@ -7,7 +7,10 @@ org holds less (`summary_unread` past `label_removals_max`, a `capped` shadow,
 `items_past_bound`: `LabelSetsPastBound`), for a caller a removal hides rows from and for
 one who reads the namespace whole. The refusal is decided from the label state alone, so
 in two namespaces whose label state is the same it is the same whatever rows they hold.
-Over HTTP it answers `retryable` true, as nothing ran, though the op is not idempotent."""
+Over HTTP it answers `retryable` true, as nothing ran, though the op is not idempotent.
+A refusal past a bound names the bound, and a short read beside a bound answers as the
+short read. The scope the label loader builds over a shadow capped with no set loaded is
+refused too, and no per-item mode, collection limit or audience narrows the scope."""
 
 from __future__ import annotations
 
@@ -18,8 +21,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.auth.namespace_labels import LabelSetsPastBound, LabelStateUnavailable
-from server.core import label_scope
+from server.core import label_scope, pg
 from server.core.errors import register_exception_handler
+from server.identity.api.models import NamespaceRollbackInput
 from server.memory.app import namespace_rollback as memory_rollback
 from tests.unit._rollback_world import (
     HIDES,
@@ -65,6 +69,13 @@ _SHORT_SCOPES = [
     # one read loads, more item rows than one request checks.
     pytest.param(_PAST_REMOVALS, LabelSetsPastBound, id="removals-past-bound"),
     pytest.param(_short(capped=_CAPPED), LabelSetsPastBound, id="capped-shadow"),
+    # On ClickHouse a capped shadow's term reads the sets past the cut that carry no items
+    # (`admit`), and still leaves out those that carry items.
+    pytest.param(
+        _short(capped=_CAPPED, admit=label_scope.AdmitContext()),
+        LabelSetsPastBound,
+        id="capped-shadow-clickhouse",
+    ),
     pytest.param(_short(items_past_bound=True), LabelSetsPastBound, id="items-past-bound"),
 ]
 
@@ -202,3 +213,124 @@ def test_the_refusal_answers_over_http_as_safe_to_resend(
     assert (detail["retry_after_s"], detail["retryable"]) == (5, True)
     assert ("is refused again" in detail["message"]) is remedy
     assert ("LOOM_LABEL_REMOVALS_MAX" in detail["message"]) is remedy
+
+
+@pytest.mark.parametrize(
+    ("scope", "bound"),
+    [
+        pytest.param(_PAST_REMOVALS, "LOOM_LABEL_REMOVALS_MAX", id="removals-past-bound"),
+        pytest.param(_short(items_past_bound=True), "carry items", id="items-past-bound"),
+        pytest.param(_short(capped=_CAPPED), "than one read loads", id="capped-shadow"),
+    ],
+)
+async def test_a_refusal_past_a_bound_names_the_bound_and_leaves_the_hidden_key(
+    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, bound: str
+) -> None:
+    """A caller whose scope is past a bound, in a namespace with a key whose rows carry a
+    removal entry it does not hold. Fails when the refusal does not name its bound, names
+    the removal-entry setting for another bound, or leaves the key's head written or a
+    pass's mark taken: run by that scope, the pass would set the key back to a version the
+    caller may not read, and once its reads are whole again its history would list that
+    head ending with no delete."""
+    world = seeded_world(monkeypatch, hidden=False, scope=scope)
+    removal_changed(world)
+    _, message = await _both_refused(world)
+    assert bound in message and "nothing was planned or written" in message
+    assert ("LOOM_LABEL_REMOVALS_MAX" in message) is (bound == "LOOM_LABEL_REMOVALS_MAX")
+    assert world.marks == {}
+    assert world.heads[NS, REMOVED].value == f"{REMOVED} now"
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        pytest.param(_short(items_past_bound=True, removals_unverified=True), id="items-gate"),
+        pytest.param(replace(_PAST_REMOVALS, shadows_unread=True), id="removals-shadows-unread"),
+        pytest.param(_short(capped=_CAPPED, items_unchecked=True), id="capped-items-unchecked"),
+    ],
+)
+async def test_a_failure_a_read_again_may_clear_answers_before_a_bound(
+    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope
+) -> None:
+    """A scope read short by a failure a read again may clear and past a bound at once.
+    Fails when a dry run or an applied rollback is refused for the bound, which a resend
+    meets again, and not with the 503 of the short read, which a resend may pass, or when
+    either reads, writes or audits anything."""
+    world = seeded_world(monkeypatch, hidden=False, scope=scope)
+    removal_changed(world)
+    told, _ = await _both_refused(world)
+    assert told == (LabelStateUnavailable, 503, "label_state_unavailable", 5)
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_a_shadow_the_loader_capped_with_no_set_loaded_refuses_the_rollback(
+    monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """The scope the loader builds (`namespace_labels._with_shadows`) over a shadow that a
+    read of several shadows, as the kept count's is, capped at its first set. No process
+    keeps such a copy and a rollback reads its one shadow alone, so this pins the refusal
+    as a second line of defence. Fails when that scope drops `capped`, so a dry run or an
+    applied rollback runs past the bound and its pass writes the keys whose head the scope
+    hides."""
+    from server.auth import authz, namespace_labels
+    from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSets, _OrgState
+
+    world = seeded_world(monkeypatch, hidden=False, scope=READS_MINE)
+    removal_changed(world)
+    if authority == "postgres":
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: ShadowSets(capped=True) for s in shadows}
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        return True
+
+    async def state(org: str) -> _OrgState:
+        return _OrgState(settings={}, labelled=frozenset())
+
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        return {n: NamespaceLabelFacts() for n in names}
+
+    async def loaded(org: str, targets: Any) -> label_scope.LabelScope:
+        held = label_scope.LabelScope(targets=tuple(sorted(targets)))
+        return await namespace_labels._with_shadows(org, held)
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(namespace_labels, "_state", state)
+    monkeypatch.setattr(namespace_labels, "facts", facts)
+    monkeypatch.setattr(label_scope, "scope", loaded)
+    told, _ = await _both_refused(world)
+    assert told[0] is LabelSetsPastBound
+    assert world.heads[NS, REMOVED].value == f"{REMOVED} now"
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+@pytest.mark.parametrize("caller_kind", ["other", "dashboard"])
+@pytest.mark.parametrize("automatic", [False, True])
+def test_a_rollback_reads_every_per_item_row_for_no_audience(
+    transport: Any, caller_kind: Any, automatic: bool
+) -> None:
+    """The rollback's scope leaves out no row the caller may read for a per-item mode, a
+    collection limit or an audience, so a key whose head only those would hide never
+    reaches the pass. Fails when `namespace.rollback` takes an `include_per_item`, gets a
+    census class, is read under another mode than `admitted` with no clamp, or answers
+    content, for which the gate resolves an audience (`gates.audience`)."""
+    from server.core import per_item_scope
+    from server.operations.content import returns_content
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["namespace.rollback"]
+    assert per_item_scope.FIELD not in NamespaceRollbackInput.model_fields
+    assert op.census_class is None
+    assert not returns_content(op)
+    facts = per_item_scope.RequestFacts(
+        op=op.name, transport=transport, caller_kind=caller_kind, automatic=automatic
+    )
+    read = per_item_scope.resolve(op.census_class, None, facts)
+    assert (read.items, read.rows, read.clamp) == (
+        per_item_scope.Items.ADMITTED,
+        per_item_scope.Rows.ADMITTED,
+        frozenset(),
+    )

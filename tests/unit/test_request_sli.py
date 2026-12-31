@@ -1424,7 +1424,11 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     `reach_among`, `restricted_verdict` or `readable_among` call outside `authz`, or a
     `CachedGate.verdict` or `verdict_without_reach` call in a module that names
     `CachedGate`, marks nothing unless its function calls `note_answered_unverified`, on
-    some path."""
+    some path. The label step inside the check still marks a label it could not verify at
+    each of them, and a check keeps that mark through the private work a mirrored request
+    runs its page reads in when its namespace is one the caller is served or names, or
+    when the answer already notes the same unverified check
+    (`fail_closed.keeping_unverified`, `test_gate_label_marks_kept.py`)."""
     import ast
 
     from server.core.paths import REPO_ROOT

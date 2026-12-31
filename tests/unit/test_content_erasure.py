@@ -1191,6 +1191,24 @@ async def test_an_org_a_move_between_cells_fences_keeps_its_waits_for_the_next_c
     assert waits.erased == [(11, [b"A"])] and waits.done == [(11, b"A")]
 
 
+async def test_no_waits_run_while_the_cell_gate_is_shut(
+    waits: _Waits, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the release leg runs a wait while this process's gate is shut, when its
+    listing may be older than a move's fence, or marks the pass behind for the waits it
+    leaves: a pass whose gate is open runs them."""
+    shut = True
+    monkeypatch.setattr(org_registry, "gate_shut", lambda: shut)
+    waits.rows = {11: [_wait(1, b"A")]}
+    result = content_holds.Released()
+    await ce.finish_waits(result, FOREVER)
+    assert (waits.erased, waits.done, result.waits, result.left) == ([], [], 0, False)
+    assert not [c for c in fakes.calls if c.startswith("holds:")]
+    shut = False
+    await ce.finish_waits(result, FOREVER)
+    assert waits.erased == [(11, [b"A"])] and waits.done == [(11, b"A")]
+
+
 async def test_a_waits_run_past_its_deadline_is_left_for_a_later_pass(waits: _Waits) -> None:
     waits.rows = {11: [_wait(1, b"A")]}
     result = content_holds.Released()

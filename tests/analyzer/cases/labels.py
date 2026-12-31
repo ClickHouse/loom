@@ -461,16 +461,21 @@ async def _carried_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The part of a list's change watermark read in its namespace's shadow: the newest
-    version among the rows of the sets a scope reads there, less those a removal entry the
-    request does not hold leaves out, and among the rows of a person's kept sets alone."""
+    """A list's change watermark: the newest version among the namespace's rows a scope
+    reads, less those a removal entry the request does not hold leaves out, and among the
+    rows of the sets it reads in the namespace's shadow and of a person's kept sets alone;
+    each inside a read scope bound to a user's session, and with none."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
     from server.memory.store import reads
 
     label = LabelScope(
         targets=(NS,), shadows={naming.shadow_of(NS): (3, 4)}, unheld={NS: ("team#0:everyone",)}
     )
-    await reads.readable_shadow_version(ORG, label, ch=ch)
-    await reads.readable_shadow_version(ORG, label, kept_sets=(3,), ch=ch)
+    session = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+    for within in (WHOLE_NAMESPACE, session):
+        await reads.namespace_version(ORG, NS, label=label, scope=within, ch=ch)
+        await reads.readable_shadow_version(ORG, label, scope=within, ch=ch)
+        await reads.readable_shadow_version(ORG, label, kept_sets=(3,), scope=within, ch=ch)
 
 
 async def _held_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
