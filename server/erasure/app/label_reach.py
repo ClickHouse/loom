@@ -53,6 +53,7 @@ from server.erasure.app import hold_waits
 from server.erasure.domain.scopes import ERASURE_ACTOR
 from server.erasure.store import steps_labels, steps_memory
 from server.erasure.store import steps_pg as pg_steps
+from server.erasure.store.census import REACHED_RESIDUE
 from server.erasure.store.mutations import current_saga, namespaces_of, recorded
 from server.erasure.store.rows import RequestRow
 from server.knowledge.app import legal_holds, vector_ivf_maintenance
@@ -155,6 +156,47 @@ async def erase_label_reached(org: str, namespace: str | Sequence[str]) -> int:
     detail[OUTSIDE_KEY] = left
     row["detail"] = json.dumps(detail)
     return erased
+
+
+async def residue(org: str, namespace: str | Sequence[str], row: RequestRow) -> dict[str, int]:
+    """The namespace census's count of what the step leaves, by `REACHED_RESIDUE` key and
+    table: for the erased label names of the scope, read again as the step reads them, the
+    reached rows the request's plan admits that each other namespace still stores: in each
+    table the step erases from, the document versions at an address no hold covers, and
+    under the Postgres authority the heads it erases or blanks. None once the step ran, but
+    a row stored after its read, by a write whose label was computed before the names'
+    new incarnation or that stores a label as rows carry it
+    (`labels.record_write`): the census fails the saga with it, and the step runs again.
+    Not counted: an episode, which a version that stays may still carry, and a row the
+    plan leaves, which the step records for `outside`. Nothing without a plan. Decision
+    statements."""
+    plan = json.loads(str(row.get("detail") or "{}")).get(PLAN_KEY)
+    names = label_names(namespace)
+    if plan is None or not names:
+        return {}
+    out: dict[str, int] = {}
+    with decision_reads():
+        reached = await labels.label_reached_rows(
+            org, names, before=incarnation_at(recorded().timestamp())
+        )
+        for n, r in reached.items():
+            admitted: list[int] | None = None if plan == "org" else plan.get(n) or []
+            if admitted == []:
+                continue
+            sets, entries = r.label_set_ids, r.entries
+            counts = await steps_labels.count_reached(org, n, sets, entries, admitted)
+            docs = await steps_labels.reached_documents(org, n, sets, entries, admitted)
+            held = await legal_holds.held_documents(org, n, [d.uri for d in docs]) if docs else {}
+            if versions := sum(len(d.versions) for d in docs if d.uri not in held):
+                counts[steps_labels.DOCUMENTS] = versions
+            if pg.enabled():
+                kept = None if admitted is None else tuple(admitted)
+                reach = pg_steps.LabelReach(sets, entries, kept)
+                counts.update(await pg_steps.count_pg_reached(org, n, reach))
+            for table, count in counts.items():
+                key = f"{REACHED_RESIDUE}{table}"
+                out[key] = out.get(key, 0) + count
+    return out
 
 
 async def _erase(

@@ -3088,6 +3088,7 @@ async def test_re_verify_completed_reads_and_resumes_inside_the_erasure_request_
         "_document_people_left",
         "_decision_sources_left",
         "_discussion_turns_left",
+        "_label_reached_left",
     )
     seen: dict[str, tuple[frozenset[str], bool]] = {}
 

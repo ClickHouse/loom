@@ -9,7 +9,7 @@ import sys
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from server.auth import namespace_rows
 from server.cli._apply import add_apply_flags
@@ -486,8 +486,8 @@ def _cmd_erasure_re_verify(args: argparse.Namespace) -> int:
     instead the `completed` ones verified since then: the orphan row links, the event
     refs, the rows of the history of shared copies, the parse records, anchors and
     marks of documents, the lineage edges of mined decisions and the centroids of
-    clustered document copies a rollout left (rules 14, 158, 202, 247, 253, 296 and 730
-    of docs/architecture/rolling-upgrades.md) and the read receipts that landed after
+    clustered document copies a rollout left (rules 14, 158, 202, 247, 253, 296, 730 and
+    1208 of docs/architecture/rolling-upgrades.md) and the read receipts that landed after
     their census (docs/architecture/read-receipts.md). For a saga whose steps name
     `chunk_ivf.delete` it counts the clustered copies that erasure may have left computed
     from erased vectors, and `--resume` re-centres each under its namespace's clusters
@@ -633,9 +633,11 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
     and the documents that name them as their publisher, protector or hidden-passage
     reviewer since before it (`PERSON_COLUMNS`), which an older build's erasure did not
     know either. So are the clustered copies an older build's erasure left without
-    re-centring them (`_clusters_left`). 1 while any are left or a user saga's directory
-    cannot be read, else 0. The checks run inside the removal path `erasure.request`, as
-    quorum writes, and write no record: the erasure's own covers them."""
+    re-centring them (`_clusters_left`), and for a namespace the rows of other namespaces
+    its label names reach that its plan admits (`_label_reached_left`). 1 while any are
+    left or a user saga's directory cannot be read, else 0. The checks run inside the
+    removal path `erasure.request`, as quorum writes, and write no record: the erasure's
+    own covers them."""
     from server.core import governance_journal
     from server.erasure.app.saga_steps import erased_scope
     from server.erasure.store import mutations as erasure_mutations
@@ -685,8 +687,47 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
                 ch, row, scope_type, scope, spellings, cut, resume=resume
             )
             clusters = await _clusters_left(ch, row, scope_type, scope, cut, resume=resume)
-    left = (links, late, history, living, drafts, principals, people, lineage, turns, clusters)
-    return int(any(left))
+            reached = await _label_reached_left(row, scope_type, scope, resume=resume)
+    left = (links, late, history, living, drafts, principals, people, lineage, turns)
+    return int(any((*left, clusters, reached)))
+
+
+async def _label_reached_left(
+    row: Mapping[str, Any], scope_type: str, scope: str | Sequence[str], *, resume: bool
+) -> int:
+    """The rows of other namespaces that a namespace saga's label names reach and its
+    plan admits, still stored (`label_reach.residue`): a build whose census did not count
+    them completed its saga beside a row a write stored after its step read what the name
+    reaches. Counted, and with `resume` erased by the saga's own step under its plan. How
+    many are left; none for another scope or a saga with no plan."""
+    from server.erasure.app import label_reach
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store.rows import RequestRow
+
+    if scope_type != "namespace":
+        return 0
+    org, request = str(row["org"]), cast(RequestRow, dict(row))
+
+    async def count() -> int:
+        counts = await label_reach.residue(org, scope, request)
+        return sum(counts.values())
+
+    found = await count()
+    if not found or not resume:
+        print(f"    rows other namespaces hold that the erased label names reach: {found}")
+        return found
+    with (
+        erasure_mutations.saga_scope(str(row["id"])),
+        erasure_mutations.step_scope(label_reach.STEP),
+        label_reach.request_scope(request),
+    ):
+        erased = await label_reach.erase_label_reached(org, scope)
+    left = await count()
+    print(
+        "    rows other namespaces hold that the erased label names reach: "
+        f"erased {erased}; left {left}"
+    )
+    return left
 
 
 # The copy step of a build before the re-centre: it deleted the copy rows under no
