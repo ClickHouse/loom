@@ -412,10 +412,19 @@ def _draft_reads(
     `questions` as the question of each gap the gaps list still shows, or what that
     read raises, `checks` as the quote check's answers for the tokens of the
     document at each address, and `decided` as the drafts accepted, rejected and
-    rewritten in the last 30 days, or what that count raises. Returns the addresses
-    checked, in order."""
+    rewritten in the last 30 days, or what that count raises. The label condition
+    keeps each cited document: a test that leaves one out answers that check itself,
+    after this. Returns the addresses checked, in order."""
+    from server.knowledge.store import documents
+
     held = rows or []
     checked: list[str] = []
+
+    async def label_split(org: str, ns: str, uris: list[str]) -> tuple[dict[str, Any], set[str]]:
+        assert (org, ns) == (ORG, NS)
+        return {}, set()
+
+    monkeypatch.setattr(documents, "label_split", label_split)
 
     async def curator_draft_decisions(org: str, ns: str) -> dict[str, int]:
         assert (org, ns) == (ORG, NS)
@@ -4707,18 +4716,20 @@ async def test_the_drafts_section_lists_a_draft_where_the_request_reads_its_docu
 
     asked: list[tuple[str, str, list[str]]] = []
 
-    async def label_hidden(org: str, namespace: str, source_uris: list[str]) -> set[str]:
+    async def label_split(
+        org: str, namespace: str, source_uris: list[str]
+    ) -> tuple[dict[str, Any], set[str]]:
         asked.append((org, namespace, list(source_uris)))
-        return {"kb://doc-2.md"}
+        return {}, {"kb://doc-2.md"}
 
     _store(monkeypatch)
-    monkeypatch.setattr(documents, "label_hidden", label_hidden)
     text = "The refund window is 30 days."
     checked = _draft_reads(
         monkeypatch,
         rows=[_draft(n, tokens=(_token(4, 13),)) for n in (1, 2, 3)],
         checks={f"kb://doc-{n}.md": [_found(text, 4, 17)] for n in (1, 2, 3)},
     )
+    monkeypatch.setattr(documents, "label_split", label_split)
     out = (await _status(sections=["drafts"])).drafts
     assert out is not None
     assert (out.open, [item.candidate_id for item in out.items]) == (3, [_id(1), _id(3)])

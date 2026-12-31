@@ -287,18 +287,28 @@ async def test_only_an_admin_gets_a_draft_entry_with_its_hash_and_pointer(
 
 
 def _label_hides(monkeypatch: pytest.MonkeyPatch, *addresses: str) -> list[tuple[Any, ...]]:
-    """The documents store's label check, answering `addresses` as the ones the request's
-    label condition leaves out; the calls made of it."""
+    """The documents store's label check of an address under its namespace and the
+    namespace's derived shadow, answering `addresses` as the ones the request's label
+    condition leaves out; the calls made of it."""
     from server.knowledge.store import documents
 
     asked: list[tuple[Any, ...]] = []
 
-    async def label_hidden(org: str, namespace: str, source_uris: list[str]) -> set[str]:
+    async def label_split(
+        org: str, namespace: str, source_uris: list[str]
+    ) -> tuple[dict[str, Any], set[str]]:
         asked.append((org, namespace, list(source_uris)))
-        return set(addresses) & set(source_uris)
+        return {}, set(addresses) & set(source_uris)
 
-    monkeypatch.setattr(documents, "label_hidden", label_hidden)
+    monkeypatch.setattr(documents, "label_split", label_split)
     return asked
+
+
+@pytest.fixture(autouse=True)
+def every_cited_document_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No case of this file stores a document: the label condition keeps each one a draft
+    cites, until a case names those it leaves out (`_label_hides`)."""
+    _label_hides(monkeypatch)
 
 
 async def test_a_draft_is_listed_where_the_request_reads_the_document_it_cites(
