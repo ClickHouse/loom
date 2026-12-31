@@ -287,8 +287,9 @@ async def held_document_keys(
     """The document key of each of `versions` (doc_key, content_version) of `entry` on the
     shard behind `c` that an active hold keeps in a `held_keys` row, unwrapped under the
     hold's key: how a read, a writer or the embedding drain opens a version a document hold
-    keeps once its source key is gone. Each version is bound once, however often `versions`
-    names it."""
+    keeps once its source key is gone. It sends one `held_keys` statement a part of
+    `versions` (`ch_params.chunks`); when any rows come back, it reads a mirror's hold owner
+    (`hold_owners`) and then the hold keys in one Postgres statement."""
     rows: list[dict[str, Any]] = []
     for part in ch_params.chunks(sorted(set(versions))):
         params = {**_ids(entry.org_id, entry.ns_id), "versions": part}

@@ -1250,7 +1250,7 @@ async def test_held_document_keys_are_read_in_parts_that_each_fit_one_field(
 
 async def test_held_document_keys_binds_a_version_named_twice_once() -> None:
     """A version the list names twice is bound once, as `held_keys` binds its versions."""
-    twice, other = (bytes(16), 2), (bytes([1]) * 16, 1)
+    once, repeated = (bytes(16), 2), (bytes([1]) * 16, 1)
     sent: list[list[tuple[bytes, int]]] = []
 
     class Shard:
@@ -1258,6 +1258,6 @@ async def test_held_document_keys_binds_a_version_named_twice_once() -> None:
             sent.append(params["versions"])
             return []
 
-    asked = [other, twice, other]
+    asked = [repeated, once, repeated]
     found = await shard_store.held_document_keys(TEAM, Shard(), asked)  # type: ignore[arg-type]
-    assert found == {} and sent == [[twice, other]]
+    assert found == {} and sent == [[once, repeated]]
