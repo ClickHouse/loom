@@ -285,15 +285,11 @@ async def _claimed(org: str, namespace: str, gap: BuiltGap) -> str:
     return ""
 
 
-# The worker a passage left out of the evidence counts under
-# (`loom.labels.derivation_skipped`).
-_DERIVE_WORKER = "curator"
-
-
 def _derivable(passages: Sequence[Any]) -> list[Any]:
-    """The passages a draft or a correction plan may rest on, held as every worker's
-    inputs are (`labels.derive_from`): one of a document that carries a label set or a
-    removal entry is left out and counted. What is drafted from a passage stores no label
+    """The passages a draft or a correction plan may rest on, held as every worker's inputs
+    are (`labels.derive_from`): one of a document that carries a label set or a removal
+    entry is left out and counted under the worker `curator`
+    (`loom.labels.derivation_skipped`). What is drafted from a passage stores no label
     column and is read by the namespace's administrators, so it rests only on a document
     every reader of the namespace reads. A passage read without its label columns raises
     KeyError: no text of unknown label is sent to a model."""
@@ -306,7 +302,7 @@ def _derivable(passages: Sequence[Any]) -> list[Any]:
         }
         for hit in passages
     ]
-    return [row["hit"] for row in derivations.derive_from(_DERIVE_WORKER, rows, gated=False)]
+    return [row["hit"] for row in derivations.derive_from("curator", rows, gated=False)]
 
 
 async def evidence(org: str, namespace: str, text: str) -> tuple[str, list[Any]]:

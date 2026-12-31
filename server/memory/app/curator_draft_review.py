@@ -19,7 +19,7 @@ from server.core.errors import (
 from server.core.hashing import served_content_sha256
 from server.identity.app.reviewers import NotAReviewer, reviewer_subjects
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.knowledge.app import citations
+from server.knowledge.app import document_reads
 from server.knowledge.domain import citation_pointer
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.api.models_learnings import LearningsReviewInput, ListedDecision
@@ -84,16 +84,16 @@ def pointer(row: dict[str, Any]) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-async def unread(org: str, namespace: str, drafts: Sequence[dict[str, Any]]) -> set[str]:
+async def hidden(org: str, namespace: str, drafts: Sequence[dict[str, Any]]) -> set[str]:
     """The ids of the `drafts`, curator drafts of `namespace`, the request is not served:
     each whose pointer names a document the request's label condition leaves out
-    (`citations.hidden_by_label`), in one check for all of them. A draft stores no label
-    column, so it is read as the document it was drafted from is: listed, shown and
+    (`document_reads.hidden_by_label`), in one check for all of them. A draft stores no
+    label column, so it is read as the document it was drafted from is: listed, shown and
     decided where that document's newest row is kept, and a missing candidate anywhere
     else. A draft that cites no document and one whose address holds no row are served."""
     cited = {str(row["candidate_id"]): str((pointer(row) or {}).get("key") or "") for row in drafts}
-    hidden = await citations.hidden_by_label(org, namespace, filter(None, cited.values()))
-    return {candidate_id for candidate_id, key in cited.items() if key in hidden}
+    left_out = await document_reads.hidden_by_label(org, namespace, filter(None, cited.values()))
+    return {candidate_id for candidate_id, key in cited.items() if key in left_out}
 
 
 def report_of(row: dict[str, Any]) -> str:

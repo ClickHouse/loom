@@ -120,12 +120,12 @@ async def _served_drafts(
     org: str, namespace: str, rows: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """`rows` without each curator draft the request is not served
-    (`curator_draft_review.unread`): a page holds fewer rows than its limit by each one
+    (`curator_draft_review.hidden`): a page holds fewer rows than its limit by each one
     left out."""
     drafts = [r for r in rows if r.get("source_kind") == CURATOR_DRAFT_KIND]
     if not drafts:
         return rows
-    hidden = await curator_draft_review.unread(org, namespace, drafts)
+    hidden = await curator_draft_review.hidden(org, namespace, drafts)
     return [r for r in rows if str(r["candidate_id"]) not in hidden]
 
 
@@ -314,9 +314,10 @@ async def handle_learnings_review(
     promotion's `learning://<candidate_id>` document with knowledge.delete to
     stop serving it). A bot's rule whose last supporter was erased answers 404.
 
-    A `curator_draft` is read and decided by the namespace's administrators only
-    (404 below that), and among them by a caller the request's label condition
-    keeps the document it cites for (404 for any other). Promoting one needs a
+    A `curator_draft` is read and decided by the namespace's administrators
+    only, and among them by a caller the request's label condition keeps the
+    document it cites for. For any other caller it answers 404 as a candidate
+    that does not exist does: the same code and message. Promoting one needs a
     person signed in under their own name and `approved_sha256`, the
     `content_sha256` `learnings.list` served; it becomes the curator's
     namespace-wide fact with the reviewer as its `actor`. A service account may
@@ -336,8 +337,6 @@ async def handle_learnings_review(
     the draft is marked promoted; it takes no `destination`. A refused approval leaves the
     draft pending. Rejecting one first withdraws the spec an approval of it left pending.
     """
-    from fastapi import HTTPException
-
     if pg.enabled():
         # Before anything is published: the decided row stores the reason and one of the
         # two names (`_decided_by`).
@@ -357,11 +356,13 @@ async def handle_learnings_review(
         input.namespace,
         input.candidate_id,
     )
+    # A candidate the caller is not served answers as one that was never stored does:
+    # the same status, code and message.
     if row is not None and row.get("source_kind") in PRIVATE_CANDIDATE_KINDS:
         if not await private_candidates_visible(input.org, input.namespace):
-            raise HTTPException(status_code=404, detail={"code": "RESOURCE_NOT_FOUND"})
+            raise _not_found(input)
     if row is not None and not await _served_drafts(input.org, input.namespace, [row]):
-        raise HTTPException(status_code=404, detail={"code": "RESOURCE_NOT_FOUND"})
+        raise _not_found(input)
     if row is not None and input.decision == "promote":
         # Past the caller's reach on the candidate and before its claim: the candidate
         # stays pending, whatever the destination.

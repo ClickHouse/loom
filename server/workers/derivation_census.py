@@ -118,7 +118,7 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "curator": (
             "carries",
             "stores finding counts and opinions on pending proposals, beside the rows, drafts "
-            "review candidates and correction records from documents that carry no label set and "
+            "review candidates and correction plans from documents that carry no label set and "
             "no removal, accepts the pending team copies a publication rule allows, and expires, "
             "rejects, pins or unpins the rows a maintenance rule picks, each in a version that "
             "keeps its label columns",

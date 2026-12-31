@@ -469,8 +469,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.catalog_tags._rewrite_held": "writer",
     # the text of the documents `_compared` chose, at the addresses it bound again
     "knowledge.app.citations._stored_rows": ("inner", "knowledge.app.citations._compared"),
-    # which of the addresses its caller's drafts cite the label condition leaves out
-    "knowledge.app.citations.hidden_by_label": "count",
     # a code draft's index page is written from the purpose lines of its modules' own
     # documents, and its protection refusal reads its own document's head
     "knowledge.app.code_drafts.purpose_lines": "writer",
@@ -517,6 +515,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.document_reads.document_counts_by_writer": "count",
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",
+    # which of the addresses its caller's drafts cite the label condition leaves out
+    "knowledge.app.document_reads.hidden_by_label": "count",
     "knowledge.app.document_reads.note_documents": "audit note",
     "knowledge.app.document_reads.own_document_counts": "count",
     "knowledge.app.document_reads.shared_document_count": "count",

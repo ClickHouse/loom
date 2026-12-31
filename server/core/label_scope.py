@@ -2754,9 +2754,11 @@ _ADMIN_TEXT = (
     "corrections, reviews, learnings); no write stores a read of another namespace there"
 )
 _REVIEW_QUEUE = (
-    "candidates a namespace's admins review: what its writers' sessions propose, and the "
-    "answers the curator drafts from shared documents that carry no label set and no "
-    "removal, each served where the request reads the document it cites"
+    "candidates a namespace's admins review: what its writers' sessions propose, the "
+    "definitions a model drafts from a gap's questions or from an upstream query log, the "
+    "live operations proposed from proven query shapes, and the answers the curator drafts "
+    "from shared documents that carry no label set and no removal, each answer served "
+    "where the request reads the document it cites"
 )
 _TASKS = (
     "work items agents hand one another in a namespace, listed to its members as tasks; no "

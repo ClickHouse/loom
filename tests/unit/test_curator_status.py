@@ -4991,6 +4991,38 @@ async def test_an_unread_drafts_section_is_said(monkeypatch: pytest.MonkeyPatch)
     ]
 
 
+async def test_a_drafts_section_whose_label_check_fails_is_said(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the section lists a draft, or reads as no draft waiting, while the
+    check of the documents its drafts cite could not be made, or when that fails the
+    op."""
+    from server.knowledge.store import documents
+
+    _store(monkeypatch)
+    _draft_reads(monkeypatch, rows=[_draft(1)])
+
+    async def label_split(org: str, ns: str, uris: list[str]) -> Any:
+        raise ConnectionError("no answer")
+
+    monkeypatch.setattr(documents, "label_split", label_split)
+    degradations.begin()
+    out = await _status(sections=["drafts", "proposals"])
+    assert out.drafts is not None and out.proposals is not None
+    assert out.drafts.model_dump() == {
+        "open": 0,
+        "cap": 20,
+        "items": [],
+        "unavailable": "unreadable",
+        "accepted_30d": 0,
+        "rejected_30d": 0,
+        "rewritten_30d": 0,
+    }
+    assert [note.split(" (")[0] for note in degradations.current()] == [
+        "curator.status: drafts_unread"
+    ]
+
+
 async def test_a_drafts_evidence_passage_masks_the_values_of_a_class_the_request_does_not_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
