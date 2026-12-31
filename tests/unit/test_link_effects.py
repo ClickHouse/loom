@@ -30,6 +30,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -991,8 +992,10 @@ def _hidden_world(store: _Store, monkeypatch: pytest.MonkeyPatch, page: tuple[st
     (`link_targets.replacing`), `page`'s head of set 9 as a shadow wave's label read finds
     it, and each of `_STORE_CALLS` noting one statement on the bound work as the client
     notes its summary (`ch_request_cost.note_result_summary`): the rows it answers, 100
-    bytes a row. The declaring namespaces stay out of `_Store.install`: a world that holds
-    its edges elsewhere takes the `store` fixture and reads the real ones."""
+    bytes a row. A write handed no rows notes none, as the stores send none for it: an
+    insert's rows, a reconcile focus's documents. The declaring namespaces stay out of
+    `_Store.install`: a world that holds its edges elsewhere takes the `store` fixture and
+    reads the real ones."""
     _no_anchoring(monkeypatch)
 
     async def declaring_namespaces(org: str, targets: Any, *, kind: str, **_: Any) -> set[str]:
@@ -1019,12 +1022,14 @@ def _hidden_world(store: _Store, monkeypatch: pytest.MonkeyPatch, page: tuple[st
 
     monkeypatch.setattr(documents_repo, "mark_label_heads", label_heads)
     for owner, name in _STORE_CALLS:
-        monkeypatch.setattr(owner, name, _noting(getattr(owner, name)))
+        monkeypatch.setattr(owner, name, _noting(getattr(owner, name), name))
 
 
-def _noting(call: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+def _noting(call: Callable[..., Awaitable[Any]], name: str) -> Callable[..., Awaitable[Any]]:
     async def noted(*args: Any, **kwargs: Any) -> Any:
         out = await call(*args, **kwargs)
+        if (name == "insert" and not args[-1]) or (name == "focus" and not kwargs["documents"]):
+            return out  # nothing to write: the store sends no statement
         rows = len(out) if isinstance(out, list | dict | set) else 0
         request_work.note_ch_summary(
             {"read_rows": rows, "read_bytes": 100 * rows, "elapsed_ns": 1_000_000}
@@ -1040,15 +1045,15 @@ def _source_write() -> WriteContext:
     return WriteContext(ORG, NS, A, "knowledge.upsert", "human:ada", prior, row)
 
 
-async def _in_request(write: WriteContext) -> tuple[AnchorOutcome, tuple[Any, ...]]:
+async def _in_request(write: WriteContext) -> SimpleNamespace:
     """`write`'s effects in an HTTP request of a writer of `docs` alone, in a task of its
-    own so the request's notes stay out of the test's context: the write's answer, and
-    what it left on the request: the `Server-Timing` of its statements, rows and bytes,
-    the figures of its ledger row, what it noted as served, the platform grants kept for
-    the call, its degradation notes, whether its answer is the server's and whether it
-    read a mirror."""
+    own so the request's notes stay out of the test's context: the write's answer
+    (`out`), and what it left on the request (`left`): the `Server-Timing` of its
+    statements, rows and bytes, the figures of its ledger row, what it noted as served,
+    the platform grants kept for the call, its degradation notes, whether its answer is
+    the server's and whether it read a mirror."""
 
-    async def bound() -> tuple[AnchorOutcome, tuple[Any, ...]]:
+    async def bound() -> SimpleNamespace:
         bag = request_work.RequestWork()
         degradations.begin()
         with (
@@ -1073,7 +1078,7 @@ async def _in_request(write: WriteContext) -> tuple[AnchorOutcome, tuple[Any, ..
                 fail_closed.answered_unverified(),
                 bag.mirror_marked,
             )
-        return out, left
+        return SimpleNamespace(out=out, left=left)
 
     return await asyncio.create_task(bound())
 
@@ -1093,13 +1098,14 @@ async def test_a_writes_counted_work_is_the_same_whatever_pages_it_cannot_read_a
     or the claim wave that marks a page, counts on the request."""
     page = _HIDDEN[hidden]
     _hidden_world(store, monkeypatch, page)
-    runs: list[tuple[Any, ...]] = []
+    runs: list[SimpleNamespace] = []
     for built in (False, True):
         store.edges = [_edge("e1", A, page)] if built else []
         store.marks = {}
         runs.append(await _in_request(_source_write()))
         assert store.source_parts(page) == ([("e1", "revised")] if built else [])
-    assert runs[0] == runs[1]
+    assert runs[0].out == runs[1].out
+    assert runs[0].left == runs[1].left
 
 
 @pytest.mark.document_anchors
@@ -1334,13 +1340,15 @@ async def test_a_writes_counted_work_is_the_same_whatever_hidden_documents_repla
     open code mark, in three worlds: its `replaces` is sent empty, so it replaces nothing
     and closes nothing; it names kb/old.md, which no other document replaces; or it names
     kb/old.md, which a document the writer cannot read (`hidden`) replaces too through
-    edge r9. The two writes that name kb/old.md close its mark and answer the same, and
-    all three leave the same on the request: the statements, rows and bytes in its
-    `Server-Timing` and ledger row, and its served, platform-access, degradation,
-    unverified and mirror notes. The empty `replaces` reads the edges of kb/new.md as the
-    others do, which a write that sends no `replaces` skips. Fails when the claim wave
-    that closes kb/old.md's marks counts on the request: it reads every replaces edge
-    naming kb/old.md, whatever declares it."""
+    edge r9. The two writes that name kb/old.md close its mark, answer the same and leave
+    the same on the request: the statements, rows and bytes in its `Server-Timing` and
+    ledger row, and its served, platform-access, degradation, unverified and mirror notes.
+    They count one statement more than the empty `replaces`, the insert of kb/new.md's own
+    new edge, and leave the rest as it does. The empty `replaces` reads the edges of
+    kb/new.md as the others do, which a write that sends no `replaces` skips. Fails when
+    the claim wave that closes kb/old.md's marks counts on the request: its claim waves
+    also hold the pages built from the write's documents, which the writer may not
+    read."""
     replacer = _HIDDEN[hidden]
     _hidden_world(store, monkeypatch, replacer)
     write = WriteContext(
@@ -1352,14 +1360,21 @@ async def test_a_writes_counted_work_is_the_same_whatever_hidden_documents_repla
         "alone": ((_replaced(),), []),
         "beside": ((_replaced(),), [_replaces_edge("r9", replacer, OLD)]),
     }
-    runs: dict[str, tuple[Any, ...]] = {}
+    runs: dict[str, SimpleNamespace] = {}
     for world, (names, edges) in worlds.items():
         store.edges = list(edges)
         store.marks = {OLD: [_code_mark()]}
         runs[world] = await _in_request(replace(write, links=LinkPlan(None, names)))
         assert (store.marks[OLD] == []) == bool(names)  # closed `replaced` when named
     assert runs["alone"] == runs["beside"]
-    assert runs["nothing"][1] == runs["alone"][1]
+    # the ledger figures, which `Server-Timing` renders, and the notes, beside the empty
+    # `replaces`: the edge insert is one statement of 1 ms that reads no row
+    named, empty = runs["alone"].left, runs["nothing"].left
+    own_edge = {"out_ch_statements": 1, "out_ch_elapsed_ms": 1}
+    assert {k: float(v) - own_edge.get(k, 0) for k, v in named[1].items()} == {
+        k: float(v) for k, v in empty[1].items()
+    }
+    assert named[2:] == empty[2:]
 
 
 NEW = (NS, "kb/new.md")
