@@ -29866,7 +29866,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_evidence_support_readable.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1143. **The conversation reads hold the request's store figures back, and a session delete
+1144. **The conversation reads hold the request's store figures back, and a session delete
       and a clear answer no counts, where a row the caller is not served can count** (no
       migration, no setting, no stored form, no wire field; `request_work.decided_scope`,
       `request_work.withhold_store_parts_in`, `label_scope.may_hold_labelled_rows`). N
