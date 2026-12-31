@@ -33775,7 +33775,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rows on each build. `tests/unit/test_record_rewrite_stored_values.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1266. **A write stored apart over a kind row of the namespace is refused** (no migration,
+1283. **A write stored apart over a kind row of the namespace is refused** (no migration,
       setting or wire field; `labels.retires_kind_row`). The refusals differ by build for
       every op that stores a keyed row through `memory.set` (`memory.set`, `memory.pin`,
       `memory.move`, a labelled `memory.bulk_set`, `memory.import` or
