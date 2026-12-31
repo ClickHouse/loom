@@ -667,7 +667,6 @@ def test_the_journal_files() -> None:
         "531_project_lesson_routing_gate.sql",
         "532_org_delete_schedule.sql",
         "533_import_chunks_apart_gate.sql",
-        "533_memory_evidence_id_bloom.sql",
         "534_decision_narrowing_keys_gate.sql",
         "535_decision_review_version.sql",
         "536_org_embedding_endpoints.sql",
@@ -682,6 +681,7 @@ def test_the_journal_files() -> None:
         "545_sso_links_by_org.sql",
         "546_content_batch_logs_org.sql",
         "547_worker_status_next_wait.sql",
+        "548_memory_evidence_id_bloom.sql",
     ]
 
 
