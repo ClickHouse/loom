@@ -205,7 +205,8 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
             # The dashboard shows this message as it is, so it names no wire field.
             raise BackendUnavailableError(
                 "the second revocation of the person's grants or the second read of their "
-                f"namespaces did not finish: {again}"
+                f"namespaces did not finish: {again}",
+                reason="removal_unfinished",
             ) from e
         new = [ns for ns in found if ns not in own]
         if new:
@@ -256,6 +257,7 @@ async def _erase_own(org: str, own: list[str], actor: str, again: str) -> str:
         raise BackendUnavailableError(
             f"the erasure of {', '.join(map(quoted_name, own))} failed before it answered, "
             f"so the release after it did not run: {again}",
+            reason="removal_unfinished",
             retry_after_s=wait,
         ) from e
     return _completed(erased.erasure_id, erased.status, again)
@@ -313,7 +315,8 @@ async def _release(org: str, namespace: str, actor: str, again: str) -> bool:
             f"unless a removal's answer names {name} among the namespaces it released, "
             f"release {name} with /v1/admin/claim_release (the dashboard's Release a "
             "namespace claim, on the Users page), or the tokens of its bots keep it until "
-            "they expire"
+            "they expire",
+            reason="removal_unfinished",
         ) from e
     return released is not None
 
@@ -345,9 +348,13 @@ async def _revoke_after_release(
         resend = _resend(names)
         # Keyed to the answers, not to a 404: a removal of the handle that still finds the
         # email revokes it too, and its release can leave the email's own removal a 404.
+        # Up to now, as the removal revokes: the host command revokes outright without a
+        # cutoff, and with one it leaves their service and connected accounts working.
         by_platform_admin = (
-            f"a platform admin revokes in org {where}, with loom revoke-token --subject "
-            "--org, each spelling that no removal's answer names among those it revoked"
+            f"a platform admin revokes in org {where}, up to the current time with "
+            "/v1/admin/revoke_subject as the removal's revocation does, each spelling that no "
+            "removal's answer names among those it revoked (Deprovisioning without SCIM, in "
+            "the single sign-on guide)"
         )
         # The dashboard shows these messages as they are, so they name no wire field.
         if unreleased is None:
@@ -367,7 +374,7 @@ async def _revoke_after_release(
                 "Users page), or the tokens of its bots keep it until they expire; and "
                 f"{by_platform_admin}"
             )
-        raise BackendUnavailableError(message) from e
+        raise BackendUnavailableError(message, reason="removal_unfinished") from e
 
 
 async def _owned(org: str, names: list[str]) -> tuple[list[str], list[str]]:
@@ -396,7 +403,9 @@ async def _refuse_unread(org: str, namespaces: list[str], again: str) -> None:
     any step, and for an own namespace the second read finds, before its erasure; each
     refusal ends with `again`, the resend that finds it. The org admin opens one only
     through a grant of its own, and an erasure it could not read the receipt of would
-    answer no receipt. With auth off nothing is hidden."""
+    answer no receipt. A check that could not be read answers 503 with `reason:
+    "removal_unfinished"`, whose words the dashboard shows as they are, so they name no wire
+    field. With auth off nothing is hidden."""
     auth = current_auth()
     if auth is None:
         return
@@ -406,7 +415,9 @@ async def _refuse_unread(org: str, namespaces: list[str], again: str) -> None:
             shown = await org_wide_read_shows(gate, ns)
         except ClassificationUnavailable as e:
             raise BackendUnavailableError(
-                f"the repository registry could not be read; {again}", operation="code_repos"
+                f"the repository registry could not be read; {again}",
+                operation="code_repos",
+                reason="removal_unfinished",
             ) from e
         except BackendUnavailableError:  # a grant map or the label state
             # The 503 below drops the cause, so the log keeps it.
@@ -416,7 +427,8 @@ async def _refuse_unread(org: str, namespaces: list[str], again: str) -> None:
             shown = None
         if shown is None:
             raise BackendUnavailableError(
-                f"whether this caller reads {quoted_name(ns)} could not be read; {again}"
+                f"whether this caller reads {quoted_name(ns)} could not be read; {again}",
+                reason="removal_unfinished",
             )
         if not shown:
             raise AuthInsufficientError(

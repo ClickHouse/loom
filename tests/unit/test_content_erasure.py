@@ -1291,6 +1291,30 @@ async def test_a_shard_whose_walk_ends_early_passes_its_time_on_to_the_shards_af
     assert (result.waits, result.left) == (7, True)
 
 
+@pytest.mark.parametrize("spread", [False, True], ids=["one-shard", "a-shard-each"])
+async def test_a_walk_between_two_others_has_half_of_the_time_the_first_left(
+    waits: _Waits, slow: ManualClock, fakes: _Fakes, spread: bool
+) -> None:
+    """Fails when the time a walk did not use goes to the next walk alone, or when a walk
+    between two others has a share that counts those already walked, among a shard's
+    namespaces as among the shards: of a pass's twelve page reads the lab's wait takes two
+    of its four, the team has half of the ten left, and the yard the five after those."""
+    fakes.entries = [LAB, TEAM, YARD]
+    waits.rows = {
+        11: [_wait(2, k) for k in _LONG],
+        21: [_wait(2, b"Z")],
+        31: [_wait(2, k) for k in _LONG],
+    }
+    # The lab first: on shard 0 in the key order of the shards, or the one drawn for the
+    # first place among one shard's three namespaces.
+    waits.shards = {11: 1, 31: 2} if spread else {}
+    waits.draw = lambda n: int(not spread and n == 3)
+    result = content_holds.Released()
+    await ce.finish_waits(result, slow.t + 12)
+    assert [ns_id for ns_id, _ in waits.done] == [21] + [11] * 5 + [31] * 5
+    assert (result.waits, result.left) == (11, True)
+
+
 @pytest.mark.parametrize(
     ("named", "ran", "behind"),
     [((1, 2, 3, 4), 0, False), ((1, 2, 3), 1, True), ((4,), 3, False)],

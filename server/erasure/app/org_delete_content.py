@@ -17,8 +17,9 @@ ClickHouse-only and Loom Lite never import this module.
    filesystem caches and read them back, so a cell that cannot do either waits with every
    database in place. Each dedicated shard's namespaces get id-only `dropped` rows on a
    pooled shard, then its database is dropped and, where Loom backs it up, its backups
-   deleted; the caches are dropped again and must read back empty on every replica. Then
-   the directory rows go (`content_directory.forget_org`).
+   deleted; the caches are dropped again and must read back empty on every replica. Each
+   cache drop waits for the replicas at most the pass's time left. Then the directory rows
+   go (`content_directory.forget_org`).
 
 Both can run again, so a deletion stopped anywhere resumes. The key step goes on after the
 namespace the record's cursor keeps; `loom org erase`, which runs a deletion again, clears
@@ -122,14 +123,15 @@ async def _stop(entry: Entry, dedicated: set[int]) -> None:
                 await content_directory.set_state(w, entry.org, entry.namespace, "dropping")
 
 
-async def shard_step(record: Deletion) -> bool:
+async def shard_step(record: Deletion, left_s: Callable[[], float]) -> bool:
     """Step 2 for `record`'s org: True once no content shard holds a row of it and its
     directory rows are gone. False, logged, while it waits: for the masking pass to drop
     its namespaces, and the copies their moves left, on the pooled shards, for a ClickHouse
     Cloud service's backup configuration to be read or a dedicated warehouse's caches to be
     dropped and read at all, both before any database drops, for a backup its dedicated
-    shard's service still takes, or for the caches, dropped again, to read back empty. An
-    org with no content id has nothing to do."""
+    shard's service still takes, or for the caches, dropped again, to read back empty. Each
+    cache drop waits for the replicas at most the time `left_s` gives, and none starts once
+    it ran out. An org with no content id has nothing to do."""
     if not record.content:
         return True
     org, org_id = record.org, int(record.content["org_id"])
@@ -149,7 +151,7 @@ async def shard_step(record: Deletion) -> bool:
     for warehouse in warehouses.values():
         # Once before the databases drop, so a cell whose caches cannot be dropped and read
         # waits with every database in place; once after, when they must read back empty.
-        if await _drop_caches(warehouse) is None:
+        if await _drop_caches(warehouse, left_s) is None:
             return False
     for shard in dedicated:
         warehouse = warehouses[shard.warehouse]
@@ -158,7 +160,7 @@ async def shard_step(record: Deletion) -> bool:
             log.info("org_delete: org %r waits for a backup of shard %d", org, shard.shard)
             return False
     for warehouse in warehouses.values():
-        cached = await _drop_caches(warehouse)
+        cached = await _drop_caches(warehouse, left_s)
         if cached is None:
             return False
         if cached:
@@ -247,13 +249,14 @@ async def _ids_kept(c: ch.ContentShardClient, org_id: int, ns_ids: list[int]) ->
     return all(n in found and found[n].state == "dropped" for n in ns_ids)
 
 
-async def _drop_caches(warehouse: Warehouse) -> int | None:
+async def _drop_caches(warehouse: Warehouse, left_s: Callable[[], float]) -> int | None:
     """Drop the filesystem cache of each service of `warehouse`, which holds only the org's
     shards, whole, on every replica of `ch_cluster`, and read back the bytes they still
     cache. None, logged, while one is not read: a replica that does not answer, or a
     cluster a service does not know, fails the read, and one replica's answer is never
     taken for the service's. So does a ClickHouse Cloud warehouse with no cluster set,
-    whose endpoint balances over its replicas."""
+    whose endpoint balances over its replicas. Each drop waits for the replicas at most the
+    time `left_s` gives, and fails past it; none starts once that time ran out."""
     if warehouse.cloud_service and not settings.ch_cluster:
         log.warning(
             "org_delete: warehouse %s is a ClickHouse Cloud service, one endpoint over its "
@@ -263,8 +266,16 @@ async def _drop_caches(warehouse: Warehouse) -> int | None:
         return None
     total = 0
     for c in await content_directory.service_clients(warehouse):
+        wait_s = left_s()
+        if wait_s <= 0:
+            log.info(
+                "org_delete: warehouse %s's caches wait for the next pass: "
+                "the org's time in this pass ran out",
+                warehouse.name,
+            )
+            return None
         try:
-            await org_content.drop_cache(c)
+            await org_content.drop_cache(c, wait_s)
             replicas, cached = await org_content.cached_bytes(c)
         except Exception as e:  # noqa: BLE001 — an unread cache holds the step, not a round
             log.warning("org_delete: warehouse %s's caches not read: %s", warehouse.name, e)
@@ -330,23 +341,29 @@ async def findings() -> list[tuple[str, str]]:
     have expired and one of whose services still answers within `_PROBE_S` (WARN): kept
     empty until then, so every backup that held the org's rows aged out while the service
     that holds them still existed, it is the operator's to delete now. A provider is not
-    relied on to purge a deleted service's backups."""
+    relied on to purge a deleted service's backups. The warehouses are probed side by side:
+    the services of deleted orgs stop answering, and one after another their probes would
+    outlast the doctor's line."""
+    dropped = [
+        (org, expired, named, [str(s) for s in named.get("services", [])])
+        for org, expired, warehouses in await store.dropped_warehouses()
+        for named in warehouses
+    ]
+    answered = await asyncio.gather(*(_answers(services) for *_, services in dropped))
     found = []
-    for org, expired, warehouses in await store.dropped_warehouses():
-        for named in warehouses:
-            services = [str(s) for s in named.get("services", [])]
-            if not services or not await _answers(services):
-                continue
-            cloud = named.get("cloud_service") or ""
-            which = f"ClickHouse Cloud service {cloud}" if cloud else "services"
-            found.append(
-                (
-                    content_backups.WARN,
-                    f"warehouse {named['name']} of deleted org {org} holds no database, and its "
-                    f"backups expired at {expired.isoformat()}: delete its {which} "
-                    f"({', '.join(services)})",
-                )
+    for (org, expired, named, services), answers in zip(dropped, answered, strict=True):
+        if not answers:
+            continue
+        cloud = named.get("cloud_service") or ""
+        which = f"ClickHouse Cloud service {cloud}" if cloud else "services"
+        found.append(
+            (
+                content_backups.WARN,
+                f"warehouse {named['name']} of deleted org {org} holds no database, and its "
+                f"backups expired at {expired.isoformat()}: delete its {which} "
+                f"({', '.join(services)})",
             )
+        )
     return found
 
 

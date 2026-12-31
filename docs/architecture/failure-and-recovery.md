@@ -977,14 +977,18 @@ thread's stack ([a pass holds the workers' event
 loop](../operations/troubleshooting.md#a-pass-holds-the-workers-event-loop)). A hold that
 stops the thread too (a step that keeps the GIL) is logged once over, with no stack.
 
-A stop with the renewals current (a shutdown, a hand-over) is not a lapse, and its cut
-passes run again at once after a restart, reruns included. A workers child reads no lapse
-either: its passes run in a process of their own and cannot hold the loop or the GIL its
-parent renews on. When a lapse cuts a pass:
+A hand-over stops the workers with the renewals current and is not a lapse. A shutdown ends
+the lease loop's renewals first and stops the workers only after the listeners and the
+instance row's stop write, so a lapse is judged as the renewals stood when the loop ended:
+the time the shutdown then takes does not count. The passes a hand-over cuts, or a shutdown
+whose renewals were current when the loop ended, run again at once after a restart, reruns
+included. A workers child reads no lapse either: its passes run in a process of their own
+and cannot hold the loop or the GIL its parent renews on. When a lapse cuts a pass:
 
-- a pass whose own hold ended within T/2 before the cut is recorded `failed` with `LoopHeld`
-  and waits at least its interval, so it lapses the lease once a run while the passes cut
-  with it run again at once;
+- a pass whose own hold ended within T/2 before the lapse was judged (the cut, or on a
+  shutdown the end of the lease loop) is recorded `failed` with `LoopHeld` and waits at
+  least its interval, so it lapses the lease once a run while the passes cut with it run
+  again at once;
 - a rerun records its interval when any hold came within T/2, or under ClickHouse-only,
   where nothing watches the loop and a step that keeps the GIL starves the Keeper renewal
   thread unseen. So a holder that no cut pass is named for (a request, a sharded worker,
