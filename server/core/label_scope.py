@@ -1193,10 +1193,11 @@ class LabelScope:
     them off notes them where a later one takes it. `withheld` holds the namespaces the
     audience cut while the scope was built, by the reason each is noted under, which each
     read that takes the scope notes for the request (`reach.note_withheld`) as its build
-    did. The condition reads none of `shadows_unread`, `items_unchecked`,
-    `items_past_bound`, `removals_unverified`, `withhold`, `uncounted`, `loaded`, `kept`,
-    `left_out`, `clamped`, `platform_access` and `withheld`, so `cache_key` leaves them
-    out. `kept` decides one term beside the condition,
+    did; none for a build inside `reach.noted_apart`, whose cuts stay in that block. The
+    condition reads none of `shadows_unread`, `items_unchecked`, `items_past_bound`,
+    `removals_unverified`, `withhold`, `uncounted`, `loaded`, `kept`, `left_out`,
+    `clamped`, `platform_access` and `withheld`, so `cache_key` leaves them out. `kept`
+    decides one term beside the condition,
     `unkept_and`, which only the statements of a read of memory or of a document at a past
     time and of the list of deleted documents (`knowledge.store.documents.list_deleted`,
     which also binds `kept` itself for a request that reads no set of the shadow) add, and

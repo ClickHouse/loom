@@ -694,9 +694,10 @@ def test_a_seen_cut_is_noted_for_the_request_too_and_another_request_takes_it() 
     """A cut noted inside `cuts_seen` is noted for the request, so what the block decides
     from it stands, and kept in the `Cuts` it yields, which `note_cuts` notes for another
     request; a cut a `withheld_held` or `noted_apart` block keeps is not the request's and
-    is not seen. A block inside another, as a label scope's build inside a shared read,
-    passes what it saw to the outer one. Fails when a shared read's cuts reach only the
-    request it ran under, or when one a block kept to itself reaches another request."""
+    is not seen, by a block opened inside `noted_apart` too. A block inside another, as a
+    label scope's build inside a shared read, passes what it saw to the outer one. Fails
+    when a shared read's cuts reach only the request it ran under, or when one a block
+    kept to itself reaches another request."""
     with reach.bound(_group()), reach.cuts_seen() as seen:
         with reach.cuts_seen() as inner:
             reach.note_withheld("col-a", "labelled_namespace")
@@ -706,6 +707,12 @@ def test_a_seen_cut_is_noted_for_the_request_too_and_another_request_takes_it() 
         with reach.noted_apart():
             reach.note_withheld("col-apart")
             reach.note_unlisted()
+            # A block opened inside one apart sees none of its cuts either.
+            with reach.cuts_seen() as apart:
+                reach.note_withheld("col-apart-seen")
+                reach.note_unlisted()
+            assert reach.apart() and (apart.withheld, apart.unlisted) == ({}, False)
+        assert not reach.apart()
         assert reach.withheld_namespaces() == {"col-a"} and not seen.unlisted
         reach.note_unlisted()
     assert (seen.withheld, seen.unlisted) == ({"col-a": "labelled_namespace"}, True)

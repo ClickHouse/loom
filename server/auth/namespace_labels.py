@@ -862,7 +862,8 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
         return found
     # Each gate check below reads the configured code entries: derive them once per scope.
     # The platform grants that admit the build's checks are the scope's, noted with it, and
-    # so are the audience's cuts its checks note, which are noted for the request as well.
+    # so are the audience's cuts its checks note, which are noted for the request as well;
+    # inside `reach.noted_apart` those stay in the block, and the scope keeps none.
     # Inside `item_loads_apart`, its items load in a memo of its own while the request's
     # `ApartLoads` allow it, and the rows they loaded are charged there.
     loads = apart_loads() if _loads_apart.get() else None
@@ -3202,14 +3203,17 @@ async def _gate_check(org: str, namespace: str, slots: asyncio.Semaphore) -> _Ve
     of the call need not still reach the namespace. The admission and the audience's cuts
     are kept off the call (`request_work.platform_access_held`, `reach.withheld_held`):
     the check is shared by every scope of the request that asks it, so each one notes them
-    (`_admission`)."""
+    (`_admission`). Inside a `reach.noted_apart` block the cuts are noted there, which
+    keeps them, and none is kept for a scope that takes the check outside it
+    (`citing`)."""
     from server.auth import authz
 
+    apart = reach.apart()
     async with slots:
         with (
             request_work.handler_checks_unnoted(),
             request_work.platform_access_held() as held,
-            reach.withheld_held() as cuts,
+            nullcontext(dict[str, WithheldReason]()) if apart else reach.withheld_held() as cuts,
         ):
             verdict = await authz.row_reach(org, namespace)
     return _Verdict(verdict, (org, namespace) in held, tuple(sorted(cuts.items())))

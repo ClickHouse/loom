@@ -474,6 +474,8 @@ class _Bound:
     served: bool = False
     # The login handle of each spelling the request asked for (`login_handle`).
     login_handles: dict[str, asyncio.Future[str]] = field(default_factory=dict)
+    # A `noted_apart` block's: what it notes stays in it.
+    apart: bool = False
 
 
 _BOUND: ContextVar[_Bound | None] = ContextVar("loom_reach", default=None)
@@ -541,14 +543,14 @@ def noted_apart(*, reads_apart: bool = False) -> Iterator[None]:
     the block too, which takes those the request read: for work whose reads the rows a
     caller may not read decide (a write's citation, `namespace_labels.citing`), so a later
     read of the request reads what it would have had the block not run. Nothing changes
-    outside a bound request. A `withheld_held` or `cuts_seen` block around it holds none
-    of its cuts."""
+    outside a bound request. A `withheld_held` or `cuts_seen` block holds none of its
+    cuts, one opened inside it included (`apart`)."""
     held = _BOUND.get()
     if held is None:
         yield
         return
     handles = dict(held.login_handles) if reads_apart else held.login_handles
-    apart = _Bound(held.reach, held.delegation, held.namespaces, login_handles=handles)
+    apart = _Bound(held.reach, held.delegation, held.namespaces, login_handles=handles, apart=True)
     token = _BOUND.set(apart)
     unheld, unseen = _WITHHELD_HELD.set(None), _CUTS_SEEN.set(None)
     quiet = _METERED.set(False)
@@ -559,6 +561,14 @@ def noted_apart(*, reads_apart: bool = False) -> Iterator[None]:
         _CUTS_SEEN.reset(unseen)
         _WITHHELD_HELD.reset(unheld)
         _BOUND.reset(token)
+
+
+def apart() -> bool:
+    """Whether the request's reads run inside a `noted_apart` block, whose notes no read
+    outside it may take: a check there keeps no cut for a later one
+    (`namespace_labels._gate_check`)."""
+    held = _BOUND.get()
+    return held is not None and held.apart
 
 
 @contextmanager
@@ -790,7 +800,8 @@ def note_withheld(namespace: str, reason: WithheldReason = "audience") -> None:
     """Note a namespace the caller reads and the audience cut: `audience` when the audience
     does not read it, `labelled_namespace` when it does not read a namespace of its default
     label. Inside `withheld_held`, kept in that block's dict instead; inside `cuts_seen`,
-    in that block's `Cuts` too; nothing outside a bound request."""
+    in that block's `Cuts` too, but for a `noted_apart` block's cut; nothing outside a
+    bound request."""
     held = _BOUND.get()
     if held is None:
         return
@@ -798,7 +809,7 @@ def note_withheld(namespace: str, reason: WithheldReason = "audience") -> None:
         kept[namespace] = reason
         return
     held.withheld[namespace] = reason
-    if (seen := _CUTS_SEEN.get()) is not None:
+    if (seen := _CUTS_SEEN.get()) is not None and not held.apart:
         seen.withheld[namespace] = reason
 
 
@@ -821,11 +832,11 @@ def withheld_held() -> Iterator[dict[str, WithheldReason]]:
 def note_unlisted() -> None:
     """Note that a read's scope cut namespaces the audience does not read without
     naming them (an org-wide read's inclusion term); inside `cuts_seen`, in that block's
-    `Cuts` too."""
+    `Cuts` too, but for a `noted_apart` block's cut."""
     held = _BOUND.get()
     if held is not None:
         held.unlisted = True
-        if (seen := _CUTS_SEEN.get()) is not None:
+        if (seen := _CUTS_SEEN.get()) is not None and not held.apart:
             seen.unlisted = True
 
 
@@ -836,9 +847,9 @@ def cuts_seen() -> Iterator[Cuts]:
     request, so what the block decides from them stands: for a read whose answer other
     calls of the same caller and reach take, each of which notes them for itself
     (`note_cuts`), or for a label scope whose later takers note them
-    (`LabelScope.withheld`). A cut a `withheld_held` or `noted_apart` block keeps is not
-    the request's, and not seen. A block inside another passes what it saw to the outer
-    one."""
+    (`LabelScope.withheld`). A cut a `withheld_held` block keeps, or one noted inside a
+    `noted_apart` block, is not the request's, and not seen, though the block is opened
+    inside it. A block inside another passes what it saw to the outer one."""
     outer = _CUTS_SEEN.get()
     seen = Cuts()
     token = _CUTS_SEEN.set(seen)
@@ -945,7 +956,9 @@ __all__ = [
     "SELF",
     "Audience",
     "AudienceWithheld",
+    "Cuts",
     "Reach",
+    "apart",
     "audience_allows",
     "audience_cut",
     "audience_namespaces",
@@ -956,15 +969,18 @@ __all__ = [
     "counting_uncounted",
     "coverage_delegation",
     "current",
+    "cuts_seen",
     "for_token",
     "header_names_audience",
     "login_handle",
     "narrowed",
+    "note_cuts",
     "note_label_withheld",
     "note_served",
     "note_uncounted",
     "note_unlisted",
     "note_withheld",
+    "noted_apart",
     "parse_audience",
     "person_of",
     "rebound",
