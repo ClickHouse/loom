@@ -11,7 +11,6 @@ deferred record is also covered by the source it names.
 
 from __future__ import annotations
 
-import functools
 import hashlib
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -42,7 +41,7 @@ class Doc:
     tags: list[str]
     title: str = ""
     deleted: bool = False
-    reach_removed: list[str] = field(default_factory=list)  # its head's removal entries
+    reach_removed: list[str] = field(default_factory=list)  # the head's removal entries
 
 
 @dataclass
@@ -278,13 +277,20 @@ class HoldsWorld:
             if r["state"] == "active" and r["erased_at"] is None and r["placed_at"] <= cut
         ]
 
-    def _served(self, ns: str, uri: str, admits: Any) -> bool:
-        """Whether a head is stored at `uri` that `admits`, a request's label condition of
-        one stored row, keeps (any stored head without one)."""
-        doc = self.docs.get((ORG, ns), {}).get(uri)
-        if doc is None or admits is None:
-            return doc is not None
-        return bool(admits({"namespace": ns, "reach_removed": doc.reach_removed}))
+    def _row(self, ns: str, uri: str) -> dict[str, Any]:
+        """The head at `uri` as a statement that reads its label columns answers it."""
+        d = self.docs[(ORG, ns)][uri]
+        return {
+            "namespace": ns,
+            "source_uri": uri,
+            "label_set_id": 0,
+            "reach_removed": d.reach_removed,
+        }
+
+    def _served(self, ns: str, uri: str, scope: Any) -> bool:
+        """Whether `label_scope.removals_and` of `scope` keeps the head at `uri`."""
+        removed = self.docs[(ORG, ns)][uri].reach_removed
+        return scope is None or label_scope.removals_admit(scope, ns, removed)
 
     async def source_tags_of(
         self, org: str, ns: str, uris: list[str], *, admits: Any = None, **_: Any
@@ -294,7 +300,7 @@ class HoldsWorld:
         return {
             u: (source_names_of(docs[u].tags), docs[u].title)
             for u in uris
-            if self._served(ns, u, admits)
+            if u in docs and (admits is None or admits(self._row(ns, u)))
         }
 
     async def source_combos(self, org: str, ns: str, names: list[str]) -> dict[frozenset[str], int]:
@@ -332,6 +338,7 @@ class HoldsWorld:
         limit: int,
         waiting_only: bool = False,
         gone: Sequence[str] | None = None,
+        scope: Any = None,
     ) -> list[dict[str, Any]]:
         row = self.head(no, ns)
         if gone is None:
@@ -342,7 +349,7 @@ class HoldsWorld:
             shown = self._covered_by(row, ns, keys) - self._covered_by(row, ns, kept)
         if waiting_only:
             shown &= {w.uri for w in self.waiting if w.ns == ns}
-        covered = sorted(u for u in shown if u > after)
+        covered = sorted(u for u in shown if u > after and self._served(ns, u, scope))
         docs = self.docs[(ORG, ns)]
         return [
             {
@@ -438,16 +445,11 @@ class HoldsWorld:
         return next((s for s in self.sources.get((org, ns), []) if s.name == name), None)
 
     async def document_addresses_in(
-        self, org: str, ns: str, values: Sequence[str], *, scope: Any = None
+        self, org: str, ns: str, values: Sequence[str]
     ) -> dict[str, str | None]:
-        """A value resolves to the address `resolved` names for it while a document is
-        stored there that the label scope `scope`, where given, keeps; else it stays
+        """No link resolves unless `resolved` names it: a value no document holds stays
         missing, as `sources.document_addresses_in` answers for it."""
-        admits = None if scope is None else functools.partial(label_scope.admits, scope=scope)
-        return {
-            v: a if (a := self.resolved.get(v)) and self._served(ns, a, admits) else None
-            for v in values
-        }
+        return {v: self.resolved.get(v) for v in values}
 
     async def removal_effects(
         self, org: str, ns: str, uris: Sequence[str]
@@ -523,13 +525,28 @@ class HoldsWorld:
         return out
 
     async def page_document_presence(
-        self, org: str, holds: Sequence[tuple[str, int]]
+        self, org: str, holds: Sequence[tuple[str, int]], *, admits: Any = None
     ) -> dict[tuple[str, str], tuple[frozenset[str], str]]:
         out = {}
         for ns, no in holds:
             uris = [v for k, v, _ in self.head(no, ns)["targets"] if k == "document"]
-            for uri, got in (await self.source_tags_of(org, ns, uris)).items():
+            for uri, got in (await self.source_tags_of(org, ns, uris, admits=admits)).items():
                 out[(ns, uri)] = got
+        return out
+
+    async def on_hold_by_source(self, org: str, ns: str, *, scope: Any = None) -> dict[str, int]:
+        """Per source tag, the held heads that carry it, those `scope` keeps."""
+        self._check()
+        held: set[str] = set()
+        for r in self.heads(ns).values():
+            if r["state"] == "active":
+                held |= self._covered_by(r, ns)
+        out: dict[str, int] = {}
+        for uri in sorted(held):
+            if self._served(ns, uri, scope):
+                for tag in self.docs[(ORG, ns)][uri].tags:
+                    if tag.startswith("source:"):
+                        out[tag] = out.get(tag, 0) + 1
         return out
 
     async def active_sources_in(self, org: str, namespaces: list[str]) -> list[SimpleNamespace]:
@@ -598,10 +615,19 @@ def world(monkeypatch: pytest.MonkeyPatch) -> HoldsWorld:
         "deferred_on_document_targets",
         "deferred_causes",
         "held_count_of_source",
-        "repository_counts",
         "page_repository_counts",
+        "on_hold_by_source",
     ):
         monkeypatch.setattr(store, name, _counted(w, name, getattr(w, name)))
+
+    async def repository_counts(org: str, ns: str, rids: list[str]) -> dict[str, int]:
+        """No statement for no repository, as the store sends none."""
+        if not rids:
+            return {}
+        w.statements.append("repository_counts")
+        return await w.repository_counts(org, ns, rids)
+
+    monkeypatch.setattr(store, "repository_counts", repository_counts)
     for name in ("list_sources", "active_sources_in", "latest_source"):
         monkeypatch.setattr(sources_store, name, _counted(w, name, getattr(w, name)))
     monkeypatch.setattr(

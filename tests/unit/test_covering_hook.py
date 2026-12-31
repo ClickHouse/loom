@@ -663,8 +663,13 @@ def _inside_a_code(lines: Iterable[str]) -> set[str]:
 
 def _headings_masked(text: str) -> str:
     """`text` with the word of each heading of the hook world that holds a value of
-    `_classed_inside_loom_s_words` read as `masked`."""
-    return text.replace("Token validation", f"Token {MASKED}").replace("Rounding", MASKED)
+    `_classed_inside_loom_s_words`, and the word of the billing page's address that
+    holds one where a location names the page, read as `masked`."""
+    return (
+        text.replace("Token validation", f"Token {MASKED}")
+        .replace("Rounding", MASKED)
+        .replace("[specs/billing.md]", f"[specs/{MASKED}.md]")
+    )
 
 
 def _classed_inside_loom_s_words(monkeypatch: pytest.MonkeyPatch, lines: Iterable[str]) -> None:
@@ -673,7 +678,8 @@ def _classed_inside_loom_s_words(monkeypatch: pytest.MonkeyPatch, lines: Iterabl
     Loom adds to a line: both the code of each fence marker of `lines` and the marker's
     `data`; the billing page the operation and argument names of a pointer's call and a
     word of the label above a text shown in place of a nearer one; the repository's
-    document the words a location names a copied repository's file by."""
+    document the words a location names a copied repository's file by. The billing page
+    holds one more inside a word of its address."""
     classed = classed_world(
         monkeypatch,
         [Declaration(ns, "symbol", "customer_id", "facet:specs/symbol") for ns in (TRUNK, SESSION)],
@@ -681,7 +687,7 @@ def _classed_inside_loom_s_words(monkeypatch: pytest.MonkeyPatch, lines: Iterabl
     codes = _inside_a_code(lines)
     for value in ("valid", "ata", "path", "nam", *codes):
         classed.value(AUTH, value, ns=TRUNK, field="symbol")
-    for value in ("Round", "dat", "out", "edge", "name", "uri", "path", "poss", *codes):
+    for value in ("Round", "bil", "dat", "out", "edge", "name", "uri", "path", "poss", *codes):
         classed.value(BILLING, value, ns=SESSION, field="symbol")
 
 
@@ -695,10 +701,10 @@ async def test_a_hook_line_keeps_the_words_loom_adds_around_a_masked_section(
     call, a word of the label above a text shown in place of a nearer one, a word its
     location names a copied repository's file by), so a fenced line no longer holds its
     marker or a line that names the file by its field prints no path; or when the word
-    of a heading that holds a value does not read `masked` in a line. A line's location,
-    past the words that name a copied repository's file, and its section path alone are
-    read as texts that spell cleaned headings, and the line composed around them by
-    whole words."""
+    of a heading, or of the address its location names a document by, that holds a value
+    does not read `masked` in a line. A line's location, past the words that name a
+    copied repository's file, and its section path alone are read as texts that spell
+    cleaned headings, and the line composed around them by whole words."""
     copied_hook_world(monkeypatch)
     plain = await _hook()
     (section,) = plain.anchored[0].sections

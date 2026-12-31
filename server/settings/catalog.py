@@ -2457,7 +2457,7 @@ class CodeSettings(BaseModel):
     code_reconcile_interval_seconds: int = 3600
     # Missing and stale paths ingested per run, the missing ones first; also the rows a
     # retirement scan reads a page and the refused paths a pass retires, with reconciliation
-    # on or off.
+    # on or off, and the orphan and oversize paths a scan retires.
     code_reconcile_heal_per_pass: int = 200
     # Max distinct chunk commits a run compares; past it the stale set is a floor
     # (`truncated`).
@@ -2698,8 +2698,8 @@ class CodeSettings(BaseModel):
     # Token target for MCP search places when the request omits token_budget.
     # A lone place or cursor page can exceed it. 0 = unlimited.
     code_search_places_token_budget: int = Field(default=600, ge=0)
-    # Maximum lines in the full body of the leading search place.
-    # 0 = omit the full body.
+    # Maximum lines of extra source in an MCP search place: a full body, or the excerpt
+    # around a statement of a named function. 0 = no extra source.
     code_search_places_source_max_lines: int = Field(default=30, ge=0)
     # Maximum distinct query words used to select matching lines in search places.
     code_search_places_query_max_words: int = Field(default=32, ge=1)
@@ -3499,9 +3499,9 @@ DERIVED_PATH_CEILING: Final = 4
 @dataclass(frozen=True)
 class ProbeTable:
     """`content_probe_table` as read: the lists a lone slice probes by its list count, the
-    slope its probes grow at past those counts, the factor on them by the caller's readable
-    share and by the slices in scope, and the coarse lists each slice probes
-    (docs/architecture/content-shards.md#the-vector-leg)."""
+    slope its probes grow at past the last of those counts, the factor on them by the
+    caller's readable share and by the slices in scope, and the coarse lists each slice
+    probes (docs/architecture/content-shards.md#the-vector-leg)."""
 
     lists: tuple[tuple[float, float], ...]
     slope: float
@@ -4245,10 +4245,11 @@ class KnowledgeSettings(BaseModel):
     content_cutover_page_members: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=100_000)
     # JSON: the IVF lists a search probes in a slice
     # (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a
-    # lone slice read whole, interpolated in log space and grown at `slope` past its ends;
-    # `shares` and `slices`: [x, factor] on them by the caller's readable share and by the
-    # slices in scope, held at their ends; `coarse`: the coarse lists probed. Measured at
-    # shares down to 0.1; the factors below it are estimates.
+    # lone slice read whole, interpolated in log space, held at the first point's probes
+    # below it and grown at `slope` past the last; `shares` and `slices`: [x, factor] on
+    # them by the caller's readable share and by the slices in scope, held at their ends;
+    # `coarse`: the coarse lists probed. Measured at shares down to 0.1; the factors below
+    # it are estimates.
     content_probe_table: Annotated[str, ProbeTableMap, LIVE] = (
         '{"lists": [[64, 21], [128, 31], [256, 53], [512, 85], [1023, 123]], "slope": 0.75, '
         '"shares": [[1, 1.0], [0.3, 1.08], [0.1, 1.26], [0.01, 1.7], [0.001, 4.0]], '
@@ -4260,8 +4261,9 @@ class KnowledgeSettings(BaseModel):
     # Most vector candidates a search rescores; a shard returns at most this many.
     content_rescore_limit: Annotated[int, LIVE] = Field(default=2000, ge=1)
     # Residual standard deviations of the code score's fit to the int8 score that the best
-    # unrescored candidate is given: rescoring stops once that estimate is less than the
-    # 10th rescored score. A calibration of the codes' error against int8.
+    # unrescored candidate is given: rescoring stops once the rounds have sent the search's
+    # fusion depth and that estimate is less than the 10th rescored score. A calibration of
+    # the codes' error against int8.
     content_rescore_margin: Annotated[float, LIVE] = Field(default=4.0, ge=0)
     # Threads a content search's candidate statement runs on, half a 62-vCPU search
     # replica's (docs/architecture/content-shards.md#a-content-search). An estimate until
@@ -12162,7 +12164,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # the served copies) joined to the window's served rows, the read receipts of the
     # listed keys in the window with at most 50 run rows a key, and the stewardship
     # derivation over at most 500 items (their heads and their stewards' grants);
-    # namespace-sized.
+    # namespace-sized. A call whose label scope is not plain is priced as a shape.
     "namespace.worklist": 3000,
     "observe.crystallize": 2000,
     # Hot path: single insert, no LLM/embedding.
@@ -12962,6 +12964,16 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # most 50 stored tokens under the caller's token: the listing's 400 ms and the
     # check's 300 ms.
     "memory.proposals": {"citations": 700},
+    # "matched_served_total": a call whose label scope is not plain, so its served total is
+    # matched to the rows the caller may read (`served.read_sum`), a third FINAL read of
+    # the namespace and its shadow over two scans of the window's ledger; its ranking also
+    # reads the derived shadow when the caller reads one of its label sets. One call of the
+    # memory-row kinds on clickhouse-local (max_threads 8, its 11 statements one at a time,
+    # three runs) over 5M rows in the namespace, 1M in its shadow and 36M ledger rows took
+    # 5.5-5.7 s, the sum 1.0-1.1 s of it, where a call under a plain scope over the same
+    # rows took 3.5 s, its ledger-only sum 36 ms. Priced at the base budget times that
+    # ratio, so both hold to the same size of namespace.
+    "namespace.worklist": {"matched_served_total": 5000},
     # "kinds" of these six: as memory.bulk_set's. memory.move's "webhook_kinds": its
     # source's tombstone announced to a webhook after the hook, as memory.delete's.
     "memory.restore": {"undo": 130, "webhook": 130, "kinds": 2800},
@@ -13003,8 +13015,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "period": the two blocks and the counts pass of memory.changes over the whole
     # window, held to that op's budget.
     "namespace.history_coverage": {"period": 1500},
-    # "mail": the request read its admins' mail limits and sent any email they allowed, a
-    # mail server's round trip. grants.invite's figure, not a measured p99.
+    # "mail": the request read its admins' addresses and mail limits and sent any email they
+    # allowed, a mail server's round trip. grants.invite's figure, not a measured p99.
     "namespace.join": {"mail": 3000},
     # "mail": the call mailed the owner claim to `owner_email`, a mail server's round trip.
     # grants.invite's figure, not a measured p99.

@@ -50,6 +50,10 @@ class OrgSetEmbeddingEndpointInput(PerItemInput, AudienceInput):
     # Calls at once one Loom process sends the endpoint, 1 to the deployment's
     # embedding_route_max_concurrency.
     concurrency: int = Field(default=4, ge=1, le=256)
+    # The route's `generation` as `org.embedding_endpoint` read it: the save answers 409
+    # PRECONDITION_FAILED with nothing stored when the route changed since. Left out, only a
+    # change made while the save verifies the endpoint refuses it.
+    expected_generation: int | None = Field(default=None, ge=0)
 
 
 class OrgEmbeddingEndpointInput(PerItemInput, AudienceInput):
@@ -95,6 +99,11 @@ class OrgEmbeddingEndpointOutput(AudienceEcho):
     admitted_private: bool = False
     # What the route moves: embedding calls only.
     note: str = ""
+    # Moves when the route's URL, key or verified spaces change, when it is cleared and when
+    # a recheck stores a new failure: a save sends it back as `expected_generation`.
+    generation: int = 0
+    # The org admin who last set or cleared the route, and when; a call's failure, a recheck
+    # and a platform admin's change move neither.
     updated_by: str = ""
     updated_at: datetime | None = None
 

@@ -101,12 +101,12 @@ async def _probe_key_reuse(
     """One GROUP BY over the namespace's keys, import keys left out, cached. A failed
     probe keeps the `stale` share it was to replace for another TTL; with none, it is
     cached as None (off, the cheaper side) with its text."""
-    from server.auth.context import org_quota_key
-    from server.core.ch import set_query_tag, set_quota_key
+    from server.auth.context import set_org_keys
+    from server.core.ch import set_query_tag
 
     org, namespace = key
     set_query_tag("memory.key_axis_probe")
-    set_quota_key(org_quota_key(org))
+    set_org_keys(org)
     now = time.monotonic()
     entry: _Entry
     try:

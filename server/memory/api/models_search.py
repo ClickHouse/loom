@@ -904,6 +904,11 @@ class _MemorySearchHit(
     # Set on a figure computed for memory.ask's pool, which counts no external memory
     # nobody attested (`probation.held_out`): the pool's probation keeps it.
     _probation_read: bool = False
+    # Set by a leg of memory.ask that read the row by an identifier, a key, its words or
+    # the date of its session: its `similarity` is the place that leg gives it and no
+    # cosine to the question, so the ask's similarity cut and tier router do not measure
+    # it (`pool._measured_rows`).
+    _unmeasured: bool = False
     # The hit's code links in repositories the caller may read, as the search's code
     # annotation read them; None = not read (memory.ask reads them itself then).
     _code_links: list[dict[str, Any]] | None = None
@@ -1029,9 +1034,9 @@ class _MemorySearchHit(
     # Row state (active | superseded | duplicate | conflicted);
     # "" for chunks and summaries.
     status: str = ""
-    # On a `status='superseded'` hit served under
-    # `include_superseded`, the successor's memory_key (its id when that row
-    # is gone) and the retirement instant. Off the wire otherwise. On a hit of a
+    # On a `status='superseded'` hit served under `include_superseded`, the successor's
+    # memory_key while that row is live, else its id while the caller may read the row,
+    # '' otherwise, and the retirement instant. Off the wire otherwise. On a hit of a
     # search at another time, `superseded_at` is when the key's next version was
     # committed.
     superseded_by: str | None = None

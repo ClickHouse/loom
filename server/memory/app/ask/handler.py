@@ -886,6 +886,11 @@ async def ask_shape_sha256(
     # ask read rows beside its searches outside the bounds of the read may have written
     # one from a row this ask does not read, and a stored answer names no row it read.
     shape["side_reads_in_bounds"] = True
+    # Always set, so no precedent keyed by a shape without it matches: a build that
+    # reads the rows of a window alone against the scopes of the key may have stored one
+    # for an ask that ranked, outside its window, a row those scopes leave out, and a
+    # precedent lists such a row by namespace and key, with no label.
+    shape["ranked_rows_in_scope"] = True
     canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

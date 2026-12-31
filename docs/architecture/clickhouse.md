@@ -4486,11 +4486,13 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   (`memory.list` by score, the stack's recent section) joins the count the fold last wrote
   into the writer's `memory_reinforcement` rows instead, a read of that writer's prefix of
   the table's key. Its order follows the fold, and it raises only the rows it serves to the
-  totals by id. That table holds one row per `(agent, user_id, memory_key)`: of a key one
-  writer holds in two sessions, only the memory the fold wrote last takes the folded count.
-  The other is ordered by its own row's, its write's value. Under the Postgres authority the
-  score list serves its heads' counter rows, which the same fold writes by memory, in the
-  same order.
+  totals by id. That table holds one row per `(namespace, agent, user_id, memory_key)`, with
+  no session and no label column, and the join reads the statement's namespace and matches a
+  row by its name and memory id: of a key one writer holds in two sessions, only the memory
+  the fold wrote last takes the folded count, and a row of the derived shadow takes none.
+  Every other row is ordered by the count stored on its own `loom.memory` row when it was
+  written. Under the Postgres authority the score list serves its heads' counter rows, which
+  the same fold writes by memory, in the same order.
 
   A build that counts differently from the one that wrote the rows folds every total once
   more. The first pass that finds every replica on migration `366_usage_formula_gate.sql`
@@ -4822,7 +4824,7 @@ query hashes are unaffected.
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | HTTP or MCP request             | `<op> <request_id> <call tag>` (for example `memory.search 5f… 9c…`)                                                                                                                                                                                                                                                                         |
 | Caller-API request (`/v1/me/*`) | `me.<route> <request_id> <call tag>` in the route, `me <request_id> <call tag>` before it runs                                                                                                                                                                                                                                               |
-| Refresh of a per-process copy   | `polled_copy.<name>`, or `namespace_classification.refresh` for an org's classification snapshot, not the tag of the request that finds the read due                                                                                                                                                                                         |
+| Refresh of a per-process copy   | `polled_copy.<name>`, `namespace_classification.refresh` for an org's classification snapshot, or `knowledge.extractor_serving` for an org's extractor serving index, read on a miss too; not the tag of the request that finds the read due or waits on it                                                                                  |
 | Worker pass                     | `worker.<name>`                                                                                                                                                                                                                                                                                                                              |
 | Document source's turn          | `worker.<name>.turn st_<id> <call tag>` for a sync turn, `worker.decision_mining st_<id> <call tag>` for its decision mining, else `worker.<name>:<source id>` (`worker.<name>` alone in a turn the request worker starts); empty when mirrored; its [revalidation pass](document-sources.md#revalidation) appends ` knowledge.revalidation` |
 | Readiness check                 | `readiness.<name>`, whichever probe or op evaluates it                                                                                                                                                                                                                                                                                       |
@@ -4846,16 +4848,20 @@ Private work inside a request (`diagnostics.private_work`), which counts in none
 request's work, sends no request id or call tag: its `log_comment` is empty, or the first word of the
 tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure, source-name
 and grouped `idp_group` reads of `cost.summary`, a derived shadow's document heads read by
-address, the read that fills one of the process caches below, the access reads below
-that take in other principals' rows, and the lookup of the namespaces that hold an id an
-op is addressed by, with each holder's reach check:
+address, the replaces edges and their declaring namespaces read inside a request
+(`link_targets.replacing`), the read that fills one of the process caches below, the access
+reads below that take in other principals' rows, and the lookup of the namespaces that hold
+an id an op is addressed by, with each holder's reach check:
 `reads.live_heads` with no namespace, `id_namespace._holders_verdicts`, and
-`past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`; for a
+`past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`, and
+for a document write's effects on other documents, and its wave that holds a derived
+shadow's document, `context.uncounted_apart` in `document_effects`; for a
 links read's pages and the reads that find its starting items, `knowledge.links.read`,
 `knowledge.links.expand`, `knowledge.links.filter`, `knowledge.links.derived` or
-`code.bisect.causes`, and the op itself for a tracker's edges, the decision chain and the
-code plane's closing read, `knowledge.links.audit` for an extractor audit's walk, its read
-and check of a sample to label and its label counts, and `knowledge.source.update` for a
+`code.bisect.causes`, and the op itself for a tracker's edges, the decision chain, the
+code plane's closing read, the pages built from a document that `knowledge.inspect` lists
+and the documents that rest on a decision, `knowledge.links.audit` for an extractor audit's walk, its read
+and check of a sample to label and the reads and checks of its counts, and `knowledge.source.update` for a
 source profile preview's sample and its checks, of which the tags reads of a native
 withhold send `copy_withheld_tags`), it sends no `query_id` of Loom's (ClickHouse assigns
 one), and it records no span. A refusal's write of its pattern's hit
@@ -4877,12 +4883,11 @@ request read first:
 - the deployment's content shards and warehouses (`content_directory.registry`) and the
   patch parts of the memory copy's table (`patch_parts.patch_free`);
 - an org's rows past the caller's namespaces: its vector index state, the shadows a search
-  reads through their copy, the serving state of its extractors (whose read carries
-  `knowledge.extractor_serving`), the key kinds its source profiles declare (whose read
-  carries `knowledge.source.key_kinds`), the namespaces of its entity kinds and person
-  kinds, its namespace kinds (under the Postgres authority every per-org registry
-  snapshot, `registry_snapshots.OrgSnapshots`), the people who left its directory and
-  their person keys (`decision_owners.inactive_keys`), and its code repository groups;
+  reads through their copy, the key kinds its source profiles declare (whose read carries
+  `knowledge.source.key_kinds`), the namespaces of its entity kinds and person kinds, its
+  namespace kinds (under the Postgres authority every per-org registry snapshot,
+  `registry_snapshots.OrgSnapshots`), the people who left its directory and their person
+  keys (`decision_owners.inactive_keys`), and its code repository groups;
 - every org's rows: the blacklist's patterns, with the watermark or the generations that
   say they changed, and the registries of tracker sources, tracker bindings and code
   repositories.
@@ -4899,9 +4904,19 @@ person stores (`mail_guard.facts_for`), three other reads that check a verified 
 (`namespaces.login_emails`, `admin_users._contacts` and the whole-org statement of
 `aliases.held_by_loom_principal`), `person.remove`'s read of the links of the account it
 releases (`sso_links.forget_account`), the reads before a link write (`sso_links._write`),
-the router index's reads of who still holds an address once an account or grant write took
-it off (`identity_index.named`, `identity_index.granted`) and, under ClickHouse-only, the
+the mail limits' counts (`Attempts.counts_apart` in `server.auth.attempts`), all of a join
+request's or a source removal's search for the admins to mail (`invites.tell_admins`,
+`admin_mail.tell_source_admins`), under ClickHouse-only every read of a bot's row or a
+subject's revocations by key (`revocation.stored`, `revocation._next_version`,
+`revocation.revoked_outright`, `revocation._read_revocations`, `machines._stored`,
+`machines._save`) and the read of the bots that name a namespace (`machines.naming`), the
+router index's reads of who still holds an address once an account or grant write took it
+off (`identity_index.named`, `identity_index.granted`) and, under ClickHouse-only, the
 read of the namespaces a caller's grants name ([sharing](sharing.md#read-cost)).
+
+An org's extractor serving index is read in no request at all: whichever caller misses it
+or finds it due starts its read in a context of its own (`link_audits._shared_read`), which
+sends `knowledge.extractor_serving` in `log_comment`.
 
 A readiness check is the exception: its answer is cached for every probe and op, so its
 statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
@@ -4913,6 +4928,15 @@ tag and so keeps the operation, the request id and the call tag first:
 from code, and `facts.traverse <id> <call tag> memory.facts_closure` for a closure's walk: its hops and the identity reads for the
 names they reach. A step that `after_write.schedule` runs beside its caller (not detached)
 carries its name after the caller's tag the same way, a request's or a background pass's.
+So do a connected account's disconnect (`knowledge.connected_accounts.disconnect`), its
+stop (`knowledge.connected_accounts.stop`) and a subject revocation's stop of the subject's
+connected accounts (`knowledge.connected_accounts.stop_subjects`), and the statements the
+request sends after them carry its own tag. A subject revocation's reads past its org are
+the request's private work (`ch.uncounted_in_request`): the subject's sign-in sessions,
+whose rows the sort key of `loom.oauth_state` (`record_type`, `id`) does not narrow by
+subject or org, and, for a revocation that holds in every org, the tokens the subject made
+in every org and the stop of every org's connected accounts ([connected
+accounts](document-sources.md#connected-accounts)).
 
 ```sql
 -- ClickHouse work per operation over the last hour

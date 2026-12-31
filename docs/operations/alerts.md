@@ -569,7 +569,9 @@ LLM is in force.
 First step: `/v1/admin/workers.status` (a platform admin's token) names the worker's last
 pass, its status and its error ([worker status](monitoring.md#worker-status)). A worker
 that fails also raises [LoomWorkerFailing](#loomworkerfailing); one whose passes stopped,
-or never end, raises only this alert: look for a pass held at its deadline or a process
+or never end, raises only this alert: look for a pass held at its deadline, a pass a lost
+lease cut after it held the workers' event loop (`LoopHeld`,
+[troubleshooting](troubleshooting.md#a-pass-holds-the-workers-event-loop)), or a process
 that stopped running it.
 
 ## LoomTraceOrphans
@@ -1145,7 +1147,8 @@ as `lead` ([extractor audits](../architecture/links.md#extractor-audits)).
 
 First step: `loom worklist --kind extractor_audit_due` lists each extractor that needs
 labels or is below the floor, with its source, id and version, for a namespace admin.
-`knowledge.source.list` shows each extractor's `serving`, `labels` and `lower_bound`.
+`knowledge.source.list` shows each extractor's `serving`; Review queue → Link audits shows
+the counts and the interval of the samples the admin can read.
 
 Causes and remedies:
 

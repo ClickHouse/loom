@@ -17,7 +17,7 @@ import pytest
 
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import mode_steps, pg
+from server.core import label_scope, mode_steps, pg, request_work
 from server.core.errors import LegalHoldError, LoomServerError, RequestDeadlineError
 from server.core.logging_config import request_id_var
 from server.erasure.api.erasure import (
@@ -119,6 +119,64 @@ def test_the_read_counts_the_memories_the_person_wrote_outside_the_scope(monkeyp
         )
     )
     assert counts == [("team-x", 3), ("team-y", 3)] and not truncated
+
+
+class _Removed:
+    """The person's writes in one namespace, one of them carrying a removal entry."""
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_k: Any) -> list:
+        insert = (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+            " value, version, actor, reach_removed) VALUES"
+            f" ('{ORG}', 'team-x', 'a', '-', '-', 'open', '\"v\"', 1, 'human:{USER}', []),"
+            f" ('{ORG}', 'team-x', 'a', '-', '-', 'removed', '\"v\"', 1, 'human:{USER}',"
+            " ['rm:team-x:1'])"
+        )
+        return run([ddl("memory"), insert, ddl("service_accounts")], sql, params)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_read_counts_only_what_the_callers_label_scope_admits(monkeypatch) -> None:
+    """Run on clickhouse-local. Fails when a memory a lapsed removal hides from the caller
+    is counted under the caller's label scope: the count would tell of a row the caller is
+    not served. Without a scope (no principal) every row counts."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    scope = label_scope.LabelScope(targets=None, unheld={"team-x": ("rm:team-x:1",)})
+
+    def count(label: label_scope.LabelScope | None) -> list[tuple[str, int]]:
+        return asyncio.run(
+            writes_left.memories_written_left(
+                ORG, USER, [USER], shown=Shown(), label=label, ch=_Removed()
+            )
+        )[0]
+
+    assert count(scope) == [("team-x", 1)]
+    assert count(None) == [("team-x", 2)]
+
+
+def test_under_postgres_the_read_takes_the_label_scope_after_the_shown_namespaces(
+    monkeypatch,
+) -> None:
+    """The Postgres count binds the label scope's condition after the shown namespaces'
+    arguments, so a lapsed removal hides the same rows there."""
+    seen: list[tuple[str, tuple[object, ...]]] = []
+
+    async def _fetch(sql, *args):
+        seen.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    scope = label_scope.LabelScope(targets=None, unheld={"team-x": ("rm:team-x:1",)})
+    asyncio.run(
+        writes_left.memories_written_left(
+            ORG, USER, [USER], shown=Shown(hidden=("vault",)), label=scope
+        )
+    )
+    sql, args = seen[-1]
+    assert "reach_removed" in sql
+    assert args[6] == ["vault"]
+    assert "team-x" in args[7:] and ["rm:team-x:1"] in args[7:]
 
 
 def test_the_read_lists_at_most_its_bound_and_says_more_exist(monkeypatch) -> None:
@@ -283,15 +341,25 @@ def test_under_postgres_a_wide_writer_counts_before_the_namespaces_are_cut(monke
 
 
 class _Left:
-    """A stand-in for the read and the directory, recording what the read was asked."""
+    """A stand-in for the read and the directory, recording what the read was asked, and
+    the label scope each read took (`labels`)."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.asked: list[tuple[str, str, list[str], Shown]] = []
+        self.labels: list[label_scope.LabelScope | None] = []
         self.fail = False
         self.hidden: list[str] = ["vault"]
 
-        async def read(org: str, user_id: str, spellings: list[str], *, shown: Shown):
+        async def read(
+            org: str,
+            user_id: str,
+            spellings: list[str],
+            *,
+            shown: Shown,
+            label: label_scope.LabelScope | None = None,
+        ):
             self.asked.append((org, user_id, spellings, shown))
+            self.labels.append(label)
             if self.fail:
                 raise TimeoutError("read timed out")
             return [("team-x", 2)], False
@@ -384,6 +452,28 @@ async def test_a_user_erasures_status_names_the_memories_the_person_wrote(
     assert (org, user_id, writers) == (ORG, USER, ["ben", USER])
     assert shown == Shown(hidden=("vault",), collections=("col-a", "col-b"))
     assert degradations.current() == []
+
+
+async def test_the_count_takes_the_callers_label_scope_decided_first(
+    monkeypatch: pytest.MonkeyPatch, left: _Left
+) -> None:
+    """Fails when the count a caller with a principal reads takes rows a lapsed removal
+    hides from it: the read takes the request's org-wide label scope, which decides the
+    request's store figures before the read (`request_work.decided_scope`). With auth off
+    it takes none: no row is hidden from that caller."""
+    scope = label_scope.LabelScope(targets=None, unheld={"team-x": ("rm:team-x:1",)})
+    decided: list[tuple[str, object]] = []
+
+    async def decide(org: str, targets: object) -> label_scope.LabelScope:
+        decided.append((org, targets))
+        return scope
+
+    monkeypatch.setattr(request_work, "decided_scope", decide)
+    await _status(monkeypatch, _row("user_id", USER))
+    assert (decided, left.labels) == ([(ORG, None)], [scope])
+    set_current_auth(None)
+    await _status(monkeypatch, _row("user_id", USER))
+    assert (len(decided), left.labels[-1]) == (1, None)
 
 
 @pytest.mark.parametrize("cause", ["read", "hidden", "tokens_uncopied"])

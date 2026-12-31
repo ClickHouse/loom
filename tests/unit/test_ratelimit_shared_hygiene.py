@@ -20,6 +20,7 @@ from server.core.ratelimit_shared import (
     open_table_fd,
 )
 from server.core.runtime_files import FILE_MODE, runtime_dir, server_file
+from tests._inner_run import run_inner
 
 
 def _mode(p: Path) -> int:
@@ -130,17 +131,13 @@ def test_the_launchers_choice_binds_every_process(
 ) -> None:
     """scripts/serve.sh resolves the directory once and exports it; the
     processes then take it as it is, whatever its permissions."""
-    import subprocess
     import sys
 
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "xdg"))
     (tmp_path / "xdg").mkdir()
-    chosen = subprocess.run(
-        [sys.executable, "-m", "server.core.runtime_files"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
+    launched = run_inner([sys.executable, "-m", "server.core.runtime_files"])
+    assert launched.returncode == 0, launched.stdout + launched.stderr
+    chosen = launched.stdout.strip()
     assert chosen == str(tmp_path / "xdg" / "loom")
     settings_override(runtime_dir=chosen)
     (tmp_path / "xdg" / "loom").chmod(0o500)

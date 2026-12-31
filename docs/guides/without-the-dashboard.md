@@ -1149,14 +1149,14 @@ was posted and its task's id, then the command that reads the task, `loom tasks 
 and, while the reminder waits, the one that closes it, `loom tasks dismiss`. Neither
 command is printed for an inbox the namespace no longer owns.
 
-A namespace in `assist` mode with drafted answers waiting for review also prints a
-`drafts` line and one line per draft: its id, its key, whether its question is still
-kept, or the id of the missing-knowledge report it answers, and the quote check's
-verdict, with the reason of one that is not `found`. A `decided` line under the `drafts` line says
-how many drafts were accepted, rejected and rewritten by their reviewer in the last 30
-days. After the drafts come the commands that read one draft by its id and list them
-all. A namespace where no draft waits prints the first two lines when a draft was
-decided in that time, in every curator mode:
+A namespace in `assist` mode with drafted answers waiting for review also prints a `drafts` line
+with their count, and one line per draft whose cited document the request's label condition keeps:
+its id, its key, whether its question is still kept, or the id of the missing-knowledge report it
+answers, and the quote check's verdict, with the reason of one that is not `found`. The count can
+pass the lines printed. A `decided` line under the `drafts` line says how many drafts were
+accepted, rejected and rewritten by their reviewer in the last 30 days. After the drafts come the
+commands that read one draft by its id and list them all. A namespace where no draft waits prints
+the first two lines when a draft was decided in that time, in every curator mode:
 
 ```console
 drafts: 3 of 20 waiting for review
@@ -1170,10 +1170,11 @@ drafts: 3 of 20 waiting for review
 
 No question, report text, drafted answer or passage is printed. `knowledge.reports.get`
 reads the report a draft answers. `--json` prints the
-[`drafts` section](../architecture/curator.md#drafts), with each draft's question and
-the passage around its quotes, and `learnings.list` serves the drafted answer and its
-hash. To decide a draft, pass that hash to `learnings.review` as `approved_sha256`,
-signed in as a person ([drafted answers](../architecture/curator.md#the-review)).
+[`drafts` section](../architecture/curator.md#drafts), with each listed draft's
+question and the passage around its quotes, and `learnings.list` serves the drafted
+answer and its hash. To decide a draft, pass that hash to `learnings.review` as
+`approved_sha256`, signed in as a person
+([drafted answers](../architecture/curator.md#the-review)).
 
 `--section` computes and prints only the sections named, and repeats: `proposals`,
 `flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions`, `budget`, `stewardship` or
@@ -1805,7 +1806,8 @@ tagged `runbook` in the source:
 A `null` count is a count the caller may not read, never zero: a script tests
 `source_counts` before it reads `matched`, `would_apply`, `noop`, `refused`,
 `already_copied`, `truncated` or `reasons`. `rows` then holds the proposals the run wrote
-and no other row.
+that every reader of the destination reads and no other row: a labelled proposal is
+neither listed nor counted in `applied`. `failed` is 0: a failed write is the source's.
 
 The same preview and run through the TypeScript SDK, with the request and the answer
 typed (`sdk/typescript/examples/copy-rule-preview-and-run/index.ts`):
@@ -1881,7 +1883,7 @@ the rule. The job needs no revision and no person signed in:
 ```console
 $ loom copy-rule run runbooks --namespace team --apply
 copy rule runbooks revision 3, from withheld: run, source counts withheld
-applied 1, failed 0; 2 undecided before this call
+applied 1; 2 undecided before this call
 outcome: ran
   applied: runbook/deploy
 ```
@@ -1907,17 +1909,18 @@ A 503 is a retry: another run of the rule is writing, or a rolling upgrade is un
 A run that was made answers 200 and is recorded, and the job reads its `outcome`:
 
 - `ran`: the rule was evaluated and `applied` proposals were written; exit 0.
-- `waiting`: the rule holds 25 undecided proposals and nothing was proposed; exit 0.
-  The reviewers of the namespace decide some.
+- `waiting`: the rule already held 25 undecided proposals when the run started, so
+  nothing was proposed; exit 0. The reviewers of the namespace decide some.
 - `refused`: the owner lost a grant or was revoked, the source or the destination became
   restricted, the rule became too wide, or this server cannot evaluate its conditions;
   exit 1. The owner or an administrator changes that state.
 - `failed`: the server could not make the run; exit 1. The rule is due again in an hour.
 
 An account that also reads the rule's source is printed every count and the `reason`.
-One that does not is printed `from withheld` and `source counts withheld`, the proposals
-written and no reason: the name of a namespace and the counts over it are told only to a
-reader of it
+One that does not is printed `from withheld` and `source counts withheld`, no reason, and
+only the proposals written that every reader of the destination reads, a labelled one
+neither listed nor counted in `applied`: the name of a namespace and the counts over it
+are told only to a reader of it
 ([what a requester reads](../architecture/copy-rules.md#what-a-requester-reads)).
 
 ## Regression suites

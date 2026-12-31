@@ -247,9 +247,20 @@ export function waitingDeletions(
   };
 }
 
-/** Nothing waits on the change: it needs no confirmation. */
+/** Why a hold or a preview gives no count (`counts_withheld`). */
+export const COUNTS_WITHHELD = "Counts withheld: your labels may hide a document of this namespace.";
+
+/** Why a source read gives no waiting deletions (`hold_counts_withheld`). */
+export const WAITING_WITHHELD =
+  "Deletions waiting on legal holds aren't counted: your labels may hide a document of this namespace.";
+
+/** A source row's short form of `WAITING_WITHHELD`, which its tip gives whole. */
+export const DEFERRED_WITHHELD = "Deletions deferred by legal holds not counted";
+
+/** Nothing waits on the change: it needs no confirmation. Never so for a preview that
+ *  withholds its counts, which may let a deletion run. */
 export function nothingRuns(w: WouldRun): boolean {
-  return Object.keys(w.deferred_deletions ?? {}).length === 0 && (w.erasures ?? []).length === 0;
+  return !w.counts_withheld && Object.keys(w.deferred_deletions ?? {}).length === 0 && (w.erasures ?? []).length === 0;
 }
 
 /** "H-9 still preserves 2 of them" (several: "H-9 still preserves 2 and H-12 1"); '' with
@@ -264,6 +275,7 @@ function keptClause(w: WouldRun): string {
 
 /** The first sentence of a release or a removal: what it stops preserving. */
 export function letGoSentence(w: WouldRun, holdId: string): string {
+  if (w.counts_withheld) return `Its documents are no longer preserved by ${holdId}.`;
   const n = w.documents_let_go ?? 0;
   return `Its ${plural(n, "document")} ${n === 1 ? "is" : "are"} no longer preserved by ${holdId}${keptClause(w)}.`;
 }
@@ -278,6 +290,11 @@ export function runSentences(w: WouldRun, removal: boolean): string[] {
         : "Nothing waits on it; its documents can be deleted and moved again.",
     ];
   }
+  if (w.counts_withheld)
+    return [
+      "This takes effect at once; deletions and erasures that waited on it start within 15 minutes and can't be undone.",
+      COUNTS_WITHHELD,
+    ];
   const out: string[] = [];
   const counts = w.deferred_deletions ?? {};
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
