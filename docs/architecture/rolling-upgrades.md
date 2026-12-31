@@ -30409,7 +30409,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_head_write_work.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1159. **A namespace admin's export of a person finds the person's Loom user ids in the
+1160. **A namespace admin's export of a person finds the person's Loom user ids in the
       exported namespaces and the account registry alone** (no migration, wire field or
       stored row changes; `person_export.loom_users`). For a namespace admin's export, N
       counts the person a Loom user when an account holds the email, or a grant or a
