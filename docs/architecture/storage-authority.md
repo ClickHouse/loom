@@ -3585,7 +3585,8 @@ a head it would not be served ([labels](labels.md#one-current-version-per-key)),
 and runs over what ClickHouse holds below it as with no head above, but retires none of
 the chunks there, which may be that head's own; a single delete of an older live row is
 refused at the commit of its tombstone and answers the same 409 with the reason, or that
-of a moved head, by the same reads. The one case: a
+of a moved head, by the same reads, whether or not its caller is served the head: the
+tombstone could land only by replacing that head, which no read serves. The one case: a
 `knowledge.delete` at an address that holds a served document under each name
 ([labels](labels.md#one-current-version-per-key)) deletes and records the one it is
 served, and answers that 409 when the commit refuses the tombstone of the other, which

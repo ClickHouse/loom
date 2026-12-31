@@ -5166,10 +5166,16 @@ tombstoned one included.
     hold, whether or not the caller is served that head, in two cases. Over a live row it
     is served, under either name, the commit of that row's tombstone refuses over the
     head, where the same call with no such head answers `deleted`; the delete judges the
-    head above only where it is served no live row. Served a document under the derived
-    shadow, it refuses when its read of that document under the claim finds no live row it
-    is served, since a head read so carries no label set
-    ([storage authority](storage-authority.md#knowledge-documents)).
+    head above only where it is served no live row. A name holds one head per address,
+    so the tombstone could land only by replacing that head, deleting a version no read
+    serves and Postgres alone holds until the reconcile publishes it. Answering `deleted`
+    without it would leave the row served to every reader until then. So the refusal
+    stays, as `row_key_held` does for a write
+    ([kept versions](#kept-versions-and-sharing)), and says nothing of the head's label:
+    a guarded delete's `conflict` names the row the delete read whoever is served the
+    head. Served a document under the derived shadow, it refuses when its read of that
+    document under the claim finds no live row it is served, since a head read so carries
+    no label set ([storage authority](storage-authority.md#knowledge-documents)).
   - **The Postgres confirm reads.** Under the Postgres authority, a read of a document
     under the target confirms a head in its state, with statements the request counts:
     one more read at sequential consistency for a head ClickHouse does not hold at its
