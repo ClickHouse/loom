@@ -890,7 +890,7 @@ _COUNTED = (
 )
 
 # Whether a key is `high` in any version a reduction reads, and the term that keeps no
-# such key: the one text of the list's reduction and of the search's set.
+# such key: the one text of the list's reduction and of the search's one-name set.
 _EVER_HIGH = "max(sensitivity = 'high') AS ever_high"
 _NEVER_HIGH = "NOT ever_high"
 
