@@ -1546,8 +1546,8 @@ async def test_a_checkpoint_killed_after_the_insert_is_resumed_by_its_retry(
 
 @pytest.mark.skipif(pg.enabled(), reason="counts the ClickHouse statements of a get")
 async def test_get_at_the_reference_bound_issues_a_fixed_number_of_reads(team: _Team) -> None:
-    # The reads of a caller who administers the namespace are the request's own; another's
-    # are private work, which the log names by op alone.
+    # The reads of the correction and its reports are the request's own for a caller who
+    # administers the namespace; another's are private work, which the log names by op alone.
     mia = team.token("mia", "admin")
 
     def refs(n: int, tag: str) -> list[dict[str, Any]]:

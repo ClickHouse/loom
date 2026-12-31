@@ -630,7 +630,9 @@ def _selects(ch_client: Any, calls: dict[str, httpx.Response]) -> dict[str, list
         stmts = statements_by_call(ch_client, op.removesuffix(".org"), [rid])[rid]
         out[op] = [s.query for s in stmts if s.kind == "Select" and _MEMORY & s.tables]
         if op == "memory.get_by_id":
-            out[op] += _resolutions(ch_client, calls)
+            resolved = _resolutions(ch_client, calls)
+            assert resolved, op
+            out[op] += resolved
         assert out[op], op
     return out
 

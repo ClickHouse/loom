@@ -366,14 +366,24 @@ async def test_the_seed_and_a_capped_ranking_read_bounded_rows(
         await _seed_words(ch, org, model, n=4000, first=first)
     await _postings.complete(org, NS, model=model, ch=ch)
     _forget()
+    parts_row = await ch.query_one(
+        "SELECT uniqExact(_part) AS parts FROM loom.chunk_terms "
+        "WHERE org = {org:String} AND namespace = {ns:String}",
+        {"org": org, "ns": NS},
+    )
     retired_row = await ch.query_one(
         "SELECT sum(least(rows, {granule:UInt32})) AS rows FROM system.parts "
         "WHERE database = currentDatabase() AND table = 'chunk_supersessions' AND active",
         {"granule": RETIRED_GRANULE},
     )
-    assert retired_row is not None
+    assert parts_row is not None and retired_row is not None
     # Every statement reads the retired ids of the namespace: a granule a part at most.
-    retired = int(retired_row["rows"] or 0)
+    parts, retired = int(parts_row["parts"]), int(retired_row["rows"] or 0)
+
+    def others(statement: dict[str, Any], scans: int) -> int:
+        """The rows of other orgs' parts: one whose keys span a scan's range is selected
+        and costs that scan a granule, though it holds no row of the org."""
+        return max(0, int(statement["parts"]) - scans * parts) * TERMS_GRANULE
 
     tokens = ["wd1990", "wd1"]
     q = await _query(ch, org, model, tokens, vector=_vector(1.1), top_k=10)
@@ -395,15 +405,16 @@ async def test_the_seed_and_a_capped_ranking_read_bounded_rows(
     common = ["wd1", "wd2"]
     dfs = await knowledge_bm25.dfs(ch, org=org, namespaces=[NS], tokens=[*tokens, *common])
     seed_rows = SEED_PER_PLACE * 2 * 10
-    # Each seed word's leading postings; then each query word's granules that hold a seed
-    # chunk, at most one a chunk; then the granules at the ends of each range in each part it
-    # selects. A part of other orgs' rows whose keys span the range is selected too, so the
-    # statement's own count is taken.
+    # Each seed word's leading postings, with the granules at their ends in each part;
+    # then each query word's granules that hold a seed chunk, at most one a chunk. The
+    # seed scans the postings once a word, and once more to score.
     seeded = sum(min(dfs[NS, t], seed_rows) for t in tokens)
-    leading = len(tokens) * seed_rows
-    granules = sum(min(seeded, dfs[NS, t] // TERMS_GRANULE) * TERMS_GRANULE for t in tokens)
-    ends = 2 * TERMS_GRANULE * int(seed["parts"])
-    assert int(seed["read_rows"]) <= leading + granules + ends + retired, seed
+    leading = len(tokens) * (seed_rows + 2 * TERMS_GRANULE * parts)
+    granules = sum(
+        min(seeded, dfs[NS, t] // TERMS_GRANULE + 2 * parts) * TERMS_GRANULE for t in tokens
+    )
+    bound = leading + granules + others(seed, len(tokens) + 1) + retired
+    assert int(seed["read_rows"]) <= bound, seed
     assert dfs[NS, "wd1"] > 4 * seed_rows
 
     monkeypatch.setattr(settings, "knowledge_bm25_capped_blocks_max", 1)
@@ -419,7 +430,7 @@ async def test_the_seed_and_a_capped_ranking_read_bounded_rows(
         if "lexical_bits" in s["query"] and "namespace != " in s["query"]
     ]
     cap = POSTINGS_PER_BLOCK
-    bound = len(common) * cap + 2 * TERMS_GRANULE * int(ranking["parts"]) + retired
+    bound = len(common) * (cap + 3 * TERMS_GRANULE * parts) + others(ranking, 1) + retired
     assert int(ranking["read_rows"]) <= bound, ranking
     # What a window of each ranking read, for the record: at this size the seed's and
     # the candidates' chunks fall in every granule of the common word's range, which the

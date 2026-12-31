@@ -322,7 +322,11 @@ def test_added_rows_past_one_page_are_listed_across_pages_and_erased_by_one_conf
         ADDED_PAGE_KEYS,
         len(facts) - ADDED_PAGE_KEYS,
     ]
-    total = len(uris) + len(facts)
+    # Each memory is purged by its own mutations, one after another, so the confirmation
+    # adds every document and a few of the memories.
+    few = {**pages[2], "memories": pages[2]["memories"][:5]}
+    pages = [*pages[:2], few]
+    total = len(uris) + len(few["memories"])
     answer = _post(url, org_admin, "erasure.speaker_preview", {**request, "added_rows": pages})
     assert (answer["added_unrecorded"], answer["added_rows_total"]) == ([], total)
     listed = list(answer["added_rows"])
@@ -347,14 +351,16 @@ def test_added_rows_past_one_page_are_listed_across_pages_and_erased_by_one_conf
     sent = json.dumps(body)
     assert not any(r["key"] in sent for r in listed)
     started = _post(url, org_admin, "erasure.request", {"org": org, **body})
-    # Each memory is purged by its own mutations, one memory after another.
-    status = _finished(url, org_admin, org, started["erasure_id"], max_wait=1200)
+    status = _finished(url, org_admin, org, started["erasure_id"], max_wait=900)
     assert status["status"] == "completed", status
     assert status["residue_count"] == 0, status
-    assert status["added_erased"] == {"document": len(uris), "memory": len(facts)}
+    assert status["added_erased"] == {"document": len(uris), "memory": len(few["memories"])}
     assert (len(status["added_rows"]), status["added_rows_total"]) == (ADDED_LISTED, total)
     assert {r["outcome"] for r in status["added_rows"]} == {"erased"}
-    assert parse_added_text(_search(url, org_admin, org, o)) == []
+    left = parse_added_text(_search(url, org_admin, org, o))
+    assert [len(p.get("documents") or p["memories"]) for p in left] == [
+        len(facts) - len(few["memories"])
+    ]
 
 
 @pytest.mark.slow
