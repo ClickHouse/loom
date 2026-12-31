@@ -306,7 +306,10 @@ async def write_memory_chunks(
     searches recover what the extractor missed. Same embedder + dim as the
     fact layer so cosine is comparable. Fail-open. `label`: the label columns
     (`label_scope.DEPENDENT_COLUMNS`) of chunks stored in a derived shadow, which a
-    read serves only under that label; None for chunks of the namespace itself.
+    read serves only under that label; None for chunks of the namespace itself. Such
+    chunks are checked right before their insert (`labels.set_erased_since`): a label an
+    erasure replaced since it was computed raises `labels.LabelErased` with nothing
+    stored.
 
     Each chunk row stores the class of the request that wrote it (`request_class`), or
     `source_class`, as given, when the caller read it from the turns it re-cuts (the
@@ -423,6 +426,13 @@ async def write_memory_chunks(
     from server.memory.store.refusals import insert_content_rows
 
     if label is not None:
+        from server.memory.app import labels
+
+        # After the embedding call, right before the inserts: a namespace erasure that gave
+        # a namespace the label names a new incarnation since the label was computed may
+        # have read what the name reaches already, and no reader holds the chunks.
+        if await labels.set_erased_since(input.org, input.namespace, label):
+            raise labels.LabelErased(input.namespace)
         # A person erasure and its census find a chunk stored apart only through its links
         # (`apart_turns`), so they are committed before the chunks, and a failed write
         # raises before any chunk is stored: the caller records it as `memory_chunks_apart`,

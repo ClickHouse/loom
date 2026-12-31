@@ -77,7 +77,11 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol, cast,
 from urllib.parse import urlencode
 
 from server.auth import aliases, machines, namespace_labels, own_namespace, reach
-from server.auth.namespace_labels import LabelSetsPastBound, LabelStateUnavailable
+from server.auth.namespace_labels import (
+    LabelSetsPastBound,
+    LabelStateUnavailable,
+    NamespaceLabelFacts,
+)
 from server.core import (
     audit_label,
     grant_cache,
@@ -3133,16 +3137,78 @@ async def _fenced(
     stored now would stay after the erasure."""
     stores = (with_set and label.stored_apart) or bool(label.reach_removed)
     entries = () if as_stored else (*label.entries, *label.reach_removed)
-    named = sorted({label_scope.removal_parts(e)[0] for e in entries if not is_person_entry(e)})
-    if not stores and not named:
+    if not stores and not _entry_namespaces(entries):
         return None
-    try:
-        facts = await namespace_labels.facts(org, [target, *named])
-    except LabelStateUnavailable as e:
-        raise DerivationPendingError(LABEL_STATE_TEXT) from e
-    if stale_entry(entries, {n: facts[n].incarnation for n in named}):
+    facts, stale = await _current(org, entries, target)
+    if stale:
         raise DerivationPendingError(LABEL_ERASED_TEXT)
     return facts[target].incarnation if stores else None
+
+
+class LabelErased(Exception):
+    """A row about to be stored whose label names an incarnation an erasure replaced since
+    the label was computed, or a label set its shadow holds no more: no reader holds it,
+    so the row is not stored."""
+
+
+async def erased_since(org: str, entries: Iterable[str]) -> bool:
+    """Whether a label or removal entry of `entries` names an incarnation an erasure
+    replaced (`domain.labels.stale_entry`), read in one statement; False when none names a
+    namespace. A writer whose insert comes long after its label was computed and checked
+    (`record_write`), past a model call, page fetches or an embedding call, or in a retry,
+    asks again right before it. DerivationPendingError (`LABEL_STATE_TEXT`) when the
+    incarnations cannot be read."""
+    named = tuple(entries)
+    if not _entry_namespaces(named):
+        return False
+    return (await _current(org, named))[1]
+
+
+async def set_erased_since(org: str, shadow: str, columns: Mapping[str, Any]) -> bool:
+    """`erased_since` for a dependent row of `shadow` with the label `columns`
+    (`label_scope.DEPENDENT_COLUMNS`): its removal entries and the entries of its label
+    set, as the shadow's live sets hold them (`namespace_labels.shadow_sets`, read again
+    once when this process's copy lacks the set). True too when the shadow holds the set no
+    more, since no read serves its rows then. DerivationPendingError (`LABEL_STATE_TEXT`)
+    when the sets cannot be read, or the set is past those a read loads
+    (`namespace_labels.SETS_READ_MAX`)."""
+    set_id = int(columns.get("label_set_id") or 0)
+    entries: tuple[str, ...] = ()
+    if set_id:
+        try:
+            held = (await namespace_labels.shadow_sets(org, [shadow]))[shadow]
+            if set_id not in held.ids and not held.capped:
+                namespace_labels.drop_shadow_sets(org, shadow)
+                held = (await namespace_labels.shadow_sets(org, [shadow]))[shadow]
+        except Exception as e:  # any failure: a row whose label is unknown is not stored
+            raise DerivationPendingError(LABEL_STATE_TEXT) from e
+        found = next((s.entries for s in held.sets if s.label_set_id == set_id), None)
+        if found is None and held.capped:
+            raise DerivationPendingError(LABEL_STATE_TEXT)
+        if found is None:
+            return True
+        entries = found
+    return await erased_since(org, (*entries, *(columns.get("reach_removed") or ())))
+
+
+def _entry_namespaces(entries: Iterable[str]) -> list[str]:
+    """The namespaces label or removal `entries` name, sorted, each once."""
+    return sorted({label_scope.removal_parts(e)[0] for e in entries if not is_person_entry(e)})
+
+
+async def _current(
+    org: str, entries: Sequence[str], *also: str
+) -> tuple[Mapping[str, NamespaceLabelFacts], bool]:
+    """The label facts of `also` and of each namespace `entries` name, read in one
+    statement (`namespace_labels.facts`), and whether an entry names an incarnation other
+    than its namespace's current one. DerivationPendingError (`LABEL_STATE_TEXT`) when
+    unread."""
+    named = _entry_namespaces(entries)
+    try:
+        facts = await namespace_labels.facts(org, [*also, *named])
+    except LabelStateUnavailable as e:
+        raise DerivationPendingError(LABEL_STATE_TEXT) from e
+    return facts, bool(stale_entry(entries, {n: facts[n].incarnation for n in named}))
 
 
 async def _record_entries(

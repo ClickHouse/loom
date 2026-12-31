@@ -2358,6 +2358,26 @@ async def test_the_namespace_verify_fails_on_a_reached_row_left(
     assert holder["per_table"][f"{label_reach.REACHED_RESIDUE}loom.memory"] == 1
 
 
+async def test_a_namespace_census_without_its_request_row_counts_nothing_and_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace census run without its request row passes: it could not
+    count the rows of other namespaces the erased names reach, so it would pass over
+    them."""
+    from server.erasure.store import census as erasure_census
+
+    counted: list[str] = []
+
+    async def residue_census(*_: Any, **__: Any) -> dict[str, int]:
+        counted.append("census")
+        return {}
+
+    monkeypatch.setattr(erasure_census, "residue_census", residue_census)
+    with pytest.raises(ValueError, match="request row"):
+        await saga_steps._step_verify_residue("acme", "namespace", ["r"], {})
+    assert counted == []
+
+
 @pytest.mark.parametrize("resume", [False, True])
 async def test_a_re_verify_of_a_completed_namespace_saga_counts_and_erases_what_it_left(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], resume: bool

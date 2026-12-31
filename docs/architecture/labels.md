@@ -2739,9 +2739,11 @@ those reads label the item. When it stands, the label's declaration is `implicit
 An upload is labelled only where its copy is about to be written, so one answered
 `unchanged` or `over_cap` reads no run record, and one whose write is then refused
 (`over_budget`, a required suite) counts no declaration and stores no removal entry: its
-label's are stored once the write is judged and prepared. Whether a mirror's upload stores
-a copy depends on the copy the mirror holds, so its count is private work, which the
-mirror's scope keeps from every public metric to the end of the request. The token run's
+label's are stored once the write is judged and prepared, and a `put_batch` entry's right
+before the batch's bulk write, past its page fetches and embedding call. Whether a
+mirror's upload stores a copy depends on the copy the mirror holds, so its count is
+private work, which the mirror's scope keeps from every public metric to the end of the
+request. The token run's
 record is read for each copy written, never kept across uploads: a read recorded between
 two uploads labels the later one. A put of an original that asks for its bytes computes
 the label first, so a declaration the put would refuse is refused before the upload. An
@@ -3685,6 +3687,17 @@ alone. A writer that stores the labels stored rows carry, an earlier incarnation
 included, stores them as they are: a restore and its reconcile
 (`snapshot_rows.record_labels`, `restore_reconcile.record_carried_removals`) and a
 declassify rewrite (`declassify._rewrite`), whose rows keep their entries.
+
+A writer whose rows land long after its label was checked asks again right before their
+insert. A capture whose turns are stored apart checks their label after its model call,
+before their evidence rows (`labels.erased_since`), and its raw-turn chunks are checked
+after the embedding call, before their insert, against the entries of their label set
+(`labels.set_erased_since`), as a retry of a failed chunk write is: a turn's label that
+moved stores no evidence row and no chunk and notes `projection_skipped`, and the retry
+gives its failure up as `label_erased`. A source worker's `put_batch` stores each entry's
+label state right before the bulk write stores its rows, past the page fetches and the
+embedding call (`SourceBatch.before_store`), so a moved entry refuses the batch there with
+nothing stored.
 
 Everything else the write decides runs on the target: its key lock, blacklist, conflict
 check, dedupe, policies and checks. The conflict check and dedupe weigh a write against
@@ -7556,18 +7569,34 @@ merged since, and the residue census does not count them, since the requester do
 reach them.
 
 A write whose label was computed before the bump is refused once the incarnation moved
-([storing a labelled write](#storing-a-labelled-write)), but one that read the
-incarnation before the bump can still store its row after the step read what the name
-reaches. So the namespace's residue census reads the reached rows again as the step reads
-them and counts those the request's plan admits that are still stored
-(`label_reach.residue`): the rows of each table the step erases from
-(`steps_labels.count_reached`), the document versions at an address no hold covers, and
-under the Postgres authority the heads (`steps_pg.count_pg_reached`), each as
-`label_reached:<table>`. A count fails the erasure's try and reopens `label_reached.erase`,
-whose next run erases them. An episode is not counted, since a version that stays may
-still carry its label. For a completed namespace erasure,
-`loom erasure-re-verify --completed-since` counts them too, and with `--resume` runs the
-step again under the request's plan ([maintenance](../operations/maintenance.md#erasure)).
+([storing a labelled write](#storing-a-labelled-write)): it checks where it stores its
+label state, and a writer whose insert comes long after checks again right before the
+insert. A write that checked right before the bump can still store its row after the step
+read what the name reaches, and so can a restore, its reconcile or a declassify rewrite,
+which store the labels rows carry as they are, and a derivation (an embedding, a record, a
+summary) that read a reached row before the step deleted it and copies the row's label.
+So the namespace's residue census reads the reached rows again as the step reads them and
+counts those the request's plan admits that are still stored (`label_reach.residue`): the
+rows of each table the step erases from (`steps_labels.count_reached`), the document
+versions at an address no hold covers, and under the Postgres authority the heads
+(`steps_pg.count_pg_reached`), each as `label_reached:<table>`. A count fails the
+erasure's try and reopens `label_reached.erase`, whose next run erases them. An episode is
+not counted, since a version that stays may still carry its label. A row of such a write
+or derivation stored after the census stays once the erasure completed: that needs its
+check, or its read, and its insert further apart than the erasure's steps from the bump to
+the census. No reader holds its label, and it stays until
+`loom erasure-re-verify --completed-since` counts it for the completed erasure and, with
+`--resume`, runs the step again under the request's plan
+([maintenance](../operations/maintenance.md#erasure)), or a later erasure of the name
+erases it.
+
+A document a content shard holds is reached by neither the step nor its census, though
+its head carries the label (`content.heads`, `label_scope.CONTENT_HEAD_TABLES`): the
+step's document legs take a cell document through the document steps, and a shard's
+document leaves only through that shard's own steps, under its namespace's writer leases
+and document keys ([content shards](content-shards.md)), which an erasure of another
+namespace does not take. Such a document stays, served to no one once the incarnation
+moved, until an erasure of its own namespace drops it.
 
 `namespace.delete`, which keeps the data for a restore, moves no incarnation. A user
 erasure deletes the label sets that hold a person entry of the user, plain, kept or in a
@@ -7677,7 +7706,8 @@ The build before this one stores a write whose label names an earlier incarnatio
 namespace, and its census does not count the reached rows, so while it serves a namespace
 erasure can complete beside such a row, served to no one. `loom erasure-re-verify
 --completed-since` from this build counts it, and with `--resume` erases it
-([rolling upgrades](rolling-upgrades.md), rule 1217).
+([rolling upgrades](rolling-upgrades.md), the rule on label entries an erasure
+replaced).
 
 A build before `label_scope.PER_ITEM_LABEL_MIGRATION` reads a label set by its entries
 alone, so it would serve a row whose label carries items to every reader those entries

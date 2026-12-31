@@ -485,11 +485,12 @@ def _cmd_erasure_re_verify(args: argparse.Namespace) -> int:
     """Re-verify the sagas the ledger holds as `failed`, or with `--completed-since`
     instead the `completed` ones verified since then: the orphan row links, the event
     refs, the rows of the history of shared copies, the parse records, anchors and
-    marks of documents, the lineage edges of mined decisions, the centroids of clustered
-    document copies and the rows of other namespaces an erased name's labels reach that a
-    rollout left (rules 14, 158, 202, 247, 253, 296, 730 and 1217 of
-    docs/architecture/rolling-upgrades.md) and the read receipts that landed after
-    their census (docs/architecture/read-receipts.md). For a saga whose steps name
+    marks of documents, the lineage edges of mined decisions and the centroids of
+    clustered document copies a rollout left (rules 14, 158, 202, 247, 253, 296 and 730 of
+    docs/architecture/rolling-upgrades.md), the rows of other namespaces an erased name's
+    labels reach that a late write left (its rule on label entries an erasure replaced)
+    and the read receipts that landed after their census
+    (docs/architecture/read-receipts.md). For a saga whose steps name
     `chunk_ivf.delete` it counts the clustered copies that erasure may have left computed
     from erased vectors, and `--resume` re-centres each under its namespace's clusters
     lease, then deletes the scope's copy rows written before the census. With `--purge`,
@@ -1457,12 +1458,14 @@ async def _re_verify_speaker(row: Mapping[str, Any], *, resume: bool) -> int:
 
 
 async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
+    from server.erasure.app import label_reach
     from server.erasure.app.saga_steps import erased_scope
     from server.erasure.store import census as erasure_census
     from server.erasure.store import health as erasure_health
     from server.erasure.store import ledger as erasure_ledger
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import stamped
+    from server.erasure.store.rows import RequestRow
 
     rc = 0
     # --completed-since and --purge take the completed sagas instead of the failed ones.
@@ -1528,6 +1531,11 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
                     spellings=spellings,
                     contact_keys=contact_keys,
                 )
+                if scope_type == "namespace":
+                    # The rows of other namespaces its names reach that its plan admits, as
+                    # its census counts them, so a resume runs their step again.
+                    request = cast(RequestRow, dict(row))
+                    census |= await label_reach.residue(str(row["org"]), scope, request)
                 scope_names = len(erasure_mutations.namespaces_of(scope))
         residue = {t.removeprefix("loom."): n for t, n in census.items() if n}
         done = list(row.get("steps_completed") or [])

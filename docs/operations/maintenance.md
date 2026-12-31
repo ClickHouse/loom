@@ -309,11 +309,12 @@ With `--resume` each is re-centred from the rows left, one namespace at a time u
 its clusters lease and beside the documents a legal hold covers, and those rows are deleted
 ([clusters of the coded copy](../architecture/clickhouse.md#clusters-of-the-coded-copy)).
 For a namespace saga it also counts the rows of other namespaces whose labels name an
-erased namespace at an earlier incarnation and that the request's plan admits: a write that
-computed its label before the erasure and stored its row after the saga's
-`label_reached.erase` step read them, which a build whose census did not count them left.
-With `--resume` the saga's `label_reached.erase` step runs again under the request's plan
-([labels](../architecture/labels.md#erasure)).
+erased namespace at an earlier incarnation and that the request's plan admits: those a
+write that checked its label before the erasure, or a derivation that read a reached row
+before the saga's `label_reached.erase` step, stored after the saga's census, and, from a
+build whose census did not count them, those stored after that step read what the name
+reaches. With `--resume` the saga's `label_reached.erase` step runs again under the
+request's plan ([labels](../architecture/labels.md#erasure)).
 A user saga's receipt and credit counts each read every row of the org under the DDL
 deadline (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with `--resume`, when one finds rows,
 its step's delete and a recount read them again: `--org` and `--id` narrow a run. A user

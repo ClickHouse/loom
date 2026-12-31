@@ -6873,7 +6873,12 @@ async def count_pg_reached(org: str, namespace: str, reach: LabelReach) -> dict[
     committed after its read. One statement; a table that holds none is left out."""
     if pg.unstorable(org) or not _storable(namespace):
         return {}
-    row = await pg.fetchrow(_COUNT_REACHED, org, namespace, *reach.args(jsonb=True), *reach.args())
+    # Its own connection, with no statement timeout, as the step's: a large shadow's heads
+    # take as long to count as the step took to read them.
+    async with pg.dedicated(session_class="long") as conn:
+        row = await conn.fetchrow(
+            _COUNT_REACHED, org, namespace, *reach.args(jsonb=True), *reach.args()
+        )
     return {key: int(row[column]) for column, key in PG_REACHED.items() if row and row[column]}
 
 

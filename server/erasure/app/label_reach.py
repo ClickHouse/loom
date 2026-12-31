@@ -139,11 +139,7 @@ async def erase_label_reached(org: str, namespace: str | Sequence[str]) -> int:
     reference = str(row.get("reference") or "")
     erased = left = 0
     with decision_reads():
-        reached = await labels.label_reached_rows(
-            org, names, before=incarnation_at(recorded().timestamp())
-        )
-        for n, r in reached.items():
-            admitted: list[int] | None = None if plan == "org" else plan.get(n) or []
+        for n, r, admitted in await _by_plan(org, names, plan):
             waiting: Mapping[str, Sequence[int]] = {}
             if admitted is None or admitted:
                 taken, waiting = await _erase(org, erasure_id, n, r, admitted, reference=reference)
@@ -164,11 +160,13 @@ async def residue(org: str, namespace: str | Sequence[str], row: RequestRow) -> 
     reached rows the request's plan admits that each other namespace still stores: in each
     table the step erases from, the document versions at an address no hold covers, and
     under the Postgres authority the heads it erases or blanks. None once the step ran, but
-    a row stored after its read, by a write whose label was computed before the names'
-    new incarnation or that stores a label as rows carry it
-    (`labels.record_write`): the census fails the saga with it, and the step runs again.
-    Not counted: an episode, which a version that stays may still carry, and a row the
-    plan leaves, which the step records for `outside`. Nothing without a plan. Decision
+    a row stored after its read by a write that checked its label against the names'
+    incarnations right before the bump and inserted after the read, or that stores a label
+    as rows carry it (`labels.record_write`), or by a derivation that read a reached row
+    before the step: the census fails the saga with it, and the step runs again. A row
+    stored after the census stays (`loom erasure-re-verify --completed-since`). Not
+    counted: an episode, which a version that stays may still carry, and a row the plan
+    leaves, which the step records for `outside`. Nothing without a plan. Decision
     statements."""
     plan = json.loads(str(row.get("detail") or "{}")).get(PLAN_KEY)
     names = label_names(namespace)
@@ -176,11 +174,7 @@ async def residue(org: str, namespace: str | Sequence[str], row: RequestRow) -> 
         return {}
     out: dict[str, int] = {}
     with decision_reads():
-        reached = await labels.label_reached_rows(
-            org, names, before=incarnation_at(recorded().timestamp())
-        )
-        for n, r in reached.items():
-            admitted: list[int] | None = None if plan == "org" else plan.get(n) or []
+        for n, r, admitted in await _by_plan(org, names, plan):
             if admitted == []:
                 continue
             sets, entries = r.label_set_ids, r.entries
@@ -197,6 +191,19 @@ async def residue(org: str, namespace: str | Sequence[str], row: RequestRow) -> 
                 key = f"{REACHED_RESIDUE}{table}"
                 out[key] = out.get(key, 0) + count
     return out
+
+
+async def _by_plan(
+    org: str, names: Sequence[str], plan: Any
+) -> list[tuple[str, labels.Reached, list[int] | None]]:
+    """Each namespace the erased `names` reach (`labels.label_reached_rows`, at every
+    incarnation below the one the erasure gave them) with what it holds of them and the
+    label set ids `plan` (the decoded `PLAN_KEY` of the request's `detail`) admits there:
+    None for every one under an org-wide plan, empty for none."""
+    reached = await labels.label_reached_rows(
+        org, names, before=incarnation_at(recorded().timestamp())
+    )
+    return [(n, r, None if plan == "org" else list(plan.get(n) or [])) for n, r in reached.items()]
 
 
 async def _erase(

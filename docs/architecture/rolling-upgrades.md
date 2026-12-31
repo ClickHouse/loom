@@ -31996,7 +31996,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       entries name, in the statement that reads its target's, and refuses a write with an
       entry of an incarnation that is not its name's current one with 503
       `derivation_pending` before it stores the label set, a removal entry or the row. N-1
-      stores such a write; no reader holds the entry, so its row is served to no one. A
+      stores such a write; no reader holds the entry, so its row is served to no one. N
+      also checks again right before an insert that lands long after its label: a
+      capture's turns stored apart (no evidence row or chunk, `projection_skipped`), their
+      chunks and a retry of them, which N gives up as `label_erased` where N-1 stores the
+      chunks, and a `put_batch`, whose label state N stores right before the batch's rows
+      where N-1 stores it before the page fetches and the embedding call. A
       restore, its reconcile and a declassify rewrite store the labels stored rows carry as
       they are on both builds. N's namespace census counts the rows of other namespaces the
       erased names reach that the request's plan admits, as `label_reached:<table>`, and a
@@ -32009,9 +32014,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       completed namespace erasure it counts those rows and runs `label_reached.erase` again
       under the request's plan. A rollback needs no step.
       `tests/unit/test_record_write.py`, `tests/unit/test_working_memory_pg.py`,
-      `tests/unit/test_label_entries_as_stored.py` and
-      `tests/unit/test_label_reached_erase.py` check N's side; the mixed-version gate does
-      not check this rule.
+      `tests/unit/test_label_entries_as_stored.py`, `tests/unit/test_label_erased_late.py`
+      and `tests/unit/test_label_reached_erase.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

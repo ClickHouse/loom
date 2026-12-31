@@ -24,7 +24,7 @@ from collections.abc import (
 )
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from server.auth import alias_rows, aliases, namespace_labels, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
@@ -222,7 +222,10 @@ async def _step_verify_residue(
     holds, the rows of other namespaces its label names reach that the plan admits
     (`label_reach.residue`), and leaves what the bucket does with an erased original
     (`holder["bucket"]`) and how many mirrors it reached (`holder["mirrors"]`, the ones
-    `erased_scope` added) for the receipt."""
+    `erased_scope` added) for the receipt. A namespace scope without its `row` raises
+    before any count: a census that left those rows out could pass over them."""
+    if scope_type == "namespace" and row is None:
+        raise ValueError("a namespace census needs its request row")
     spellings = await census_spellings(org, scope_type, scope_value)
     per_table = await erasure_census.residue_census(
         org,
@@ -234,8 +237,7 @@ async def _step_verify_residue(
     if scope_type == "namespace":
         counts, holder["bucket"] = await erasure_census.bucket_census(org, scope_value)
         per_table.update(counts)
-        if row is not None:
-            per_table.update(await label_reach.residue(org, scope_value, row))
+        per_table.update(await label_reach.residue(org, scope_value, cast(RequestRow, row)))
         holder["mirrors"] = mirrors_reached(scope_value)
     holder["per_table"] = per_table
     holder["count"] = sum(per_table.values())
