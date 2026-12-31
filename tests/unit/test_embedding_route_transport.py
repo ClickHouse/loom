@@ -1,6 +1,7 @@
 """The transport of an org's embedding route (`server.clients.embedding_route`): an
 address vetted and pinned, the org's key the only credential, the deployment's model and
-dimensions sent, and anything but the vectors asked for a failure in Loom's own words."""
+dimensions sent under the connect setting and the call's timeout, and anything but the
+vectors asked for a failure in Loom's own words."""
 
 from __future__ import annotations
 
@@ -585,6 +586,26 @@ def test_a_verification_takes_no_gate_and_no_pooled_client(monkeypatch) -> None:
             await asyncio.wait_for(transport.post(unpooled, ["a"]), 1)
 
     asyncio.run(while_the_route_is_busy())
+
+
+@pytest.mark.parametrize("pooled", [True, False])
+def test_a_request_takes_the_connect_setting_to_connect_and_the_calls_timeout_for_the_rest(
+    monkeypatch, pooled: bool
+) -> None:
+    """A route's call and a verification's alike: `embedding_route_connect_timeout_s` to
+    reach the endpoint, the call's own timeout to write, to read and to wait for a
+    connection."""
+    endpoint = _Endpoint()
+    _install(monkeypatch, endpoint)
+    monkeypatch.setattr(settings, "embedding_route_connect_timeout_s", 0.75)
+    _post(_call(timeout_s=7.0, pooled=pooled), ["a"])
+    [request] = endpoint.requests
+    assert request.extensions["timeout"] == {
+        "connect": 0.75,
+        "read": 7.0,
+        "write": 7.0,
+        "pool": 7.0,
+    }
 
 
 def test_a_process_holds_as_many_reply_buffers_as_its_setting_fits(monkeypatch) -> None:
