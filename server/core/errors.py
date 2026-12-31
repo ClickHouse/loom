@@ -3033,7 +3033,10 @@ class BackendUnavailableError(LoomServerError):
     refusal is `retryable`. `person.remove` answers it with `reason: "erasure_unfinished"`
     and a 30 s wait when an erasure it started failed, or handed what was left to recovery
     near its deadline: the message names the erasure, whose receipt erasure.status reads,
-    and no namespace was released. Send the removal again; each step repeats harmlessly.
+    and the release after it did not run. When its erasure fails or refuses before it
+    answers, the wait is the refusal's own, or 1 s when it names none. Send the removal
+    again, for each spelling the message names when it names them; each step repeats
+    harmlessly.
 
     A call whose rate limiter failed answers it with `reason: "rate_limiter_unavailable"`
     and a 5 s wait while `ratelimit_on_error` refuses such calls (its default): nothing ran.

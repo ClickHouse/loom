@@ -3068,38 +3068,48 @@ the set-back reads the source, it reads under the namespace's directory row lock
 whole restore of the source is unfinished, and if one is, ends the move `source_lost`, as
 that restore keeps no copy of a namespace placed elsewhere (below), and reads nothing from
 the source, whose service may be gone. So two whole restores whose shards are the sources of
-each other's moves both go on once both run rows are written. Once the set-back started, it
-refuses a source shard that is not `active` (`content_directory.check_set_back`), or, where
-a whole restore of it wrote its run row meanwhile, refuses until the restore runs again,
-which then ends the move. It reads this in the transaction that turns the row `restoring`
-and again in the one that places it on the source, under a share lock on the source's
-registry row. A whole restore writes its run row under that row's lock before it reads the
-shard's namespaces, so it finds the namespace placed back, or the set-back refuses. A
-restore of one org on the source is no bar: it restores only the namespaces the directory
-places there, which the set-back's is not until it ends. A later restore of the source from
-a backup that started before the set-back ended replays the namespace's logs from an hour
-before the flip. The source copy is fenced whether it is `draining` or still `active`, as it
-is where the flip committed and its `draining` row did not land. The source copy has one
-owner: the set-back reads the move's step under the namespace's directory row lock, in the
-transaction that turns the row `restoring`, and the drop's claim takes that lock and refuses
-a row that no longer serves from the target. The claim also reads the target's registry row
-under a share lock and waits while a restore of the target, whole or of the namespace's org,
-is unfinished, so a restore whose run row came first sets the namespace back, however often
-it is run again. A namespace whose drop the run claimed first is left to the restore, which
+each other's moves both go on once both run rows are written. Where none is unfinished and
+the source does not answer the read, the set-back refuses with the error and names the
+source's whole restore, which goes into another warehouse, as the lost one's does not answer
+either ([restore](#restore)). The restore run again goes on once the source answers, or ends
+the move once that whole restore has written its run row. A source that answers the read
+with an error is not lost: the error fails the run. Once the set-back started, it refuses a
+source shard that is not `active` (`content_directory.check_set_back`), or, where a whole
+restore of it wrote its run row meanwhile, refuses until the restore runs again, which then
+ends the move. It reads this in the transaction that turns the row `restoring` and again in
+the one that places it on the source, under a share lock on the source's registry row. A
+whole restore writes its run row under that row's lock before it reads the shard's
+namespaces, so it finds the namespace placed back, or the set-back refuses. A restore of one
+org on the source is no bar: it restores only the namespaces the directory places there,
+which the set-back's is not until it ends. A later restore of the source from a backup that
+started before the set-back ended replays the namespace's logs from an hour before the flip.
+The source copy is fenced whether it is `draining` or still `active`, as it is where the
+flip committed and its `draining` row did not land. The source copy has one owner: the
+set-back reads the move's step under the namespace's directory row lock, in the transaction
+that turns the row `restoring`, and the drop's claim takes that lock and refuses a row that
+no longer serves from the target. The claim also reads the target's registry row under a
+share lock and waits while a restore of the target, whole or of the namespace's org, is
+unfinished, so a restore whose run row came first sets the namespace back, however often it
+is run again. A namespace whose drop the run claimed first is left to the restore, which
 refuses a backup that started before the flip of such a move when it writes its run row,
 while the namespace serves from the shard (`content_moves.check_backup`): only the target
 and its backups since the flip hold what the move copied. A whole restore points a claimed
 move at the shard it restored into, in the transaction that sets the target `replaced`
-(`content_moves.retarget`), and the run goes on with the drop from there. A run that finds
-the namespace set back, or being set back, writes nothing on the source copy. A restore of
-one org ends there when every namespace it had on the shard was set back, without restoring
-the backup. A backup of the target taken before a flip holds what the move had copied and no
-`placement` row of it, so a whole restore of the target also deletes the rows of every id
-that no `placement` row there names, without reading the move's row, which an org's deletion
-deletes. A move onto a target a whole restore closed does not flip; once the restore
-replaced the target, a move onto it that had not flipped ends at its next run, which aborts
-it under the namespace's leases and starts a new one, or at a namespace erasure, and neither
-reaches the lost shard.
+(`content_moves.retarget`), and the run goes on with the drop from there. No worker runs a
+move, so the restore's report and its dry run name each such namespace (`moves_to_finish`):
+its source copy stays, and every erasure batch of it writes there, until `loom content move`
+runs the move again. They read the claimed moves on the shard the move points at, so a run
+stopped after that transaction and started again names it too, and keep those that flipped
+by the time the backup started, so neither names a move that flipped onto the new shard
+after that transaction. A run that finds the namespace set back, or being set back, writes
+nothing on the source copy. A restore of one org ends there when every namespace it had on
+the shard was set back, without restoring the backup. A backup of the target taken before a
+flip holds what the move had copied and no `placement` row of it, so a whole restore of the
+target also deletes the rows of every id that no `placement` row there names, without
+reading the move's row, which an org's deletion deletes. A move onto a target a whole
+restore closed does not flip; once the restore replaced the target, a move onto it that had
+not flipped ends at its next run, which aborts it under the namespace's leases and starts a
+new one, or at a namespace erasure, and neither reaches the lost shard.
 
 **The source lost.** After the flip the namespace serves from the target, but until the drop
 every erasure batch of it also writes on the source copy, so a source that does not answer

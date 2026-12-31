@@ -18,15 +18,16 @@ back beside a parked row under its model is deleted and the parked row kept; a n
 drop took after the run read it is refused, and one whose row was deleted since is left out;
 a whole shard's restore ends each flipped move off it, and deletes what a move copied onto
 it before a flip, the move's row there or not; a move does not flip onto it while it runs,
-and after it a move whose target it replaced ends and the namespace moves again; a restore
-of one org on a move's target, from a backup older than the flip, keeps the namespace's rows
-there once a whole restore of the source ended the move before its drop's claim, and a whole
-restore of the target takes that backup and names the namespace; a set-back refuses a source
-that is not `active` or whose whole restore started while it replayed, and the target's
-restore run again ends the move and keeps the namespace; restores of one org, or whole ones,
-on two shards whose moves cross both end, whole ones whether or not the lost shards answer
-and without what only the sources' backups held; and a restore of the source from a backup
-taken before a set-back replays the namespace from the flip."""
+and after it a move whose target it replaced, unflipped or with its drop claimed, ends and
+the namespace moves again; a restore of one org on a move's target, from a backup older than
+the flip, keeps the namespace's rows there once a whole restore of the source ended the move
+before its drop's claim, and a whole restore of the target takes that backup and names the
+namespace; a set-back refuses a source that is not `active`, one that does not answer,
+naming its whole restore, or one whose whole restore started while it replayed, and the
+target's restore run again ends the move and keeps the namespace; restores of one org, or
+whole ones, on two shards whose moves cross both end, whole ones whether or not the lost
+shards answer and without what only the sources' backups held; and a restore of the source
+from a backup taken before a set-back replays the namespace from the flip."""
 
 from __future__ import annotations
 
@@ -1045,6 +1046,112 @@ async def test_a_moves_target_restored_whole_loses_what_the_move_copied_and_the_
         await _drop(report.target)
 
 
+async def test_a_move_whose_drop_was_claimed_ends_after_a_whole_restore_of_its_target(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A move flipped onto the lost shard and claimed its drop, then stopped before the
+    source's row turned `dropping`. A whole restore of its target from a backup since the
+    flip points the move at the new shard, so its run, with the lost service gone, drops the
+    source copy and ends, and the namespace moves again. A restore stopped once it pointed
+    the move still names it, in its dry run and when it runs again, and no claimed move onto
+    the new shard since."""
+    monkeypatch.setattr(settings, "acl_watermark_max_stale_seconds", 0.2)
+    monkeypatch.setattr(org_lists, "start_check", lambda _entry: None)
+    org = unique_org("cr-claimed")
+    lost, source = shards.pooled
+    entry = await directory_cases.place(org, "moved", source)
+    assert await cw.submit(entry, [_write(entry, FIRST, "first notes")]) == [None]
+
+    async def backed_up(_run: Any, _backup: str) -> str:
+        return ""
+
+    claim = content_move._claim_drop
+
+    async def claimed_then_stopped(run: Any) -> str:
+        assert await claim(run) == ""
+        raise ConnectionError("the run stopped after its claim")
+
+    monkeypatch.setattr(content_move, "_backed_up", backed_up)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(content_move, "_claim_drop", claimed_then_stopped)
+        with pytest.raises(ConnectionError):
+            await content_move.move(org, "moved", lost)
+    assert await _moves(org) == {"moved": ("dropping", False)}
+    on_source = await content_directory.writer_client(source)
+    assert (await _placed(on_source, entry))[0] == "draining"
+    # The backup the claim waited for, taken since the flip.
+    await _backed_up(monkeypatch, lost)
+    # The dry run and the report name the namespace whose move still drops its source copy.
+    assert (await content_restore.plan(lost))["moves_to_finish"] == [f"{org}/moved"]
+
+    async def stopped(_lost: Any) -> str:
+        raise ConnectionError("the run stopped before its last step")
+
+    # The run stops after the transaction that pointed the move at the new shard.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(content_restore, "_drop_lost", stopped)
+        with pytest.raises(ConnectionError):
+            await content_restore.restore_shard(lost)
+    # A new process, as a dry run is, reads the lost shard `replaced`.
+    content_directory.clear()
+    # Another org's move onto the new shard, stopped once it claimed its drop: the restore
+    # did not point it, so neither its dry run nor the run started again names it.
+    run = await restore_store.open_run(lost, "")
+    assert run is not None
+    other = unique_org("cr-claimed-other")
+    elsewhere = await directory_cases.place(other, "other", source)
+    assert await cw.submit(elsewhere, [_write(elsewhere, FIRST, "other notes")]) == [None]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(content_move, "_claim_drop", claimed_then_stopped)
+        with pytest.raises(ConnectionError):
+            await content_move.move(other, "other", run.target)
+    assert await _moves(other) == {"other": ("dropping", False)}
+    assert (await content_restore.plan(lost))["moves_to_finish"] == [f"{org}/moved"]
+
+    report = await content_restore.restore_shard(lost)
+
+    try:
+        assert report.moves_to_finish == [f"{org}/moved"]
+        target = await pg.fetchval("SELECT target FROM loom.content_moves WHERE org = $1", org)
+        assert target == report.target
+        writer = content_directory.writer_client
+
+        async def gone(shard_id: int) -> ch.ContentShardClient:
+            if shard_id == lost:
+                raise ConnectionError("the target shard is lost")
+            return await writer(shard_id)
+
+        monkeypatch.setattr(content_directory, "writer_client", gone)
+        # The run waits this and the directory caches' staleness bound before the source's
+        # row turns `dropping`.
+        monkeypatch.setattr(settings, "ch_timeout_read_s", 1.0)
+        content_directory.clear()
+        moved = await content_move.move(org, "moved")
+        assert (moved.target, moved.step) == (report.target, "dropping")
+        assert moved.waiting.startswith("the source shard's masking pass")
+        assert (await _placed(on_source, entry))[0] == "dropping"
+        await content_masking.mask_shard(source, content_masking.Result())
+        assert (await content_move.move(org, "moved")).step == "dropped"
+        assert await _moves(org) == {"moved": ("dropped", True)}
+        [back] = await content_directory.org_entries(org, ["moved"])
+        assert (back.state, back.shard_ids()) == ("active", (report.target,))
+        assert (await _current(back, FIRST)).state == "live"
+        # The ended move holds the namespace no longer: a new one starts.
+        await _copied_to(back, source)
+        steps = await pg.fetch(
+            "SELECT step, target, ended_at IS NOT NULL AS ended FROM loom.content_moves "
+            "WHERE org = $1 ORDER BY started_at",
+            org,
+        )
+        assert [(r["step"], r["target"], r["ended"]) for r in steps] == [
+            ("dropped", report.target, True),
+            ("copied", source, False),
+        ]
+    finally:
+        await cw.shut_down()
+        await _drop(report.target)
+
+
 @dataclasses.dataclass(frozen=True)
 class _Moved:
     """An org's namespace `moved` moved from shard `source` onto shard `target`, which holds
@@ -1132,7 +1239,7 @@ async def test_a_moves_target_restored_after_its_source_keeps_what_the_move_copi
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(content_directory, "writer_client", gone)
-        with pytest.raises(ConnectionError):
+        with pytest.raises(ShardRefused, match="once a whole restore of it has started"):
             await content_restore.restore_org(target, org)
     assert await _run_row(target, org) == {"step": "started", "target": 0}
     restored_source = await content_restore.restore_shard(source)
@@ -1214,6 +1321,42 @@ async def test_a_set_back_onto_a_source_being_restored_whole_ends_the_move(
     assert await _moves(org) == {"moved": ("source_lost", True)}
     assert await _run_row(target, org) == {"step": "done", "target": 0}
     await _served_whole(org, target, ("moved", "kept"))
+
+
+def _source_refused(org: str, source: int) -> str:
+    """The refusal of a set-back whose source shard is lost and does not answer."""
+    return (
+        f"shard {source}, the source of the move of '{org}/moved', does not answer (the "
+        "shard is lost): run this restore again once it answers, or, if its service is lost, "
+        f"once a whole restore of it has started (`loom content restore --shard {source} "
+        "--warehouse <another warehouse> --apply`, with --writer to register that warehouse "
+        "and, on ClickHouse Cloud, --backup; docs/architecture/content-shards.md#restore)"
+    )
+
+
+async def test_a_set_back_whose_source_does_not_answer_names_the_sources_whole_restore(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both shards of a move flipped before its drop's claim are lost, and no restore of the
+    source runs. The target's whole restore refuses at its set-back, naming the source's
+    whole restore, and leaves the move and the namespace as they were."""
+    m = await _moved_after_backups(shards, monkeypatch, "cr-silent")
+    org, source, target = m.org, m.source, m.target
+    writer = content_directory.writer_client
+
+    async def gone(shard_id: int) -> ch.ContentShardClient:
+        if shard_id in (source, target):
+            raise ConnectionError("the shard is lost")
+        return await writer(shard_id)
+
+    monkeypatch.setattr(content_directory, "writer_client", gone)
+    with pytest.raises(ShardRefused) as refused:
+        await content_restore.restore_shard(target)
+    assert str(refused.value) == _source_refused(org, source)
+    assert await _moves(org) == {"moved": ("flipped", False)}
+    content_directory.clear()
+    [served] = await content_directory.org_entries(org, ["moved"])
+    assert (served.state, served.shard_ids()) == ("active", (target,))
 
 
 async def test_a_source_restored_from_a_backup_taken_before_a_set_back_keeps_every_write(
@@ -1316,10 +1459,11 @@ async def test_whole_restores_of_two_shards_end_the_moves_between_them(
 async def test_whole_restores_of_two_lost_shards_end_the_moves_between_them(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """As above, with neither lost shard's service answering. The target's restore fails
-    reading the source copy while no restore of the source runs; the source's restore then
-    ends the move onto it before it reads the target, and its own move as it replaces the
-    shard; and the target's restore run again ends. Both moves end `source_lost`."""
+    """As above, with neither lost shard's service answering. The target's restore refuses
+    at the source copy while no restore of the source runs, naming that restore; the
+    source's restore then ends the move onto it before it reads the target, and its own move
+    as it replaces the shard; and the target's restore run again ends. Both moves end
+    `source_lost`."""
     m = await _moved_after_backups(shards, monkeypatch, "cr-cross-lost", crossed=True)
     org, source, target = m.org, m.source, m.target
     writer = content_directory.writer_client
@@ -1330,8 +1474,9 @@ async def test_whole_restores_of_two_lost_shards_end_the_moves_between_them(
         return await writer(shard_id)
 
     monkeypatch.setattr(content_directory, "writer_client", gone)
-    with pytest.raises(ConnectionError):
+    with pytest.raises(ShardRefused) as refused:
         await content_restore.restore_shard(target)
+    assert str(refused.value) == _source_refused(org, source)
     assert await _moves(org) == {"moved": ("flipped", False), "kept": ("flipped", False)}
     restored: dict[int, int] = {}
     try:

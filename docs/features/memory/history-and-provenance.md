@@ -930,12 +930,18 @@ stored case-folded.
 An attestation made before review records were kept, by a server build that writes
 none, or restored by `namespace.restore`, reads `confirmed` at once: a read folds it as
 an `upgrade` record of the attestation's actor, and the `decision_cascade` worker stores
-that record. A decision holds at most 500 records; past that, `memory.verify` and
-`decision.review` answer 422 `review_history_full` and the decision reads `unconfirmed`. Record it again with
-`decision.record` to review it. A read that could not fold a decision's records names
-`decision_trust: review_records_unread` (or `review_records_over_cap`, past the limit)
-in `degraded` and serves it `unconfirmed`; the dashboard and `loom review show` then say
-the decision's reviews could not be read instead of labelling it.
+that record. A decision holds at most 500 records; past that, `memory.verify`,
+`stewardship.review` and `decision.review` answer 422 `review_history_full` and the
+decision reads `unconfirmed`. For a decision stored in its namespace's derived shadow,
+the limit counts the records the caller reads: past 500 of every record of the decision
+but not of those, a review is taken and folded from the records every reader of the
+decision reads, except a withdraw that would reopen it, which answers 422
+`review_history_full`; the decision's status there moves only towards `rejected`. Record
+it again with `decision.record` to review it. A read that could not fold a decision's
+records names `decision_trust: review_records_unread` (or `review_records_over_cap`,
+past the limit) in `degraded` and serves it `unconfirmed`; the dashboard and
+`loom review show` then say the decision's reviews could not be read instead of
+labelling it.
 
 A review writes its record, then what the records ask of the decision: its status, its
 quote's edges and the attestation. When a later write fails, a retry finishes it (a
@@ -1234,17 +1240,18 @@ personal detail that leaked into an earlier version.
 
 Such a record holds the fields its version's text was built from, so it is deleted with
 the version: `memory.record.history` of that record returns nothing. `records_deleted`
-counts the deleted records the caller's labels admit, as a record read judges them: by
-the removal entries each record carries, and by those of its writer's newest memory row at
-the key. A record they hide is deleted all the same. It is 0 for any other memory. A later
+counts the deleted records the caller's labels admit, as a record read judges them: by the
+removal entries each record carries, and by those of its writer's newest memory row at the
+key. A record they hide is deleted all the same. It is 0 for any other memory. A later
 call, a repeat included, also deletes and counts the records an earlier call kept for the
 live head of that time. The redacted version row stays as the marker. A record and the row
 its record op writes with it are stored in the namespace itself: a write of a decision's
 or another kind's row under a label apart from the namespace is refused
-(`label_too_wide`), and so is a copy of one (`memory.copy_to`, `memory.cross_promote`, a
-copy rule's run) whose label would store it apart. A `memory.consolidate` summary or a
-`namespace.restore` can still store such a row in the derived shadow, where it pairs with no
-record. A record goes with the version it was written with among the key's versions under
+(`label_too_wide`), a `memory.move` of one included, and so is a copy of one
+(`memory.copy_to`, `memory.cross_promote`, a copy rule's run) whose label would store it
+apart. A `memory.consolidate` summary or a `namespace.restore` can store such a row in the
+derived shadow, where it pairs with no record.
+A record goes with the version it was written with among the key's versions under
 the target, found by its stamp and the text it states, once that version is redacted, by
 this call or an earlier one, and is not of the live head's run of copies. The record of a
 version no redaction scrubbed stays even when it states the redacted text. A record that
