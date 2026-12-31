@@ -762,9 +762,11 @@ order:
    after step 2 may have registered a namespace, been given a `personal-…` one or been
    granted one while the call ran. An own namespace this read finds is erased under one
    more erasure id, released and followed by one more revocation, as in steps 4 to 6, and a
-   shared one is listed in `shared_owned`. A sign-in after this step is a new arrival: a
-   repeat of the removal finds the person by what that token made, and deprovisioning them
-   at the identity provider stops it.
+   shared one is listed in `shared_owned`. The release of the person's account has untied
+   their email from them by then, so a 503 for this erasure, or a 403 for such a namespace
+   (below), names the spelling that owns it: send the removal again for that spelling. A
+   sign-in after this step is a new arrival: a repeat of the removal finds the person by
+   what that token made, and deprovisioning them at the identity provider stops it.
 
 The erasures run before the release: the release clears the owner that finds the person's
 own namespaces and the address that ties their spellings, which a retry and a resumed
@@ -776,8 +778,9 @@ namespace, and a repeat no longer finds the namespace, or answers 404 once the p
 nothing. So send the removal again, and unless its answer lists the namespace in `released`,
 release it with `/v1/admin/claim_release` (the dashboard's **Release a namespace claim**, on
 the Users page). A person's own namespace that is restricted and holds no grant of the
-caller's is refused with 403 before any step, or before its erasure when step 7 finds it:
-the org admin grants itself access to it, then removes the person.
+caller's is refused with 403 before any step: the org admin grants itself access to it,
+then removes the person. One that step 7 finds is refused before its erasure, and the 403
+names the spelling to send the removal again for.
 `dry_run: true` answers what the call would revoke and erase, with every count 0, and
 changes nothing; the dashboard lists those namespaces before it asks to confirm.
 

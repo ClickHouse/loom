@@ -1186,6 +1186,17 @@ admin releases it with `/v1/admin/claim_release`. The 503 of the second revocati
 fails as well, names the namespace too, and the op is not idempotent, so no SDK resends a
 503 and hides it behind the retry's answer.
 
+After the second revocation the person's grants are revoked again and their namespaces read
+again: a token they got after the first cutoff, by signing in before the release or from an
+upstream minter, may have registered a namespace, been given a `personal-…` one or been
+granted one while the call ran. An own namespace this read finds is refused with 403 when an
+org-wide read hides it from the caller, as before the first step, and otherwise erased under
+one more erasure id, released and followed by one more revocation; a shared one is listed in
+`shared_owned`. By then the release of the person's account has untied their email from
+them, so a retry no longer finds a namespace owned under it: that 403, and the 503 of an
+erasure of this read's namespaces that did not complete, name the spelling that owns each,
+which the org admin sends the removal again for.
+
 The spellings are those a verified email or a verified alias ties to the person
 (`aliases.verified_tie`), never one only an unverified email ties. A revocation by an
 operator reaches those too, where reaching further fails closed, but a removal also erases
@@ -1208,15 +1219,20 @@ the person's handle and verified addresses from the org for good, an operator's 
 alone. Whether the person may sign in to the org again stays with its identity provider and
 its sign-in settings, which the removal leaves unchanged. The erasures run before the
 release because the release clears the owner that finds the person's own namespaces and the
-address that ties their spellings: a retry after a failure in between finds both. The
-`user_id` erasure of `erase_rows` is `erasure.request`'s, whose steps read the spellings
-again at each step and on resume. What the person wrote into shared namespaces stays, as
-the namespace's content, and so does a shared namespace they own, with their name as its
-owner until an org admin gives it another; the answer names both (`memories_written_left`,
-`shared_owned`). A SCIM `DELETE` ends the person's access the same way, grants included
-(`account_lifecycle.revoke_grants`, bound to `person_remove.revoke_grants`), but erases and
-releases nothing and leaves the org admin row: the provider re-creating the user brings the
-account back, which an erasure would not.
+address that ties their spellings: a retry after a failure in between finds both. The second
+read comes after the last revocation, which ends every token the person got before it: what
+such a token made is in place by then, and a token issued later belongs to a new arrival,
+whom a repeat of the removal finds by what it made and deprovisioning at the identity
+provider stops. So one more round is enough, with no loop. It runs after the account's
+release, so a retry no longer ties the person's email to them, and its refusals name the
+owner to remove instead. The `user_id` erasure of `erase_rows` is `erasure.request`'s, whose
+steps read the spellings again at each step and on resume. What the person wrote into shared
+namespaces stays, as the namespace's content, and so does a shared namespace they own, with
+their name as its owner until an org admin gives it another; the answer names both
+(`memories_written_left`, `shared_owned`). A SCIM `DELETE` ends the person's access the same
+way, grants included (`account_lifecycle.revoke_grants`, bound to
+`person_remove.revoke_grants`), but erases and releases nothing and leaves the org admin
+row: the provider re-creating the user brings the account back, which an erasure would not.
 
 ### The gate
 

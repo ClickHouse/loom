@@ -13,11 +13,10 @@ its second read, run in this process with the release wrapped to make that call.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import secrets
 import time
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
@@ -26,11 +25,10 @@ import pytest
 
 from server.auth import account_lifecycle, revocation
 from server.auth.jwt import mint_token
-from server.core import pg, pg_mirrors
 from server.identity.app import person_remove
 from server.knowledge.app.connected_accounts import stop_subjects
 from tests.integration import _in_process
-from tests.integration._resources import unique_org
+from tests.integration._resources import mirror_sender, unique_org
 from tests.integration._spawn import loom_server
 
 _SECRET = secrets.token_urlsafe(48)
@@ -229,27 +227,6 @@ def test_a_member_cannot_remove_a_person(base: str) -> None:
     assert any(r["subject"] == person for r in rows), rows
 
 
-@contextlib.asynccontextmanager
-async def _mirror_sender() -> AsyncIterator[None]:
-    """Under the Postgres authority a registry write waits for its row to land in the
-    mirror, and a test's own database has no sender process: one runs beside the test."""
-
-    async def send() -> None:
-        while True:
-            for table in pg_mirrors.tables():
-                await pg_mirrors.send_pass(table)
-            await asyncio.sleep(0.1)
-
-    pump = asyncio.create_task(send()) if pg.enabled() else None
-    try:
-        yield
-    finally:
-        if pump is not None:
-            pump.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await pump
-
-
 async def test_a_namespace_registered_while_the_removal_runs_goes_too(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -263,7 +240,7 @@ async def test_a_namespace_registered_while_the_removal_runs_goes_too(
     def token(sub: str, namespaces: list[str], role: str, **kw: Any) -> str:
         return mint_token(sub, org, namespaces, [role], is_service_account=False, **kw)
 
-    async with _in_process.served(monkeypatch) as http, _mirror_sender():
+    async with _in_process.served(monkeypatch) as http, mirror_sender():
 
         async def ok(op: str, bearer: str, **body: Any) -> dict[str, Any]:
             headers = {"Authorization": f"Bearer {bearer}"}
@@ -284,7 +261,7 @@ async def test_a_namespace_registered_while_the_removal_runs_goes_too(
 
         async def release_claim(**kw: Any) -> Any:
             if kw["namespace"] == person:
-                # Issued past the first cutoff, as a sign-in now would issue it.
+                # Issued past the first cutoff, as a sign-in a few seconds later would be.
                 at = int(revocation.from_now_on().timestamp())
                 later = token(person, [made], "writer", issued_at=at)
                 # A task of its own, so its request's context stays out of the removal's.
