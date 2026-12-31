@@ -1426,11 +1426,9 @@ correction's or a tracker item's document), `served_heads` (`knowledge.search` a
 `search.query` at a past time, `run.reliance`) with `served_document_heads`
 (`knowledge.citations.check`, a proposal's document source and the citation checks of
 `memory.proposals`, `memory.proposal_decide`, `curator.status`, the corrections and a
-`memory.set` that cites a document), `served_documents` (`knowledge.bulk_add`, a
-decision's evidence windows) and `knowledge.dataset_approve`, which reads the target's
-whole document (`documents.get_one`), first and again under the source's claim. Each
-decides by the rule of the reads at keys (`request_work.withhold_store_parts_under`),
-before the read, whatever it finds: a scope
+`memory.set` that cites a document) and `served_documents` (`knowledge.bulk_add`, a
+decision's evidence windows). Each decides by the rule of the reads at keys
+(`request_work.withhold_store_parts_under`), before the read, whatever it finds: a scope
 whose condition reads a label column, one that leaves out a target's row carrying a removal
 its caller does not hold among them, holds the request's store figures back, and so does
 the plain filter where the org may hold a labelled row. `loom.documents` sorts by namespace
@@ -1452,10 +1450,12 @@ the matches `knowledge.source.locate` answers, the purpose lines of a `code.draf
 index page, and through `document_reads.document_heads` the documents a schema check and a
 suite pin read), `documents.admitted_heads` (`knowledge.source.held`, citation credits, and
 `document_state.stored_at`, which holds before its scan of the namespace's addresses),
-`documents.known_uris`, `documents.revision_heads` and `knowledge.dataset_get`, which reads
-the whole document. `knowledge.get` holds before it starts its reads of the address
-(`document_reads._current_answer`): its marks read takes the parse record and open marks
-there, and its own read and its drafts' read check the withhold first. A withheld address
+`documents.known_uris`, `documents.revision_heads`, and `knowledge.dataset_get` and
+`knowledge.dataset_approve`, which read the whole document (`documents.get_one`), the
+approval first and again under the source's claim. `knowledge.get` holds before it starts
+its reads of the address (`document_reads._current_answer`): its marks read takes the
+parse record and open marks there, and its own read and its drafts' read check the
+withhold first. A withheld address
 answers before the document read and the drafts' label check that would hold, so without
 the hold a hidden document there that carries a withheld source's tag would leave the
 request's figures in where an address that holds nothing holds them back. Each holds for a list of no
