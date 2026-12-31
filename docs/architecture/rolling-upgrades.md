@@ -29709,24 +29709,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_copy_rule_run.py` check N's side, and the mixed-version gate
       does not check this rule.
 
-1140. **A skip index lands one release after the `FINAL` reads without exact mode ignore
-      it.** A statement that sends `use_skip_indexes_if_final_exact_mode = 0` reads, under
-      `FINAL`, only the granules each skip index of the tables it reads keeps, part by
-      part. Every version of a key shares its sort-key values, so an index on sort-key
-      columns cannot skip a version of a key the read keeps; an index on another column
-      can skip the granule of the newest version and let `FINAL` keep an older one. So a
-      skip index on a column of `loom.memory` outside its sort key needs an entry in
+1140. **A skip index outside the sort key lands one release after the `FINAL` reads
+      without exact mode ignore it.** A statement that sends
+      `use_skip_indexes_if_final_exact_mode = 0` reads, under `FINAL`, only the granules
+      each skip index of the tables it reads keeps, part by part. Every version of a key
+      shares its sort-key values, so an index on sort-key columns cannot skip a version of
+      a key the read keeps; an index on another column can skip the granule of the newest
+      version and let `FINAL` keep an older one. So a skip index on a column of
+      `loom.memory` outside its sort key needs an entry in
       `naming.MEMORY_UNKEYED_INDEXES`, which `naming.MEMORY_FINAL_SKIPS_RESERVED` sends as
-      `ignore_data_skipping_indices`, and a first such index on another table these reads
-      take under `FINAL` needs such a list on them. A migration that adds such an index
-      ships one release after every such statement first ignores its name, and the name
-      reaches `main` before the line of that earlier release is cut, since a patch carries
-      no migration. ClickHouse ignores a listed name the table lacks, so N-1 and N answer
-      alike while a list runs ahead of the schema. With the name and the migration in one
-      release, N-1 would read N's index with its old list and could serve an older version
-      of a key. The same order holds for the list of any other statement that sends exact
-      mode off. `tests/unit/test_reserved_namespace_index.py` checks that the list names
-      every unkeyed index of `loom.memory` and that the other tables the reads sending
+      `ignore_data_skipping_indices`, and a first such index on another table the reads
+      sending `naming.FINAL_SKIPS_RESERVED` take under `FINAL` needs such a list on them.
+      A migration that adds such an index ships one release after every such statement
+      first ignores its name, and the name reaches `main` before the line of that earlier
+      release is cut, since a patch carries no migration. ClickHouse ignores a listed name
+      the table lacks, so N-1 and N answer alike while a list runs ahead of the schema.
+      With the name and the migration in one release, N-1 would read N's index with its
+      old list and could serve an older version of a key. The same order holds for the
+      list of any other statement that sends exact mode off.
+      `tests/unit/test_reserved_namespace_index.py` checks that the list names every
+      unkeyed index of `loom.memory` and that the other tables the reads sending
       `naming.FINAL_SKIPS_RESERVED` take under `FINAL` have none, and its message names
       this order. Review checks the order and the other such reads; the mixed-version gate
       does not check this rule.
