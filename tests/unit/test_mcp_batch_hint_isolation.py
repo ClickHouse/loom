@@ -27,6 +27,7 @@ from server.identity.domain.read_scope import (
     bind_request_read_filters,
     request_read_filters,
 )
+from server.llm import cache as llm_cache
 from server.observability import consumer, ledger, run_context, traffic_class
 from server.transport import mcp, mcp_call, mcp_outcome, mcp_primer
 from tests.unit.nesting_transports import IDENT, probe, tool, wire
@@ -275,6 +276,26 @@ def test_a_later_entrys_steps_before_its_dispatch_take_no_earlier_entrys_state()
     entries = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": get} for i in (1, 2)]
     asyncio.run(mcp._dispatch_batch(entries, dispatch))
     assert seen == [("", None, None, "")]
+
+
+def test_a_later_entry_starts_with_none_of_the_memory_keys_an_earlier_entry_published() -> None:
+    """A cached model response lists the memory keys its context has published
+    (`llm.cache.current_window_keys`), and a `memory.ask` publishes those of its window.
+    A batch's later entry starts with none, so a model response it caches lists the keys
+    of its own entry alone."""
+    seen: list[tuple[str, ...]] = []
+
+    async def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
+        seen.append(llm_cache.current_window_keys())
+        if req["id"] == 1:
+            # What a served `memory.ask` whose window lists `k2` leaves on the task.
+            llm_cache.set_window_keys(["k2"])
+        return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
+
+    get = {"name": "loom_memory_get", "arguments": {"memory_key": "k"}}
+    entries = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": get} for i in (1, 2)]
+    asyncio.run(mcp._dispatch_batch(entries, dispatch))
+    assert seen == [(), ()]
 
 
 class _Addressed(BaseModel):
