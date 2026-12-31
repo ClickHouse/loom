@@ -10,13 +10,22 @@ same draft.
 
 The seam, the documents in memory and the counting are `test_hidden_head_write_work`'s.
 
+The draft is decided before the removal and written after it: a draft refused (a limit, a
+conflict with the author's own draft) removes nothing, and a removal refused (a hold
+placed since the claim, a head moved, an unfinished erasure) writes no draft. While an
+unfinished erasure holds a document write of the target back, a draft under a scope that
+may leave out the target's documents is refused wherever its address.
+
 A defect these fail on: a draft stored while the hidden head stays live, which reads
 outdated against it everywhere; a write that stores another author's open draft there
-outdated, or reads its text to do so, as counted work; and a dry run that reads the hidden
-document's anchor rows, or keeps its open marks in the draft's `keeps_open`."""
+outdated, or reads its text to do so, as counted work; a dry run that reads the hidden
+document's anchor rows, or keeps its open marks in the draft's `keeps_open`; a hidden
+document removed under a draft that is then refused, or a draft written over one that
+stays; and a draft refused by an unfinished erasure only where a hidden document stood."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -24,6 +33,8 @@ import pytest
 
 from server.core import label_scope
 from server.core.datetimes import naive_utc_now_ms
+from server.core.errors import LegalHoldError, LoomServerError
+from server.erasure.domain import stored_hold
 from server.knowledge.api.models_knowledge import (
     KnowledgeBulkAddInput,
     KnowledgeBulkAddOutput,
@@ -35,9 +46,11 @@ from server.knowledge.app.drafts import live_of
 from server.knowledge.app.mark_writes import WavePlan
 from server.knowledge.domain import document_review, drafts, marks
 from server.knowledge.domain.marks import Mark, PartChange
-from server.knowledge.store import document_drafts
+from server.knowledge.store import document_drafts, erasure_hold
+from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.documents import DocumentRow
+from server.knowledge.store.pg_documents import HeadMoved
 from tests.unit.document_store_fake import DocumentWrites
 from tests.unit.test_hidden_head_write_work import (
     AHEAD_NS,
@@ -45,6 +58,7 @@ from tests.unit.test_hidden_head_write_work import (
     PLAIN,
     REMOVAL,
     THEIRS,
+    Sent,
     _counted,
     _draft,
     _emptied,
@@ -72,7 +86,13 @@ def _drafted(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
     return switch
 
 
-async def _upsert(uri: str = URI) -> KnowledgeUpsertOutput:
+OTHER = "kb/other.md"  # another address of the target, which holds nothing
+EARLIER = "# Mine\n\nMy earlier text.\n"
+
+
+async def _upsert(
+    uri: str = URI, *, content: str = MINE, expected_revision: int | None = None
+) -> KnowledgeUpsertOutput:
     """The code drafter's write of its text at `uri` in the target: a draft at a new
     address (`drafts.creates`)."""
     return await writes.handle_knowledge_upsert_op(
@@ -81,16 +101,18 @@ async def _upsert(uri: str = URI) -> KnowledgeUpsertOutput:
             namespace=NS,
             source_uri=uri,
             title="Mine",
-            content=MINE,
+            content=content,
             agent=drafts.CODE_DRAFT_AGENT,
+            expected_revision=expected_revision,
         )
     )
 
 
-async def _bulk(uri: str = URI) -> KnowledgeBulkAddOutput:
-    """The code drafter's bulk add of one entry at `uri`, which the batch holds."""
-    entry = {"source_uri": uri, "title": "Mine", "content": MINE}
-    body = {"org": ORG, "namespace": NS, "entries": [entry], "agent": drafts.CODE_DRAFT_AGENT}
+async def _bulk(uri: str = URI, *more: str, content: str = MINE) -> KnowledgeBulkAddOutput:
+    """The code drafter's bulk add of an entry at `uri` and at each of `more`, which the
+    batch holds."""
+    entries = [{"source_uri": u, "title": "Mine", "content": content} for u in (uri, *more)]
+    body = {"org": ORG, "namespace": NS, "entries": entries, "agent": drafts.CODE_DRAFT_AGENT}
     return await writes.handle_knowledge_bulk_add_op(KnowledgeBulkAddInput.model_validate(body))
 
 
@@ -307,3 +329,221 @@ async def test_a_bulk_draft_over_a_hidden_head_removes_it_and_holds_as_at_an_emp
     assert [o.model_dump(exclude={"draft_id"}) for o in out.outcomes or ()] == [
         o.model_dump(exclude={"draft_id"}) for o in first.outcomes or ()
     ]
+
+
+def _plain(out: Any, seam: _Seam) -> str:
+    """`out` as JSON, each draft id the seam holds replaced: the two worlds' drafts differ
+    in their ids alone."""
+    text = json.dumps(out.model_dump(mode="json"), sort_keys=True)
+    for r in seam.tables["document_drafts"]:
+        text = text.replace(str(r["draft_id"]), "-")
+    return text
+
+
+async def _outcome(seam: _Seam, op: Callable[[], Awaitable[Any]]) -> tuple[str, Sent]:
+    """What `op` answers (`_plain`), or the refusal it raises, and the statements it
+    sent."""
+    start = len(seam.sent)
+    try:
+        out, _ = await _sent(seam, op)
+    except LoomServerError as e:
+        whole = getattr(e, "whole_namespace", None)
+        return f"{type(e).__name__}: {e} {sorted(e.extra.items())} {whole}", seam.sent[start:]
+    return _plain(out, seam), seam.sent[start:]
+
+
+def _written(seam: _Seam) -> list[dict[str, Any]]:
+    """The drafts of the write's text at the address."""
+    return seam.newest("document_drafts", lambda r: (r["source_uri"], r["content"]) == (URI, MINE))
+
+
+Op = Callable[..., Awaitable[Any]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # a removal would run its delete effects
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("op", [_upsert, _bulk], ids=["upsert", "bulk"])
+@pytest.mark.parametrize("why", ["limit", "own-draft"])
+async def test_a_refused_draft_over_a_hidden_head_removes_nothing(
+    monkeypatch: pytest.MonkeyPatch, op: Op, why: str
+) -> None:
+    """Fails when a write judged a draft over a live document its writer is not served
+    removes that document while its draft is refused: past the author's drafts limit, or
+    as a conflict with the author's own open draft there. Nothing is stored, the document
+    stays live, and the write answers and counts as at an address that holds nothing,
+    with no private work."""
+    docs, seam, names, _ = await _world(monkeypatch, op)
+    if why == "limit":
+        monkeypatch.setattr(drafts, "AUTHOR_DRAFTS_MAX", 0)
+
+    async def run(hidden: bool) -> tuple[str, Sent]:
+        if why == "own-draft":  # the author's open draft, of an address that held nothing
+            await op(content=EARLIER)
+        if hidden:
+            names[NS][URI] = _theirs(removed=True)
+        return await _outcome(seam, op)
+
+    said, over_hidden = await run(hidden=True)
+    head, written = names[NS][URI], _written(seam)
+    _emptied(docs, seam, names)
+    first, at_empty = await run(hidden=False)
+    assert head.superseded_at is None
+    assert written == []
+    assert not any(private for _, private in over_hidden)
+    assert said == first
+    assert _counted(over_hidden) == _counted(at_empty)
+
+
+def _erasure_unfinished(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An erasure of the target is unfinished: the ledger lists it at every read."""
+
+    async def hold(org: str, namespace: str, *, what: str, sessions: Any = (), **_: Any) -> None:
+        listed = [{"scope_type": "namespace", "scope_value": NS}]
+        stored_hold.refuse_held(listed, namespace, sessions, what=what)
+
+    monkeypatch.setattr(erasure_hold, "hold", hold)
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # a removal would run its delete effects
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("op", [_upsert, _bulk], ids=["upsert", "bulk"])
+async def test_an_unfinished_erasure_refuses_a_draft_whatever_its_address_holds(
+    monkeypatch: pytest.MonkeyPatch, op: Op
+) -> None:
+    """Fails when, while an erasure of the target is unfinished, a write judged a draft
+    under a scope that may leave out the target's documents is refused only over a live
+    document its writer is not served (whose removal the erasure refuses) and stored at
+    an address that holds nothing, so the answer tells the two apart; a bulk call whose
+    entries are all drafts too. Both are refused alike before anything is decided, and
+    the document stays live."""
+    docs, seam, names, _ = await _world(monkeypatch, op)
+    _erasure_unfinished(monkeypatch)
+    names[NS][URI] = _theirs(removed=True)
+    said, over_hidden = await _outcome(seam, op)
+    head, written = names[NS][URI], _written(seam)
+    _emptied(docs, seam, names)
+    first, at_empty = await _outcome(seam, op)
+    assert said.startswith("ErasureUnfinished: A document write waits")
+    assert head.superseded_at is None
+    assert written == _written(seam) == []
+    assert said == first
+    assert _counted(over_hidden) == _counted(at_empty)
+
+
+def _tombstone_refused(monkeypatch: pytest.MonkeyPatch, refusal: Callable[[], Exception]) -> None:
+    """The store refuses the tombstone of the address's document with `refusal`, met since
+    the write's claim: a hold placed since, a head moved since, an erasure recorded
+    since."""
+    one, many = documents_repo.insert_one, documents_repo.insert_many
+
+    def refuses(rows: Any) -> bool:
+        return any(r["superseded_at"] is not None and r["source_uri"] == URI for r in rows)
+
+    async def insert_one(row: Any, **kw: Any) -> Any:
+        if refuses([row]):
+            raise refusal()
+        return await one(row, **kw)
+
+    async def insert_many(rows: Any, *a: Any, **kw: Any) -> Any:
+        if refuses(rows):
+            raise refusal()
+        return await many(rows, *a, **kw)
+
+    monkeypatch.setattr(documents_repo, "insert_one", insert_one)
+    monkeypatch.setattr(documents_repo, "insert_many", insert_many)
+
+
+_REFUSALS: dict[str, Callable[[], Exception]] = {
+    "held since": lambda: LegalHoldError("on hold", namespace=NS, held=[URI]),
+    "moved": lambda: HeadMoved(URI),
+    "moved, guarded": lambda: HeadMoved(URI),
+    "erasure since": lambda: stored_hold.unfinished("A document delete", whole_namespace=True),
+}
+_ANSWERS = {
+    "held since": "ValidationError: ",
+    "moved": "HeadMoved: ",
+    "moved, guarded": "{",
+    "erasure since": "ErasureUnfinished: A document write waits",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the removal's delete effects would run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("why", list(_REFUSALS))
+async def test_a_draft_whose_removal_is_refused_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """Fails when a write judged a draft over a live document its writer is not served,
+    whose removal the store refuses after the claim, writes its draft: over a document
+    that stays live a draft of a new address reads outdated to every reader. The write is
+    refused as one that stores its row is: 422 `row_key_held` for a hold placed since,
+    HeadMoved (409) for a moved head, a guarded write's `conflict`, and the write's own
+    wording of an unfinished erasure; no draft is written."""
+    _, seam, names, _ = await _world(monkeypatch, _upsert)
+    live = names[NS][URI] = _theirs(removed=True)
+    _tombstone_refused(monkeypatch, _REFUSALS[why])
+    guard = 0 if why == "moved, guarded" else None
+    said, _ = await _outcome(seam, lambda: _upsert(expected_revision=guard))
+    assert said.startswith(_ANSWERS[why])
+    if why == "held since":
+        assert "('reason', 'row_key_held')" in said
+    if why == "moved, guarded":
+        assert json.loads(said)["outcome"] == "conflict"
+    assert names[NS][URI] == live
+    assert _written(seam) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the batch's removal would run its delete effects
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+async def test_a_bulk_draft_whose_removal_is_refused_writes_nothing_and_the_others_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a bulk entry judged a draft over a live document its caller is not
+    served, whose removal the store refuses after the claims, has its draft written, or
+    when that refusal keeps the batch's other drafts from being written. The entry answers
+    as a single write whose removal a hold placed since refuses (422 `row_key_held`), and
+    the entry at an address that holds nothing holds its draft."""
+    _, seam, names, _ = await _world(monkeypatch, _bulk)
+    live = names[NS][URI] = _theirs(removed=True)
+    _tombstone_refused(monkeypatch, _REFUSALS["held since"])
+    out, _ = await _sent(seam, lambda: _bulk(URI, OTHER))
+    by_uri = {o.source_uri: o for o in out.outcomes or ()}
+    refused = by_uri[URI].refused
+    assert refused is not None and refused.reason == "row_key_held"
+    assert by_uri[OTHER].outcome == "draft"
+    assert names[NS][URI] == live
+    assert _written(seam) == []
+    (other,) = seam.newest("document_drafts", lambda r: r["source_uri"] == OTHER)
+    assert (other["content"], other["state"]) == (MINE, "open")
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects would run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+async def test_a_bulk_draft_over_a_hidden_head_deleted_before_holds_as_at_an_empty_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a bulk entry judged a draft over a document its caller is not served,
+    deleted before, holds a draft other than an empty address holds, answers otherwise,
+    or stores that document's open draft, another author's, outdated in its counted work:
+    the delete's effects outdate it. Nothing is removed."""
+    docs, seam, names, _ = await _world(monkeypatch, _bulk)
+    hidden = names[NS][URI] = _theirs(removed=False)
+    theirs = _draft(hidden)
+    seam.tables["document_drafts"].append(theirs)
+    said, over_hidden = await _outcome(seam, _bulk)
+    (after,) = seam.newest("document_drafts", lambda r: r["draft_id"] == theirs["draft_id"])
+    (mine,) = _written(seam)
+    _emptied(docs, seam, names)
+    first, at_empty = await _outcome(seam, _bulk)
+    (fresh,) = _written(seam)
+    assert after["state"] == "open"
+    assert _state(mine, hidden) == "open"
+    assert _stored(mine) == _stored(fresh)
+    assert said == first
+    assert not any(private for _, private in over_hidden)
+    assert _counted(over_hidden) == _counted(at_empty)

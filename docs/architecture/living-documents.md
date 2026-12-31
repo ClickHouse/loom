@@ -1098,10 +1098,11 @@ out `replaces` and drops the line names nothing live and publishes unreviewed. T
 run's three lists are the marks' parts the publish would clear (`clears`), the marks it
 would leave open (`keeps_open`) and the commits it would anchor at (`anchor_commits`).
 The same insert writes `outdated` on the stale open drafts it read. Over a document its
-writer is not served, a live one is removed first, as a write that stores its row removes
-it, and the draft is then decided as at an address that holds nothing: only the author's
-own drafts there are judged, and the dry run plans over no parse record and no open mark
-([labels](labels.md)). `knowledge.bulk_add`
+writer is not served, the draft is decided as at an address that holds nothing: only the
+author's own drafts there are judged, and the dry run plans over no parse record and no
+open mark. A live such document is removed after the draft is decided and before it is
+written, as a write that stores its row removes it, and only under a draft the write
+answers stored ([labels](labels.md)). `knowledge.bulk_add`
 decides its entries the same way through one `drafts.DraftBatch`: one read of every held
 document's drafts, the limits counted across the batch (an entry past them reads nothing
 more), a dry run only for an entry that stores a draft, and one insert of every version

@@ -319,6 +319,13 @@ class DraftBatch:
         ]
         await store.insert([*outdated, *self._new])
 
+    def withdraw(self, source_uris: Collection[str]) -> None:
+        """Drop what `store` decided for `source_uris`, so `flush` writes none of it: the
+        drafts over a head whose removal was refused (`writes._store_bulk_under_claim`).
+        The limits keep them counted for the documents decided after them."""
+        self._new = [r for r in self._new if r.source_uri not in source_uris]
+        self._outdated = {k: v for k, v in self._outdated.items() if k[0] not in source_uris}
+
     async def _rows_of(self, source_uri: str) -> list[DraftRow]:
         if self._rows is None:
             with sequential_reads():
@@ -365,13 +372,11 @@ async def store_draft(
     stamp: Mapping[str, str],
     proposal: Proposal,
     at: datetime,
-    hidden: bool = False,
 ) -> DraftStored | write_outcome.Settled:
-    """`proposal` held as the author's draft of one document (`DraftBatch.store`, over a
-    document the author is not served when `hidden`), under the claim the caller holds,
-    and written."""
+    """`proposal` held as the author's draft of one document (`DraftBatch.store`), under
+    the claim the caller holds, and written."""
     batch = DraftBatch(org, namespace, [source_uri], stamp=stamp, at=at)
-    stored = await batch.store(source_uri, prior, proposal, hidden=hidden)
+    stored = await batch.store(source_uri, prior, proposal)
     await batch.flush()
     return stored
 
@@ -499,7 +504,7 @@ async def _dry_run(
     stamp: Mapping[str, str],
     p: Proposal,
     at: datetime,
-    hidden: bool = False,
+    hidden: bool,
 ) -> _DryRun:
     """The publish of the draft text planned over the live document and its open marks,
     with nothing inserted: the parts it closes, the marks it leaves open and the commit it
