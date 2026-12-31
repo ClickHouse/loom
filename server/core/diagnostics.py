@@ -12,8 +12,9 @@ from contextvars import Context, ContextVar
 from opentelemetry.instrumentation.utils import suppress_instrumentation
 
 _codes_only: ContextVar[bool] = ContextVar("loom_codes_only_diagnostics", default=False)
-# Inside `private_work(logs_after=True)`, outside any private work nested in it: the records
-# `public_log` dropped there, logged once that block ends.
+# Inside `private_work(logs_after=True)` or `private_work(logs_apart=True)`, outside any
+# private work nested in it: the records `public_log` dropped there, logged once that block
+# ends (with `logs_apart`, from an empty context).
 _held: ContextVar[list[logging.LogRecord] | None] = ContextVar(
     "loom_logs_after_private_work", default=None
 )
@@ -84,8 +85,8 @@ def public_only[**P](function: Callable[P, None]) -> Callable[P, None]:
 
 def public_log(record: logging.LogRecord) -> bool:
     """Handler filter: descendants propagate to handlers without root logger filters. A
-    record dropped inside `private_work(logs_after=True)` is held for that block to log
-    when it ends, once however many handlers drop it."""
+    record dropped inside `private_work(logs_after=True)` or `private_work(logs_apart=True)`
+    is held for that block to log when it ends, once however many handlers drop it."""
     try:
         from server.core.request_errors import marked_error
 

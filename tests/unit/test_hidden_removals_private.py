@@ -21,7 +21,6 @@ from typing import Any
 
 import pytest
 
-from server.auth import namespace_labels
 from server.core import ch, governance_journal, label_scope, request_work
 from server.core.logging_config import request_id_var
 from server.memory import store as mr
@@ -144,15 +143,13 @@ def _same_request(hidden: _World, none: _World) -> None:
 
 def _org_labelled(monkeypatch: pytest.MonkeyPatch, labelled: bool) -> None:
     """Whether the org may hold a row not every reader of its namespace reads
-    (`namespace_labels.may_hold_labelled_rows`, which a serving process installs as
-    `label_scope.may_hold_labelled_rows` for the store reads that hold the figures
-    themselves), which alone decides the hold of the store figures."""
+    (`label_scope.may_hold_labelled_rows`), which alone decides the hold of the store
+    figures (`request_work.withhold_store_parts_in`)."""
 
     async def may_hold(org: str) -> bool:
         return labelled
 
-    monkeypatch.setattr(namespace_labels, "may_hold_labelled_rows", may_hold)
-    monkeypatch.setattr(label_scope, "may_hold_labelled_rows", may_hold)
+    monkeypatch.setattr(label_scope, "_labels_possible", may_hold)
 
 
 # ------------------------------------------------------------------------ memory.delete
@@ -452,61 +449,6 @@ async def test_a_failed_retire_of_a_hidden_versions_vectors_is_logged_from_no_re
     assert hidden.apart == ["memory_embeddings tombstone write failed (non-fatal): RuntimeError"]
 
 
-# -------------------------------------------------------------------- the store figures
-
-
-def _set(key: str) -> Callable[[], Awaitable[Any]]:
-    async def call() -> Any:
-        out = await mem.handle_memory_set(_body("written now", key=key))
-        return out.model_dump(include={"tombstoned", "conflict_verdict"})
-
-    return call
-
-
-def _bulk_set(key: str) -> Callable[[], Awaitable[Any]]:
-    from server.memory.api.models_bulk import MemoryBulkSetInput
-    from server.memory.app import bulk_labels
-
-    async def call() -> Any:
-        body = MemoryBulkSetInput(
-            org=ORG, namespace=NS, **WHO, entries=[{"memory_key": key, "value": "written now"}]
-        )
-        out = await bulk_labels.handle_memory_bulk_set_op(body)
-        return [r.conflict_verdict for r in out.written]
-
-    return call
-
-
-@pytest.mark.parametrize("labelled", [True, False], ids=["labelled org", "org with no labels"])
-@pytest.mark.parametrize("op", ["memory.set", "memory.delete", "memory.bulk_set"])
-async def test_the_store_figures_are_held_by_the_org_alone(
-    store: MemoryStore,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    op: str,
-    labelled: bool,
-) -> None:
-    """Fails when a write or delete that reads a key's rows under both names whatever its
-    caller reads keeps the request's store figures (the rows and bytes `Server-Timing` and
-    the ledger row carry) in an org that may hold a labelled row, so they would tell a
-    hidden version from none, or holds them back in an org with no labels, or decides the
-    hold by what the read found: the call over a hidden version and the one over none hold
-    them alike, by the org alone."""
-    from server.memory.app import bulk_set
-
-    monkeypatch.setattr(bulk_set, "get_client", ch.get_client)  # the in-process store's
-    _scope(monkeypatch, served=True)
-    await mem.handle_memory_set(_body("built from r1", label=LABELLED))
-    _scope(monkeypatch, served=False)
-    _org_labelled(monkeypatch, labelled)
-    call = {"memory.set": _set, "memory.delete": _delete, "memory.bulk_set": _bulk_set}[op]
-    running = _Running()
-    hidden = await _call(running, call(KEY), caplog)
-    none = await _call(running, call("never"), caplog)
-    assert hidden.answer == none.answer
-    assert (hidden.withheld, none.withheld) == (labelled, labelled)
-
-
 # ------------------------------------------------------------------------- the copy ops
 
 
@@ -587,22 +529,17 @@ async def test_a_copy_over_a_hidden_version_under_the_other_name_counts_as_one_o
     assert gone == [hidden_version] and hidden.sent == [("tombstone b~derived", False)]
 
 
-@pytest.mark.parametrize("labelled", [True, False], ids=["labelled org", "org with no labels"])
 async def test_a_copy_rule_proposal_over_its_hidden_copy_counts_as_one_over_none(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, labelled: bool
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Fails when a copy rule's proposal, written over the source's earlier copy that
     holds the key under the destination's other name and that the run's caller is not
     served, tombstones that copy as a statement the request counts, or leaves it for after
     the answer, or answers otherwise than a proposal at a key with no copy, but for the id
-    it keeps, the earlier copy's (a residual the labels page names); or when the read of
-    the copy's rows under both names keeps the store figures in an org that may hold a
-    labelled row, or holds them in one with none. The copy is tombstoned before the
-    answer."""
-    _org_labelled(monkeypatch, labelled)
+    it keeps, the earlier copy's (a residual the labels page names). The copy is
+    tombstoned before the answer."""
     from datetime import UTC, datetime
 
-    from server.core import label_scope
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.app import copy_ops
     from server.memory.domain.labels import LabelSet
@@ -676,7 +613,6 @@ async def test_a_copy_rule_proposal_over_its_hidden_copy_counts_as_one_over_none
     none = await _call(running, propose, caplog)
     assert hidden.answer == none.answer and hidden.answer[0] == "applied"
     _same_request(hidden, none)
-    assert hidden.withheld is labelled
     assert gone == [earlier] and ("tombstone u~derived", False) in hidden.sent
 
 

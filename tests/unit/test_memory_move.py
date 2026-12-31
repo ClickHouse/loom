@@ -23,7 +23,7 @@ from fastapi import HTTPException
 
 import server.memory.app.handlers as mem_handlers
 import server.memory.app.move as mv
-from server.core import label_scope, request_work
+from server.core import label_scope
 from server.core.errors import LoomServerError, ValidationError
 from server.core.hashing import served_content_sha256, sha256_value, sha256_value_json
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
@@ -1188,23 +1188,12 @@ def test_a_row_a_marked_move_wrote_keeps_the_chain_after_a_later_version(
 ) -> None:
     """A verify or a pin since the first move dropped the marker from the head: the
     source's history still names the row it came from, so the move marks again. A
-    marker on another row's history at the key does not count. The history is read under
-    both names whatever the caller reads, so in an org that may hold a labelled row the
-    request holds its store figures back."""
-    from tests.unit.test_hidden_removals_private import _org_labelled
-
+    marker on another row's history at the key does not count."""
     first = ("44444444-4444-4444-4444-444444444444", "alert_old")
     h = _Harness(monkeypatch, source=_source())
     moved = _version(_FROM, "sre", memory_id=_SRC_ID, moved_from=first)
     _Edges(monkeypatch, h, versions=[moved, _version(_FROM, "sre", memory_id=_SRC_ID)])
-    _org_labelled(monkeypatch, True)
-
-    async def in_request() -> bool:
-        with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
-            await mv.handle_memory_move(_inp())
-            return request_work.store_parts_withheld()
-
-    assert asyncio.run(in_request())
+    _move(_inp())
     assert _marker(h).endswith(f'\nmoved:{{"id":"{_SRC_ID}","key":"{_FROM}"}}')
 
     h = _Harness(monkeypatch, source=_source())

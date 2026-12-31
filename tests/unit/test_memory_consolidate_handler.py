@@ -23,7 +23,7 @@ from typing import Any
 
 import pytest
 
-from server.core import naming, org_quota, request_work
+from server.core import naming, org_quota
 from server.core.errors import DerivationPendingError, ValidationError
 from server.memory.api.models_admin import ConsolidationsListInput, MemoryConsolidateInput
 from server.memory.app import consolidate
@@ -1363,11 +1363,7 @@ async def test_a_key_live_under_the_other_name_is_taken_unless_the_merge_read_it
     """A key keeps one current version across a namespace and its derived shadow: a live
     row the merge never read under the other name than the summary's, whatever its label,
     takes the model's key as one under the summary's own name does. A merged row there
-    goes with the merge and leaves the key free. The key is read under both names whatever
-    the caller reads, so in an org that may hold a labelled row the request holds its store
-    figures back."""
-    from tests.unit.test_hidden_removals_private import _org_labelled
-
+    goes with the merge and leaves the key free."""
     cluster = _two_row_cluster()
     other = _existing("33333333-3333-3333-3333-333333333333", "pets").model_copy(
         update={"namespace": "n~derived", "label_set_id": 7}
@@ -1386,13 +1382,10 @@ async def test_a_key_live_under_the_other_name_is_taken_unless_the_merge_read_it
         return [other] if memory_key == "pets" else []
 
     monkeypatch.setattr("server.memory.store.live_heads_of_key", _heads)
-    _org_labelled(monkeypatch, True)
     claimed: set[str] = set()
-    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
-        key, head = await consolidate._summary_target(
-            _input(), cluster, "pets", claimed, high=False, namespace="n"
-        )
-        assert request_work.store_parts_withheld()
+    key, head = await consolidate._summary_target(
+        _input(), cluster, "pets", claimed, high=False, namespace="n"
+    )
     own = consolidate._cluster_key("pets", cluster)
     assert (key, head) == ("pets" if merged else own, None)
     assert claimed == {key}

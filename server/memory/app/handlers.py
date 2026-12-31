@@ -1898,9 +1898,8 @@ async def _judge_unserved_apart(row: Any) -> None:
 
 async def _judge_unserved_summaries(row: Any) -> None:
     """Judge the summaries that cite `row`'s key as `_retire_summaries` does, leaving those
-    the caller reads as they are (`leave_served`). It runs as private work, whose warnings
-    are dropped, so a failure raises, for its caller to log from no request as summaries
-    left unjudged."""
+    the caller reads as they are (`leave_served`). A failure raises, for its caller to log
+    from no request as summaries left unjudged."""
     import server.memory.store as memory_repo
 
     await memory_repo.downgrade_consolidated_dependents(

@@ -1013,7 +1013,6 @@ async def _summary_target(
         if key in claimed or (high and over is not None):
             continue
         claimed.add(key)  # before the read: the pass's clusters run concurrently
-        await labels.hold_store_figures(input.org)  # the read takes every label set's rows
         heads = await memory_repo.live_heads_of_key(
             identity,
             key,

@@ -17,8 +17,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.auth import namespace_labels
-from server.core import audit_label, request_work
+from server.core import audit_label
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -1231,30 +1230,6 @@ async def test_a_run_names_a_copy_the_caller_does_not_read_only_for_what_it_wrot
     # The audit row keeps what the caller was told, not what the write judged again.
     assert (subject["refused"], subject["reasons"]) == (1, {"collision": 1, "deferred": 1})
     assert audit_label.FIELD not in subject
-
-
-@pytest.mark.parametrize("labelled", [False, True], ids=["no labels", "labelled org"])
-@pytest.mark.parametrize("hidden", [False, True], ids=["no copy", "a hidden copy"])
-async def test_a_runs_store_figures_are_held_by_the_org_alone(
-    writes: Any, monkeypatch: pytest.MonkeyPatch, labelled: bool, hidden: bool
-) -> None:
-    """The run reads the destination's rows at its candidates' keys under both names,
-    whatever its caller reads, so the request's store figures are held back for an org
-    that may hold a row not every reader reads, and kept for one that holds none, with or
-    without a copy there the caller is not served. Fails when the run holds no figures, so
-    `Server-Timing` counts a hidden copy's rows, or when the hold follows what the read
-    finds."""
-
-    async def may_hold(_org: str) -> bool:
-        return labelled
-
-    monkeypatch.setattr(namespace_labels, "may_hold_labelled_rows", may_hold)
-    writes.read = [_memory("a", content_sha256=H2)]
-    undecided = {"status": "proposed", "tombstoned_at": None}
-    writes.held = [_hidden_copy("a", **undecided)] if hidden else []
-    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
-        await real()
-        assert request_work.store_parts_withheld() is labelled
 
 
 async def test_beside_a_hidden_copy_only_what_the_copy_decides_answers_as_a_collision(

@@ -1255,6 +1255,42 @@ that stored it (`grant_cache.org_value`); until then that replica's answers keep
 figures, as for an org with no labelled row. Private work counts no statement and holds
 nothing back.
 
+The generic reads at exact identity keys take every row there whatever any scope admits,
+and their callers decide what they serve: `reads.memory_rows_by_identity_keys`, which
+writes, refusals, repairs and sweeps read heads through, `live_ids_by_identity_keys`,
+`clickhouse_head_versions`, and `session_writers`, which reads every row of a session. A
+key names its own namespace, a derived shadow's too, and a granule at the edge of a
+target's rows can hold rows of a derived shadow sorted beside it, its own or another
+namespace's, so in an org that may hold a labelled row each of them holds the figures back
+whoever calls (`request_work.withhold_store_parts_in`), and so do the Postgres reads of
+heads that go to the authority directly and judge after
+(`bulk_set._keepers_on_the_authority`, `conflicts._peer_heads`,
+`retrieval.pool._row_values` and the source checks of a promotion, a shared copy and an
+embedding). Inside a request, that holds the figures back for a write's own read of the
+heads it decides on (the admission and fence of `memory.set` and `memory.bulk_set`,
+`memory.delete`, `memory.clear`, `memory.touch`, `memory.reindex`, `memory.promote`,
+`namespace.restore`), for a read whose answer takes a row's class or a count from heads it
+does not judge (`question.ask`, `decision.precedents`, `memory.clean_up`,
+`knowledge.inspect`, an erasure preview), and for a repair that
+`ops.projection_failures.retry` runs. A worker's pass binds a work bag of its own, which
+the check marks too; the pass's status row records its statements whatever the mark, and
+no caller is served from it. A caller that judges the rows by the request's scope passes
+that scope (`judged_under`), which decides as a read under it does
+(`request_work.withhold_store_parts_under`), so a scope whose condition reads a label
+column holds the figures back whatever this replica knows yet of the org's labels: the
+earlier notes `memory.set` lists (`older_notes`), an instructions plan's heads and the
+versions a move left in the shadow (`instructions_plan.read_heads`, `read_moved`), a
+read's check of a session digest's sources (`summary_sources.current_summary_sources`),
+under either authority, and the Postgres reads of `memory.bulk_set`'s keepers, a conflict
+check's peers and a search's values (`bulk_set._keepers_on_the_authority`,
+`conflicts._peer_heads`, `retrieval.pool._row_values`). A scope only adds a hold: under
+the plain filter these callers take the org check as the others do. `namespace.rollback`
+reads and judges the shadow's rows in private work (`namespace_rollback._unseen`), which
+counts nothing. `heads_by_ids`, `own_heads_by_ids` and `served_heads_by_ids` decide by
+their own scope, as above, and `heads_by_ids_for_write` and `settling_heads_by_ids` by the
+org check, before the key read on ClickHouse (`reads._clickhouse_rows_by_ids`), whose own
+org check repeats theirs.
+
 A read of a document by address that serves the caller reads the target's head at each
 address whatever label columns it carries, counted in the request, and judges it by the
 request's scope of the target after the read: `source_claims.served_document`
@@ -4944,9 +4980,10 @@ tombstoned one included.
   the replaced value: the step after the answer sends it beside the row's embed and before
   the row's document (under the Postgres authority once the lanes published the row), as
   private work, so the request sends and counts what a write at a new key does and no
-  `degraded` note names a stub that failed. The step ends no later than at a new key while
-  the provider call outlasts the stub's send, under the Postgres authority the publication
-  and the send, and at most that send later otherwise
+  `degraded` note or line logged with the request id names a stub that failed. The step
+  ends no later than at a new key while the provider call outlasts the stub's send, under
+  the Postgres authority the publication and the send, and at most that send later
+  otherwise
   ([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 - **Protect.** Where only people change what a person pinned or verified, a write is judged
   against the protected version of its key under either name, hidden or served, since it
@@ -4997,35 +5034,37 @@ tombstoned one included.
   time grows by that tombstone. The bound is the process's own and not the verdict steps'
   (`LOOM_MEMORY_SET_VERDICT_STEPS_MAX`): sharing it, a later write would wait for and
   answer its verdict because a hidden tombstone is in flight. A failure to tombstone is
-  logged for the operator and leaves the stored row: writing first means a crash or
-  failure between the two leaves two live versions, which reads resolve by the served one;
-  the reverse order could remove a version without its replacement. Every other write or
-  delete that removes what a key, block, record or address holds under the other name
-  removes a row there the caller is not served on the request, before its answer, as
-  private work (`labels.remove_unserved`): `memory.copy_to`, `memory.cross_promote`, a
-  copy rule's proposal, a share, `memory.record.write`, the working-memory writes and
-  deletes, `knowledge.delete` and `memory.delete` (**Delete**, below); `knowledge.upsert`
-  removes such a document under its own claim before its row, as private work too
-  (**Documents**, below). It runs where the removal of a served row runs, before the
-  answer, so no row written after the answer is at risk from it; a pass with no caller
-  runs it as its own work. Its statements, under the Postgres authority its commits
-  included, count in no `ch` or `pg` part of `Server-Timing`, no figure of the ledger row
-  and no step of the write trace, carry the op alone as their `log_comment` with no
-  request id, and record no span. Its notes reach no `degraded`, and the request's memos
-  it reads and fills are copies, so no later read of the request runs fewer statements for
-  it. What it logs, a failure retiring a removed row's vectors or chunks among it, is
-  logged for the operator once it ends, from no request (`diagnostics.private_work` with
-  `logs_apart`), so the line carries no request id. A failure of the removal itself is
-  logged the same way (`diagnostics.log_apart`), with how many rows stay, and leaves what
-  it did not remove for the key's next write or delete. These reads take a key's, block's,
-  record's or address's rows under both names whatever the caller reads: the pair reads
-  (`labels.key_pair`, `key_pairs`, `record_pair`, `document_pair`), `memory.set`'s read of
-  its key, the working-memory writes' and deletes' reads of their block, the copies' and a
-  copy rule's reads of the destination, and the reads of `memory.consolidate`'s summary
-  key, a move's version chain and the stewardship ops' memory targets. Each holds the
-  request's store figures back where the org may hold a row not every reader of its
-  namespace reads (`namespace_labels.may_hold_labelled_rows`), decided before the read and
-  whatever it finds (`labels.hold_store_figures`): its `Server-Timing` and ledger row
+  logged for the operator, from no request, and leaves the stored row: writing first means
+  a crash or failure between the two leaves two live versions, which reads resolve by the
+  served one; the reverse order could remove a version without its replacement. Every
+  other write or delete that removes what a key, block, record or address holds under the
+  other name removes a row there the caller is not served on the request, before its
+  answer, as private work (`labels.remove_unserved`): `memory.copy_to`,
+  `memory.cross_promote`, a copy rule's proposal, a share, `memory.record.write`, the
+  working-memory writes and deletes, `knowledge.delete` and `memory.delete` (**Delete**,
+  below); `knowledge.upsert` removes such a document under its own claim before its row,
+  as private work too (**Documents**, below). It runs where the removal of a served row
+  runs, before the answer, so no row written after the answer is at risk from it; a pass
+  with no caller runs it as its own work. Its statements, under the Postgres authority its
+  commits included, count in no `ch` or `pg` part of `Server-Timing`, no figure of the
+  ledger row and no step of the write trace, carry the op alone as their `log_comment`
+  with no request id, and record no span. Its notes reach no `degraded`, and the request's
+  memos it reads and fills are copies, so no later read of the request runs fewer
+  statements for it. What it logs, a failure retiring a removed row's vectors or chunks
+  among it, is logged for the operator once it ends, from no request
+  (`diagnostics.private_work` with `logs_apart`), so the line carries no request id. A
+  failure of the removal itself is logged the same way (`diagnostics.log_apart`), with how
+  many rows stay, and leaves what it did not remove for the key's next write or delete.
+  These reads take a key's, block's, record's or address's rows under both names whatever
+  the caller reads: the pair reads (`labels.key_pair`, `key_pairs`, `record_pair`,
+  `document_pair`), `memory.set`'s read of its key, the working-memory writes' and
+  deletes' reads of their block, the copies' and a copy rule's reads of the destination,
+  and the reads of `memory.consolidate`'s summary key, a move's version chain and the
+  stewardship ops' memory targets. Each holds the request's store figures back where the
+  org may hold a row not every reader of its namespace reads, decided before the read and
+  whatever it finds, in the store read it goes through
+  (`request_work.withhold_store_parts_in`, as in
+  [reading labelled rows](#reading-labelled-rows)): its `Server-Timing` and ledger row
   carry no rows or bytes read. What still depends on such a row is listed under
   **Residuals**, below. A proposal retires no fact: it is refused `KEY_HOLDS_FACT` over an
   accepted fact in any version of the key the caller is served, under either name, and an
@@ -5313,18 +5352,18 @@ tombstoned one included.
   out, it removes the hidden documents with their chunks as private work, as a delete
   served a document removes the hidden one beside it. A deleted head the caller is not
   served is left: what its delete left behind, chunks or a dataset snapshot, goes with a
-  delete by a caller served it. The target's legal holds cover the address under both names: the delete
-  checks them before its claim on the address and the target's head, read through the
-  request's label scope, so a head the caller is not served reads as none and a hold
-  reaches a hidden document only by its address, as it reaches a missing one; under the
-  claim it checks them again on the own source tags of a served shadow document, the one
-  it deletes or one it removes with the target's, since a removed one a hold kept would be
-  served next. Its governance records are filed under the target. A document removed
-  unserved goes unjudged and unannounced, and one a hold covers stays and is not named. A
-  failure removing a document the caller is not served is logged from no request and
-  leaves it, so the answer is unchanged. A served document under the other name that stays
-  fails the call, since it would be served next: a hold placed since the check keeps it
-  (423), as do holds that cannot be read (503), a head that moved since its read or one
+  delete by a caller served it. The target's legal holds cover the address under both
+  names: the delete checks them before its claim on the address and the target's head,
+  read through the request's label scope, so a head the caller is not served reads as none
+  and a hold reaches a hidden document only by its address, as it reaches a missing one;
+  under the claim it checks them again on the own source tags of a served shadow document,
+  the one it deletes or one it removes with the target's, since a removed one a hold kept
+  would be served next. Its governance records are filed under the target. A document
+  removed unserved goes unjudged and unannounced, and one a hold covers stays and is not
+  named. A failure removing a document the caller is not served is logged from no request
+  and leaves it, so the answer is unchanged. A served document under the other name that
+  stays fails the call, since it would be served next: a hold placed since the check keeps
+  it (423), as do holds that cannot be read (503), a head that moved since its read or one
   ClickHouse does not hold (409,
   [storage authority](storage-authority.md#knowledge-documents)) and a failure removing
   it. `knowledge.bulk_delete` reads each address under the target and, when the caller's

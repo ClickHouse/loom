@@ -473,7 +473,6 @@ async def _write_block(
     A write whose send may have landed answers 503 with `outcome_unknown` and leaves the
     lease to expire, so nothing reads the block before that send has landed or stopped.
     Every earlier refusal wrote nothing. Under the Postgres authority, `_write_pg`."""
-    await labels.hold_store_figures(input.org)
     if pg.enabled():
         return await _write_pg(input, change, label, keeps_text=keeps_text, ctx=ctx)
     scope = await _scope(input)
@@ -510,7 +509,6 @@ async def _delete_block(input: Any) -> bool:
     With no head served, the rows it removes are tombstoned as private work
     (`_tombstone_unserved`), so the delete sends and counts what it does over a missing
     block. Under the Postgres authority, the rows are deleted in one transaction."""
-    await labels.hold_store_figures(input.org)
     if pg.enabled():
         return await _delete_pg(input)
     scope = await _scope(input)

@@ -305,8 +305,6 @@ async def copy_one(
     store = labels.store_namespace(namespace, label)
     other_name = naming.shadow_of(namespace) if store == namespace else namespace
     keys = [(src.org, n, "-", "-", "-", src.memory_key) for n in (store, other_name)]
-    # The read takes the copy's rows under both names whatever the caller reads.
-    await labels.hold_store_figures(src.org)
     heads = await memory_repo.memory_rows_by_identity_keys(
         keys, ch=ch, sequential=True, include_tombstoned=True
     )
