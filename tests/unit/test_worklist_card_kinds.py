@@ -19,7 +19,7 @@ from pathlib import Path
 from server.identity.api.models_worklist import NamespaceWorklistInput
 from server.memory.domain.link_suggestions import LIST_SCAN
 from server.memory.domain.worklist import KINDS
-from tests.unit._page_lists import record_keys
+from tests.unit._page_lists import field_bound, record_keys
 
 ROOT = Path(__file__).resolve().parents[2]
 _CARD = "frontend/src/views/assistant/cards/WorklistBody.tsx"
@@ -48,15 +48,6 @@ def _heading(kind: str) -> str:
 
 def _flat(text: str) -> str:
     return re.sub(r"\s+", " ", text)
-
-
-def _largest_limit() -> int:
-    """The most rows of one kind a `namespace.worklist` call lists: the upper bound of its
-    `limit`."""
-    held = NamespaceWorklistInput.model_fields["limit"].metadata
-    bounds = [m.le for m in held if hasattr(m, "le")]
-    assert len(bounds) == 1, f"NamespaceWorklistInput.limit has {len(bounds)} upper bounds"
-    return int(bounds[0])
 
 
 def test_the_card_has_a_section_for_every_kind_the_server_declares() -> None:
@@ -109,7 +100,7 @@ def test_the_page_holds_the_most_rows_list_all_reads() -> None:
     """Fails when the op's largest `limit` changes and the dashboard page still gives the
     old one for the rows **List all** reads: where it states the limit, where it says what
     stands under a list short of it, and in its example of a kind cut at it."""
-    limit = _largest_limit()
+    limit = field_bound(NamespaceWorklistInput, "limit", "le")
     page = _flat(PAGE)
     assert f"which reads that kind again, up to the {limit} rows the operation serves" in page
     assert f'more than those reads "Showing the first {limit} of ' in page
