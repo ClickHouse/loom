@@ -4245,11 +4245,11 @@ The To decide tabs, in order:
 - **Other**: what waits in the kinds the Review queue counts that have no tab of their
   own, a section per kind, headed as on the Worklist card (Contradicted by the user,
   Misleading memories, Evidence changed, Possibly stale sections, Possibly stale terms,
-  Stale verifications, Reviews, Draft suite cases, Channels waiting for their notice and
-  Questions). A section says why its rows wait, and each row opens where it is settled: a
-  misleading memory opens [Clean up](#clean-up) at its row. A question is named by its
-  text, as on the Worklist card, and a question whose text could not be read by its
-  inbox. A kind whose count was cut short before it found any is named ("Evidence
+  Stale skill evidence, Stale verifications, Reviews, Draft suite cases, Channels waiting
+  for their notice and Questions). A section says why its rows wait, and each row opens
+  where it is settled: a misleading memory opens [Clean up](#clean-up) at its row. A
+  question is named by its text, as on the Worklist card, and a question whose text could
+  not be read by its inbox. A kind whose count was cut short before it found any is named ("Evidence
   changed: the count was cut short before it found any.").
 
 The Browse tabs, each shown to a role that reads it; an address that names one the role

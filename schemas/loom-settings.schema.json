@@ -8328,7 +8328,7 @@
         "memory_search_abstain_top_sim_scope": {
           "default": "first",
           "type": "string",
-          "description": "Which cosine the abstain gate reads: \"first\" = the fused rank-1 row, \"window\" = the best cosine among returned rows."
+          "description": "The abstain gate reads the first cosine in fused order (\"first\") or the highest cosine (\"window\"). With no cosine, both use the first row's score."
         },
         "memory_search_asserted_boost_scale": {
           "default": 0.03,

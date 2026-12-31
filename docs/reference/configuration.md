@@ -2257,7 +2257,7 @@ memory.search: legs, fusion, ranking and gates.
 | `LOOM_MEMORY_RRF_CODE_SHAPE_HI` | `float` | `0.3` | live | Shape at/above which w_lex == memory_rrf_lexical_weight_floor (code). |
 | `LOOM_MEMORY_RRF_LEXICAL_WEIGHT_FLOOR` | `float` | `0.1` | live | Least weight the RRF adaptive lexical weight gives the lexical leg on a code-shaped query, so it is never fully zeroed. |
 | `LOOM_MEMORY_SEARCH_CHUNK_MIN_SHARE` | `float` | `0.0` | live | Smallest window share verbatim chunks keep when the pool has them. 0.0 = off. |
-| `LOOM_MEMORY_SEARCH_ABSTAIN_TOP_SIM_SCOPE` | `str` | `'first'` | live | Which cosine the abstain gate reads: "first" = the fused rank-1 row, "window" = the best cosine among returned rows. |
+| `LOOM_MEMORY_SEARCH_ABSTAIN_TOP_SIM_SCOPE` | `str` | `'first'` | live | The abstain gate reads the first cosine in fused order ("first") or the highest cosine ("window"). With no cosine, both use the first row's score. |
 | `LOOM_MEMORY_SEARCH_BM25_CODES_MIN_ROWS` | `int` | `1000000` | live | Vector rows a namespace holds past which a bm25_hybrid search that reads it whole takes its fact rows codes first, where that table's fact reads are codes first; 0 = off. |
 | `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` | `int` | `0` | live | `max_threads` of the main fact statement and, under the Postgres authority, of every statement under a scan slot. 0 = no pin (threads follow the marks); unpinned costs more CPU and peak memory per statement. |
 
