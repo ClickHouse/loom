@@ -6746,6 +6746,7 @@ type ContextPackInput struct {
 	SessionBlock         *string           `json:"session_block,omitempty"`
 	OnlySections         *[]string         `json:"only_sections,omitempty"`
 	IncludeDecisions     *bool             `json:"include_decisions,omitempty"`
+	OmitAbstained        *bool             `json:"omit_abstained,omitempty"`
 	ReviewedOnly         *bool             `json:"reviewed_only,omitempty"`
 	DeadlineMs           *int64            `json:"deadline_ms,omitempty"`
 	ScopedEndedSince     Optional[string]  `json:"scoped_ended_since,omitempty"`
@@ -22258,6 +22259,7 @@ type MemorySearchInput struct {
 	EntityType                    Optional[string]   `json:"entity_type,omitempty"`
 	Coverage                      *string            `json:"coverage,omitempty"`
 	SnippetChars                  Optional[int64]    `json:"snippet_chars,omitempty"`
+	OmitBelowThreshold            Optional[bool]     `json:"omit_below_threshold,omitempty"`
 	IncludePerItem                json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
@@ -22313,6 +22315,7 @@ type MemorySearchOutput struct {
 	FallbackBudgetExhausted   *bool                                `json:"fallback_budget_exhausted,omitempty"`
 	FallbackElapsedMs         *int64                               `json:"fallback_elapsed_ms,omitempty"`
 	TypeCheck                 Optional[TypeCheck]                  `json:"type_check,omitempty"`
+	BelowThresholdDropped     Optional[int64]                      `json:"below_threshold_dropped,omitempty"`
 	RetrievalPlan             *string                              `json:"retrieval_plan,omitempty"`
 	RetrievalCostEstimate     *map[string]json.RawMessage          `json:"retrieval_cost_estimate,omitempty"`
 	RetrievalWork             *map[string]json.RawMessage          `json:"retrieval_work,omitempty"`

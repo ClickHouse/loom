@@ -18564,6 +18564,7 @@ class ContextPackInput(TypedDict, total=False):
         ]
     ]
     include_decisions: NotRequired[bool]
+    omit_abstained: NotRequired[bool]
     reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
     scoped_ended_since: NotRequired[Optional[str]]
@@ -18629,6 +18630,7 @@ class ContextPackBody(TypedDict, total=False):
         ]
     ]
     include_decisions: NotRequired[bool]
+    omit_abstained: NotRequired[bool]
     reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
     scoped_ended_since: NotRequired[Optional[str]]
@@ -42737,6 +42739,7 @@ class MemorySearchInput(TypedDict, total=False):
     entity_type: NotRequired[Optional[str]]
     coverage: NotRequired[Literal["summary", "full"]]
     snippet_chars: NotRequired[Optional[int]]
+    omit_below_threshold: NotRequired[Optional[bool]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -42851,6 +42854,7 @@ class MemorySearchBody(TypedDict, total=False):
     entity_type: NotRequired[Optional[str]]
     coverage: NotRequired[Literal["summary", "full"]]
     snippet_chars: NotRequired[Optional[int]]
+    omit_below_threshold: NotRequired[Optional[bool]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -42911,6 +42915,7 @@ class MemorySearchOutput(TypedDict, total=False):
     fallback_budget_exhausted: NotRequired[bool]
     fallback_elapsed_ms: NotRequired[int]
     type_check: NotRequired[Optional["TypeCheck"]]
+    below_threshold_dropped: NotRequired[Optional[int]]
     retrieval_plan: NotRequired[str]
     retrieval_cost_estimate: NotRequired[dict[str, Any]]
     retrieval_work: NotRequired[dict[str, Any]]
