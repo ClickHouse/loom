@@ -5656,7 +5656,9 @@ tombstoned one included.
   which confirms a head owed, unbacked or headless, runs uncounted in a request whatever
   the head is (`documents._confirm`, and the read again of `document_heads`), so a
   target's head the caller is not served adds no counted statement either
-  ([storage authority](storage-authority.md#knowledge-documents)).
+  ([storage authority](storage-authority.md#knowledge-documents)). Those statements leave
+  no span or metric for a served head too, such as the text read of the caller's own head
+  still owed right after its write.
   A worker pass reads for no caller, and counts its reads of a shadow
   where it counts its work. `knowledge.upsert` unions the label of the document its
   caller is served, read before the address's claim since the label decides where the
@@ -5716,9 +5718,9 @@ tombstoned one included.
   any entry whose holder it does not hold, answers as an empty address and takes nothing
   from the hidden row: `not_found`, or `purged` with the cause, time and `doc_id` of the
   address's newest privacy record, which holds no label. It is never restored. The read's
-  bytes, and under the Postgres authority the statements its head takes, would tell such a
-  row from none, so the request holds its store figures back where the org may hold a
-  labelled row (`request_work.withhold_store_parts_in`), decided before the read. A head
+  bytes would tell such a row from none, so the request holds its store figures back where
+  the org may hold a labelled row (`request_work.withhold_store_parts_in`), decided before
+  the read. A head
   that a writer taking no claim stored at the address since the call read it is answered as
   none, as a deleted one is, when the caller is not served it: in the conflict of a guarded
   `knowledge.delete` or `knowledge.bulk_add` entry refused at commit, in a re-delete's

@@ -3738,10 +3738,13 @@ ClickHouse statement (the records and their Postgres reads, the sequential state
 the text of a head newer than ClickHouse's row) runs as private work
 (`documents._confirm`, `ch.uncounted_in_request`), and so does the sequential statement
 of a read of heads alone (`document_heads`): in no `ch` or `pg` part of `Server-Timing`,
-the request's ledger row or its write trace, with the op alone in `log_comment`. The
-read takes a head under every label and its caller judges it after, so a request counts
-the same statements over a head its caller is not served as over an address that holds
-nothing ([labels](labels.md#one-current-version-per-key)). A worker pass counts them.
+the request's ledger row or its write trace, with the op alone in `log_comment`, and
+they leave no span or metric. The read takes a head under every label and its caller
+judges it after, so a request counts the same statements over a head its caller is not
+served as over an address that holds nothing
+([labels](labels.md#one-current-version-per-key)). A served head's statements run so
+too: the text read of the caller's own head still owed right after its write counts in
+no figure of its request and leaves no span. A worker pass counts them.
 
 A source with no head that a lagging replica shows absent is not read again and
 answers `missing`, even when it has an earlier live row, and so does one it shows
