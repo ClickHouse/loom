@@ -11,6 +11,7 @@ remembers."""
 
 from __future__ import annotations
 
+import inspect
 from datetime import datetime, timedelta
 from functools import partial
 from typing import Any
@@ -47,12 +48,15 @@ class _Shadow:
     the shadow's sets 3 and 5: the newest version among the namespace's rows the request
     reads (`namespace_version`), and the newest among the shadow's rows the request may
     read, those of every set it reads and, asked with `kept_sets`, those of its person's
-    kept rows (`readable_shadow_version`)."""
+    kept rows (`readable_shadow_version`). `newest[SHADOW]` is the newest version of the
+    whole shadow, which any shadow write moves and which neither the watermark nor the
+    count key may read: a list that read it would answer or count apart from a world
+    without a write it may not read."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, own: int, shadow: int) -> None:
         from server.core import label_scope
 
-        self.newest = {"team": own}
+        self.newest = {"team": own, SHADOW: shadow}
         self.readable = self.kept = shadow
         self.asked: list[tuple[int, ...]] = []
 
@@ -75,6 +79,7 @@ class _Shadow:
     def write(self, version: int, *, read: bool, kept: bool = False) -> None:
         """A write stored in the shadow alone at `version`: one the request may read with
         `read`, a kept row of its person with `kept`."""
+        self.newest[SHADOW] = version
         if read:
             self.readable = version
         if kept:
@@ -423,8 +428,6 @@ def test_every_caller_of_the_watermark_read_names_its_label_scope() -> None:
     """`label` is a required keyword: a caller that leaves it out fails, rather than
     reading the newest version over the rows its request's removals hide. A read of every
     row passes `label=None`."""
-    import inspect
-
     from server.memory.store import reads
 
     label = inspect.signature(reads.namespace_version).parameters["label"]
