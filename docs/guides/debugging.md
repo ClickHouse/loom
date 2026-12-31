@@ -46,11 +46,13 @@ the caller is served, for a delete of one version of a key of a searchable type
 at the version they read), whose put-back of the chunks that version shares reads rows the
 caller may not be served, and for a blacklist sweep (`blacklist.sweep`, or `blacklist.add`
 with `sweep`), which also removes matches its caller cannot read. They are omitted too for a
-read by key, id or working-memory block, at a past time too, under a label scope that can
-leave a version at the key out, and, in an org that may hold a labelled row, for every such
-read, a write's read of a key's head or versions and a change request's settling included,
-or a knowledge write by address: a namespace's rows share storage granules with the rows of
-the names sorted beside it, a labelled shadow's among them
+read by key, id or working-memory block, at a past time too, and for the read of the document
+`knowledge.get` serves at an address (in `knowledge.get`, `knowledge.outline`,
+`knowledge.synthesize`, `knowledge.bulk_add` or `knowledge.citations.check`, among others),
+under a label scope that can leave a row there out, and, in an org that may hold a labelled
+row, for every such read, a write's read of a key's head or versions and a change request's
+settling included, or a knowledge write by address: a namespace's rows share storage granules
+with the rows of the names sorted beside it, a labelled shadow's among them
 ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). A missing run in
 a named namespace can still show counts.
 
