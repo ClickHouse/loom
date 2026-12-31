@@ -990,6 +990,20 @@ async def test_a_set_back_whose_source_answers_with_an_error_fails_with_it(
     assert raised.value is failure
 
 
+async def test_a_set_back_whose_source_endpoint_is_not_host_port_fails_with_it(
+    source_read: list[BaseException],
+) -> None:
+    # A registry row edited by hand to such an endpoint: the source was never asked, so
+    # nothing shows it lost, and a whole restore of it would delete its copy.
+    source = Shard(4, "pooled", "", "w1", "shard_4", "active", 1 << 40)
+    with pytest.raises(BackendUnavailableError) as routed:
+        content_directory.writer_route(source, Warehouse("w1", "no-port", "no-port"))
+    source_read.append(routed.value)
+    with pytest.raises(BackendUnavailableError) as raised:
+        await restore._set_back(_move())
+    assert raised.value is routed.value
+
+
 def test_the_command_refuses_a_replaced_shards_flags_in_a_dry_run_too(
     warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -7994,6 +7994,9 @@ fn default_curator_last_pass_questions() -> Vec<CuratorQuestionCount> {
 fn default_curator_last_pass_corrections() -> Vec<CuratorCorrectionCount> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_curator_last_pass_counts_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_curator_status_output_last_pass() -> Option<CuratorLastPass> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -8197,6 +8200,9 @@ fn default_curator_request_model() -> String {
 }
 fn default_curator_request_model_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_request_counts_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_curator_opinions_request() -> Option<CuratorRequest> {
     serde_json::from_str("null").expect("schema default")

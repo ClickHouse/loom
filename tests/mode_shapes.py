@@ -166,6 +166,7 @@ _PLAN_CLOSE = "knowledge.corrections.close"
 
 # The changes that take statements off the path, with the release each lands in.
 _HEADS = ("document heads in Postgres", "N+2")
+_HIT_IDS = ("the ids of a search's hits, for their code links, from the Postgres heads", "N+2")
 
 # Why the property keeps a statement.
 _SCAN = "a scan of a projection or of rows only ClickHouse holds"
@@ -185,6 +186,10 @@ P_ALLOWED: tuple[Allowed, ...] = (
     # The document reads of a search, a get, the writers and the heads a proposal cites:
     # read without sequential consistency, since the heads answer for an own write.
     *_allowed((*_DOCUMENT_READERS, _PROPOSED), ["final:documents"], _HEADS),
+    # The read of the hits' code links (`code_links.live_links`) takes the memories' ids from
+    # ClickHouse's copy, which can lack a hit Postgres holds: its links are then not shown.
+    # `code_links.served_heads` reads that copy too, for a hit with a link; no case has one.
+    *_allowed(("memory.search",), ["final:memory"], _HIT_IDS),
     # What a user erasure reads of the user's documents.
     *_allowed(
         (_USER_ERASURE,),
@@ -467,21 +472,6 @@ P_KEPT: tuple[Kept, ...] = (
         _seq("knowledge.app.anchoring.read", "document_parses", "document_open_marks"),
         _CH_ROWS,
     ),
-    # The edges naming a deleted or restored document: the pages built from it.
-    *_kept(
-        ("knowledge.delete",),
-        _seq(
-            "knowledge.app.writes.handle_knowledge_delete",
-            "document_link_targets",
-            "document_links",
-        ),
-        _CH_ROWS,
-    ),
-    *_kept(
-        ("knowledge.restore",),
-        _seq("knowledge.app.restore._restore", "document_link_targets", "document_links"),
-        _CH_ROWS,
-    ),
     # A deleted or restored document's own edges: a delete ends its replaces edges.
     *_kept(
         ("knowledge.delete", "knowledge.restore"),
@@ -575,6 +565,7 @@ P_KEPT: tuple[Kept, ...] = (
         _seq(
             "memory.app.search.handler._admit",
             "entity_summaries",
+            "memory",
             "memory_belief_sources",
             "memory_chunks",
             "memory_code_links",

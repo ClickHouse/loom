@@ -1294,6 +1294,35 @@ async def test_a_step_still_embedding_at_shutdown_is_cancelled_and_queues_the_ro
 
 
 @pytest.mark.asyncio
+async def test_a_step_cancelled_while_it_queues_the_row_has_counted_its_write(
+    monkeypatch,
+) -> None:
+    """Fails when a step cancelled at shutdown while it queues its row for the embedding
+    worker has counted nothing for the write, counted it twice, or ends other than
+    cancelled. The row is stored, so the step counts it before the queue write, the one
+    await of its `finally`."""
+    _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    outcomes = _counted(monkeypatch)
+    queueing = asyncio.Event()
+
+    async def raises(*_: Any, **__: Any) -> None:
+        raise ProviderUnavailableError("the embedder did not answer")
+
+    async def hangs(*_: Any, **__: Any) -> None:
+        queueing.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(set_after_answer, "_set_embed", raises)
+    monkeypatch.setattr(embed_queue, "queue_written", hangs)
+    await write_mod.handle_memory_set(_new())
+    [step] = [t for t in asyncio.all_tasks() if t.get_name() == set_after_answer.VERDICT_STEP]
+    await asyncio.wait_for(queueing.wait(), timeout=2.0)
+    assert await after_write.drain(timeout_s=0.05) == 1
+    assert step.cancelled()
+    assert outcomes == ["created"]
+
+
+@pytest.mark.asyncio
 async def test_drain_cancels_a_verdict_step_and_lets_other_side_effects_run_on() -> None:
     """Only a task scheduled with `cancel_at_drain` is cancelled at shutdown: a graph
     projection still running goes on while the rest of shutdown drains."""

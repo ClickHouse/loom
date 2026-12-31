@@ -46,17 +46,23 @@ def _row(**over: Any) -> dict[str, Any]:
     } | over
 
 
+async def _served_window(ch: RecordingCH) -> list[Edge]:
+    """The edges of the walk's first window where a row may be hidden from the request."""
+    _labels(PLAIN)
+    window = await operator_edges.edge_window("o", "n", after="", rows=10, scope=OWN_USER, ch=ch)
+    return window.edges
+
+
 @pytest.mark.parametrize(
     "read",
     [
         lambda ch: operator_edges.counted_edges("o", "n", ["decisions/db"], ch=ch),
         lambda ch: operator_edges.edges_into("o", "n", ["assumption/pg"], ch=ch),
-        lambda ch: operator_edges.counted_edge_window(
-            "o", "n", after="", end=None, scope=WHOLE_NAMESPACE, ch=ch
-        ),
+        lambda ch: operator_edges.counted_edge_window("o", "n", after="", end=None, ch=ch),
+        lambda ch: _served_window(ch),
         lambda ch: operator_edges.evidence_into("o", "n", ["assumption/pg"], ch=ch),
     ],
-    ids=["counted_edges", "edges_into", "counted_edge_window", "evidence_into"],
+    ids=["counted_edges", "edges_into", "counted_edge_window", "edge_window", "evidence_into"],
 )
 async def test_every_reader_of_as_edge_selects_declared_at(
     read: Callable[[RecordingCH], Awaitable[list[Edge]]],
@@ -241,12 +247,17 @@ def _head(
 
 
 def _edge(
-    from_key: str, *, relation: str = "depends_on", run_id: str = "-", gone: bool = False
+    from_key: str,
+    *,
+    to_key: str = "up",
+    relation: str = "depends_on",
+    run_id: str = "-",
+    gone: bool = False,
 ) -> str:
-    """A `relation` edge of `n` from `from_key` to `up`."""
+    """A `relation` edge of `n` from `from_key` to `to_key`."""
     return (
         "INSERT INTO loom.operator_edges (org, namespace, from_key, to_key, relation, author, "
-        f"run_id, created_at, tombstoned_at) VALUES ('o', 'n', '{from_key}', 'up', "
+        f"run_id, created_at, tombstoned_at) VALUES ('o', 'n', '{from_key}', '{to_key}', "
         f"'{relation}', 'human:a', '{run_id}', '2026-12-01 09:00:00', "
         f"{'now()' if gone else 'NULL'})"
     )
@@ -418,61 +429,62 @@ async def test_where_no_row_can_be_hidden_the_edges_alone_are_read() -> None:
 
 async def _walk_reads(
     rows: list[str], label: LabelScope, scope: ReadFilters = WHOLE_NAMESPACE
-) -> tuple[str | None, list[str], list[str]]:
+) -> tuple[list[tuple[list[str], str | None]], list[str]]:
     """The worklist walk's edge reads of `n` over `rows` under `label` and the read
-    `scope`, a row the request reads at `k2` beside them: where a window of one edge row
-    ends, and the source keys of the window's edges and of the edges into `up`."""
+    `scope`, a row the request reads at `k2` beside them: each window of one edge row and
+    the rest of its key, as its edges' source keys and where it ends, from the first to
+    the one that reaches the end; and the source keys of the edges into `up`."""
     ch = clickhouse_local.LocalCH(
         clickhouse_local.ddl("memory"), clickhouse_local.ddl("operator_edges"), _head("k2"), *rows
     )
     _labels(label)
-    end = await operator_edges.window_end("o", "n", after="", rows=0, scope=scope, ch=ch)
-    window = await operator_edges.counted_edge_window(
-        "o", "n", after="", end=None, scope=scope, ch=ch
-    )
+    windows: list[tuple[list[str], str | None]] = []
+    after: str | None = ""
+    while after is not None:
+        edges, after = await operator_edges.edge_window(
+            "o", "n", after=after, rows=0, scope=scope, ch=ch
+        )
+        windows.append((sorted(e.from_key for e in edges), after))
     into = await operator_edges.edges_into("o", "n", ["up"], scope=scope, ch=ch)
-    return end, sorted(e.from_key for e in window), sorted(e.from_key for e in into)
+    return windows, sorted(e.from_key for e in into)
 
 
 @local_clickhouse
 @pytest.mark.parametrize("form", sorted(HIDDEN))
 async def test_the_walk_takes_no_edge_out_of_a_key_whose_rows_are_hidden(form: str) -> None:
     """Fails when the worklist's walk takes an edge out of a key whose only row the request
-    may not read into a window, into the edges into a key it is asked about, or into
-    where a window ends: its prefilter would count that edge's upstream, which can fill
-    it and cap the answer, and would date the upstream's change from that edge. The reads
-    answer as where the row and its edge were never written, while a request that reads
-    the row walks its edge."""
+    may not read into a window, into where a window ends, or into the edges into a key it
+    is asked about: its prefilter would count that edge's upstream, which can fill it and
+    cap the answer, and would date the upstream's change from that edge, and the walk
+    would read one window more. The reads answer as where the row and its edge were never
+    written, while a request that reads the row walks its edge. A window holds every edge
+    out of its last key (`k3` holds two)."""
     row, hiding, reading, scope = HIDDEN[form]
-    shown = [_head("k3", user=scope.user_id or "-"), _edge("k3")]
-    assert await _walk_reads([row, _edge("k1"), *shown], hiding, scope) == (
-        "k3",
-        ["k3"],
-        ["k3"],
-    )
-    assert await _walk_reads(shown, hiding, scope) == ("k3", ["k3"], ["k3"])
+    shown = [_head("k3", user=scope.user_id or "-"), _edge("k3"), _edge("k3", to_key="up2")]
+    alone = ([(["k3", "k3"], "k3"), ([], None)], ["k3"])
+    assert await _walk_reads([row, _edge("k1"), *shown], hiding, scope) == alone
+    assert await _walk_reads(shown, hiding, scope) == alone
     assert await _walk_reads([row, _edge("k1"), *shown], reading) == (
-        "k1",
-        ["k1", "k3"],
+        [(["k1"], "k1"), (["k3", "k3"], "k3"), ([], None)],
         ["k1", "k3"],
     )
 
 
-async def test_a_window_bound_is_judged_only_where_the_window_would_end() -> None:
-    """The bound's judged read runs only past a read of every edge row that finds a window
-    ending: a namespace with fewer edge rows than a window takes one statement, as where
-    no row can be hidden from the request. The edges into a key read with no scope take
+async def test_a_window_is_one_statement_where_a_row_may_be_hidden() -> None:
+    """Where a row may be hidden from the request, a window and where it ends come from one
+    statement that judges the rows at the edges' keys, so how many statements the walk
+    sends follows the edges the request may read alone; elsewhere a window is the two
+    statements that read the edges alone. The edges into a key read with no scope take
     every edge, as `memory.backlinks` and a move read them."""
-    _labels(LabelScope(targets=("n",), unheld={"n": (LAPSED,)}))
-    ch = RecordingCH().on("FROM loom.operator_edges", [])
-    end = await operator_edges.window_end(
-        "o", "n", after="", rows=100_000, scope=WHOLE_NAMESPACE, ch=ch
-    )
-    assert end is None and len(ch.calls) == 1
-    assert "loom.memory" not in ch.calls[0].sql
-    ch = RecordingCH().on("FROM loom.operator_edges", [{"from_key": "k9"}])
-    await operator_edges.window_end("o", "n", after="", rows=1, scope=WHOLE_NAMESPACE, ch=ch)
-    assert [("loom.memory" in c.sql) for c in ch.calls] == [False, True]
+    for labelled, sent in ((True, 1), (False, 2)):
+        _labels(LabelScope(targets=("n",), unheld={"n": (LAPSED,)}), labelled_org=labelled)
+        ch = RecordingCH().on("FROM loom.operator_edges", [_row()])
+        await operator_edges.edge_window(
+            "o", "n", after="", rows=100_000, scope=WHOLE_NAMESPACE, ch=ch
+        )
+        assert len(ch.calls) == sent
+        assert [("loom.memory" in c.sql) for c in ch.calls] == [labelled] * sent
+        assert ("WITH TIES" in ch.calls[0].sql) is labelled
     ch = RecordingCH().on("FROM loom.operator_edges", [])
     await operator_edges.edges_into("o", "n", ["up"], ch=ch)
     assert "loom.memory" not in ch.calls[0].sql
