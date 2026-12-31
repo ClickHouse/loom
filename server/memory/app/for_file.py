@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from server.code.app.common import repo_relative
 from server.code.domain.anchor import local_name, names_symbol
 from server.code.domain.index.repos import derived_once
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.ch import get_client, statement_timeout, stops_when_cut
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import as_valid_unicode, hash_text
@@ -249,6 +249,28 @@ def _taken_up_sql(names: str, keys: str) -> str:
     for one that names none; a row with no `repo:` tag is read by its path."""
     order = f"{_ORDER_BY}LIMIT {{lim:UInt32}} BY namespace\n"
     return f"{_select(f'{names} AND {_IN_REPO}')}{_naming_file(f'{keys} AND {_IN_REPO}', order)}"
+
+
+async def _held_terms(
+    params: dict[str, Any], org: str, targets: list[str], *, requested: bool = True
+) -> tuple[str, str]:
+    """`label_scope.terms` of the request's scope over `targets` for a read of `loom.memory`,
+    the request's store figures held back by that scope first
+    (`request_work.withhold_store_parts_under`). The read takes the keys that name the file
+    by the names alone and judges each key's newest version after the merge, so the rows
+    and bytes it reads grow with a version its condition leaves out, and a granule at the
+    edge of a target's rows can hold rows of a derived shadow sorted beside it. Decided by
+    the scope and the org before any statement, whatever the read finds. `requested` False
+    renders the scope with no requested version (`label_scope.without_requested`) and holds
+    by that scope."""
+    label = await label_scope.scope(org, targets)
+    if not requested:
+        label = label_scope.without_requested(label)
+    await request_work.withhold_store_parts_under(org, label)
+    return (
+        label_scope.namespaces_sql(label, params, table="loom.memory"),
+        label_scope.key_sql(label, params, table="loom.memory"),
+    )
 
 
 def _whole_bytes() -> int:
@@ -1255,7 +1277,8 @@ async def _rows_for(
     (`links`), their worst state and the commit that put it there.
     `whole_only` keeps decisions and constraints only (the rows printed whole);
     `standing_only` leaves out refuted and set-aside rows; `requested` False reads no
-    version an open publication request lets in (`label_scope.without_requested`)."""
+    version an open publication request lets in (`label_scope.without_requested`). The
+    namespace's scope holds the request's store figures back first (`_held_terms`)."""
     statuses = ["active", "conflicted"] if input.include_conflicted else ["active"]
     params: dict[str, Any] = {
         "org": input.org,
@@ -1271,9 +1294,7 @@ async def _rows_for(
         "include_source_links": int(include_source_links),
         **fact_scope.in_line_params(line),
     }
-    names, keys = await label_scope.terms(
-        params, org=input.org, targets=[namespace], table="loom.memory", requested=requested
-    )
+    names, keys = await _held_terms(params, input.org, [namespace], requested=requested)
     ch = get_client()
     found, read = await asyncio.gather(
         ch.query_all(_namespace_sql(names, _naming_file(keys)), params), linked
@@ -1410,7 +1431,14 @@ async def _linked(
 ) -> dict[str, list[LinkRow]] | None:
     """memory_id -> the links of the `nss` memories to code in `path`, read from the
     trunk links of the repository the call is about (`_request_trunks`). None named: no
-    links. None when the read failed."""
+    links. None when the read failed. The link table carries no label column and sorts by
+    code path before memory namespace, so `code_links.for_paths` reads the links of every
+    memory namespace linked to the file, a shadow's among them: `nss` prunes nothing inside
+    the path's granules. In an org that may hold a labelled row the request holds its store
+    figures back first (`request_work.withhold_store_parts_in`); in one with no labelled
+    row they are kept, and grow with the links of namespaces the caller does not read. The
+    heads of the links found (`current_links`) are read under the scope of `nss`, by which
+    the reads of their rows beside this one hold the figures (`_held_terms`)."""
     from server.memory.app.code_link_reads import current_links, readable_namespaces
     from server.memory.store import code_links
 
@@ -1418,6 +1446,7 @@ async def _linked(
         trunks = _request_trunks(input)
         if not trunks:
             return {}
+        await request_work.withhold_store_parts_in(input.org)
         links = await code_links.for_paths(
             input.org, trunks, [path], namespaces=nss, states=list(code_change.STATE_RANK)
         )
@@ -1581,7 +1610,7 @@ async def _read_own(
     links reach, whatever the number of namespaces: the rows past the head filter, and how
     many it dropped. No private note is one of them: `_private_rows` reads those about the
     request's namespace. None with no such namespace, or with a token that names no
-    principal."""
+    principal. Their scope holds the request's store figures back first (`_held_terms`)."""
     from server.auth.fanout import namespaces_to_search
     from server.memory.app.provenance import writer_actor
     from server.memory.app.search.trace import reader_actors
@@ -1611,7 +1640,7 @@ async def _read_own(
         "include_source_links": 0,
         **fact_scope.in_line_params(line),
     }
-    names, keys = await label_scope.terms(params, org=input.org, targets=mine, table="loom.memory")
+    names, keys = await _held_terms(params, input.org, mine)
     private = record_kinds.private_where("", params)
     names, keys = (" AND ".join([scope, *private]) for scope in (names, keys))
     ch = get_client()
@@ -1743,7 +1772,8 @@ async def _read_taken_up(
     `_supersede_order`, past the head filter, and how many it dropped. A row is read by
     its `files` alone: its links to code are not, so it carries no code state. The
     request's `repo:` tags say which repository's rows are read; its other tags filter
-    the caller's namespace only."""
+    the caller's namespace only. The scope of `namespaces` holds the request's store
+    figures back first (`_held_terms`)."""
     params: dict[str, Any] = {
         "org": input.org,
         "repo_tags": _repo_tags(input),
@@ -1758,9 +1788,7 @@ async def _read_taken_up(
         "include_source_links": 0,
         **fact_scope.in_line_params(line),
     }
-    names, keys = await label_scope.terms(
-        params, org=input.org, targets=namespaces, table="loom.memory"
-    )
+    names, keys = await _held_terms(params, input.org, namespaces)
     private = record_kinds.private_where(private_tag, params)
     names, keys = (" AND ".join([scope, *private]) for scope in (names, keys))
     # The statement ends on ClickHouse at the bound the wait for it has.

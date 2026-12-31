@@ -35,7 +35,7 @@ from functools import partial
 from typing import Any, NotRequired, TypedDict
 
 from server.auth import authz, machines, namespace_rows
-from server.auth.context import caller_in, current_auth, current_caller
+from server.auth.context import caller_in, current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.auth.grant_claims import (
     NotClaimed,
@@ -1258,7 +1258,7 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         raise ValidationError(f"index_namespace: {reason}", code="BAD_NAMESPACE")
     from server.identity.app.namespace import refuse_unreached_name
 
-    await refuse_unreached_name(input.org, namespace, current_caller()[0])
+    await refuse_unreached_name(input.org, namespace, caller_in(input.org))
     await _require_repo_room(input.org)
     await _require_unindexed(input.org, repo, git_remote, branch)
     if await _namespace_taken(input.org, namespace):
@@ -1338,7 +1338,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     from server.identity.app.namespace import refuse_unreached_name
 
     # Before the branch's remote read: a name outside the token's reach costs no job.
-    await refuse_unreached_name(input.org, namespace, current_caller()[0])
+    await refuse_unreached_name(input.org, namespace, caller_in(input.org))
     classification = input.classification
     # code.repo.add never registers a restricted repository open: a maintainer approves each
     # reader. Nor one added by path: an open namespace admits every member of the org at
@@ -1694,7 +1694,7 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
     await _require_retirable(cfg)
     await _take_back_card(cfg)
-    requester = current_caller()[0] or "code.repo.remove"
+    requester = caller_in(input.org) or "code.repo.remove"
     tables = await retire.code_tables_keyed_by_namespace(get_client())
     async with AsyncExitStack() as recorded:
         registry_off, sources_off = await _deactivate_branch(
@@ -1765,7 +1765,7 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
             f"type the repository ({cfg.repo}) in `confirm` to retire every branch of it",
             code="CONFIRM_REQUIRED",
         )
-    requester = current_caller()[0] or "code.repo.remove_all"
+    requester = caller_in(input.org) or "code.repo.remove_all"
     listed = set(input.namespaces)
     mine: list[Any] = []
     for branch in repo_members(input.org, cfg.repo):
@@ -2294,7 +2294,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     from server.code.app.index.gitrepo import is_path_entry
     from server.identity.app.namespace import refuse_unreached_name
 
-    await refuse_unreached_name(input.org, namespace, current_caller()[0])
+    await refuse_unreached_name(input.org, namespace, caller_in(input.org))
 
     if by_path := is_path_entry(src):
         # Before the answer that the branch is indexed, which would name the index of
@@ -3042,7 +3042,7 @@ async def _write_access(
         # the rows under the claims decide. A trunk call asked by the trunk's rows.
         _require_confirm(cfg.namespace, input.confirm)
     ch = get_client()
-    subject, _org = current_caller()
+    subject = caller_in(cfg.org)
     turned_off = False
     # The account claims, then the admins claims a maintainer sync's copies hold, so a
     # copy lands before this change reads the classification or after its write;
@@ -3298,7 +3298,7 @@ async def _write_inheritance(
 
     value = inheritance.YES if want else inheritance.NO
     ch = get_client()
-    subject, _org = current_caller()
+    subject = caller_in(cfg.org)
     preview = None
     async with _access_claims(cfg, trunk):
         current = await reg.live_row(cfg, ch)
@@ -3684,7 +3684,7 @@ async def handle_code_repo_set_source(input: Any) -> Any:
         for qa, t in zip(wanted, targets, strict=True)
         if repo not in tuple(getattr(t, "repos", ()) or ())
     ]
-    subject, _org = current_caller()
+    subject = caller_in(input.org)
     await CodeRepo().set_state(
         input.org,
         input.namespace,

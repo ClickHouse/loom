@@ -5,27 +5,31 @@ nothing erased comes back. Postgres mode only: ClickHouse-only and Loom Lite hav
 content shards.
 
 A run is resumable: its `loom.content_restores` row records each step it finished, and a
-namespace it brought back is `active` again, so a run started again picks up the rest. Once
-its row is written, after which no move flips onto the shard or claims the drop of the
+namespace it brought back is `active` again, so a run started again picks up the rest.
+
+Once its row is written, after which no move flips onto the shard or claims the drop of the
 source copy of one that flipped onto it (`content_directory.lock_shard`), a run sets each
 namespace a move put on the shard, whose drop the move's run has not claimed, back on its
 source copy (`set_back`): no backup or batch log of the shard may hold what the move copied
-there. The run fails while that source shard is not `active`
-(`content_directory.check_set_back`). The row is refused for a backup that started before
-the flip of a move whose drop was claimed, while its namespace serves from the shard
-(`content_moves.check_backup`): a backup since the flip holds what the move copied. A whole
-shard's run ends each flipped move off the shard, whose source copy it does not keep
-(`content_moves.end_from`), and so does a set-back that finds such a run of the move's
-source unfinished; where the drop was not claimed, the target holds the only live copy of
-what the move copied (`_sole_copies`). A whole shard's run points each move onto it whose
-drop was claimed at the shard it restored into (`content_moves.retarget`). A run of one org
-on the target whose backup started before the flip keeps such a namespace's rows there. A
-whole shard's run names it in its report and brings back only what its backup and the logs
-hold of it: rows that only the source's backup holds stay lost, as the source's whole
-restore deleted them. A run on a source whose backup started before a set-back there ended
-replays the namespace from the flip (`_since`). One org's run does not start while a split
-of its namespaces off the shard waits for its drop's claim (`content_moves.check_no_split`):
-it would bring the moved buckets back from the backup in place of the copy a set-back needs.
+there. A set-back that finds a whole restore of the source unfinished before it reads the
+source ends the move `source_lost` instead. One that reads the source fails the run while
+that shard is not `active` (`content_directory.check_set_back`), and refuses it, naming the
+source's whole restore, where the source's service does not answer. A run on a source whose
+backup started before a set-back there ended replays the namespace from the flip (`_since`).
+
+A run's row is refused for a backup that started before the flip of a move whose drop was
+claimed, while its namespace serves from the shard (`content_moves.check_backup`): a backup
+since the flip holds what the move copied, so a whole shard's run points such a move at the
+shard it restores into, from which the move's run goes on, and its report names the
+namespace (`content_moves.retarget`). A whole shard's run ends each flipped move off the
+shard, whose source copy it does not keep (`content_moves.end_from`); where the drop was not
+claimed, the target holds the only live copy of what the move copied (`_sole_copies`). A
+run of one org on the target whose backup started before the flip keeps such a namespace's
+rows there. A whole shard's run names it in its report and brings back only what its
+backup and the logs hold of it: rows that only the source's backup holds stay lost, as the
+source's whole restore deleted them. One org's run does not start while a split of its
+namespaces off the shard waits for its drop's claim (`content_moves.check_no_split`): it
+would bring the moved buckets back from the backup in place of the copy a set-back needs.
 
 1. Every namespace it restores is set `restoring`, which reads leave out and name in
    `coverage`, and every writer lease of theirs is handed to the run, or taken after the
@@ -88,9 +92,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 from server.clients import clickhouse_cloud
-from server.core import ch, content_backups, content_directory, content_placement, pg
+from server.core import ch, ch_errors, content_backups, content_directory, content_placement, pg
 from server.core.content_directory import Entry, Shard, ShardRefused
 from server.core.datetimes import iso_utc_ms
+from server.core.errors import BackendUnavailableError
 from server.core.listed_names import quoted_name
 from server.core.schema import content_migrate
 from server.erasure.app import content_masking
@@ -161,6 +166,10 @@ class Report:
     # brings back only what its backup and the logs hold of them, not rows that only the
     # move's source's backup holds.
     sole_copies: list[str] = field(default_factory=list)
+    # Namespaces whose move onto the shard had claimed its drop, pointed at the shard the
+    # run restored into (`content_moves.retarget`): each one's source copy stays, and
+    # every erasure batch writes it, until `loom content move` runs its move again.
+    moves_to_finish: list[str] = field(default_factory=list)
     # What the replaced shard's database still holds on its service once the run ends, and
     # what removes it; '' for nothing.
     left_over: str = ""
@@ -249,16 +258,35 @@ async def plan(
     for m in ending:
         if m.flipped_at is not None and m.flipped_at > started:
             sole[m.ns_id] = f"{m.org}/{m.namespace}"
+    # Only a whole shard's run points them at the shard it restores into, in the
+    # transaction that sets this one `replaced` (`content_moves.retarget`).
+    onto = shard_id
+    if run is not None and shard.state == content_directory.REPLACED:
+        onto = run.target
     return {
         "shard": shard_id,
         "org": org,
         "namespaces": [f"{e.org}/{e.namespace}" for e in await _on(shard_id, org)],
         "set_back": [f"{m.org}/{m.namespace}" for m in moved if m not in ending],
         "sole_copies": sorted(sole.values()),
+        "moves_to_finish": [] if org else await _pointed(onto, started),
         "backup": name,
         "backup_started_at": iso_utc_ms(started),
         "resumes_after": "" if run is None else run.step,
     }
+
+
+async def _pointed(onto: int, backup_started: datetime) -> list[str]:
+    """The namespaces of the claimed moves onto `onto` (`content_moves.claimed_onto`) that a
+    whole restore whose backup started at `backup_started` points at the shard it restores
+    into: those that flipped by then. Each claimed move onto the lost shard did, or the
+    backup was refused (`content_moves.check_backup`), and none flips onto the shard it
+    restores into before the transaction that sets the lost one `replaced` commits."""
+    return sorted(
+        f"{m.org}/{m.namespace}"
+        for m in await content_moves.claimed_onto(onto)
+        if m.flipped_at is not None and m.flipped_at <= backup_started
+    )
 
 
 def _end_only(shard: Shard, run: Run | None, *, warehouse: str, database: str, backup: str) -> bool:
@@ -844,10 +872,12 @@ async def set_back(shard_id: int, org: str = "") -> int:
     namespace. Where a whole restore of the source is unfinished before the set-back reads
     the source, the move ends `source_lost` instead, as that restore keeps no copy of a
     namespace the directory places elsewhere, and the run keeps the namespace on the shard
-    (`_sole_copies`); nothing is read from the source then, whose service may be gone. Once
-    the set-back started, ShardRefused while the source shard is not `active`, or once a
-    whole restore of it wrote its run row (`content_directory.check_set_back`). The
-    namespaces set back."""
+    (`_sole_copies`); nothing is read from the source then, whose service may be gone.
+    Where the source does not answer its read, ShardRefused with the error, naming the
+    source's whole restore; any other error of the read fails the run as it is. Once the
+    set-back started, ShardRefused while the source shard is not `active`, or once a whole
+    restore of it wrote its run row (`content_directory.check_set_back`). The namespaces
+    set back."""
     done = 0
     for move in await content_moves.flipped_onto(shard_id):
         if (not org or move.org == org) and await _set_back(move):
@@ -890,8 +920,27 @@ async def _set_back(move: content_moves.Move) -> bool:
         if await content_directory.restore_runs_on(conn, source, ""):
             await content_moves.finish(move, "source_lost", conn=conn)
             return False
-    c = await content_directory.writer_client(source)
-    placed = (await content_placement.rows(c, entry.org_id, [entry.ns_id])).get(entry.ns_id)
+    try:
+        c = await content_directory.writer_client(source)
+        placed = (await content_placement.rows(c, entry.org_id, [entry.ns_id])).get(entry.ns_id)
+    except Exception as e:
+        # Only a source that does not answer is refused: one that answered with an error
+        # is not lost, and the error fails the run as it is. A failed connect comes
+        # wrapped (`ch.ContentShardClient.connect_once`), its cause being what failed.
+        cause = e.__cause__ if isinstance(e, BackendUnavailableError) and e.__cause__ else e
+        if not ch_errors.no_answer(cause):
+            raise
+        # A whole restore of a lost source ends the move once its run row is written. It
+        # restores into another warehouse, as the lost one's does not answer either
+        # (`_check_target`).
+        raise ShardRefused(
+            f"shard {source}, the source of the move of {move.quoted()}, does not answer "
+            f"({cause}): run this restore again once it answers, or, if its service is lost, "
+            "once a whole restore of it has started (`loom content restore --shard "
+            f"{source} --warehouse <another warehouse> --apply`, with --writer to register "
+            "that warehouse and, on ClickHouse Cloud, --backup; "
+            "docs/architecture/content-shards.md#restore)"
+        ) from e
     # A split's source serves the buckets it kept `active`, as a whole move's does where
     # the flip's `draining` row did not land.
     if placed is None or placed.state in ("dropping", "dropped"):
@@ -964,7 +1013,9 @@ async def restore_shard(
     shard such a run replaced, only that run's last step runs again (`_drop_lost`). Each
     flipped move off the shard ends with it, `dropped` where its drop was claimed and
     `source_lost` where not (`content_moves.end_from`): the restore deletes what the backup
-    held of such a namespace, which serves from the move's target."""
+    held of such a namespace, which serves from the move's target. Each move onto the shard
+    whose drop was claimed goes on from the shard the run restores into, and the report
+    names its namespace (`content_moves.retarget`)."""
     ch.set_query_tag("content_restore")
     lost = await content_directory.get_shard(shard_id)
     run = await store.open_run(shard_id, "")
@@ -1012,6 +1063,8 @@ async def restore_shard(
         await content_moves.end_from(w.conn, shard_id)
         # A move onto the shard whose drop was claimed drops its source copy from here on.
         await content_moves.retarget(w.conn, shard_id, run.target)
+    # Read after the commit, so a run stopped after it and started again names them too.
+    report.moves_to_finish = await _pointed(run.target, run.backup_started_at)
     report.left_over = await _drop_lost(lost)
     await store.finish(run, "done")
     report.target = run.target

@@ -1147,7 +1147,8 @@ as `lead` ([extractor audits](../architecture/links.md#extractor-audits)).
 
 First step: `loom worklist --kind extractor_audit_due` lists each extractor that needs
 labels or is below the floor, with its source, id and version, for a namespace admin.
-`knowledge.source.list` shows each extractor's `serving`, `labels` and `lower_bound`.
+`knowledge.source.list` shows each extractor's `serving`; Review queue → Link audits shows
+the counts and the interval of the samples the admin can read.
 
 Causes and remedies:
 

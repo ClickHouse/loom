@@ -56,6 +56,7 @@ from server.memory.store.rows import ROW_SIGNALS, next_version, search_document_
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from server.core.label_scope import LabelScope
     from server.identity.domain.read_scope import ReadFilters
     from server.memory.domain.labels import LabelSet, Pair
     from server.memory.store import MemoryRow
@@ -245,6 +246,7 @@ async def copy_one(
     origin: str,
     selects: Callable[[MemoryRow], bool],
     scope: ReadFilters,
+    source_label: LabelScope,
     actor: str,
     audit_actor: str,
     trigger: str,
@@ -255,24 +257,26 @@ async def copy_one(
     it under the trace `origin`: `applied` with the copy's id, or the outcome that wrote
     nothing (`Proposed`).
 
-    The run's caller names who it runs for and reads no request state here: the source
-    is read in `scope`, the proposal is stored under `actor`, the rule's owner, and the
-    audit row is written under `audit_actor`, the subject that asked for the run, with
-    `trigger`, what started it.
+    The run's caller names who it runs for: the source is read in `scope` and kept only
+    where `source_label`, the label scope the evaluation read the source's own rows in,
+    admits it; the proposal is stored under `actor`, the rule's owner, and the audit row is
+    written under `audit_actor`, the subject that asked for the run, with `trigger`, what
+    started it.
 
-    The source is read again in that scope: one that is gone, is another row than the
-    one evaluated (another id, or the same id in another namespace), holds another text,
-    is excluded or that `selects` no longer selects is `refused: changed`. The copy's
-    label is computed from the source as the owner's copy (`labels.label_for_copy`): a copy
-    that names a namespace is stored in the destination's derived shadow, its label
-    entries first. The heads at the copy's identity under both names are read with
-    sequential consistency and judged again (`copy_outcome.outcome_with`), and the insert holds
-    the key to the head under the name it is stored in, so two runs at once write one
-    copy; a live version under the other name is superseded. A label that cannot be
-    stored, or that stores a kind's or a decision's row apart, refuses before the
-    destination is read. A lock on a row the copy would replace answers `refused` with
-    `held` beside that row. The destination's blacklist and the fences of the insert
-    funnel refuse by raising."""
+    The source is read again in that scope, under the request's label scope as every key
+    read is (`memory_repo.get_by_key`): one that is gone, is another row than the one
+    evaluated (another id, or the same id in another namespace), is a row `source_label`
+    leaves out, holds another text, is excluded or that `selects` no longer selects is
+    `refused: changed`. The copy's label is computed from the source as the owner's copy
+    (`labels.label_for_copy`): a copy that names a namespace is stored in the destination's
+    derived shadow, its label entries first. The heads at the copy's identity under both
+    names are read with sequential consistency and judged again
+    (`copy_outcome.outcome_with`), and the insert holds the key to the head under the name
+    it is stored in, so two runs at once write one copy; a live version under the other name
+    is superseded. A label that cannot be stored, or that stores a kind's or a decision's
+    row apart, refuses before the destination is read. A lock on a row the copy would
+    replace answers `refused` with `held` beside that row. The destination's blacklist and
+    the fences of the insert funnel refuse by raising."""
     import server.memory.store as memory_repo
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written
@@ -292,7 +296,8 @@ async def copy_one(
     if src is None or (src.memory_id, src.namespace) != (read.memory_id, read.namespace):
         return Proposed(Outcome("refused", "changed", ""))
     if (
-        src.content_sha256 != read.content_sha256
+        not label_scope.admits(src, source_label)
+        or src.content_sha256 != read.content_sha256
         or source_exclusion(src, now=now) is not None
         or not selects(src)
     ):

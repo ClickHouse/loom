@@ -1801,6 +1801,7 @@ def seed_body(
                 "memory_key": seed["key"],
                 "value": seed["value"],
                 "memory_type": seed["memory_type"],
+                "labels": [],  # The fixture supplied the text, independent of earlier reads.
                 "tags": [*extra_tags, *seed_role_tags(seed["roles"])],
             }
             for seed in case.seeds
@@ -1873,10 +1874,14 @@ class LiveRun:
             description=f"capture-precision case {case.id}",
             keep=self.keep,
         )
-        if case.seeds:
-            await self.post("/v1/memory.bulk_set", seed_body(case, scope, bodies[0]))
         # Every session is served the seeds as a plugin that had served them sends them.
         seeds = [str(seed["key"]) for seed in case.seeds]
+        if seeds:
+            seeded = await self.post("/v1/memory.bulk_set", seed_body(case, scope, bodies[0]))
+            # A successful request can still refuse individual entries (version zero).
+            rows = seeded.get("written") or []
+            if [r.get("memory_key") for r in rows if r.get("version", 0) > 0] != seeds:
+                raise CaptureError("memory.bulk_set did not write every seed")
         captures = replays = 0
         for session, body in zip(case.sessions, bodies, strict=True):
             served = seeds
