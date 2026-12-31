@@ -26,7 +26,7 @@ from server.auth.fail_closed import (
     reset,
 )
 from server.auth.reader_identity import live_accounts_subject, reader_subject
-from server.core import label_scope, request_work
+from server.core import label_scope, request_work, tenant_pool
 from server.core.ch import set_quota_key, uncounted_in_request
 from server.core.ch_params import chunks, none_of, one_of
 from server.core.label_scope import LabelScope
@@ -171,6 +171,17 @@ def org_quota_key(org: str) -> str:
     """The ClickHouse quota key of a read the org's callers share, `<org>:`: it carries no
     subject, so the read is charged to the org rather than to the caller who started it."""
     return f"{org}:"
+
+
+def set_org_keys(org: str) -> None:
+    """Make the running task's work `org`'s own, as a call's statements are: they send the
+    quota key the org's callers share (`org_quota_key`), and their units of the pools count
+    under the org's key in the tenant reserve (`tenant_pool.set_key`). For a read or task
+    of one org's data that no request holds, run in a context of its own: with one key and
+    not the other it would be charged or pooled under another tenant, the caller that
+    started it or `-` (docs/architecture/failure-and-recovery.md#tenant-reserve)."""
+    set_quota_key(org_quota_key(org))
+    tenant_pool.set_key(org)
 
 
 def set_current_auth(auth: AuthInfo | None) -> None:
