@@ -398,7 +398,9 @@ async def lookup_target(
     scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> ConflictTarget | None:
-    """Read the newest visible copy. A restore under another agent keeps the id.
+    """Read the newest visible copy. A restore under another agent keeps the id. At one
+    version of the namespace's row and its derived shadow's, the namespace's own, whose
+    name sorts first, as the read by id answers that tie (`reads._row_by_id`).
 
     Used by `conflicts.propose_revision`. A resolve reads the authority's head
     instead (`conflicts_ops._sides`): its answer decides a retirement.
@@ -413,7 +415,7 @@ async def lookup_target(
         WHERE org = {{org:String}} AND {in_label} AND memory_id = {{mid:UUID}}
           AND tombstoned_at IS NULL AND sensitivity != 'high'
           {scope_and(scope, params)}
-        ORDER BY version DESC
+        ORDER BY version DESC, namespace
         LIMIT 1
         """,
         params=params,
@@ -460,8 +462,9 @@ async def revision_rows(
               AND tombstoned_at IS NULL
               AND sensitivity != 'high'
               {in_scope}
-            -- Restored copies share a creation time. The version orders them.
-            ORDER BY version DESC
+            -- Restored copies share a creation time. The version orders them, and at one
+            -- version the namespace's own row answers before its shadow's.
+            ORDER BY version DESC, namespace
             LIMIT 1 BY memory_id
         )
         ORDER BY memory_id = {{target:UUID}} DESC, created_at DESC, memory_id
