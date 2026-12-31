@@ -394,6 +394,7 @@ class Route(NamedTuple):
     test: Row
     use: Row
     other_uses: tuple[Row, ...] = ()
+    other_sites: tuple[Row, ...] = ()
 
 
 def _inside(site: Row, symbol: Row) -> bool:
@@ -427,26 +428,29 @@ def routes(
         ):
             tested.setdefault(use["to_symbol_id"], []).append((test, use))
     by_id = unique_spans(entries)
-    found: list[Route] = []
+    by_edge: dict[tuple[str, str], list[Row]] = {}
     for site in sites:
         src, dst = site["from_symbol_id"], site["to_symbol_id"]
-        caller, target = by_id.get(src), targets.get(dst)
+        if (entry := by_id.get(src)) and _inside(site, entry):
+            by_edge.setdefault((src, dst), []).append(site)
+    found: list[Route] = []
+    for (src, dst), linked in by_edge.items():
+        caller, target = by_id[src], targets.get(dst)
         example = tested.get(src) or tested.get(dst)
         if (
-            caller
-            and target
+            target
             and src != dst
             and example
             and target["kind"] in ("function", "method")
             and caller["path"].endswith(".go") == target["path"].endswith(".go")
             and caller["path"].endswith(".go") == example[0][0]["path"].endswith(".go")
             and production(target["path"])
-            and _inside(site, caller)
         ):
             test, use = example[0]
-            # A callback may precede an immediate call in this same test.
+            # A callback can precede a direct call on either side of the example.
+            linked.sort(key=lambda site: site["line"])
             other = tuple(u for t, u in example[1:8] if t is test)
-            found.append(Route(caller, site, target, test, use, other))
+            found.append(Route(caller, linked[0], target, test, use, other, tuple(linked[1:12])))
     found.sort(
         key=lambda r: (
             not r.entry["manifest"],
@@ -500,6 +504,29 @@ def _go_test_signature(decl: Any) -> bool:
     )
 
 
+def _go_binds(node: Any, name: bytes) -> bool:
+    """A local binding makes a spelling match insufficient evidence for a package call."""
+    if node.type in (
+        "parameter_declaration",
+        "variadic_parameter_declaration",
+        "type_parameter_declaration",
+        "var_spec",
+        "const_spec",
+        "type_spec",
+        "type_alias",
+    ):
+        return any(key.text == name for key in node.children_by_field_name("name"))
+    if node.type in (
+        "short_var_declaration",
+        "range_clause",
+        "receive_statement",
+        "type_switch_statement",
+    ):
+        left = node.child_by_field_name("alias" if node.type == "type_switch_statement" else "left")
+        return left is not None and any(key.text == name for key in left.named_children)
+    return False
+
+
 def _go_body(
     symbol: Row, source: Excerpts, *, sites: tuple[Row, ...] = (), callee: str = ""
 ) -> Row | None:
@@ -540,10 +567,13 @@ def _go_body(
         # shared by a direct call and a call inside a function literal.
         direct: set[int] = set()
         nested: set[int] = set()
-        pending = [(body, False)]
+        spelling = callee.encode()
+        pending = [(decl, False)]
         while pending:
             node, inside = pending.pop()
             inside = inside or node.type == "func_literal"
+            if not inside and _go_binds(node, spelling):
+                return None
             if (
                 edges_treesitter._is_call(node, "call_expression", "go")
                 and edges_treesitter._call_name(node, data) == callee
@@ -559,21 +589,23 @@ def _go_body(
 def _lines(
     route: Route, source: Excerpts, compact: bool, token_budget: int
 ) -> tuple[str, list[str], str] | None:
-    entry, site, target, test, use, other = route
+    entry, site, target, test, use, other, other_sites = route
     called = entry if use["to_symbol_id"] == entry["symbol_id"] else target
-    call = _quote(source, entry["path"], site["line"])
     # The symbol store also holds overload declarations. A missing or
     # ellipsis-only ending cannot establish an implementation.
     end = source.get(target["path"], {}).get(target["end_line"], "").strip()
     if target["path"].endswith(".go"):
-        if not _go_body(entry, source, sites=(site,), callee=target["name"]):
+        confirmed = _go_body(entry, source, sites=(site, *other_sites), callee=target["name"])
+        if confirmed is None:
             return None
+        site = confirmed
         verified = _go_body(test, source, sites=(use, *other), callee=called["name"])
         if verified is None or not _go_body(target, source):
             return None
         use = verified
     elif not end or end.startswith("#") or re.search(r"\.\.\.[ \t;]*(?:#.*)?$", end):
         return None
+    call = _quote(source, entry["path"], site["line"])
     usage = _quote(source, test["path"], use["line"])
     definition = _quote(source, target["path"], target["start_line"])
     if (

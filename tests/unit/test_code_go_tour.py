@@ -365,3 +365,41 @@ def test_ranked_python_candidate_survives_go_hubs() -> None:
     assert "parcel/cli.py" in result
     assert "internal/0.go" not in result
     assert len(result) == 25
+
+
+@pytest.mark.parametrize("counted", [False, True])
+async def test_direct_go_entry_after_callback_needs_its_own_indexed_site(counted: bool) -> None:
+    repo = _Go(counted=counted)
+    repo.files[repo.api] = (
+        "package dispatch\n\nfunc Send() string { _ = func() string { return encode() }\n"
+        "return encode() }"
+    )
+    repo.symbols[0]["end_line"] = 4
+    assert "TestDelivery" not in await repo.render()
+    repo.sites.append({**repo.sites[0], "line": 4})
+    assert "Send` calls `4 → proj/codec.go:2 encode" in await repo.render()
+
+
+@pytest.mark.parametrize("counted", [False, True])
+@pytest.mark.parametrize("binding", ["parameter", "test local", "variable", "range"])
+async def test_shadowed_name_cannot_prove_a_go_call(binding: str, counted: bool) -> None:
+    repo = _Go(counted=counted)
+    if binding == "parameter":
+        repo.files[repo.api] = (
+            "package dispatch\n\nfunc Send(encode func() string) string { return encode() }"
+        )
+    elif binding == "test local":
+        repo.files[repo.go_test] = (
+            'package dispatch\nimport "testing"\n'
+            "func TestDelivery(t *testing.T) { Send := func() {}; Send() }"
+        )
+    elif binding == "variable":
+        repo.files[repo.api] = (
+            "package dispatch\n\nfunc Send() string { var encode = fallback; return encode() }"
+        )
+    else:
+        repo.files[repo.api] = (
+            "package dispatch\n\nfunc Send() { for _, encode := range codecs { encode() } }"
+        )
+    text = await repo.render()
+    assert text.splitlines()[1:] == blend_map_entries(repo.summaries, repo.callers, {})
