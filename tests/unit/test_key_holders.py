@@ -8,7 +8,6 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -246,13 +245,19 @@ def test_a_runs_wait_follows_the_scope_it_loaded(monkeypatch: pytest.MonkeyPatch
     async def judge(keys: set[str]) -> set[str]:
         return set()
 
-    monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=loaded))
+    loads: list[list[str]] = []
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        loads.append(list(targets))
+        return loaded
+
+    monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(pg_validation, "published_reads", published)
     monkeypatch.setattr(memory_repo, "run_trace_keys", run_trace_keys)
     run = key_holders.run_keys_served(ORG, NS, "r1", 5, judge=judge)
     assert asyncio.run(run) == ([], set())
-    ((names, scope),) = waits
-    assert names == [NS, shadow_of(NS)] and scope is loaded
+    ((names, waited_under),) = waits
+    assert names == [NS, shadow_of(NS)] and waited_under is loaded and loads == [[NS]]
 
 
 def _admitted(monkeypatch: pytest.MonkeyPatch, *, behind: bool = False) -> list[list[str]]:

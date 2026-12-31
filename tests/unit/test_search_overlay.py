@@ -20,6 +20,7 @@ import pytest
 
 import server.embedding
 from server.auth import namespace_labels
+from server.auth.jwt import AuthInfo
 from server.core import diagnostics, label_scope, pg, request_work, unconfirmed
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.retrieval import vector_search
@@ -29,6 +30,7 @@ from server.memory.domain.search_types import SearchQuery
 from server.memory.store import pg_memory
 from server.memory.store.rows import MemoryRow, build_memory_version_row
 from server.observability import degradations, pg_pipeline
+from server.operations.base import Role
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, FieldBoundCH
 from tests.unit.clock_fake import ManualClock
@@ -725,6 +727,12 @@ def _memos() -> tuple[object, ...]:
     )
 
 
+# A reader of "n", bound as the op endpoint binds a caller.
+_READER = AuthInfo(
+    subject="ana", org="o", namespaces=("n",), roles=(Role.VIEWER,), is_service_account=False
+)
+
+
 def _bind_memos() -> None:
     """Bind the memos `set_current_auth` binds for a principal, empty."""
     namespace_labels.scope_memo.set((object(), {}))
@@ -1230,20 +1238,16 @@ async def test_each_pass_of_a_request_reads_privately_from_copies_of_its_own(
     private work reads: it would take a scope or an answer that read made in place of the
     statements it would send, and judge as that read did rather than as the request did."""
     from server.auth import context
-    from server.auth.jwt import AuthInfo
-    from server.operations.base import Role
 
-    reader = AuthInfo(
-        subject="ana", org="o", namespaces=("n",), roles=(Role.VIEWER,), is_service_account=False
-    )
     hidden_world = _Search(monkeypatch)
     hidden_world.owe(2, _hidden("k", 2), parked=parked)
     hidden_world.heads = {key: (2, True) if key == "k" else (3, False) for key in "kxyzw"}
     with request_work.http_owner({}):
         request_work.begin()
         degradations.begin()
-        # The memos binding a principal binds, each a real one.
-        context.set_current_auth(reader)
+        # Bound as the op endpoint binds a caller: with no principal, a scope built anew
+        # binds None in both passes, and the check would take two Nones for one shared memo.
+        context.set_current_auth(_READER)
         try:
             pages = [
                 await _validated(
@@ -1287,13 +1291,11 @@ async def test_the_private_read_judges_as_the_request_did_and_notes_nothing(
     server's, there and in a check the request runs around the search, or one it verified
     does."""
     from server.auth import authz, context, fail_closed, reach
-    from server.auth.jwt import AuthInfo
     from server.core import naming, per_item_scope
     from server.core.label_scope import ItemRef, ItemsChecked
     from server.core.per_item_scope import RECALL_LIMIT, Items, PerItemScope, Rows
     from server.identity.store import namespaces as namespaces_repo
     from server.knowledge.app import coverage_tally, source_access
-    from server.operations.base import Role
 
     shadow = naming.shadow_of("n")
     carried = namespace_labels.ShadowSet(31, ("n#0",), 131, 2)
@@ -1353,9 +1355,6 @@ async def test_the_private_read_judges_as_the_request_did_and_notes_nothing(
         reach.note_withheld("m")
         return replace(scope, shadows={shadow: admitted}, withhold={shadow: (31,)}, uncounted=True)
 
-    reader = AuthInfo(
-        subject="ana", org="o", namespaces=("n",), roles=(Role.VIEWER,), is_service_account=False
-    )
     ranking = ["k", "x", "y", "z", "w"]
 
     narrowed = reach.Reach(org="o", person="ana", audience=reach.Audience("group", "eng"))
@@ -1372,7 +1371,7 @@ async def test_the_private_read_judges_as_the_request_did_and_notes_nothing(
             bag = request_work.begin()
             degradations.begin()
             fail_closed.reset()
-            context.set_current_auth(reader)
+            context.set_current_auth(_READER)
             # As the op endpoint binds a request's scope, with its own reads of the limits.
             per_item_scope.bind(clamped)
             try:

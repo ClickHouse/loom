@@ -50,8 +50,8 @@ before the run began; a search labelled with the id more than a minute before it
 is not counted. Under the [Postgres memory authority](../architecture/storage-authority.md),
 `run.get` first waits for ClickHouse to hold what the namespace committed that your label scope
 admits, and answers 503 when it lags past the wait, whatever keys the run's searches returned;
-a write you cannot read holds no wait. `run.complete` with the log on waits the same way but is
-never refused for it: when the wait fails, the close is stored as usual and answers
+a write you cannot read is not waited for. `run.complete` with the log on waits the same way
+but is never refused for it: when the wait fails, the close is stored as usual and answers
 `recalled: -1`.
 
 Which revision of a memory row or document a read of the run carried is kept apart, in
