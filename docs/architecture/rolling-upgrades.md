@@ -34190,7 +34190,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_me_sharing_summary.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1166. **The curator counts a usage credit only on a row of its id the caller is served**
+1300. **The curator counts a usage credit only on a row of its id the caller is served**
       (no migration, no setting, no wire field; no stored row changes shape;
       `curator.harmed`, `curator.usage_labelled`, `curator.used_since`). N's `flagged`
       and `unpin` sections count a harm report or a `used` label where the request's
@@ -34214,7 +34214,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_reads_at_keys_store_figures.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1167. **The curator's findings hold the request's store figures back in their reads of
+1301. **The curator's findings hold the request's store figures back in their reads of
       memory, and count only what the caller is served toward their caps** (no migration,
       no setting, no wire field; no stored row changes shape; `curator.rows_by_key`,
       `curator.rows_by_identity`, `curator.unpinned_ids`, `curator.shown_chars`,
