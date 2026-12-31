@@ -81,16 +81,13 @@ async def erase_user(org: str, user_id: str, spellings: Sequence[str], *, saga: 
     head of every other version that is not erased, a page of
     `content_erasure_page_versions` versions of a shard at a time; a document an active hold
     names is skipped, with a `hold_waits` row naming the erasure `saga`. The heads written.
-    A namespace being dropped is left to its own erasure; one being restored, as the step
-    starts or since a page read it, or moved since a page read it (`_check_unmoved`), fails
-    the step, which runs again."""
+    A namespace being dropped is left to its own erasure. Any namespace of the org being
+    restored when the step starts fails the step, which runs again, and so does a namespace
+    being restored when a page that read it is about to write, or one moved since the page
+    read it (`_check_unchanged`)."""
     entries = await content_directory.org_entries(org)
     if any(e.state == "restoring" for e in entries):
-        raise BackendUnavailableError(
-            "a content namespace of the org is being restored: the erasure runs again after",
-            reason="namespace_restoring",
-            retry_after_s=30,
-        )
+        raise _restoring("a content namespace of the org")
     by_shard: dict[int, list[Entry]] = defaultdict(list)
     for e in entries:
         if e.state != "dropping":
@@ -163,7 +160,7 @@ async def _erase_versions(
             shard, entry.org_id, entry.ns_id, holds.shard, {v.doc_key for v in versions}
         )
     # After the page's reads and before its writes, so what it read was the owner's.
-    await _check_unmoved(entry)
+    await _check_unchanged(entry)
     waits = _waits(entry, versions, named, user_id, erasure)
     changes = [_user_entry(v) for v in versions if v.doc_key not in named]
     # A version refused would stay unerased, and a wait refused would never run: the step
@@ -177,7 +174,7 @@ async def _erase_versions(
     return len(changes)
 
 
-async def _check_unmoved(entry: Entry) -> None:
+async def _check_unchanged(entry: Entry) -> None:
     """BackendUnavailableError when `entry`'s namespace is being restored, or is no longer
     on the shards and at the generation the step read it: a restore keeps both until it
     ends, and its leases would refuse the page's writes at the writer; a shard a flip since
@@ -187,12 +184,7 @@ async def _check_unmoved(entry: Entry) -> None:
         if now.ns_id != entry.ns_id:
             continue
         if now.state == "restoring":
-            raise BackendUnavailableError(
-                f"content namespace {quoted_name(entry.namespace)} is being restored: the "
-                "erasure runs again after",
-                reason="namespace_restoring",
-                retry_after_s=30,
-            )
+            raise _restoring(f"content namespace {quoted_name(entry.namespace)}")
         if not now.placed_like(entry):
             raise BackendUnavailableError(
                 f"content namespace {quoted_name(entry.namespace)} moved while an erasure "
@@ -200,6 +192,14 @@ async def _check_unmoved(entry: Entry) -> None:
                 reason="namespace_moved",
                 retry_after_s=1,
             )
+
+
+def _restoring(what: str) -> BackendUnavailableError:
+    return BackendUnavailableError(
+        f"{what} is being restored: the erasure runs again after",
+        reason="namespace_restoring",
+        retry_after_s=30,
+    )
 
 
 def _waits(

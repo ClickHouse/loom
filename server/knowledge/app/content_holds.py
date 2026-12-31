@@ -165,8 +165,8 @@ async def write_held_keys(entry: Entry, holds: Holds, held: Sequence[leases.RowL
     namespace's writer under the step's writer leases `held`
     (`content_writer.write_as_operation`), so they reach the batch log a restore replays;
     then they are read back under sequential consistency: BackendUnavailableError when one
-    is refused or missing, so no key is deleted. The writer sends them on the source copy
-    of the namespace's flipped move too, until its drop, ahead of the namespace's own
+    is refused or missing, so no key is deleted. The writer sends them on the source copy of
+    the namespace's flipped move too, until its drop, ahead of the namespace's own
     (`content_writer._send_to_source_copies`), so that copy lacks none the namespace's
     shards hold when the rule runs there. A version whose source key no hold keeps gets no
     row, and the rule erases it. The rows written."""
