@@ -21,8 +21,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core import audit_label, label_scope, leases, naming, request_work
-from server.core.ch import op_named
-from server.core.diagnostics import private_work
 from server.core.errors import OverloadedError
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.knowledge.app import copy_freshness
@@ -208,13 +206,13 @@ async def heads_under_claim(
     so the write stores the names the source holds now. Any other source answers the row
     the caller read. A source read whole is moved when its version is not the one read.
     `unserved`: the sources whose row as read the caller's label scope does not admit,
-    each read whole as private work, under the op's name (`ch.op_named`), so the request's
-    counted statements show nothing of a row its caller cannot read: a write at an
-    address that held nothing when it read sends no such read unless a write landed there
-    since. It is decided from the row read before the claim, so two races shift one
-    counted statement: the caller's own write that replaced a hidden head since is read
-    as private work, and a hidden write landed since an empty read is read as counted
-    work."""
+    each read whole as private work apart from the request (`labels.unserved_apart`), so
+    the request's counted statements, memos, notes and the lines that carry its request id
+    show nothing of a row its caller cannot read: a write at an address that held nothing
+    when it read sends no such read unless a write landed there since. It is decided from
+    the row read before the claim, so two races shift one counted statement: the caller's
+    own write that replaced a hidden head since is read as private work, and a hidden write
+    landed since an empty read is read as counted work."""
     # not served: a write's prior row; the write serves no text
     uris = list(read)
     versions = await documents_repo.document_heads(
@@ -235,7 +233,7 @@ async def heads_under_claim(
         own_write=True,
     )
     if hidden:
-        with private_work(logs_after=True), op_named():
+        with write_labels.unserved_apart():
             fresh += await documents_repo.get_many_by_uris(
                 org, namespace, hidden, include_superseded=True, own_write=True
             )

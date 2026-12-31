@@ -164,9 +164,10 @@ def no_answer(e: BaseException) -> bool:
 
 
 def shard_cause(e: BaseException) -> BaseException:
-    """What failed under `e`, raised by a content shard's client: a failed connect comes
-    wrapped (`ch.ContentShardClient.connect_once`), and its cause tells a shard that does
-    not answer (`no_answer`) from one that refused."""
+    """What failed under `e`, raised by a content shard's client: a failed connect
+    (`ch.ContentShardClient.connect_once`) and a registry endpoint that is not `host:port`
+    (`content_directory._host_port`) come wrapped, and the cause tells a shard that does not
+    answer (`no_answer`) from any other failure."""
     return e.__cause__ if isinstance(e, BackendUnavailableError) and e.__cause__ else e
 
 

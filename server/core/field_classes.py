@@ -35,7 +35,8 @@ MAX_GRANT_CLASSES: Final = 32  # not a setting: the classes one grant lists
 MIN_TERM_CHARS: Final = 3
 # not a setting: the longest value a stored record holds (an attribute of an entity
 # record; a facet value is shorter), so a text of a stored item reads whole by it only
-# where it holds a form of a value that a normal form made longer than this
+# where it holds a form of a value that a normal form, or the `⟨U+XXXX⟩` written for a
+# character drawn as nothing, made longer than this
 SCANNED_SPELLING_CHARS_MAX: Final = 1_024
 # schemas/migrations/393_grant_field_classes.sql: no class is written until every live
 # replica runs it, so no older build drops or serves one.
@@ -306,17 +307,7 @@ class Terms:
         SCANNED_SPELLING_CHARS_MAX, or one that is not `cleaned` and holds a spelling and
         more characters of scripts written without spaces between words than can be set
         aside, is replaced whole (`_occurrences`)."""
-        if not text:
-            return MaskedText(text)
-        if self.whole:
-            return MaskedText(MASKED, ((0, len(text)),), self.whole)
-        if not self.spellings:
-            return MaskedText(text)
-        lowered = _lower(text)
-        found = self._occurrences(text, lowered, cleaned=cleaned)
-        if cut:
-            found += self._edges(text, lowered, cut, cleaned=cleaned)
-        cuts = _merged(found)
+        cuts = self.replaced(text, cut=cut, cleaned=cleaned)
         if not cuts:
             return MaskedText(text)
         parts, at = [], 0
@@ -329,6 +320,24 @@ class Terms:
             tuple((start, stop) for start, stop, _ in cuts),
             frozenset(c for _, _, classes in cuts for c in classes),
         )
+
+    def replaced(
+        self, text: str, *, cut: Cut = Cut.NONE, cleaned: bool = False
+    ) -> list[tuple[int, int, frozenset[str]]]:
+        """The ranges of `text` that `mask` replaces under the same `cut` and `cleaned`,
+        in order and sharing no character, each with the classes of the values that
+        widened it (`_merged`): for a reader that replaces only a part of a range."""
+        if not text:
+            return []
+        if self.whole:
+            return [(0, len(text), self.whole)]
+        if not self.spellings:
+            return []
+        lowered = _lower(text)
+        found = self._occurrences(text, lowered, cleaned=cleaned)
+        if cut:
+            found += self._edges(text, lowered, cut, cleaned=cleaned)
+        return _merged(found)
 
     def _occurrences(
         self, text: str, lowered: str, *, cleaned: bool = False

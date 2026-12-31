@@ -617,6 +617,7 @@ async def commit_set_rows(
                 user_id=w.input.user_id,
                 write_scope=_write_scope(w.input),
                 deadline=w.admission_deadline,
+                label_set_id=_label_set_id(w),
             )
         if absorbed is None:
             w.generations, w.peer_rows = {}, None
