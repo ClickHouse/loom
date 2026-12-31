@@ -396,8 +396,8 @@ def chain_section(timed: Sequence[ChainTimed]) -> Results | None:
 
 
 async def draw(spec: corpus.Spec, start: int, count: int) -> list[corpus.Document]:
-    """Documents `start` on of the corpus, drawn in a thread: the writer's loop times the
-    writes (`timed_chain`)."""
+    """`count` documents of the corpus from `start` on, drawn in a thread: the writer's loop
+    times the writes (`timed_chain`)."""
     return await asyncio.to_thread(lambda: list(corpus.documents(spec, start, count)))
 
 

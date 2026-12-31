@@ -386,13 +386,14 @@ async def write_batch(
         shard = await content_directory.writer_client(entry.shard_of_bucket(bucket))
         live = await _live_heads(shard, entry, part) if upserts else {}
         groups = [layout.group_of(d.index) if group_index is None else group_index for d in part]
-        entries = await asyncio.to_thread(
-            lambda: [
+
+        def writes() -> list[Entry]:
+            return [
                 entry_of(d, access_group(entry, g), live.get(doc_address(d.uri)))
                 for d, g in zip(part, groups, strict=True)
             ]
-        )
-        refused = await _write(entry, bucket, entries)
+
+        refused = await _write(entry, bucket, await asyncio.to_thread(writes))
         landed = [d for d, r in zip(part, refused, strict=True) if r is None]
         heads = await _live_heads(shard, entry, landed)
         return landed, {k: h.content_version for k, h in heads.items()}
