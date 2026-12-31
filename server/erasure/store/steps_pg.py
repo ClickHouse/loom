@@ -6848,6 +6848,40 @@ async def delete_pg_reached(org: str, namespace: str, reach: LabelReach) -> int:
     return n + await _untitle_reached(org, namespace, reach)
 
 
+# The census of `delete_pg_reached`: the heads of each table it erases or blanks that
+# `reach` still reaches and its plan admits, the memory heads by the label fields of their
+# jsonb row ($3 on), the blocks and the thread heads by their label columns ($6 on).
+_COUNT_REACHED = f"""
+SELECT
+  (SELECT count(*) FROM loom.memory_current
+   WHERE org = $1 AND namespace = $2 AND {reach_pred(3, row="row")}) AS memory,
+  (SELECT count(*) FROM loom.working_memory
+   WHERE org = $1 AND namespace = $2 AND {reach_pred(6)}) AS blocks,
+  (SELECT count(*) FROM loom.conversation_threads
+   WHERE org = $1 AND namespace = $2 AND {reach_pred(6)}) AS threads
+"""
+PG_REACHED: dict[str, str] = {
+    "memory": "pg:loom.memory_current",
+    "blocks": "pg:loom.working_memory",
+    "threads": "pg:loom.conversation_threads",
+}
+
+
+async def count_pg_reached(org: str, namespace: str, reach: LabelReach) -> dict[str, int]:
+    """The heads of `namespace` under the Postgres memory authority that `reach` reaches and
+    admits, by census key (`PG_REACHED`): none once `delete_pg_reached` ran, but a head
+    committed after its read. One statement; a table that holds none is left out."""
+    if pg.unstorable(org) or not _storable(namespace):
+        return {}
+    # Its own connection, with no statement timeout, as the step's: a large shadow's heads
+    # take as long to count as the step took to read them.
+    async with pg.dedicated(session_class="long") as conn:
+        row = await conn.fetchrow(
+            _COUNT_REACHED, org, namespace, *reach.args(jsonb=True), *reach.args()
+        )
+    return {key: int(row[column]) for column, key in PG_REACHED.items() if row and row[column]}
+
+
 # A page of a namespace's thread heads a label reach reaches ($4 on), each title blanked
 # with both label columns, the set id no head holds today and the removals the title came
 # with. A blanked head passes the reach no more, so the next page reads on.
