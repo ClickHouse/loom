@@ -190,7 +190,6 @@ _CONTENT = {
 # The content fields a reader serves where it serves fewer than a row's (a value read as
 # `value_text`); the others serve every one.
 _SERVED = {
-    "parked_heads": ("value_text",),
     "export_memory_heads": ("value",),
     "heads_at_values": ("entities",),
     "head reader guidance_heads": (),
@@ -290,6 +289,13 @@ async def _captured(conn: Any, monkeypatch: pytest.MonkeyPatch) -> list[dict[str
     return sorted(captured, key=lambda r: (r["memory_key"], "version" in r, str(r)))
 
 
+async def _swept() -> list[dict[str, Any]]:
+    """A blacklist sweep's page of the org's heads, each opened as the sweep's thread opens
+    it."""
+    page = await pg_memory.swept_heads("o", None, after=None, limit=10)
+    return [pg_memory.open_swept(r) for r in page]
+
+
 _CONTENT_READERS: dict[str, Callable[[Any, pytest.MonkeyPatch], Awaitable[Any]]] = {
     **{
         f"head reader {name}": (lambda c, _m, read=read: read(c)) for name, read in _READERS.items()
@@ -297,7 +303,7 @@ _CONTENT_READERS: dict[str, Callable[[Any, pytest.MonkeyPatch], Awaitable[Any]]]
     "heads_by_keys within max_value_chars": lambda c, _m: pg_memory.heads_by_keys(
         [KEY, OTHER], max_value_chars=20
     ),
-    "parked_heads": lambda c, _m: pg_memory.parked_heads("o", None, after=None, limit=10),
+    "swept_heads": lambda c, _m: _swept(),
     "high_entities_by_ids": lambda c, _m: pg_memory.high_entities_by_ids(
         "o", "n", [str(HIGH_ID), str(MEMORY_ID)]
     ),

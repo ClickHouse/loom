@@ -4573,6 +4573,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "docs",
         ["kb://acme/notes.md"],
+        scope=LabelScope(targets=("docs",)),
         ch=c,  # type: ignore[arg-type]
     ),
     "held values a text keeps": lambda c: held_items.held_by_ref(
@@ -4580,6 +4581,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "docs",
         "kb://acme/notes.md",
         ["0123abcd"],
+        scope=LabelScope(targets=("docs",)),
         ch=c,  # type: ignore[arg-type]
     ),
     # A write that does not land puts these back; a move copies these where it goes.
@@ -4593,6 +4595,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "docs",
         "kb://acme/notes.md",
+        document=SimpleNamespace(label_set_id=0, reach_removed=[], revision=1, content=""),  # type: ignore[arg-type]
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A relabel in place moves the document's held rows, and their decisions, to its label.
+    "held rows a relabel moves": lambda c: held_items.relabel(
+        "acme",
+        "docs",
+        "kb://acme/notes.md",
+        was={},
+        label={"label_set_id": 7, "reach_removed": []},
         ch=c,  # type: ignore[arg-type]
     ),
     # A namespace admin releases or purges the held row this answers, and a purge keeps

@@ -353,7 +353,6 @@ async def test_a_key_with_two_live_copies_cites_the_served_one(
         assert kw == {
             "label": scope,
             "scope": OWN_U1,
-            "include_tombstoned": False,
             "include_expired": True,
         }
         return {

@@ -1149,11 +1149,15 @@ one runs outside the cache too. A hit that neither quotes nor restates a memory 
 interval between two event dates, which prints the dates alone, and a typed record or a
 session passage with no parent memory) is listed under its own key. A stored answer lists
 each hit of its window under the hit's own key alone, since the read that serves it
-compares that list with the fresh window. So an answer is not stored when its window holds
-an entity summary, or a hit that quotes or names a memory under another key (a chunk with
-a parent memory, a digest of memories it names, an observation, a derived aggregate, the
-note on code that moved, changed or went) while no hit of the window has that memory's
-key.
+compares those rows with the fresh window. So an answer is not stored when its window
+holds an entity summary, or a hit that quotes or names a memory under another key (a chunk
+with a parent memory, a digest of memories it names, an observation, a derived aggregate,
+the note on code that moved, changed or went) while no hit of the window has that memory's
+key. A stored answer also lists each ranked row its window leaves out, under the row's key
+and the keys of the memories it quotes, as a cached response lists it. The read that
+serves a stored answer compares none of those rows. A `user_id` erasure and
+`memory.redact` delete a stored answer by their keys, and a `namespace` erasure by the
+namespace such a row is stored in.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out). The synthesis prompt fences each passage's text
