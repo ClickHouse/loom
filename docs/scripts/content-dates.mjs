@@ -8,6 +8,8 @@ const localizedPages = {
   home: ["HomePage.astro", "home-copy.ts"],
   enterprise: ["EnterprisePage.astro", "enterprise-copy.ts"],
   "knowledge-factory": ["KnowledgeFactoryPage.astro", "knowledge-factory-copy.ts"],
+  "knowledge-base": ["ShortAnswerPage.astro", "knowledge-base-copy.ts"],
+  "context-layer": ["ShortAnswerPage.astro", "context-layer-copy.ts"],
 };
 
 function git(cwd, args, input) {

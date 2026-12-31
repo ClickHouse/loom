@@ -1,0 +1,118 @@
+---
+import { Link } from "@clickhouse/click-ui/Link";
+import { Text } from "@clickhouse/click-ui/Text";
+import { Title } from "@clickhouse/click-ui/Title";
+import { documentationLink } from "./documentation-link";
+import type { ShortAnswerCopy } from "./short-answer-copy";
+import SiteFrame from "./SiteFrame.astro";
+import { contextLayerAlternates, knowledgeBaseAlternates, siteLocales, type SiteLocale } from "./site-locales";
+
+interface Props {
+  locale: SiteLocale;
+  field: "knowledgeBase" | "contextLayer";
+  copy: ShortAnswerCopy;
+}
+
+const { locale, field, copy } = Astro.props;
+const path = siteLocales[locale][field];
+if (!path) throw new Error(`Missing ${field} route for ${locale}.`);
+const alternates = field === "knowledgeBase" ? knowledgeBaseAlternates : contextLayerAlternates;
+const guide = documentationLink(locale, copy.guidePath);
+const jsonLd = JSON.stringify({
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  mainEntity: copy.faqs.map((faq) => ({
+    "@type": "Question",
+    name: faq.question,
+    acceptedAnswer: { "@type": "Answer", text: faq.answer },
+  })),
+});
+
+function sourceHref(href: string) {
+  return href.startsWith("/") ? documentationLink(locale, href) : { href, hreflang: undefined };
+}
+---
+
+<SiteFrame title={copy.title} description={copy.description} path={path} locale={locale} alternates={alternates}>
+  <Title type="h1" size="xl" family="brand">{copy.heading}</Title>
+  <Text color="muted" className="lead">{copy.lead}</Text>
+  <div class="site-actions">
+    <Link className="secondary" href={guide.href} hrefLang={guide.hreflang}>{copy.guideLabel}</Link>
+  </div>
+
+  <section class="site-section" aria-labelledby="short-answer-title">
+    <Title type="h2" size="lg" id="short-answer-title">{copy.shortHeading}</Title>
+    <Text color="muted">{copy.shortAnswer}</Text>
+  </section>
+
+  <section class="site-section" aria-labelledby="comparison-title">
+    <Title type="h2" size="lg" id="comparison-title">{copy.tableHeading}</Title>
+    <table>
+      <thead>
+        <tr>
+          <th>{copy.colTool}</th>
+          <th>{copy.colJob}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {
+          copy.rows.map((row) => (
+            <tr>
+              <td>{row.tool}</td>
+              <td>{row.job}</td>
+            </tr>
+          ))
+        }
+      </tbody>
+    </table>
+  </section>
+
+  <section class="site-section" aria-labelledby="faq-title">
+    <Title type="h2" size="lg" id="faq-title">{copy.faqHeading}</Title>
+    {
+      copy.faqs.map((faq) => (
+        <div>
+          <Title type="h3" size="md">{faq.question}</Title>
+          <Text color="muted">{faq.answer}</Text>
+        </div>
+      ))
+    }
+  </section>
+
+  <section class="site-section" aria-labelledby="sources-title">
+    <Title type="h2" size="lg" id="sources-title">{copy.sourcesHeading}</Title>
+    <ul>
+      {
+        copy.sources.map((source) => {
+          const link = sourceHref(source.href);
+          return (
+            <li>
+              <Link href={link.href} hrefLang={link.hreflang}>
+                {source.label}
+              </Link>
+            </li>
+          );
+        })
+      }
+    </ul>
+  </section>
+  <script type="application/ld+json" set:html={jsonLd} />
+</SiteFrame>
+
+<style>
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 1rem;
+  }
+  th,
+  td {
+    text-align: left;
+    vertical-align: top;
+    padding: 0.75rem 1rem;
+    border-bottom: 1px solid var(--click-ui-border-default, #3a3a3a);
+  }
+  ul {
+    padding-left: 1.25rem;
+  }
+</style>
