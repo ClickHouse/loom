@@ -155,11 +155,16 @@ def test_another_identity_holds_a_key_whose_own_versions_under_both_names_are_de
 
 
 def test_the_holder_read_waits_for_published_reads(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The read runs inside `published_reads` of the namespace, so under the Postgres
-    authority it starts once ClickHouse holds what the namespace committed; a wait that
-    fails fails the answer and reads nothing."""
+    """The read runs inside `published_reads` of the namespace under the request's label
+    scope, so under the Postgres authority it starts once ClickHouse holds what the
+    namespace committed that the caller reads; a wait that fails fails the answer and reads
+    nothing."""
     trail: list[Any] = []
     behind = False
+    label = LabelScope(targets=(NS,), unheld={NS: ("src#1:everyone",)})
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        return label
 
     @asynccontextmanager
     async def published(org: str, namespaces: Any, *args: Any, **kw: Any) -> AsyncIterator[None]:
@@ -174,10 +179,11 @@ def test_the_holder_read_waits_for_published_reads(monkeypatch: pytest.MonkeyPat
         trail.append("read")
         return [_row("k")]
 
+    monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(pg_validation, "published_reads", published)
     monkeypatch.setattr(memory_repo, "rows_at_keys", rows_at_keys)
     assert asyncio.run(key_holders.keys_held(ORG, NS, ["k"])) == {"k"}
-    assert trail == [("wait", ORG, [NS], (), {}), "read", "left"]
+    assert trail == [("wait", ORG, [NS], (), {"scope": label}), "read", "left"]
     behind = True
     with pytest.raises(ProjectionBehindError):
         asyncio.run(key_holders.keys_held(ORG, NS, ["k"]))

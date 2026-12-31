@@ -1043,7 +1043,7 @@ class _Published:
             return row is None or label_scope.admits(row, judged, table="loom.memory")
 
         async def _unpublished(
-            org: str, namespaces: Any, owed: int, *, marked: bool, scope: Any
+            org: str, namespaces: Any, owed: int, *, marked: bool, scope: Any, parked: Any = None
         ) -> list | None:
             found = [
                 pg_memory.Unpublished(ns, s, 0)

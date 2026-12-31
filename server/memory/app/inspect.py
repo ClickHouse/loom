@@ -296,7 +296,10 @@ def _record_exposure(input: MemoryInspectInput, keys: list[str]) -> None:
 
 async def handle_memory_inspect(input: MemoryInspectInput) -> MemoryInspectOutput:
     run = _Inspect(input)
-    async with pg_validation.published_reads(input.org, [input.namespace], run.unpublished):
+    scope = await pg_validation.caller_scope(input.org, [input.namespace])
+    async with pg_validation.published_reads(
+        input.org, [input.namespace], run.unpublished, scope=scope
+    ):
         return await _inspect(input, run)
 
 

@@ -195,7 +195,8 @@ async def _turn() -> AsyncIterator[None]:
 async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutput:
     # The barrier is taken before a turn: a call waiting for ClickHouse to publish holds
     # no part of the pool.
-    async with pg_validation.published_reads(input.org, [input.namespace]), _turn():
+    scope = await pg_validation.caller_scope(input.org, [input.namespace])
+    async with pg_validation.published_reads(input.org, [input.namespace], scope=scope), _turn():
         return await _status(input)
 
 

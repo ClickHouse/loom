@@ -103,7 +103,8 @@ async def _undo_tags(head: MemoryRow) -> tuple[list[str], UndoRefusal]:
     version of the same memory. The two versions are read with the head's reach
     (`WHOLE_NAMESPACE`), not through memory.history, whose read scope, guards and audit are
     for the text it serves: an undo serves none."""
-    # Under the Postgres authority, once ClickHouse holds the namespace's committed rows.
+    # Under the Postgres authority, once ClickHouse holds the namespace's committed rows,
+    # whatever the caller reads: the undo is decided over every version of the key.
     await pg_validation.admit(head.org, [head.namespace], owed=pg_memory.MEMORY_ROW)
     with sequential_reads():  # the versions decide a write
         rows = await memory_repo.list_history(

@@ -29769,6 +29769,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
       check this rule.
 
+1140. **Under the Postgres authority a read made for a caller waits only for the revisions
+      its label scope admits** (no migration, no setting, no wire field; no stored row
+      changes shape). On N a read of ClickHouse that waits for publication for a caller
+      (`memory.list`, `memory.history`, a past-time read, `memory.search_trace`, a search
+      at a past time, `memory.definitions.disputes`, `memory.proposals`,
+      `memory.dedup.list`, the namespace reports and the other callers that pass `scope`)
+      waits at the barrier for a name its scope reads whole, and, in a name whose rows the
+      scope may leave out (the derived shadow, and the namespace where a removal entry
+      the caller does not hold lapsed), for the revisions whose journal row the scope
+      admits or is not found, read in one statement of at most 1,000 rows as private work
+      (503 `PROJECTION_BEHIND` past the wait or past the bound). A write the caller does
+      not read then holds no N read, answers no 503, names no `writes_parked`, refuses no
+      review queue, withholds no `bulk_revision` and leaves no `projection` line in a
+      report's `skipped`; an N blacklist sweep leaves a match the caller does not read
+      that ClickHouse lacks for the next sweep. N-1 waits for every revision of the names
+      it reads, so any of those can follow a write to a row the caller does not read.
+      While both builds serve, the same read can wait, answer 503 or note a parked write
+      by the replica that served it. The statement reads the tables N-1 reads and writes
+      nothing. No operator step is needed and a rollback needs none.
+      `tests/unit/test_reads_wait_for_readable_revisions.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

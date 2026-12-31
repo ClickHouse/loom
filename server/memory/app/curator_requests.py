@@ -93,7 +93,8 @@ async def handle_curator_opinions_request(
 ) -> CuratorOpinionsRequestOutput:
     # As `curator.status`: under the Postgres memory authority the reads start once
     # ClickHouse holds every revision the namespace committed, or the call answers 503.
-    async with pg_validation.published_reads(input.org, [input.namespace]):
+    scope = await pg_validation.caller_scope(input.org, [input.namespace])
+    async with pg_validation.published_reads(input.org, [input.namespace], scope=scope):
         return await _request(input)
 
 

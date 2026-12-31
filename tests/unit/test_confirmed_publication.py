@@ -673,6 +673,16 @@ _STATEMENTS: list[Any] = [
         for marked in (False, True)
         for name, scope in (("shadow", _SHADOW_READ), ("removals-unread", _REMOVALS_UNREAD))
     ),
+    *(
+        pytest.param(
+            lambda names=names, parked=parked: pg_memory.unpublished(
+                "o", names, pg_memory.SEARCHED, marked=True, scope=_REMOVALS_UNREAD, parked=parked
+            ),
+            id=f"unpublished-{'org' if names is None else 'names'}-parked-{parked}",
+        )
+        for names in (None, ["n", "n~derived"])
+        for parked in ("heads", "history")
+    ),
 ]
 
 

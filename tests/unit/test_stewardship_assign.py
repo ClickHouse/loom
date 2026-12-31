@@ -958,6 +958,7 @@ class Postgres:
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(pg_memory, "served_key_heads", self._served_key_heads)
         monkeypatch.setattr(pg_memory, "barrier", self._nothing_behind)
+        monkeypatch.setattr(pg_memory, "unpublished", self._nothing_unpublished)
         monkeypatch.setattr(pg_memory, "label_heads_by_identity_keys", self._label_heads)
         monkeypatch.setattr(app, "live_revisions", self._live_revisions)
         monkeypatch.setattr(app, "label_heads_by_identity_keys", label_heads_by_identity_keys)
@@ -1032,6 +1033,9 @@ class Postgres:
     async def _nothing_behind(self, *_: Any, **__: Any) -> pg_memory.Barrier:
         return pg_memory.Barrier({})
 
+    async def _nothing_unpublished(self, *_: Any, **__: Any) -> list[pg_memory.Unpublished]:
+        return []
+
     async def _live_revisions(self, org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
         return await live_revisions(org, ns, ch=self.ch, **kw)  # type: ignore[arg-type]
 
@@ -1064,10 +1068,10 @@ async def test_the_callers_own_head_clickhouse_trails_is_read_again_and_never_hi
     """Under the Postgres authority the key's head is the caller's own row, in the
     namespace's derived shadow, of a label set read on its writer's rows alone: a row
     `live_revisions` serves. While ClickHouse trails it, the item asks for a retry and the
-    read waits for the shadow's publication; once ClickHouse holds it, its state is read.
-    Fails when the head is judged, or the wait named, under a scope rendered on no table
-    that names its writer, which admits no own row: the item then reads as one the caller
-    may not read."""
+    read waits for the shadow's publication, for the revisions the caller's scope admits
+    there; once ClickHouse holds it, its state is read. Fails when the head is judged, or
+    the wait named, under a scope rendered on no table that names its writer, which admits
+    no own row: the item then reads as one the caller may not read."""
     await _assign(steward=ANA, review_every_days=90)
     shadow, me = f"{NS}~derived", "sa:me"
     label = label_scope.LabelScope(
@@ -1084,11 +1088,14 @@ async def test_the_callers_own_head_clickhouse_trails_is_read_again_and_never_hi
     postgres.heads[(ORG, shadow, "-", "-", "-", postgres.key)] = own
     waited: list[str] = []
 
-    async def barrier(org: str, namespaces: Any, *_: Any, **__: Any) -> pg_memory.Barrier:
+    async def unpublished(
+        org: str, namespaces: Any, *_: Any, scope: label_scope.LabelScope, **__: Any
+    ) -> list[pg_memory.Unpublished]:
+        assert scope == label
         waited.extend(namespaces or ())
-        return pg_memory.Barrier({})
+        return []
 
-    monkeypatch.setattr(pg_memory, "barrier", barrier)
+    monkeypatch.setattr(pg_memory, "unpublished", unpublished)
     postgres.published = 7
     with pytest.raises(OverloadedError, match="changed while its state was read"):
         await _list()

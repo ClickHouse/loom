@@ -1205,6 +1205,7 @@ async def handle_namespace_audit(input: NamespaceAuditInput) -> NamespaceAuditOu
         input.org,
         label_scope.read_names(audit.label, table="loom.memory"),
         lambda reason: audit.rules.skip(pg_validation.PROJECTION, reason),
+        scope=audit.label,
     )
     async with published:
         await run_checks(audit, audit.codes())

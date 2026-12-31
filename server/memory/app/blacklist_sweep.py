@@ -304,7 +304,8 @@ async def sweep_pattern(
     reports). A failed match query is answered in `error`, as is a failure after a row
     may have landed, with what is known to have; one while tombstoning before that
     raises. A failure over matches the caller does not read is answered as if they had not
-    matched: they stay for the next sweep."""
+    matched: they stay for the next sweep, as does such a match ClickHouse does not hold yet
+    under Postgres, where the sweep waits for the revisions the caller reads alone."""
     if limit is None:
         limit = settings.memory_blacklist_sweep_limit
     # The match query reads the matches the caller cannot read too, and its bytes would
@@ -332,9 +333,14 @@ async def sweep_pattern(
     served = label_scope.namespaces_sql(
         label_scope.without_requested(reader), params, table="loom.memory"
     )
-    # The rows the match reads: the namespace's and its derived shadow's (`sweep_where`).
+    # The rows the match reads: the namespace's and its derived shadow's (`sweep_where`),
+    # once ClickHouse holds those the caller reads. A match it does not read that is not
+    # published yet stays for the next sweep, as one whose tombstone fails does.
     await pg_validation.admit(
-        org, None if scoped is None else naming.key_names(scoped), owed=pg_memory.MEMORY_ROW
+        org,
+        None if scoped is None else naming.key_names(scoped),
+        owed=pg_memory.MEMORY_ROW,
+        scope=label_scope.without_requested(reader),
     )
     try:
         # A write acts on what it reads: a row published moments ago is matched too.

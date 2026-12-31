@@ -1696,17 +1696,20 @@ Postgres, beside what ClickHouse holds ([search](#search)), so it waits for no l
 `memory.list`, `memory.history`, `memory.proposals` (including counts),
 `memory.definitions.disputes`, `profile.structured` (in a namespace with a schema), a
 `memory.get` or `memory.get_by_id` past-time read and `namespace.rollback`'s plan wait at
-the barrier for the lanes, at most a lane pass and an insert after the write.
+the barrier for the lanes, at most a lane pass and an insert after the write. Each but
+`profile.structured` waits for the revisions the caller's label scope admits
+([waiting for publication](labels.md#waiting-for-publication)).
 A proposal list or count must also see a rejection or deletion that the lanes stopped
-trying to send. It answers 503 `PROJECTION_BEHIND` when a parked delivery in the
-namespace still owes a memory row. For proposals from copy rules, the barrier covers
-the destination and each shadow the caller can read. It checks parked and due deliveries
+trying to send. It answers 503 `PROJECTION_BEHIND` when a parked delivery of a revision
+the caller reads still owes a memory row. For proposals from copy rules, the barrier
+covers the destination and each shadow the caller can read. It checks parked and due deliveries
 in one snapshot. After waiting it checks both again through the same generation before
 confirming replica markers. Releasing a delivery makes it due for publication. A
 delivery published during the wait can leave a marker that the queue must confirm. A
 `memory.record.query` at a past time whose label scope leaves out a removal waits at the
-same barrier, and refuses the same way, before it reads where the record history starts,
-since that read judges each record by ClickHouse's copy of its writer's memory row.
+same barrier for every revision of the namespace, and refuses the same way, before it reads
+where the record history starts, since that read judges each record by ClickHouse's copy
+of its writer's memory row, which hides the record only once ClickHouse holds it.
 The graph's fences project a write's edges and facts only while the row holds its
 value (`graph_holders`):
 
@@ -2017,7 +2020,13 @@ ClickHouse retrieves and ranks; Postgres says what is current
   ClickHouse's history held it. The answer names such a write in `degraded` as
   `memory.search: writes_parked`, where a 503 would refuse the whole namespace until an
   operator retries the delivery. The probe is namespace-wide, so a search narrowed to one
-  `user_id` or agent is flagged by another identity's parked write. A delivery the barrier
+  `user_id` or agent is flagged by another identity's parked write. A read made for a
+  caller passes its label scope: a name whose rows the scope may leave out (the derived
+  shadow, and the namespace itself where a removal entry the caller does not hold lapsed)
+  waits for, confirms and names as parked the revisions the scope admits alone, found in
+  one statement of its own as private work, so a write the caller does not read holds no
+  wait and answers no 503 ([waiting for publication](labels.md#waiting-for-publication)).
+  A delivery the barrier
   waits for can park during the wait, when a claim finds it out of attempts, and the wait
   then ends without it: the namespaces waited for are probed again once it ends, a statement
   only a wait sends. A statement Postgres does not answer fails the search with 503
@@ -3046,8 +3055,9 @@ agree once a person verifies it or its value is written again.
 Under the Postgres authority `namespace.snapshot` reads the heads the authority holds,
 so a delete ClickHouse has not published, or never will (a parked delivery), is not
 snapshotted. `namespace.inventory`'s memory counts read ClickHouse once it holds every
-revision committed so far, at the barrier (503 `PROJECTION_BEHIND` past its wait), and
-read it sequentially on the barrier's decision; a parked delivery is not waited for.
+revision committed so far that the caller's label scope admits, at the barrier (503
+`PROJECTION_BEHIND` past its wait), and read it sequentially on the barrier's decision; a
+parked delivery is not waited for.
 `namespace.worklist` and `curator.status` read at the same barrier and fail the same
 way; after its per-kind limit the worklist lists a row only while the row is its key's
 live head at the version
@@ -3113,7 +3123,8 @@ goes on with the run.
 `memory.bulk_get` (and the OKF export, which reads values through it) answers from the
 authority's heads, as `memory.get` does, and so does `erasure.export`'s memory section.
 `memory.list`, in either order, starts once ClickHouse holds every memory row the namespace
-committed, at the barrier (503 `PROJECTION_BEHIND` past its wait; a past-time read
+committed that the caller's label scope admits, at the barrier (503 `PROJECTION_BEHIND`
+past its wait; a past-time read
 too, since the history it reads holds a write only once flushed), so a write is listed once
 it answered. It serves a ClickHouse row only while it is the authority's live head at that
 version, redacted or not alike (`lifecycle.served_rows`), so a delete, a rewrite or a
@@ -3177,8 +3188,9 @@ finds the erased user's experiment keys in ClickHouse's `loom.memory`, whose row
 before it tombstoned.
 
 The blacklist sweep waits until ClickHouse holds the memory rows committed in the
-pattern's scope (503 `PROJECTION_BEHIND` past its wait), matches there with a sequential
-read, then pages through the live heads whose memory row ClickHouse keeps refusing (a
+pattern's scope that the caller's label scope admits (503 `PROJECTION_BEHIND` past its
+wait; a match the caller does not read that ClickHouse lacks stays for the next sweep),
+matches there with a sequential read, then pages through the live heads whose memory row ClickHouse keeps refusing (a
 parked delivery) in the deliveries' key order, so a sweep takes longer with the parked
 backlog `GET /v1/health?include=postgres` reports. The delete then reads each head from the
 authority and judges it with the same RE2 match, 500 rows a commit. A head that moves

@@ -122,7 +122,8 @@ async def _waiting(org: str, namespace: str) -> Waiting:
     (`capture_review.visible_to`): where the deployment requires a token, no session
     memory a writer captured, which waits for its own writer, since the stored count is
     shown to readers who are not shown another writer's capture; where it requires none,
-    every proposal, all of them the single user's to see."""
+    every proposal, all of them the single user's to see. With no caller, the wait is for
+    every revision of the namespace."""
     defaults = NamespaceWorklistInput.model_fields
     async with pg_validation.published_reads(org, [namespace]):
         return await worklist.waiting(

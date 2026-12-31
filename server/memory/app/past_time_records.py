@@ -160,7 +160,9 @@ async def _history_start(
     if pg.enabled() and judges_writers(label, namespace):
         from server.memory.app.search import pg_validation
 
-        # ClickHouse's copy of the writers' rows trails their commits.
+        # ClickHouse's copy of the writers' rows trails their commits. Every revision,
+        # whatever the caller reads: a writer's row it does not read hides that writer's
+        # records only once ClickHouse holds it.
         await pg_validation.admit_review_rows(org, [namespace])
     # The statement reads past the versions of records the caller may not read.
     with uncounted_in_request():

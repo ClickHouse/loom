@@ -20,6 +20,6 @@ async def keys_held(org: str, namespace: str, memory_keys: Sequence[str]) -> set
     if not keys:
         return set()
     label = await label_scope.scope(org, [namespace])
-    async with pg_validation.published_reads(org, [namespace]):
+    async with pg_validation.published_reads(org, [namespace], scope=label):
         rows = await memory_repo.rows_at_keys(org, namespace, keys, label=label)
     return {str(r["memory_key"]) for r in rows if r["tombstoned_at"] is None}

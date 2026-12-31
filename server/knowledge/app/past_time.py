@@ -286,7 +286,8 @@ async def get_past(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             "document was deleted"
         )
     asked = None if input.known_as_of is None else _Asked.at(input.known_as_of)
-    async with pg_validation.published_reads(input.org, [input.namespace]):
+    scope = await pg_validation.caller_scope(input.org, [input.namespace])
+    async with pg_validation.published_reads(input.org, [input.namespace], scope=scope):
         with sequential_reads(), query_tag("knowledge.past_time.get"):
             if asked is not None:
                 return await _get_at(input, asked)
@@ -571,7 +572,8 @@ async def passages_as_served(
     namespace committed, or answers 503 PROJECTION_BEHIND."""
     # served: hidden_text.served
     served = await copy_freshness.served(org, namespace, list(named))
-    async with pg_validation.published_reads(org, [namespace]):
+    scope = await pg_validation.caller_scope(org, [namespace])
+    async with pg_validation.published_reads(org, [namespace], scope=scope):
         with sequential_reads(), query_tag("knowledge.past_time.as_served"):
             heads = await source_claims.served_heads(org, namespace, served, own_write=False)
             uris = [uri for uri in served if uri in heads]
@@ -671,7 +673,8 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     request = await live.resolve_search(input.model_copy(update={"namespace_scope": "this"}))
     input = request.input
     org, ns = input.org, input.namespace
-    async with pg_validation.published_reads(org, [ns]):
+    scope = await pg_validation.caller_scope(org, [ns])
+    async with pg_validation.published_reads(org, [ns], scope=scope):
         with sequential_reads(), query_tag("knowledge.past_time.search"):
             embedder = get_embedder()
             query_vec = await bounded_embed(embedder, input.query)

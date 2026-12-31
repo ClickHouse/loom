@@ -1913,6 +1913,7 @@ async def _ordinary_inspect(
             [input.namespace],
             lambda reason: run.skipped.append(f"{pg_validation.PROJECTION}: {reason}"),
             down=bool(run.pg_not_answered),
+            scope=await pg_validation.caller_scope(input.org, [input.namespace]),
         )
         async with published:
             decisions = await run.decisions(listed)
