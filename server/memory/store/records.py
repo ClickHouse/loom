@@ -27,6 +27,7 @@ from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_SH
 from server.memory.domain.lineage import EXTRACTOR_WRITER
 from server.memory.domain.pr_block_select import KeyRowFacts
 from server.memory.domain.record_kinds import ASSESSED_FIELDS, ASSESSMENT, current_record_sql
+from server.memory.domain.record_writers import writer_hidden
 from server.memory.domain.redaction_lineage import Version
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store import key_write_lock, pg_records
@@ -209,21 +210,6 @@ LIMIT {per:UInt32} BY memory_key, identity_agent, user_id, session_id
 LIMIT {lim:UInt32}"""
 # not a setting: the records of one writer at a key the history reads
 KIND_RECORD_HISTORY_PER_WRITER = 200
-
-# Each identity, by namespace and key, whose row there the request's label condition
-# leaves out: the newest version, of any type and deleted or not, judged after FINAL
-# (`/*rows_label*/`) within the names the request reads (`/*rows_key*/`), at the keys a
-# read binds (`_AT_KEYS`) and under the identity terms its records pass (both at
-# `/*rows_at*/`). A read that binds no key reads every row under those names its terms
-# admit: bounding it by the writers and keys of the records there builds a set as large
-# as the records, which costs more than the rows it skips.
-_HIDDEN_WRITERS = """
-    SELECT namespace, memory_key, agent, user_id, session_id
-    FROM loom.memory FINAL
-    WHERE org = {org:String}
-      AND /*rows_key*//*rows_at*/
-      AND NOT /*rows_label*/"""
-_AT_KEYS = "\n      AND memory_key IN {keys:Array(String)}"
 
 # Racing inserts can leave two active ids. Read the newest per key and writer so an
 # edit and its review choose the same record. Break ties as _JUDGED_RECORD_LABELS does.
@@ -1071,46 +1057,6 @@ async def writer_versions(
             Version(int(r["version"]), str(r["sha"]), str(r["actor"] or ""))
         )
     return out
-
-
-def writer_hidden(
-    scope: label_scope.LabelScope,
-    params: dict[str, Any],
-    *,
-    alias: str = "",
-    keyed: bool = True,
-    row_terms: Sequence[str] = (),
-) -> str:
-    """The condition that leaves out an active record of `loom.memory_records` (columns
-    under the table alias `alias`, '' for none) whose writer's memory row at the key
-    `scope` leaves out, its values bound in `params` beside `{org}`, and `{keys}` when
-    `keyed` (a read of keys; otherwise every row under the scope's names); '' when
-    `scope` leaves out no row of its targets (`LabelScope.narrows`). `row_terms` are terms
-    over a memory row's own columns that the writer's row of every record the statement
-    keeps passes, its agent, user and session bounds: they prune the rows read by the sort
-    key and leave the answer as it is. A record is a typed copy of that row and carries
-    the removals the row had when it was written, and a later write of the row alone,
-    such as a `memory.set` under the writer's identity, can add one, so the record is
-    served only with the row: its newest version, of any type and deleted or not, as a
-    Postgres head is judged (`pg_records._hidden`). A record whose writer has no row there
-    is judged by its own label alone."""
-    if not scope.narrows:
-        return ""
-    scope = label_scope.without_requested(scope)
-    names = label_scope.key_sql(scope, params, prefix="lv", table="loom.memory")
-    label = label_scope.namespaces_sql(scope, params, prefix="lh", table="loom.memory")
-    at = (_AT_KEYS if keyed else "") + "".join(f"\n      AND {term}" for term in row_terms)
-    writers = (
-        _HIDDEN_WRITERS.replace("/*rows_at*/", at)
-        .replace("/*rows_key*/", names)
-        .replace("/*rows_label*/", label)
-    )
-    col = f"{alias}." if alias else ""
-    return (
-        f"NOT ({col}status = 'active'\n"
-        f"       AND ({col}namespace, {col}memory_key, {col}identity_agent, {col}user_id, "
-        f"{col}session_id)\n           IN ({writers}))"
-    )
 
 
 def _and_writer_hidden(sql: str, scope: label_scope.LabelScope, params: dict[str, Any]) -> str:

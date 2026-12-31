@@ -391,7 +391,13 @@ _FIELDS_PASS = """r.record_id IN (
 
 
 def _build_record_query_at(
-    input: Any, record_ns: int, world: datetime | None, label: label_scope.LabelScope
+    input: Any,
+    record_ns: int,
+    world: datetime | None,
+    label: label_scope.LabelScope,
+    fenced_users: Sequence[str] = (),
+    *,
+    fenced_extractor: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """(sql, params) for memory.record.query at the record bound `record_ns`, read from
     the records' version history. With no `world` a record is served when its state at
@@ -404,7 +410,10 @@ def _build_record_query_at(
     `next_version`), and under `world` where its start came from (`valid_basis`). Pure,
     with every value bound, as `_build_record_query` is. `label` is the request's label
     scope of the namespace: a record whose row at the bound it leaves out is not
-    served."""
+    served. The records of `fenced_users`, the users an erasure's fence holds, lowercased,
+    and with `fenced_extractor` the decision extractor's are left out before the `LIMIT`
+    (`_unfenced`), by the row chosen, so a page holds the records the fence keeps; as the
+    label condition, a record left out about a world time gives its line to no other."""
     params: dict[str, Any] = {
         "org": input.org,
         "schema": input.schema_name,
@@ -441,7 +450,7 @@ def _build_record_query_at(
         "multiIf(r.next_version = 0, 'current', r.retired_now, 'deleted', 'changed') AS since, "
         f"{basis} AS valid_basis "
         f"FROM ({source}) AS r "
-        f"WHERE {served}{fields} "
+        f"WHERE {served}{fields}{_unfenced(fenced_users, params, extractor=fenced_extractor)} "
         "ORDER BY r.version DESC, r.record_id "
         "LIMIT {lim:UInt32}"
     )
@@ -541,8 +550,8 @@ def _unfenced(
     fenced_users: Sequence[str], params: dict[str, Any], *, extractor: bool = False
 ) -> str:
     """The term that leaves out of a read of records, or of their versions, the rows an
-    erasure's fence holds, as `memory.record.query` at a past time drops a record of
-    theirs (`past_time.Fence.drops_writer`): those of `fenced_users`, the users the fence
+    erasure's fence holds, by the rule a memory key is dropped by
+    (`past_time.Fence.drops_writer`): those of `fenced_users`, the users the fence
     holds, lowercased (`sql.unfenced_user_sql`), and with `extractor` those the decision
     extractor wrote, which a speaker erasure's fence holds (`sql.unfenced_extractor_sql`).
     Its values are bound in `params`; empty for no user and no extractor, which binds

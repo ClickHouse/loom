@@ -677,6 +677,58 @@ async def test_resting_pages_reads_live_rests_on_edges_to_any_key(tmp_path: Path
     assert await document_links.resting_pages("o", "n", [], limit=10, ch=ch) == []
 
 
+async def test_a_resting_read_on_reads_about_the_rows_it_takes(tmp_path: Path) -> None:
+    """20,000 documents of `archive` and `attic` and 1,000 of `docs` rest on the decision,
+    in a part each. A read of 1,000 rows from the start, and one of 2,000 from the 5,000th,
+    each read at most their rows and three granules of each part. Fails when a read runs
+    on through every row of the key past its cursor: a FINAL read in key order merges into
+    blocks of about 65,000 rows by default."""
+    from server.knowledge.domain.document_links import target_key
+    from server.knowledge.store import document_links
+    from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, rows_read, run, view
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    ch = KeptCH(
+        tmp_path,
+        ddl("document_links"),
+        ddl("document_link_targets"),
+        view("document_link_targets_mv"),
+    )
+    for ns, n in (("archive", 10_000), ("attic", 10_000), ("docs", 1_000)):
+        await ch.execute(
+            "INSERT INTO loom.document_links (org, namespace, source_uri, kind, edge_id,"
+            " declared_by, target_namespace, target_uri, target_key, state, version)"
+            f" SELECT 'o', '{ns}', concat('p', leftPad(toString(number), 5, '0'), '.md'),"
+            " 'rests_on', generateUUIDv4(number), 'frontmatter', 'n', {key:String},"
+            f" {{tk:UInt64}}, 'live', 1 FROM numbers({n})",
+            {"key": _D, "tk": target_key("o", "n", _D)},
+        )
+    [parts] = run(
+        [],
+        "SELECT count() AS n FROM system.parts"
+        " WHERE database = 'loom' AND table = 'document_link_targets' AND active",
+        path=tmp_path,
+    )
+    slack = 3 * 1024 * int(parts["n"])
+    reads: list[tuple[int, int]] = []
+
+    class Measured:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            rows, read = rows_read(sql, params, path=tmp_path)
+            reads.append((len(rows), read))
+            return rows
+
+    measured: Any = Measured()
+    first = await document_links.resting_pages("o", "n", [_D], limit=1000, ch=measured)
+    past = ("archive", "p04999.md")
+    then = await document_links.resting_pages("o", "n", [_D], limit=2000, after=past, ch=measured)
+
+    assert first == [("archive", f"p{i:05}.md") for i in range(1000)]
+    assert then == [("archive", f"p{i:05}.md") for i in range(5000, 7000)]
+    assert [(taken, read) for taken, read in reads if read > taken + slack] == [], (reads, slack)
+
+
 async def test_focus_resting_adds_the_pages_mark_rows_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -22,7 +22,7 @@ import pytest
 
 from server.core import label_scope, naming
 from server.memory.store import review_queue as store
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run, view
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run, view
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -218,6 +218,92 @@ def test_a_decision_row_in_the_shadow_never_waits_for_a_new_owner() -> None:
     assert _shadow_page("owner_inactive", READS, BOTH_NAMES) == [
         (_id(31), "2026-01-02 00:00:00.000", ["owner_inactive"])
     ]
+
+
+ENTRY = "finance#1:everyone"
+# The writer's active record of decision:9 in the namespace, written with no removal, whose
+# owner a person has yet to confirm.
+LEAD = [
+    ddl("memory_record_fields"),
+    "INSERT INTO loom.memory_record_fields (org, namespace, schema_name, record_id, field_name,"
+    " field_type, value_string) VALUES"
+    f" ('{ORG}', '{NS}', 'decision', '{_id(90)}', 'owner_basis', 'string', 'asserted')",
+]
+
+
+def _writer_row(namespace: str, n: int, version: int, *, set_id: int = 0, removed: str = "") -> str:
+    """A version of the writer's decision:9 under `namespace`, row id `n`."""
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, version, memory_id, status, label_set_id, reach_removed,"
+        f" input_namespaces) VALUES ('{ORG}', '{namespace}', 'writer', '-', '-', 'decision:9',"
+        f" 'decision', 'Decided.', {version}, '{_id(n)}', 'active', {set_id},"
+        f" {[removed] if removed else []}, ['r1#0'])"
+    )
+
+
+# The namespace and its shadow each hold a live row of the writer's decision:9, as a labelled
+# write leaves them when retiring the other version fails. The namespace's row took the
+# removal after its record (`RESTATED`, `LEAD`) was written; the shadow's row carries a set
+# the request reads.
+REMOVED_SINCE = [
+    *TABLES,
+    *RESTATED,
+    *LEAD,
+    _writer_row(NS, 31, 1),
+    _writer_row(NS, 31, 2, removed=ENTRY),
+    _writer_row(SHADOW, 32, 1, set_id=READ_SET),
+]
+# That world without the namespace's row and the record written as its copy.
+WITHOUT_HIDDEN = [
+    *TABLES,
+    ddl("memory_records"),
+    ddl("memory_record_fields"),
+    _writer_row(SHADOW, 32, 1, set_id=READ_SET),
+]
+
+
+async def _record_kinds(
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    unheld: tuple[str, ...],
+    setup: list[str],
+    *,
+    key: str = "",
+) -> tuple[list[tuple[str, list[str]]], int]:
+    """The rows and `total` of `kind`'s key page, at the one key `key` when it names one,
+    for a request that reads set 7 of the shadow and does not hold `unheld`
+    (`store.queue_keys`)."""
+
+    async def scope_of(org: str, targets: Any) -> label_scope.LabelScope:
+        unread = {NS: unheld} if unheld else {}
+        return label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (READ_SET,)}, unheld=unread)
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    f = store.QueueFilters(origins=("recorded",), since=None, kinds=(kind,), memory_key=key)
+    page = await store.queue_keys(ORG, NS, f, aliases=(), after=None, limit=10, ch=LocalCH(*setup))
+    return sorted((k.memory_id, list(k.kinds)) for k in page.rows), page.total
+
+
+@pytest.mark.parametrize("key", ["", "decision:9"], ids=["any key", "at its key"])
+@pytest.mark.parametrize("kind", ["people_lead", "returned"])
+async def test_a_record_whose_writer_row_the_request_does_not_read_lists_no_kind(
+    monkeypatch: pytest.MonkeyPatch, kind: str, key: str
+) -> None:
+    """Fails while the page judges the active record a kind is read from by its own label
+    alone: the record pairs with the shadow's row of its writer's identity, which the
+    request reads, so the page lists and counts that row as waiting by a record whose
+    writer's row the request does not read, which the handler's read of the active records
+    leaves out (`records.active_decision_records`). It answers as a world without that row
+    and its record answers; a request that holds the removal lists both rows. A page at
+    one key reads the writers' rows at that key alone, and answers the same."""
+    hidden = await _record_kinds(monkeypatch, kind, (ENTRY,), REMOVED_SINCE, key=key)
+    assert hidden == ([], 0)
+    assert await _record_kinds(monkeypatch, kind, (ENTRY,), WITHOUT_HIDDEN, key=key) == hidden
+    assert await _record_kinds(monkeypatch, kind, (), REMOVED_SINCE, key=key) == (
+        [(_id(31), [kind]), (_id(32), [kind])],
+        2,
+    )
 
 
 CY = "human:cy@acme.com"
