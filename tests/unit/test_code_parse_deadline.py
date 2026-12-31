@@ -473,6 +473,17 @@ def test_callee_targets_run_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) 
     assert threads == [False, False]  # both rounds, and neither on the loop's thread
 
 
+# macOS reserves more than 1 GiB of virtual space before Python starts. Keep the
+# guard on further growth there and the absolute ceiling on Linux.
+_MEMORY_GUARD = """
+import resource, sys
+limit = 1 << 30
+if sys.platform == "darwin":
+    from server.code.domain.extract.parse_child import _address_space
+    limit += _address_space()
+resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+"""
+
 # Inputs some grammars parse in quadratic memory: each needs gigabytes unbounded
 _COSTLY = [
     ("costly.java", b"a=>" * 4_000),
@@ -485,11 +496,11 @@ _COSTLY = [
 def test_a_parse_past_the_memory_limit_is_refused_and_the_server_stays_small(
     path: str, source: bytes
 ) -> None:
-    """Run in a process held to 1 GB of address space, so an unbounded parse fails the
+    """Run in a process with at most 1 GiB of address space left, so an unbounded parse fails the
     test (a crash) instead of taking the host's memory."""
-    script = f"""
-import resource
-resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+    script = (
+        _MEMORY_GUARD
+        + f"""
 from server.code.app.index.ingest_parse import parse_for_ingest
 from server.settings import settings
 settings.code_parse_memory_mb = 256
@@ -500,6 +511,7 @@ pf, err = parse_for_ingest("Ok.java", b"class Ok {{ void f() {{}} }}")  # a new 
 assert err == "" and pf is not None and pf.symbols, err
 print("refused")
 """
+    )
     done = subprocess.run(
         [sys.executable, "-c", script],
         cwd=_SERVER.parent,
@@ -612,11 +624,11 @@ def test_a_child_that_does_not_answer_is_ended(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_the_memory_setting_decides_the_refusal() -> None:
-    """An input of about 200 MB: refused at 128 MB, parsed at 512 MB. In a process held
-    to 1 GB, which the child inherits but does not reach either way."""
-    script = """
-import resource
-resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+    """An input of about 200 MB: refused at 128 MB, parsed at 512 MB. The child inherits
+    the outer guard, which it does not reach either way."""
+    script = (
+        _MEMORY_GUARD
+        + """
 from server.code.app.index.ingest_parse import parse_for_ingest
 from server.settings import settings
 settings.code_parse_timeout_s = 30.0
@@ -627,9 +639,10 @@ settings.code_parse_memory_mb = 512
 assert parse_for_ingest("a.cpp", source)[1] == ""
 from server.code.domain.extract import bounded_parse
 assert bounded_parse._idle is None  # it grew past 64 MB and retired
-settings.code_parse_memory_mb = 2048  # past the inherited 1 GB: lowered to it
+settings.code_parse_memory_mb = 2048  # past the inherited guard: lowered to it
 assert parse_for_ingest("b.cpp", b"int f();\\n")[1] == ""
 """
+    )
     done = subprocess.run(
         [sys.executable, "-c", script], cwd=_SERVER.parent, capture_output=True, timeout=60
     )
@@ -667,10 +680,10 @@ def test_a_parse_whose_child_the_kernel_killed_runs_again(
 def test_a_parse_whose_work_after_its_last_read_is_long_is_refused() -> None:
     """The server would repeat that work holding the GIL: in the child it is refused past
     a tenth of the deadline, here a run read in full in about 0.15 s, nearly all of it
-    after the last read. In a process held to 1 GB."""
-    script = """
-import resource
-resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+    after the last read. The outer memory guard still applies."""
+    script = (
+        _MEMORY_GUARD
+        + """
 from server.code.app.index.ingest_parse import parse_for_ingest
 from server.settings import settings
 settings.code_parse_timeout_s = 0.5
@@ -680,10 +693,33 @@ more = b"a<" * 4_000 + b";\\n" + b"class B { void f() {} }\\n" * 50  # content a
 assert "ParseTimeout" in parse_for_ingest("C.java", more)[1]
 assert parse_for_ingest("B.java", b"class B { void f() {} }")[1] == ""
 """
+    )
     done = subprocess.run(
         [sys.executable, "-c", script], cwd=_SERVER.parent, capture_output=True, timeout=60
     )
     assert done.returncode == 0, done.stderr[-2000:]
+
+
+@pytest.mark.parametrize("during_read", [True, False])
+def test_resident_growth_is_counted_during_and_after_reads(
+    monkeypatch: pytest.MonkeyPatch, during_read: bool
+) -> None:
+    from server.code.domain.extract import parse_child
+
+    peak = 100
+    monkeypatch.setattr(parse_child, "_peak_bytes", lambda: peak)
+
+    class Grows:
+        def parse(self, read: Any) -> None:
+            nonlocal peak
+            assert read(0, None) == b"ab"
+            if during_read:
+                peak += 1
+            assert read(1, None) == (b"" if during_read else b"b")
+            peak += 1
+
+    with pytest.raises(MemoryError):
+        parse_child._parse(Grows(), b"ab", 1.0, peak_limit=100)
 
 
 def test_a_long_stretch_between_two_reads_is_refused() -> None:

@@ -610,10 +610,6 @@ _MARK = "'loom.org_delete' = 'loom.org_delete'"
 # its source reads (`cleanLastPartNode`; not measured), takes the part's name out of Keeper
 # only after its wait for the replicas, and a wait that fails would leave it there.
 NAMESPACES = "loom.namespaces"
-DROP_NAMESPACES_PARTITION = (
-    "ALTER TABLE loom.namespaces DROP PARTITION {org:String} "
-    "SETTINGS alter_sync = 0, max_partition_size_to_drop = 0"
-)
 _DROP_S = 10.0  # not a setting: the least time a drop is given, which is metadata only
 # Why an org's drop did not end: its time ran out, ClickHouse refused it, or it was not sent
 # or found ClickHouse unable to take it now.
@@ -732,7 +728,11 @@ async def _drop_partitions(orgs: Sequence[str], *, wait_s: float, ch: _CHClient)
             break
         try:
             async with asyncio.timeout(max(time_left / (len(orgs) - i + 1), _DROP_S)):
-                await ch.execute(DROP_NAMESPACES_PARTITION, params={"org": org})
+                await ch.execute(
+                    "ALTER TABLE loom.namespaces DROP PARTITION {org:String} "
+                    "SETTINGS alter_sync = 0, max_partition_size_to_drop = 0",
+                    params={"org": org},
+                )
         except TimeoutError:
             left[org] = "cut"
             errors.setdefault("did not end in its time", []).append(org)

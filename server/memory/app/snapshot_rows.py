@@ -43,6 +43,7 @@ from server.core import (
     secrets_at_rest,
     usage_counters,
 )
+from server.core.ch import uncounted_in_request
 from server.core.datetimes import fits_datetime_column, to_naive_utc
 from server.core.errors import (
     ChecksRequiredError,
@@ -69,6 +70,7 @@ from server.memory.store import pg_memory, protection_gate, refusals
 from server.memory.store.history import HistoryTarget
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import (
+    IdentityKey,
     KeyInNamespace,
     identity_key,
     json_column,
@@ -258,26 +260,29 @@ class _Read(NamedTuple):
 
 
 async def _namespace_rows(ch: Any, *, org: str, namespace: str, kept: bool = False) -> _Read:
+    """The rows under the request's label condition. The request holds its store figures
+    back by the scope and the org, decided before any row is read
+    (`request_work.withhold_store_parts_under`): the ClickHouse scan reads the names whole
+    and judges the rows after the merge, and a Postgres page takes the next heads by key
+    and tests the condition on them alone (`pg_memory.served_heads_page`), so under either
+    authority the rows and bytes read, the time and the pages taken grow with a row the
+    condition leaves out. The kept count reads every row of the shadow, and runs apart
+    from the request (`_kept_rows`)."""
     label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, label)
     shadow = naming.shadow_of(namespace)
-    counted = 0
+    counted = await _kept_rows(ch, org, shadow) if kept else 0
     if pg.enabled():
         heads: list[dict[str, Any]] = []
-        names = label_scope.read_names(label, table="loom.memory")
-        for name in names:
-            after = None
-            while page := await pg_memory.live_heads_in(org, name, after=after):
-                heads += [h for h in page if label_scope.admits(h, label, table="loom.memory")]
-                if kept and name == shadow:
-                    counted += sum(1 for h in page if _kept(h))
-                after = identity_key(page[-1])
-        if kept and shadow not in names:
-            # Counted alone where the request reads none of the shadow's rows.
-            counted = await pg_memory.kept_head_count(org, shadow)
+        for name in label_scope.read_names(label, table="loom.memory"):
+            after: IdentityKey | None = None
+            while True:
+                page, after = await pg_memory.served_heads_page(org, name, label, after=after)
+                heads += page
+                if after is None:
+                    break
         rows = sorted(heads, key=lambda r: r["created_at"])
     else:
-        if kept:
-            counted = await store.kept_row_count(org, shadow, ch=ch)
         # `ns` names the namespace of the usage totals joined to the rows.
         params: dict[str, Any] = {"org": org, "ns": namespace}
         where = label_scope.namespaces_sql(label, params, alias="memory", table="loom.memory")
@@ -305,6 +310,17 @@ async def _namespace_rows(ch: Any, *, org: str, namespace: str, kept: bool = Fal
             reason="labels_not_in_release",
         )
     return _Read(rows, label, counted)
+
+
+async def _kept_rows(ch: Any, org: str, shadow: str) -> int:
+    """How many live rows of the derived shadow `shadow` hold a person's kept entry, whoever
+    may read them, in one statement counted in none of the request's figures
+    (`ch.uncounted_in_request`), even where the request keeps them: the count reads every
+    row of the shadow, so its cost follows rows the caller is not served."""
+    with uncounted_in_request():
+        if pg.enabled():
+            return await pg_memory.kept_head_count(org, shadow)
+        return await store.kept_row_count(org, shadow, ch=ch)
 
 
 def seal_text(org: str, source_namespace: str, row: BaseModel) -> str:

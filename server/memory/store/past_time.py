@@ -1849,7 +1849,9 @@ async def changed_keys(
         end = await _span_end(ch, query, scope=scope, label=label, after=after, span=span)
         sql, params = _changes(query, scope=scope, label=label, after=after, up_to=end)
         if kinds:
-            sql += "\n          AND kind IN {kinds:Array(String)}"
+            # The statement ends at the subquery the outer select reads from: the
+            # filter on the kind that select names is its only condition.
+            sql += "\n        WHERE kind IN {kinds:Array(String)}"
             params["kinds"] = list(kinds)
         sql += f"\n        ORDER BY {_KEY_COLS}\n        LIMIT {{page:UInt32}}{_KEYS_CAP}"
         params["page"] = reach - len(named)

@@ -645,7 +645,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.pg_serving.stale": "retirement and sync",
     "knowledge.app.recording_summaries._lost_turns": "retirement and sync",
     "knowledge.app.restore._claimed": "writer",
-    "knowledge.app.restore._restore": "writer",
+    "knowledge.app.restore._served_row": "writer",
     "knowledge.app.restore._undo": "writer",
     "knowledge.app.restore._write_back": "writer",
     "knowledge.app.restore_reconcile._matched_by_purges": "offline",

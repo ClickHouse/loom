@@ -2677,14 +2677,14 @@ org created before owner claims: a platform admin issues one with
   mails nothing. `org.update(reissue_owner_claim)` with `owner_email` binds the new claim to
   that address and mails it there; the row's address stays as it is. A resend of the reissue
   would name the version it moved, so a mail not taken answers the new version with
-  `emailed` false, and the caller reissues again at it. An org admin of the org, or a
-  platform admin, reads the address with `org.owner.get`, which with no router answers none
-  for an org in use with no row and 404 for a name in no use. Only an org admin changes it,
-  with `org.owner.set` on a token of the org that its principal uses itself and that holds
-  org_admin among its own roles (`authz.org_reach`): a platform admin's token, of the org or
-  of another, and a `*`, scoped or delegated token are refused, as is a third-party client's
-  session. With no router the change gives an org in use with no row its row first, as the
-  host's `loom org admin add` does. The address is stored trimmed and lowercased, with no
+  `emailed` false, and the caller reissues again at it. An org admin of the org reads the
+  address with `org.owner.get`, which with no router answers none for an org in use with no
+  row and 404 for a name in no use. Only an org admin changes it, with `org.owner.set` on a
+  token of the org that its principal uses itself and that holds org_admin among its own
+  roles (`authz.org_reach`): a platform admin's token, of the org or of another, and a `*`,
+  scoped or delegated token are refused, as is a third-party client's session. With no
+  router the change gives an org in use with no row its row first, as the host's
+  `loom org admin add` does. The address is stored trimmed and lowercased, with no
   confirmation mail: the dashboard shows it to every admin of the org. The org's cell serves
   both ops, and the router takes the change only from the cell the org is placed on (404 for
   another) and only for an active or suspended org. No audit row holds the address, since

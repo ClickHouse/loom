@@ -40,6 +40,7 @@ from server.memory.app.projections import (
     repair_intervals,
     restated_types,
     triple_row_link,
+    value_sha256,
     write_entity_triples,
 )
 from server.memory.app.provenance import writer_actor
@@ -614,7 +615,13 @@ async def write_derived_facts(
     ONE row per occurrence — never deduped/summed at write time — so
     cross-session SUM / COUNT / max-min(occurred_at) stay correct at read
     time. Mirrors write_entity_triples: shared canonicalizer, names as written,
-    fail-open, async insert. Empty `derived` produces zero rows.
+    fail-open, async insert. Empty `derived` produces zero rows. Each row carries the
+    content hash of the memory row its entry wrote, as the row builder stores it
+    (`projections.value_sha256`), by which a redaction of that text at the key
+    deletes it (`redaction.derived_fact_scrub`). `memory.bulk_set` passes the results
+    that wrote a row (`bulk_set._projected`). A result that names none (no id, or no
+    version above 0) stamps no hash, so its facts are tied to no text and go with a
+    redaction of any version of their key.
     """
     from server.memory.app.extract import MAX_DERIVED_PER_FACT
     from server.memory.domain.graph_quality import canonical_entity_text
@@ -631,6 +638,8 @@ async def write_derived_facts(
         if not derived:
             continue
         _conf = float(getattr(entry, "confidence", 1.0) or 1.0)
+        wrote = bool(result.memory_id) and result.version > 0
+        content_sha256 = value_sha256(entry) if wrote else ""
         kept = 0
         for d in derived:
             if kept >= _MAX_DERIVED_PER_MEMORY:
@@ -671,6 +680,7 @@ async def write_derived_facts(
                     "session_id": input.session_id or "",
                     "confidence": _conf,
                     "created_at": now,
+                    "content_sha256": content_sha256,
                 }
             )
             kept += 1

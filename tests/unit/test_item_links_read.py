@@ -4,7 +4,7 @@ authority rule, with per-node cuts and cursors that serve every link once."""
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import UTC, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -2571,14 +2571,14 @@ async def test_a_cursor_naming_another_node_is_refused(world: LinkWorld) -> None
 async def test_a_reply_cursor_continues_as_nodes(world: LinkWorld) -> None:
     hub = world.hub(SEED, 5)
     first_link = key(ORG, hub[-1])
-    after = LinkPosition(
-        0, -int((AT + timedelta(minutes=4)).timestamp() * 1000), "references", 1, first_link
-    )
+    start = AT.replace(tzinfo=UTC)
+    asserted_at = start + timedelta(minutes=4)
+    after = LinkPosition(0, -int(asserted_at.timestamp() * 1000), "references", 1, first_link)
     digest = walk_digest(
         ["pub\n" + SEED], relations=None, authority="strong", direction="both", depth=1, limit=None
     )
     # A continuation reads at its first page's time, after every link was asserted.
-    reply = WalkCursor("reply", 1, node_name(key(ORG, SEED)), after, AT + timedelta(hours=1))
+    reply = WalkCursor("reply", 1, node_name(key(ORG, SEED)), after, start + timedelta(hours=1))
     cursor = cursors.encode_bound_key(
         ("knowledge.get", ORG, "pub", "ana"), cursor_envelope.pack(reply.fields(), digest)
     )

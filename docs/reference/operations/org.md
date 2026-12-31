@@ -249,7 +249,7 @@ The org's route: its URL, whether a key is set, its verified spaces and state; n
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `role` | `Literal['served', 'content']` |  |
-| `base_url` | `str` | The endpoint's API root; "" when no route is set. |
+| `base_url` | `str` | The path can carry text the org admin chose, beyond the admitted host. |
 | `has_key` | `bool` | Whether a key is stored; the key itself is never returned. |
 | `fallback_to_deployment` | `bool` |  |
 | `concurrency` | `int` | Calls at once one Loom process sends the endpoint: the saved number, or the deployment's embedding_route_max_concurrency when that is lower. |
@@ -711,7 +711,7 @@ Set, replace or clear (an empty `base_url`) the org's route.
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `role` | `Literal['served', 'content']` |  |
-| `base_url` | `str` | The endpoint's API root; "" when no route is set. |
+| `base_url` | `str` | The path can carry text the org admin chose, beyond the admitted host. |
 | `has_key` | `bool` | Whether a key is stored; the key itself is never returned. |
 | `fallback_to_deployment` | `bool` |  |
 | `concurrency` | `int` | Calls at once one Loom process sends the endpoint: the saved number, or the deployment's embedding_route_max_concurrency when that is lower. |

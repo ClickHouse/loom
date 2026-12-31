@@ -12,6 +12,7 @@ import pytest
 
 from server.code.app.index.ingest import ingest_file, tombstone_file
 from server.code.app.index.round_reads import RoundReads
+from server.code.store.index import CodeRepo
 from server.settings import settings
 from tests.unit.code_fixtures import NODE_SCRIPT
 
@@ -102,11 +103,20 @@ class _Repo:
         self.calls.append(f"embeddings_for_texts:{path}")
         return [r for r in self.vectors.get(path, []) if r["content_hash"] in content_hashes]
 
-    async def name_candidate_views(self, org: str, ns: str, names: list[str]) -> Any:
+    async def name_candidate_views(self, org: str, ns: str, names: list[str], **kw: Any) -> Any:
+        if kw:
+            return await CodeRepo(self).name_candidate_views(org, ns, names, **kw)  # type: ignore[arg-type]
         self.calls.append(f"name_candidate_views:{','.join(names)}")
         return {}, {}
 
-    async def return_types_for_qualified(self, org: str, ns: str, names: list[str]) -> Any:
+    async def query_all(self, sql: str, params: dict[str, Any]) -> Any:
+        return []
+
+    async def return_types_for_qualified(
+        self, org: str, ns: str, names: list[str], **kw: Any
+    ) -> Any:
+        if kw:
+            return await CodeRepo(self).return_types_for_qualified(org, ns, names, **kw)  # type: ignore[arg-type]
         self.calls.append("return_types_for_qualified")
         return {}
 
@@ -409,7 +419,16 @@ def test_the_vector_read_carries_its_limit_across_batches_of_paths() -> None:
 
 
 def _symbol(name: str, qualified: str, symbol_id: str) -> dict[str, Any]:
-    return {"path": "a.py", "name": name, "qualified_name": qualified, "symbol_id": symbol_id}
+    return {
+        "path": "a.py",
+        "name": name,
+        "qualified_name": qualified,
+        "symbol_id": symbol_id,
+        "tier": "treesitter",
+        "version": 101,
+        "kind": "function",
+        "return_type": "Parsed",
+    }
 
 
 def _keyed_read(read: Any, *, buffered: list[tuple[str, dict[str, Any]]]) -> list[str]:
@@ -433,11 +452,11 @@ EDGE = ("code_edges", {"path": "a.py", "edge_kind": "inherits", "from_symbol_id"
 @pytest.mark.parametrize(
     ("read", "written"),
     [
-        (lambda r: r.name_candidate_views(ORG, NS, ["f"]), ["code_symbols", "code_edges"]),
+        (lambda r: r.name_candidate_views(ORG, NS, ["f"]), []),
         (lambda r: r.name_candidate_views(ORG, NS, ["g"]), []),
         (
             lambda r: r.return_types_for_qualified(ORG, NS, ["pkg.f"]),
-            ["code_symbols", "code_edges"],
+            [],
         ),
         (lambda r: r.return_types_for_qualified(ORG, NS, ["pkg.g"]), []),
         (
@@ -498,3 +517,117 @@ def test_a_read_waits_for_a_row_that_is_being_written() -> None:
         return order
 
     assert asyncio.run(go()) == ["written", "read"]
+
+
+class _Stored(_Repo):
+    def __init__(self, version: int, live: bool, *, compiler: bool = False) -> None:
+        super().__init__()
+        self.version, self.live, self.compiler = version, live, compiler
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> Any:
+        assert params["buffered"]
+        row = {
+            **SYMBOL[1],
+            "latest_version": self.version,
+            "kind": "method",
+            "is_live": self.live,
+            "rt": "Stored",
+            "sig": "",
+        }
+        rows = [row] if self.version else []
+        if self.compiler and "code_symbol_names" in sql:
+            rows.append({**row, "tier": "scip", "kind": "class", "is_live": True})
+        return rows
+
+
+@pytest.mark.parametrize(
+    ("stored", "alive", "buffer", "expected"),
+    [
+        (0, False, [(101, True)], "Parsed"),
+        (0, False, [(201, False), (101, True)], ""),
+        (101, True, [(201, False)], ""),
+        (201, False, [(101, True)], ""),
+        (201, True, [(101, False)], "Stored"),
+        (201, True, [(101, True)], "Stored"),
+        (100, True, [(201, False), (301, True)], "Parsed"),
+        (100, True, [(301, True), (201, False)], "Parsed"),
+    ],
+)
+async def test_newest_symbol_decides_before_liveness(
+    stored: int, alive: bool, buffer: list[tuple[int, bool]], expected: str
+) -> None:
+    repo = _Stored(stored, alive)
+    reads = RoundReads(repo, ORG, NS)
+    for version, live in buffer:
+        await reads.insert_rows(
+            "code_symbols",
+            [{**SYMBOL[1], "version": version, "tombstoned_at": None if live else 1}],
+        )
+    merged, preferred = await reads.name_candidate_views(ORG, NS, ["f"])
+    types = await reads.return_types_for_qualified(ORG, NS, ["pkg.f"])
+    kind = "method" if expected == "Stored" else "function"
+    assert merged == preferred == ({"f": [("s1", "pkg.f", kind)]} if expected else {})
+    assert types == ({"pkg.f": expected} if expected else {})
+    assert not repo.inserted
+    await reads.flush()
+    assert repo.inserted == ["code_symbols"]
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+async def test_another_tier_survives_a_parser_change(deleted: bool) -> None:
+    repo = _Stored(100, True, compiler=True)
+    reads = RoundReads(repo, ORG, NS)
+    await reads.insert_rows(
+        "code_symbols", [{**SYMBOL[1], "tombstoned_at": 1 if deleted else None}]
+    )
+    merged, preferred = await reads.name_candidate_views(ORG, NS, ["f"])
+    parser = ("s1", "pkg.f", "function")
+    compiler = ("s1", "pkg.f", "class")
+    assert merged["f"] == ([compiler] if deleted else [compiler, parser])
+    assert preferred["f"] == ([compiler] if deleted else [parser])
+    assert not repo.inserted
+
+
+async def test_an_equal_version_flushes_and_reads_the_store() -> None:
+    repo = _Stored(101, False)
+    reads = RoundReads(repo, ORG, NS)
+    await reads.insert_rows("code_symbols", [SYMBOL[1]])
+    assert await reads.name_candidates(ORG, NS, ["f"]) == {}
+    assert repo.inserted == ["code_symbols"]
+    assert repo.calls == ["name_candidate_views:f"]
+
+
+async def test_a_flush_cannot_take_a_row_from_an_active_read() -> None:
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class Slow(_Repo):
+        async def query_all(self, sql: str, params: dict[str, Any]) -> Any:
+            started.set()
+            await release.wait()
+            return []
+
+    repo = Slow()
+    reads = RoundReads(repo, ORG, NS)
+    await reads.insert_rows("code_symbols", [SYMBOL[1]])
+    read = asyncio.create_task(reads.name_candidates(ORG, NS, ["f"]))
+    await started.wait()
+    flush = asyncio.create_task(reads.flush())
+    await asyncio.sleep(0)
+    assert not flush.done()
+    release.set()
+    assert await read == {"f": [("s1", "pkg.f", "function")]}
+    await flush
+
+
+async def test_name_mirror_receives_the_newest_version_last() -> None:
+    class Mirror(_Repo):
+        async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
+            self.latest = {row["name"]: row for row in rows}
+
+    repo = Mirror()
+    reads = RoundReads(repo, ORG, NS)
+    await reads.insert_rows("code_symbols", [{**SYMBOL[1], "version": 201, "tombstoned_at": 1}])
+    await reads.insert_rows("code_symbols", [SYMBOL[1]])
+    assert await reads.name_candidates(ORG, NS, ["f"]) == {}
+    await reads.flush()
+    assert repo.latest["f"]["tombstoned_at"] == 1
