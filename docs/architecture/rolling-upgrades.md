@@ -30424,7 +30424,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_label_reached_erase.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1134. **A source profile preview's sample and its checks count in no request's work** (no
+1161. **A source profile preview's sample and its checks count in no request's work** (no
       migration, no setting, no wire field; no stored row changes shape;
       `source_profile._readable`, `source_profile._sampled`). Inside an HTTP request, a
       dry run of a source that is not mirrored on N takes the caller's link scope and
