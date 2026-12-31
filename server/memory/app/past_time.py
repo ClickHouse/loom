@@ -827,10 +827,12 @@ async def unfenced_read[T](
     is that of the erasures unfinished at `started_s`, the request's start, or finished
     since (`_fence`), read after each statement, so an erasure that started while it ran
     is seen; when it holds a user or the extractor the statement did not leave out, the
-    statement runs again without them, so a page and whether more follow are those of a
-    namespace that never held their rows. None, with the fence, when the fence covers the
-    namespace. A ledger that fails fails the request, and one that holds something new at
-    each of `_PAGE_READINGS_MAX` readings answers 503, naming `what` was read."""
+    statement runs again without them, so their rows take no place on a page and do not
+    count toward whether more follow. Where the statement chooses one row of a line before
+    the term applies, a fenced row gives its line to no other (`past_time_records`). None,
+    with the fence, when the fence covers the namespace. A ledger that fails fails the
+    request, and one that holds something new at each of `_PAGE_READINGS_MAX` readings
+    answers 503, naming `what` was read."""
     users: frozenset[str] = frozenset()
     extractor = False
     for _ in range(_PAGE_READINGS_MAX):

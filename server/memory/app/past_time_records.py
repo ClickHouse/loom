@@ -16,16 +16,18 @@ every record under an erasure of the namespace, a user erasure's user's, and und
 erasure of a person's words whose decisions reach the namespace the decision extractor's,
 which that erasure purges where its decision quotes the person. The statement leaves
 those writers' records out before its `LIMIT`, and runs again while the ledger read after
-it holds one it did not leave out (`past_time.unfenced_read`), so the page and `truncated`
-are those of a namespace that never held them. The head check then reads
-the current row of each record of the page: a record with no current row, or with one
-tombstoned where the history's newest row is not (an erasure stamped it in place), is
-dropped and counted nowhere. So is the key's active record when the request may not read
-its writer's memory row (`record_query.hidden_records`): a version written before that row
-took a removal lacks it. A redaction of a decision deletes its record and that record's
-history, so nothing of it is read and no other record stands in. Where the record history
-starts, which the coverage reports, is read over the versions the request's label scope
-admits.
+it holds one it did not leave out (`past_time.unfenced_read`), so they take no place on
+the page and `truncated` counts none of them. About a world time the fence applies to the
+record chosen in each line, as the label condition does: a fenced record that decides a
+line gives it to no other record, so that line serves nothing while the erasure runs.
+The head check then reads the current row of each record of the page: a record with no
+current row, or with one tombstoned where the history's newest row is not (an erasure
+stamped it in place), is dropped and counted nowhere. So is the key's active record when
+the request may not read its writer's memory row (`record_query.hidden_records`): a
+version written before that row took a removal lacks it. A redaction of a decision
+deletes its record and that record's history, so nothing of it is read and no other
+record stands in. Where the record history starts, which the coverage reports, is read
+over the versions the request's label scope admits.
 
 The read writes nothing.
 """
