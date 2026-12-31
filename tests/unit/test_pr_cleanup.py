@@ -187,7 +187,11 @@ def test_close_takes_every_pull_request_group_without_running_code() -> None:
         path.name: yaml.load(path.read_text(), Loader=yaml.BaseLoader)
         for path in directory.glob("*.yml")
     }
-    job = workflows["pr-cleanup.yml"]["jobs"]["retire"]
+    listener = workflows["pr-cleanup.yml"]
+    assert "concurrency" not in listener
+    assert "concurrency" in listener["jobs"]["cleanup"]
+    job = listener["jobs"]["retire"]
+    assert "needs" not in job and "concurrency" not in job
     assert job["uses"] == "./.github/workflows/pr-retire.yml"
     assert job["with"] == {"prefix": "${{ matrix.prefix }}"}
     assert job["if"] == "github.event_name == 'pull_request_target' && github.run_attempt == '1'"

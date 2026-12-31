@@ -9,10 +9,6 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: pr-cleanup-${{ github.event.number || 'sweep' }}
-  cancel-in-progress: false
-
 jobs:
   # Each called workflow takes a PR concurrency group without starting a runner.
   # ci-pr-closed.yml already covers ci. A rerun must leave a reopened PR alone.
@@ -63,6 +59,10 @@ jobs:
       prefix: ${{ matrix.prefix }}
 
   cleanup:
+    # A second close must take the check groups even while an earlier API job waits.
+    concurrency:
+      group: pr-cleanup-${{ github.event.number || 'sweep' }}
+      cancel-in-progress: false
     if: github.repository == 'ClickHouse/loom'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
