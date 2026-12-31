@@ -207,12 +207,13 @@ async def coverage(
     passes (of the last `GOOD_WINDOW`). A caller is shown the counts of a source whose
     counts every reader may see, but for one whose copies carry their uploads' labels where
     its scope may hide one (`counts_shown_to`): `every_copy`, a source read's decision
-    (`counts_served`), or read here (`every_copy_served`). `admitted` gives the documents the caller
-    may read of each source whose counts it is not shown, by name: the catalogue's cards
-    count them; a source it does not name shows none, and neither does one whose copies
-    carry their uploads' labels to that caller, as a card counts every copy. The records
-    are read only once every live replica writes them (`record`); records that cannot be
-    read leave the rate and the last good passes out, which is noted (`passes_unread`)."""
+    (`counts_served`), or read here (`every_copy_served`). `admitted` gives the documents
+    the caller may read of each source whose counts it is not shown, by name: the
+    catalogue's cards count them; a source it does not name shows none, and neither does
+    one whose copies carry their uploads' labels to that caller, as a card counts every
+    copy. The records are read only once every live replica writes them (`record`);
+    records that cannot be read leave the rate and the last good passes out, which is noted
+    (`passes_unread`)."""
     if not srcs:
         return {}
     now = utc_now()

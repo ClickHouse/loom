@@ -2166,8 +2166,8 @@ One document source: its items, sync state, documents and who reads its copies.
 | `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only: whether a hold names the source (its documents can't be deleted or moved), the holds that name it ("H-7"), how many of the documents you read of it any hold preserves (by the source or by… |
 | `hold_ids` | `list[str] \| None` |  |
 | `documents_on_hold` | `int \| None` | How many of the source's documents you read a legal hold preserves; namespace admins only, null for other callers and when the count could not be read. |
-| `deferred_deletions` | `dict[str, int] \| None` | Per cause, the deletions of the source's documents that wait on a legal hold; namespace admins only, null otherwise, when unread and with `counts_withheld`. |
-| `retirements` | `SourceRetirements \| None` | The source's retirements and removals over the last 30 days, by mechanism and cause, and its newest listing decision, for its namespace's admins; absent for other callers, for a mirrored source, and where the counts were not made… |
+| `deferred_deletions` | `dict[str, int] \| None` | Per cause, the source's deletions that wait on a legal hold, for namespace admins: null for other callers, when unread, and where `counts_withheld` is true. |
+| `retirements` | `SourceRetirements \| None` | The source's retirements and removals of the last 30 days, by mechanism and cause, and its newest listing decision, for its namespace's admins; absent for other callers, for a mirrored source, and where `counts_withheld` is true. |
 | `retention_days` | `int` | Days after an item's own time its copy is deleted for good; 0: none. |
 | `retention_scope` | `str` | What retention reaches: discussions or all; '' for a source that takes no retention. |
 | `effective_retention` | `EffectiveRetention \| None` | The retention that deletes the source's documents first: its own, its namespace's or its org's; null: none. |

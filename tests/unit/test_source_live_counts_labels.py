@@ -5,8 +5,9 @@ A document of any source in the namespace can carry a removal entry: a labelled 
 its address stores the entry, and the sync's later writes keep the row's label
 (`documents.STICKY_COLUMNS`). Once the entry's rule lapses, a reader who does not hold it is
 not served the document. The counts these reads make over every row of the namespace (the
-held values in `held_now`, the deletions waiting on a legal hold, the retirement records)
-go only to a caller whose scope keeps every row of the namespace and of its shadow
+held values in `held_now`, the deletions waiting on a legal hold, the retirement records, a
+revocation purge's counts and the holds that defer it) go only to a caller whose scope
+keeps every row of the namespace and of its shadow
 (`source_passes.counts_served`), decided from the scope before any count is read, and
 failing closed where the removals are not read, a standing state past
 `label_removals_max`, or where the scope cannot be read. Such a caller is told the counts
@@ -39,13 +40,14 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     SourceDecisions,
 )
-from server.knowledge.app import inspect as ki
-from server.knowledge.app import legal_holds
+from server.knowledge.app import legal_holds, source_access
 from server.knowledge.app import sources as app
+from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store.document_removals import ListingRecord, RetirementTally
+from server.knowledge.store.revocation_queue import Revocation
 from server.memory.app import decision_lineage
 from server.memory.store import decision_sources
 from server.observability import degradations
@@ -53,8 +55,6 @@ from server.operations.base import Role
 from tests.unit.principals import acting_as
 from tests.unit.test_assigned_source import HOME, _assign, _Registry
 from tests.unit.test_assigned_source import registry as registry  # the fixture
-from tests.unit.test_knowledge_inspect import Stubs, _inp
-from tests.unit.test_knowledge_inspect import stubs as stubs  # the fixture
 from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 from tests.unit.test_source_turn_counts_labels import (
@@ -81,8 +81,8 @@ EVERY = LabelScope(targets=(NS,))
 UNREAD = LabelScope(targets=(NS,), summary_unread=True)
 SHADOW = shadow_of(NS)
 READS_A_SET = LabelScope(targets=(NS,), shadows={SHADOW: (7,)}, loaded={SHADOW: frozenset({7})})
-# The real decision counts, which a fixture replaces with plain stubs.
-REAL_CASCADE_COUNTS = decision_lineage.cascade_counts
+# A native source the list no longer holds, whose revocation purge is pending.
+GONE = "old-drive"
 
 
 async def _scope_down(org: str, targets: tuple[str, ...] | None) -> LabelScope:
@@ -108,20 +108,45 @@ class _Native:
         serves answers: HIDDEN counts only for a scope that leaves no row out."""
         return 1 + (self.hidden and not scope.leaves_out(ns))
 
+    def purge(self, name: str, source_id: str) -> Revocation:
+        """The pending revocation purge of the native source `name`, which counted each
+        stored document once: every one removed, and the one hold 1 keeps deferred."""
+        return Revocation(
+            org=ORG,
+            namespace=NS,
+            name=name,
+            source_id=source_id,
+            kind="gdrive",
+            homes=(NS,),
+            tag=domain.source_tag(name),
+            prefix="",
+            cause="credential_revoked",
+            learned_at=AT,
+            due_by=AT,
+            removal_cause="credential_revoked",
+            removed=self.n,
+            purged=self.n - 1,
+            deferred=1,
+            hold_ids=(1,),
+        )
+
 
 @pytest.fixture
 def native(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _Native:
     """A native Drive source whose stored documents are SHOWN and, in the world with it,
     HIDDEN, which the caller's label condition hides where its scope does not hold ENTRY.
-    The caller administers the namespace, and a hold names the source. Every count over the
-    namespace's rows (held values, waiting deletions, retirement records) takes each stored
-    document, as its statement does; the held documents and the decisions' edges are
+    The caller administers the namespace, and a hold names the source. A revocation purge is
+    queued for it and for GONE, a native source the list no longer holds. Every count over
+    the namespace's rows (held values, waiting deletions, retirement records, the purges'
+    counts) takes each stored document, as its statement does; the held documents and the
+    decisions' edges are
     counted under the caller's scope, the edges by the statements `decision_lineage` sends
     (`decision_sources`), so its scope load runs. The loader notes what each scope lets in
     on the running read, as the real one does (`namespace_labels._note_taken`)."""
     asyncio.run(app.handle_knowledge_source_add(_add()))
     world = _Native()
     tag = domain.source_tag(NAME)
+    source_id = fake.rows[(ORG, NS, NAME)].source_id
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         taken = dataclasses.replace(world.scope, targets=targets)
@@ -176,6 +201,12 @@ def native(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _Native:
         world.made.append("source_decisions")
         return world.served(scope, ns), 0
 
+    async def queued(org: str, ns: str, ids: list[str]) -> dict[str, Revocation]:
+        return {i: world.purge(NAME, i) for i in ids if i == source_id}
+
+    async def unlisted(org: str, ns: str, *, listed: list[str]) -> list[Revocation]:
+        return [world.purge(GONE, "s-stopped")]
+
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(fake, "source_documents", source_documents)
     monkeypatch.setattr(documents_store, "label_hidden", label_hidden)
@@ -190,11 +221,13 @@ def native(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _Native:
     monkeypatch.setattr(decision_sources, "cascade_by_sources", cascades)
     monkeypatch.setattr(decision_sources, "cascade_counts", cascade)
     monkeypatch.setattr(decision_sources, "source_decisions", live)
+    monkeypatch.setattr(app.revocation_queue, "of_sources", queued)
+    monkeypatch.setattr(app.revocation_queue, "pending_in", unlisted)
     return world
 
 
 def _read() -> tuple[Any, Any]:
-    """The source's entry in `knowledge.source.list` and its `knowledge.source.inspect`."""
+    """The namespace's `knowledge.source.list` and the source's `knowledge.source.inspect`."""
 
     async def read() -> tuple[Any, Any]:
         listed = await app.handle_knowledge_source_list(
@@ -203,27 +236,36 @@ def _read() -> tuple[Any, Any]:
         inspected = await app.handle_knowledge_source_inspect(
             KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=NAME)
         )
-        return listed.sources[0], inspected
+        return listed, inspected
 
     return asyncio.run(read())
+
+
+def _purged(revocation: Any) -> tuple[Any, ...]:
+    """What a revocation purge's block answers of what it counted and of the holds."""
+    return (revocation.removed, revocation.purged, revocation.deferred, revocation.hold_ids)
 
 
 def _counts(listed: Any, inspected: Any) -> tuple[Any, ...]:
     """Every count list and inspect make over the source's stored rows, and the flag that
     says which were not made."""
-    retirements = inspected.retirements
+    entry, retirements = listed.sources[0], inspected.retirements
+    [gone] = listed.revoked_sources
     return (
-        listed.sync.held_now,
-        listed.documents_on_hold,
-        listed.deferred_deletions,
-        listed.cascade,
+        entry.sync.held_now,
+        entry.documents_on_hold,
+        entry.deferred_deletions,
+        entry.cascade,
+        _purged(entry.sync.revocation),
+        _purged(gone.revocation),
         inspected.documents_on_hold,
         inspected.deferred_deletions,
         None if retirements is None else [c.count for c in retirements.counts],
         None if retirements is None else retirements.last_listing,
         inspected.cascade,
         inspected.decisions,
-        (listed.counts_withheld, inspected.counts_withheld),
+        _purged(inspected.sync.revocation),
+        (entry.counts_withheld, inspected.counts_withheld),
     )
 
 
@@ -234,12 +276,15 @@ WITHHELD = (
     1,
     None,
     CascadeCounts(retired=1),
+    (0, 0, 0, None),
+    (0, 0, 0, None),
     1,
     None,
     None,
     None,
     CascadeCounts(retired=1),
     SourceDecisions(unfrozen=1),
+    (0, 0, 0, None),
     (True, True),
 )
 # The reads such a caller's list and inspect make: those counted under its scope.
@@ -253,15 +298,17 @@ def test_under_one_scope_a_hidden_document_changes_no_count_of_a_native_source(
     """Fails when a caller whose labels hide a document of the namespace, a namespace admin
     here, is answered a count list or inspect makes over every one of a native source's
     stored rows, or when either reads one for it: each takes the hidden document in its
-    world. Fails too when the answer does not say those counts were not made
-    (`counts_withheld`). The hold that names the source, the held documents and decisions
-    the caller is served, and the documents the caller reads are still answered."""
+    world, as does a revocation purge's counts and the holds that defer it, of a listed
+    source and of one the list no longer holds. Fails too when the answer does not say
+    those counts were not made (`counts_withheld`). The hold that names the source, the held
+    documents and decisions the caller is served, and the documents the caller reads are
+    still answered."""
     native.hidden = document == "hidden"
     native.scope = UNHELD
     listed, inspected = _read()
     assert _counts(listed, inspected) == WITHHELD
     assert set(native.made) == SCOPED_READS
-    for entry in (listed, inspected):
+    for entry in (listed.sources[0], inspected):
         assert (entry.on_hold, entry.hold_ids) == (True, ["H-1"])
     assert [d.source_uri for d in inspected.documents] == [SHOWN]
 
@@ -294,12 +341,14 @@ def test_a_native_source_s_counts_go_to_no_admin_whose_scope_cannot_be_read(
         listed = await app.handle_knowledge_source_list(
             KnowledgeSourceListInput(org=ORG, namespace=NS)
         )
-        return listed.sources[0], list(degradations.current())
+        return listed, list(degradations.current())
 
-    entry, noted = asyncio.run(read())
+    listed, noted = asyncio.run(read())
+    entry, [gone] = listed.sources[0], listed.revoked_sources
     assert (entry.sync.held_now, entry.counts_withheld) == (None, True)
     assert (entry.on_hold, entry.hold_ids) == (True, ["H-1"])
     assert (entry.documents_on_hold, entry.deferred_deletions) == (None, None)
+    assert _purged(entry.sync.revocation) == _purged(gone.revocation) == (0, 0, 0, None)
     assert not {"held_counts", "deferred_by_source"} & set(native.made)
     assert any("label_scope_unread" in n for n in noted)
 
@@ -309,10 +358,13 @@ def test_a_native_source_s_counts_go_to_a_caller_served_every_row(native: _Nativ
     document's included, is not answered every count, or is told they were not made."""
     native.hidden = True
     native.scope = EVERY
-    listed, inspected = _read()
+    out, inspected = _read()
+    listed, [gone] = out.sources[0], out.revoked_sources
     assert (listed.sync.held_now, listed.documents_on_hold) == (2, 2)
     assert listed.deferred_deletions == {"source_removed": 2}
     assert listed.cascade == CascadeCounts(retired=2)
+    for revocation in (listed.sync.revocation, gone.revocation, inspected.sync.revocation):
+        assert _purged(revocation) == (2, 1, 1, ["H-1"])
     assert (inspected.documents_on_hold, inspected.deferred_deletions) == (
         2,
         {"source_removed": 2},
@@ -329,6 +381,21 @@ def test_a_native_source_s_counts_go_to_a_caller_served_every_row(native: _Nativ
         "last_listing",
         "retirement_summary",
     }
+
+
+def test_a_list_with_no_source_reads_no_hold_count(native: _Native, fake: _Store) -> None:
+    """Fails when a list that holds no source reads the namespace's deletions waiting on a
+    legal hold, or its held documents, for an admin a hold answers whose labels hide a
+    document of the namespace: no entry takes them, and the list decides nothing on its
+    counts."""
+    del fake.rows[(ORG, NS, NAME)]
+    native.hidden = True
+    native.scope = UNHELD
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert listed.sources == []
+    assert not {"deferred_by_source", "documents_on_hold"} & set(native.made)
 
 
 def test_a_source_list_records_no_set_its_counts_let_in(native: _Native) -> None:
@@ -357,15 +424,10 @@ def _held(read: Callable[[], Awaitable[Any]]) -> bool:
     return work.store_parts_withheld
 
 
-@pytest.mark.parametrize("labelled", [True, False], ids=["labelled_org", "unlabelled_org"])
-def test_a_source_read_served_every_row_holds_its_store_figures_where_labels_may_be(
-    native: _Native, monkeypatch: pytest.MonkeyPatch, labelled: bool
-) -> None:
-    """The counts list and inspect make over the namespace read it under its plain filter,
-    whose merged granules can hold a labelled shadow's rows. Fails when a caller whose
-    scope keeps every row, an admin no hold answers here, has the store figures of either
-    read kept in an org that may hold a labelled row, or held back in one that holds none.
-    The decision counts, which hold the figures back on their own, are stubbed out."""
+def _figures_held_by_the_decision_alone(monkeypatch: pytest.MonkeyPatch, labelled: bool) -> None:
+    """An org that may hold a labelled row where `labelled`, no hold, and the decision
+    counts stubbed out: those and the hold counts hold the store figures back on their own,
+    so what holds them in a source read is its decision on its counts."""
 
     async def possible(org: str) -> bool:
         return labelled
@@ -387,6 +449,17 @@ def test_a_source_read_served_every_row_holds_its_store_figures_where_labels_may
     monkeypatch.setattr(decision_lineage, "cascade_by_sources", cascades)
     monkeypatch.setattr(decision_lineage, "cascade_by_source", tally)
     monkeypatch.setattr(decision_lineage, "source_decisions", live)
+
+
+@pytest.mark.parametrize("labelled", [True, False], ids=["labelled_org", "unlabelled_org"])
+def test_a_source_read_served_every_row_holds_its_store_figures_where_labels_may_be(
+    native: _Native, monkeypatch: pytest.MonkeyPatch, labelled: bool
+) -> None:
+    """The counts list and inspect make over the namespace read it under its plain filter,
+    whose merged granules can hold a labelled shadow's rows. Fails when a caller whose
+    scope keeps every row, an admin no hold answers here, has the store figures of either
+    read kept in an org that may hold a labelled row, or held back in one that holds none."""
+    _figures_held_by_the_decision_alone(monkeypatch, labelled)
     listed = _held(
         lambda: app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
     )
@@ -400,28 +473,30 @@ def test_a_source_read_served_every_row_holds_its_store_figures_where_labels_may
 
 
 @pytest.mark.parametrize("labelled", [True, False], ids=["labelled_org", "unlabelled_org"])
-def test_the_namespace_report_served_every_row_holds_its_store_figures_where_labels_may_be(
-    stubs: Stubs, monkeypatch: pytest.MonkeyPatch, labelled: bool
+def test_an_assignment_s_inspect_served_every_row_holds_its_store_figures_where_labels_may_be(
+    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch, labelled: bool
 ) -> None:
-    """Fails when `knowledge.inspect`'s cascade count, read by its statement under the
-    caller's scope (`decision_sources.cascade_counts`), keeps the store figures of a caller
-    whose scope keeps every row in an org that may hold a labelled row, or holds them back
-    in one that holds none."""
+    """An assignment's inspect serves none of its copies, so the read's decision on its
+    counts over the namespace is what holds their figures back. Fails when a namespace
+    admin whose scope keeps every row has the figures kept in an org that may hold a
+    labelled row, or held back in one that holds none. The namespace mirrors no copy, so
+    the read is not private work, which would hide the figures whole."""
 
-    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return dataclasses.replace(EVERY, targets=targets)
+    async def unmirrored(org: str, namespaces: list[str]) -> ReadPlan:
+        return ReadPlan(org)
 
-    async def possible(org: str) -> bool:
-        return labelled
+    _with_turn(registry)
+    worlds.scope = EVERY
+    _figures_held_by_the_decision_alone(monkeypatch, labelled)
+    monkeypatch.setattr(source_access, "prepare", unmirrored)
 
-    async def counted(org: str, ns: str, *, scope: LabelScope, **_: Any) -> dict[str, int]:
-        return {"retired": 1}
+    async def inspect() -> Any:
+        with acting_as(ADMIN):
+            return await app.handle_knowledge_source_inspect(
+                KnowledgeSourceInspectInput(org=ORG, namespace=HOME, name="notes")
+            )
 
-    monkeypatch.setattr(label_scope, "_loader", load)
-    monkeypatch.setattr(label_scope, "_labels_possible", possible)
-    monkeypatch.setattr(ki.decision_lineage, "cascade_counts", REAL_CASCADE_COUNTS)
-    monkeypatch.setattr(decision_sources, "cascade_counts", counted)
-    assert _held(lambda: ki.handle_knowledge_inspect(_inp(namespace=NS))) is labelled
+    assert _held(inspect) is labelled
 
 
 @pytest.mark.parametrize("copy", ["absent", "hidden"])

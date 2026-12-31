@@ -462,8 +462,8 @@ _DOCUMENTS_ON_HOLD = (
     "only, null for other callers and when the count could not be read."
 )
 _DEFERRED_DELETIONS = (
-    "Per cause, the deletions of the source's documents that wait on a legal hold; "
-    "namespace admins only, null otherwise, when unread and with `counts_withheld`."
+    "Per cause, the source's deletions that wait on a legal hold, for namespace admins: null "
+    "for other callers, when unread, and where `counts_withheld` is true."
 )
 _COUNTS_WITHHELD = (
     "True when your labels may hide a row of the namespace, or could not be read, so counts "
@@ -5657,9 +5657,9 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     hold_ids: list[str] | None = None
     documents_on_hold: int | None = Field(default=None, description=_DOCUMENTS_ON_HOLD)
     deferred_deletions: dict[str, int] | None = Field(default=None, description=_DEFERRED_DELETIONS)
-    # The source's retirements and removals over the last 30 days, by mechanism and cause,
+    # The source's retirements and removals of the last 30 days, by mechanism and cause,
     # and its newest listing decision, for its namespace's admins; absent for other callers,
-    # for a mirrored source, and where the counts were not made (`counts_withheld`).
+    # for a mirrored source, and where `counts_withheld` is true.
     retirements: SourceRetirements | None = None
     # Source retention (docs/architecture/source-governance.md); a source whose copies live
     # elsewhere takes none and answers the defaults.

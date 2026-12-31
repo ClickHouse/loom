@@ -951,9 +951,8 @@ answers a namespace admin the source's records of the last 30 days that removed,
 or deferred a document, counted by mechanism and cause, and its newest listing decision:
 its pass, the listing's size and digest, the profile digest and the documents it
 retired. For a mirrored source, whose records name copies the caller may not read, it
-answers nobody, and for a source whose copies carry their uploads' labels only an admin
-whose scope of the namespace leaves no row out
-([labels](labels.md#reading-labelled-rows)).
+answers nobody, and for any other source only an admin whose scope of the namespace
+leaves no row out ([labels](labels.md#reading-labelled-rows)).
 
 `document_removals.privacy_remove` writes the records first, then a tombstone for each
 live document through the document funnel (`knowledge.bulk_delete`'s path, review route

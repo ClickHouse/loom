@@ -16273,7 +16273,7 @@ export interface KnowledgeSourceInspectOutput {
   hold_ids?: string[] | null;
   /** How many of the source's documents you read a legal hold preserves; namespace admins only, null for other callers and when the count could not be read. */
   documents_on_hold?: number | null;
-  /** Per cause, the deletions of the source's documents that wait on a legal hold; namespace admins only, null otherwise, when unread and with `counts_withheld`. */
+  /** Per cause, the source's deletions that wait on a legal hold, for namespace admins: null for other callers, when unread, and where `counts_withheld` is true. */
   deferred_deletions?: Record<string, number> | null;
   retirements?: SourceRetirements | null;
   /** Days after an item's own time its copy is deleted for good; 0: none. */
@@ -16455,7 +16455,7 @@ export interface KnowledgeSourceEntry {
   hold_ids?: string[] | null;
   /** How many of the source's documents you read a legal hold preserves; namespace admins only, null for other callers and when the count could not be read. */
   documents_on_hold?: number | null;
-  /** Per cause, the deletions of the source's documents that wait on a legal hold; namespace admins only, null otherwise, when unread and with `counts_withheld`. */
+  /** Per cause, the source's deletions that wait on a legal hold, for namespace admins: null for other callers, when unread, and where `counts_withheld` is true. */
   deferred_deletions?: Record<string, number> | null;
   /** Days after an item's own time its copy is deleted for good; 0: none. */
   retention_days?: number;

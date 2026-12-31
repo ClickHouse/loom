@@ -293,7 +293,7 @@ def _counted(monkeypatch: pytest.MonkeyPatch, n: int) -> list[str]:
 
 
 @pytest.mark.parametrize("copy", ["absent", "hidden"])
-def test_a_sources_retirements_and_decisions_go_to_no_admin_whose_scope_may_hide_a_copy(
+def test_an_admin_whose_scope_may_hide_a_copy_gets_no_retirements_but_the_decisions_it_is_served(
     registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch, copy: str
 ) -> None:
     """The retirement records, the listing decision and the deletions waiting on a legal

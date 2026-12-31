@@ -1477,26 +1477,28 @@ a native source's too: a labelled write over the address of a native source's do
 leave a removal entry on the row in the namespace, and the sync's later writes keep the
 row's label (`documents.STICKY_COLUMNS`). Those counts are the values the documents hold
 aside (`held_now`), whose list leaves out the values of a document the caller's labels hide;
-the deletions of its documents waiting on a legal hold (`deferred_deletions`); and the
-source's retirement records and newest listing decision (`retirements`). They go only to a
-caller whose scope keeps every row of the namespace and of its derived shadow, whatever the
-source: list and inspect take one decision for them and for the turn counts above
+the deletions of its documents waiting on a legal hold (`deferred_deletions`); the source's
+retirement records and newest listing decision (`retirements`); and what a revocation purge
+counted, once for every document, with the holds that deferred one (`sync.revocation`, and
+`revoked_sources` for a source the list no longer holds). They go only to a caller whose
+scope keeps every row of the namespace and of its derived shadow, whatever the source: list
+and inspect take one decision for them and for the turn counts above
 (`source_passes.counts_served`, `label_scope.keeps_every_row`), from the label state,
 before any of them is read. Anyone else, a namespace admin too, is answered a null
-`held_now` and `deferred_deletions` and no `retirements`, with `counts_withheld: true` on
-the list entry and on inspect, so a client says the counts were not made instead of reading
-a zero. Every caller is answered so where the removals are not read, as above, and where
-the scope cannot be read, which `degraded` names (`label_scope_unread`): the hold count,
-the progress and the revocations that take the decision do not fail the read then, though
-a part that serves rows under the scope still needs it. The decisions mined from the
-source's documents (`cascade`, `decisions`) count only the decisions whose row the caller
-is served ([cascade counts](#mined-decisions)), and the holds that name a source and the
-held documents the caller reads (`documents_on_hold`) are still answered. The decision, the
-hold count, the copy counts and the decision counts take the scope inside
-`request_work.uncollected()`: a count serves no row, so a run that lists the sources
-records none of the sets the scope lets in. Where the counts are made, they read the
-namespace under its plain filter, so the request holds its store figures back where the
-org may hold a labelled row (`request_work.withhold_store_parts_in`).
+`held_now` and `deferred_deletions`, no `retirements`, and a purge's counts 0 with no
+holds, with `counts_withheld: true` on the list entry and on inspect, so a client says the
+counts were not made instead of reading a zero. Every caller is answered so where the
+removals are not read, as above, and where the scope cannot be read, which `degraded` names
+(`label_scope_unread`): the hold count, the progress and the revocations that take the
+decision do not fail the read then, though a part that serves rows under the scope still
+needs it. The decisions mined from the source's documents (`cascade`, `decisions`) count
+only the decisions whose row the caller is served ([cascade counts](#mined-decisions)), and
+the holds that name a source and the held documents the caller reads (`documents_on_hold`)
+are still answered. The decision, the hold count, the copy counts and the decision counts
+take the scope inside `request_work.uncollected()`: a count serves no row, so a run that
+lists the sources records none of the sets the scope lets in. Where the counts are made,
+they read the namespace under its plain filter, so the request holds its store figures back
+where the org may hold a labelled row (`request_work.withhold_store_parts_in`).
 
 A switch preview's narrowing (`decision_narrowing.preview`) answers `decisions` null, its
 counts and its list of affected keys withheld, to a caller whose scope leaves a row of the
@@ -4537,9 +4539,9 @@ vouch for a set this process has not loaded; a request with no caller counts eve
 hold's document list and a document target's title take the caller's removal condition,
 and so does a source's `documents_on_hold`; a source's `deferred_deletions` counts every
 document's records and is withheld from such a caller with the source read's
-`counts_withheld: true`. A
-hold op's audit row records its counts only in an org that may hold no labelled row, and
-none for any caller elsewhere ([legal holds](legal-holds.md#counts-and-labels)).
+`counts_withheld: true`. A hold op's audit row records its counts only in an org that may
+hold no labelled row, and none for any caller elsewhere
+([legal holds](legal-holds.md#counts-and-labels)).
 
 ### The request ledger of labelled rows
 

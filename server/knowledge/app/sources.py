@@ -1939,13 +1939,13 @@ async def _fill_revocations(
     """Set `revocation` on the sync block of each source a revocation purge was queued
     for, in one read, to whom the rest of its sync block is shown (an assigned source's
     to every reader of the namespace, any other's to a caller shown its `details`) and to
-    a namespace admin: the deferring holds to the admin as `_revocation_shown` names them,
-    and the counts to the admin or, for a source whose copies are not in a mirror, which
-    only each copy's readers may count, to anyone. Of a source whose copies carry their
-    uploads' labels, the counts and the holds, which name what deferred a copy, go only
-    where the caller's scope serves every copy (`counted`, `source_passes.counts_served`),
-    to an admin too: the purge counted each copy once.
-    Left null, noted in `degraded`, when the queue cannot be read."""
+    a namespace admin. The purge counted each copy once, whatever a reader may see, so its
+    counts and the holds that deferred a copy go only where the read counts over the
+    namespace's rows (`counted`, `source_passes.counts_served`), to an admin too: the
+    holds to the admin as `_revocation_shown` names them, and the counts to the admin or,
+    for a source whose copies are in no mirror or carry their uploads' labels, to anyone
+    shown the block (only each mirrored copy's readers may count it). Left null, noted in
+    `degraded`, when the queue cannot be read."""
     try:
         queued = await revocation_queue.of_sources(org, namespace, [s.source_id for s in found])
     except Exception as e:  # noqa: BLE001 — an unread queue leaves the blocks out
@@ -1957,11 +1957,8 @@ async def _fill_revocations(
         admin = await viewer.admin(s)
         if not (admin or shown or domain.is_assigned(s)):
             continue
-        if copies_labelled(s):
-            told, holds = counted, admin and counted
-        else:
-            told, holds = admin or s.access not in domain.MIRROR_ACCESS, admin
-        sync.revocation = _revocation_shown(item, holds=holds, counted=told)
+        told = admin or copies_labelled(s) or s.access not in domain.MIRROR_ACCESS
+        sync.revocation = _revocation_shown(item, holds=admin and counted, counted=told and counted)
 
 
 async def _unlisted_revocations(
@@ -1971,10 +1968,10 @@ async def _unlisted_revocations(
     such as a connected source whose account stopped, by name: an assigned source's
     (one found by its address prefix) to every reader of the namespace, as its sync block
     is, any other's to a namespace admin, since a stopped source's details are shown to
-    no one. The counts and the holds to the admin alone, of an assigned source, whose
-    copies may carry their uploads' labels, only where the read counts over the
-    namespace's rows (`source_passes.counts_served`, which answers no for a scope that
-    cannot be read). [] noted in `degraded` when the queue cannot be read."""
+    no one. The counts and the holds to the admin alone, and, since a purge counted each
+    copy whatever a reader may see, only where the read counts over the namespace's rows
+    (`source_passes.counts_served`, which answers no for a scope that cannot be read).
+    [] noted in `degraded` when the queue cannot be read."""
     try:
         unlisted = await revocation_queue.pending_in(
             org, namespace, listed=[s.source_id for s in found]
@@ -1983,15 +1980,14 @@ async def _unlisted_revocations(
         degradations.partial("knowledge.source.list", "revocations_unread", e)
         return []
     admin = bool(unlisted) and await viewer.admin_in(org, namespace)
-    every_copy = True
-    if admin and any(item.prefix for item in unlisted):
-        every_copy = await source_passes.counts_served(org, namespace, op="knowledge.source.list")
-    shown = [(item, admin and (every_copy or not item.prefix)) for item in unlisted]
+    counted = admin and await source_passes.counts_served(
+        org, namespace, op="knowledge.source.list"
+    )
     return [
         KnowledgeSourceRevoked(
-            name=item.name, revocation=_revocation_shown(item, holds=told, counted=told)
+            name=item.name, revocation=_revocation_shown(item, holds=counted, counted=counted)
         )
-        for item, told in shown
+        for item in unlisted
         if admin or item.prefix
     ]
 

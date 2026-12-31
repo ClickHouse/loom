@@ -2173,7 +2173,10 @@ async def fill_sources(
     read only where the read (`op`) counts over the namespace's rows (`counted`,
     `source_passes.counts_served`); None otherwise, which the entry's `counts_withheld`
     says. The store figures are held back before the counts are read
-    (`request_work.withhold_store_parts_in`)."""
+    (`request_work.withhold_store_parts_in`). No `entries` reads nothing and answers None:
+    no entry takes a count, and a list that holds no source decides nothing on them."""
+    if not entries:
+        return None
     held = (await admin_held_sets(org, [namespace])).get(namespace)
     if held is None:
         return None
