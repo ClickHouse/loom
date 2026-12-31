@@ -634,20 +634,40 @@ def entry_example(test: Row, excerpts: Excerpts) -> list[str]:
     usage = test_calls([test], excerpts)
     entry = _snippets(excerpts.get(path, {}), usage, 3)
     example = _example(excerpts.get(test["path"], {}), usage)[:3]
-    if (
-        not entry
-        or len(example) < 3
-        or not re.match(r"^\d+ (?:it|test)\s*\(", example[0])
-        or any(_TEST.match(line.partition(" ")[2]) for line in example[1:])
-    ):
+    if not entry or len(example) < 3 or not _same_test(example, excerpts[test["path"]]):
         return []
     return [
         "## Entry candidate and importing test (indexed source)",
         f"- {_label(path)}",
         *(f"  {_label(line)}" for line in entry),
-        f"- {_label(test['path'])} imports {_label(path)}",
+        f"- {_label(test['path'])} (indexed import of {_label(path)})",
         *(f"  {_label(line)}" for line in example),
     ]
+
+
+def _same_test(example: list[str], source: dict[int, str]) -> bool:
+    # The longer tour can skip lines. A three-line illustration has no room to
+    # explain a gap that could hide the end of the test or a second callback.
+    first, _, header = example[0].partition(" ")
+    if not re.match(r"^(?:it|test)\s*\(.*\{\s*$", header):
+        return False
+    # A disabled test can still have an intact title and assertions.
+    start = int(first)
+    for n in sorted((n for n in source if n < start), reverse=True):
+        line = source[n]
+        if "/*" in line or "*/" in line:
+            if line.rfind("/*") > line.rfind("*/"):
+                return False
+            break
+    for number, line in enumerate(example[1:], start + 1):
+        label, _, text = line.partition(" ")
+        if label != str(number) or "}" in text or "{" in text:
+            return False
+        if re.match(
+            r"^(?:it|test|describe|before|after|beforeEach|afterEach|beforeAll|afterAll)\b", text
+        ):
+            return False
+    return True
 
 
 def _example(source: dict[int, str], usage: Counter[str]) -> list[str]:

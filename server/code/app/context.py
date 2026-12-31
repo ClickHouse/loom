@@ -245,9 +245,15 @@ async def _with_repo_docs(org: str, ns: str, text: str, token_budget: int) -> st
 
     listing = await list_repo_docs(org, ns)
     section = docs_section(listing.namespace, listing.docs, room)
-    if section:
-        source_publication.retain(listing.proof)
-    return f"{text}\n\n{section}" if section and text else (section or text)
+    if not section:
+        return text
+    joined = f"{text}\n\n{section}" if text else section
+    # A notice for the remaining documents also takes space. Don't let a
+    # final cut remove files from the map to make room for the notice.
+    if token_budget and estimate_tokens(joined) > token_budget:
+        return text
+    source_publication.retain(listing.proof)
+    return joined
 
 
 async def handle_code_map(input: CodeMapInput) -> CodeMapOutput:

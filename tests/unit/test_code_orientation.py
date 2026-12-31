@@ -963,7 +963,7 @@ async def test_blank_cards_make_room_for_source_without_losing_counts(
     original = "\n".join(blend_map_entries(project.summaries, project.callers, {}))
     text = await project.render()
     assert "7 export const channel = createChannel();" in text
-    assert f"`{project.test}` imports `{project.entry}`" in text
+    assert f"`{project.test}` (indexed import of `{project.entry}`)" in text
     assert "21 channel.send(item);" in text and "22 expect(log).toEqual([item]);" in text
     assert "## Runtime tour" not in text
     assert "queue::send` — 23 call sites in 6 files (queue.ts)" in text
@@ -997,6 +997,71 @@ async def test_counted_maps_skip_unhelpful_source_reads(case: str) -> None:
     assert "included by" in text and project.reads == 0
     if case in {"caller", "summary"}:
         assert "File card." in text
+
+
+@pytest.mark.usefixtures("_graph_only")
+async def test_document_pointers_cannot_force_ranked_files_out_of_the_map(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from server.code.app import context
+    from server.code.app.index.packs import estimate_tokens
+    from server.knowledge.app import repo_docs, source_publication
+    from server.observability import degradations
+
+    project = _CountedProject()
+    project.head = "a" * 40
+    project.callers.clear()
+    docs = [
+        repo_docs.RepoDoc(
+            source_uri=f"README{i}.md", title="Overview", description="Explanation of channel"
+        )
+        for i in range(4)
+    ]
+    retain = Mock()
+    monkeypatch.setattr(source_publication, "retain", retain)
+    monkeypatch.setattr(
+        repo_docs,
+        "list_repo_docs",
+        AsyncMock(return_value=repo_docs.RepoListing("repo-chan", docs)),
+    )
+    context._MAP_CACHE.clear()
+    try:
+        with degradations.scoped():
+            full = f"Indexed commit {project.head}\n{await project.render()}"
+            room = estimate_tokens(full) + 40
+            text = await context._orientation_text(project, "o", "code-chan", room)  # type: ignore[arg-type]
+            assert "Entry candidate" in full and text == full
+            retain.assert_not_called()
+            text = await context._orientation_text(project, "o", "code-chan", 0)  # type: ignore[arg-type]
+            assert text.startswith(full) and "README3.md" in text
+            retain.assert_called_once()
+    finally:
+        context._MAP_CACHE.clear()
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        {19: "/*", 22: "expect(log).toEqual([item]);", 23: "*/"},
+        {22: "expect(log).toEqual([item]); });"},
+        {22: "});", 23: "it('" + "x" * 160 + "', () => {", 24: "channel.drop(item);"},
+        {24: "channel.drop(item);"},
+        {22: "afterEach(() => cleanup());"},
+        {22: "it.skip('other', () => {"},
+        {22: "});", 23: "afterEach(() => cleanup());"},
+    ],
+)
+def test_a_counted_example_never_stitches_statements_across_tests(tail: dict[int, str]) -> None:
+    from server.code.domain.orientation import entry_example
+
+    test = {"to_qualified_name": "index.ts", "path": "channel.spec.ts"}
+    source = {
+        "index.ts": {7: "export const channel = createChannel();"},
+        "channel.spec.ts": {20: "it('sends', () => {", 21: "channel.send(item);", **tail},
+    }
+    assert entry_example(test, source) == []
 
 
 @pytest.mark.usefixtures("_graph_only")

@@ -154,8 +154,8 @@ A test can import the module or match a file or symbol name. For example,
 The map uses the indexed revision. Check local changes before editing.
 
 A root map with file counts and no summary text can also show a short example.
-Loom looks for a ranked JavaScript or TypeScript entry and a test that imports
-it. When both excerpts fit by shortening the count labels, the map keeps the
+Loom looks for a ranked JavaScript or TypeScript entry and a test linked by
+an indexed import. When both excerpts fit by shortening the count labels, the map keeps the
 file order and counts and shows numbered lines from each file. Check the
 arguments and assertions in the test before relying on its title.
 
