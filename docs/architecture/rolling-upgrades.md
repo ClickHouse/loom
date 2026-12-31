@@ -34667,13 +34667,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N-1 answers an error where N answers the restore. N supersedes only from the rows
       its insert wrote: a row the insert left out, because its memory turned protected
       after the plan was checked (`handle_namespace_restore`), supersedes nothing on N,
-      where N-1 tombstones that key's live head under the other name though it wrote
-      nothing at the key. Otherwise both builds tombstone the same heads and leave the
-      same ones (a kept version, one a person pinned or verified). N reads the request's
-      label scope of the target once for a restore with a key to supersede, a memo hit
-      where the restore read it already. A rollback needs no step.
-      `tests/unit/test_namespace_restore_unserved.py` checks N's side; the mixed-version
-      gate does not check this rule.
+      where N-1 tombstones the key's live head under the other name though no restored row
+      took its place. Otherwise both builds tombstone the same heads and leave the same
+      ones (a kept version, one a person pinned or verified). N reads the request's label
+      scope of the target once for a restore with a key to supersede, a memo hit where the
+      restore read it already. A rollback needs no step.
+      `tests/unit/test_namespace_restore_unserved.py` and
+      `tests/unit/test_namespace_restore_existing_target.py` check N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 
