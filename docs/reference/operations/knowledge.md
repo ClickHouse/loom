@@ -128,7 +128,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 
 ## `knowledge.bulk_delete`
 
-Soft-delete multiple documents by source_uri, in one commit.
+Soft-delete multiple documents by source_uri, one commit per namespace they are stored in.
 
 `POST /v1/knowledge.bulk_delete` · MCP `loom_knowledge_bulk_delete` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -1040,7 +1040,7 @@ Report a namespace's documents, read-only.
 | `repositories` | `list[RepoAnchorTotals]` | Each repository you can read that the namespace's documents describe, by name. |
 | `check_results` | `list[CheckTextResult]` | One per `check_texts` entry, in its order; empty without check_texts. |
 | `removal_effects` | `list[RemovalEffect]` | With `decisions_of`: one per address, in request order; empty otherwise. |
-| `cascade` | `CascadeCounts \| None` | The namespace report: decisions retired, deleted for good and kept after their document was removed; null with `source_uri` or `decisions_of`, or when unread. |
+| `cascade` | `CascadeCounts \| None` | The namespace report: decisions retired, deleted for good and kept after their document was removed, of those whose row you can read (`deleted` reads 0 when your labels leave rows of the namespace out); null with `source_uri` or… |
 | `skipped` | `list[str]` | Sections not read or read in part (under the Postgres authority, also what a read section may miss), as "section: reason"; an unread section's fields are null or empty, not zero. |
 
 ## `knowledge.legal_hold.get`
@@ -1197,17 +1197,17 @@ Audit one extractor version of a source: read its label counts and Wilson interv
 | `extractor` | `str` |  |
 | `version` | `int` |  |
 | `origin` | `Literal['default', 'deployment'] \| None` | default: a rule Loom ships; deployment: one the profile holds inline. |
-| `serving` | `Literal['strong', 'lead']` | What its links are read as: strong, or lead wherever links are read. |
-| `verdict` | `Literal['passing', 'undecided', 'below_floor']` |  |
-| `labels` | `int` |  |
-| `correct` | `int` |  |
-| `incorrect` | `int` |  |
-| `unlabelled` | `int` |  |
-| `lower_bound` | `float \| None` | The interval's bounds; null with no label yet. |
+| `serving` | `Literal['strong', 'lead']` | What its links are read as, from every label of the version, those of samples the caller may not read too: strong, or lead wherever links are read. |
+| `verdict` | `Literal['passing', 'undecided', 'below_floor']` | The verdict against the floor, from every label of the version, as `serving` is. |
+| `labels` | `int` | The labelled samples the caller may read, each with its owner and both ends readable; `serving` and `verdict` may count more. |
+| `correct` | `int` | The samples the caller may read labelled correct, counted as `labels` counts. |
+| `incorrect` | `int` | The samples the caller may read labelled incorrect, counted as `labels` counts. |
+| `unlabelled` | `int` | The samples the caller may read that wait for a label, counted as `labels` counts. |
+| `lower_bound` | `float \| None` | The interval's bounds over the labels the caller may read; null with none. |
 | `upper_bound` | `float \| None` |  |
 | `floor` | `float` |  |
 | `min_labels` | `int` |  |
-| `labels_to_promote` | `int \| None` | More correct labels after which the version's links serve strong: those that pass an inline rule, those that lift a shipped rule's share of correct labels to the floor. |
+| `labels_to_promote` | `int \| None` | More correct labels the samples the caller may read would need to pass: an inline rule's verdict, or a shipped rule's share of correct labels at the floor. |
 | `samples` | `list[LinkAuditSample]` | The samples the caller may read: every owner and end readable. |
 
 ## `knowledge.links.confirm`
@@ -1665,8 +1665,8 @@ Undo a `knowledge.delete` or `knowledge.bulk_delete` of one document.
 | `revision` | `int \| None` | That document's revision; None when no document was found. |
 | `chunks_restored` | `int` | Chunks searchable again after the restore. |
 | `original` | `Literal['kept', 'gone', 'none']` | The stored original: `kept` (downloadable again), `gone` (the sweep had removed it, so the restored document has none) or `none` (it never had one). |
-| `decisions_restored` | `int` | Decisions mined from this document that the cascade had retired and this call restored (at most 200; the lineage worker restores the rest within 15 minutes). |
-| `decisions_not_restored` | `DecisionsNotRestored` | Retired decisions not restored: `replaced` (a newer row or another writer's took the key, or a person deleted it since) and `expired` (retired more than 14 days ago). |
+| `decisions_restored` | `int` | Decisions mined from this document that the cascade had retired and this call restored, at most 200, each one whose row the caller is served: in a namespace it may read, and not left out by its label scope. |
+| `decisions_not_restored` | `DecisionsNotRestored` | Retired decisions whose row the caller is served that this call did not restore: `replaced` (a newer row or another writer's took the key, or a person deleted it since) and `expired` (retired more than 14 days ago). |
 
 ## `knowledge.schema_checks.get`
 
@@ -2163,10 +2163,11 @@ One document source: its items, sync state, documents and who reads its copies.
 | `notice` | `str` | Slack only, to a caller shown the items: the notice to post in each channel, as it reads for the source now; '' otherwise, and when it could not be built. |
 | `follow` | `KnowledgeSourceFollow \| None` | Slack only, to a caller shown the items: the follow item's patterns and its last resolution; null without a follow item. |
 | `propose` | `KnowledgeSourcePropose \| None` | Slack only, to a caller shown the items: the propose item's patterns, its last listing and, to an admin, its offers counted; null without a propose item. |
-| `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only: whether a hold names the source (its documents can't be deleted or moved), the holds that name it ("H-7"), how many of its documents any hold preserves (by the source or by address), and per… |
+| `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only: whether a hold names the source (its documents can't be deleted or moved), the holds that name it ("H-7"), how many of the documents you read of it any hold preserves (by the source or by… |
 | `hold_ids` | `list[str] \| None` |  |
 | `documents_on_hold` | `int \| None` |  |
 | `deferred_deletions` | `dict[str, int] \| None` |  |
+| `hold_counts_withheld` | `bool \| None` | True when your labels may hide a document of the namespace, so `deferred_deletions`, which counts every document's records, is left out; absent otherwise. |
 | `retirements` | `SourceRetirements \| None` | The source's retirements and removals over the last 30 days, by mechanism and cause, and its newest listing decision, for its namespace's admins; absent for other callers, and for a mirrored source. |
 | `retention_days` | `int` | Days after an item's own time its copy is deleted for good; 0: none. |
 | `retention_scope` | `str` | What retention reaches: discussions or all; '' for a source that takes no retention. |
@@ -2191,7 +2192,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `rule_counts` | `dict[str, int]` | Active exclusion rules by kind; served to every reader. |
 | `excluded_items` | `dict[str, int]` | Items exclusion rules kept out of the store's current listing window, by rule kind; served to every reader. |
 | `rules` | `list[RuleOut] \| None` | The source's active exclusion rules with their values and notes; namespace admins only, null otherwise. |
-| `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed. |
+| `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed, of those whose row you can read (`deleted` reads 0 when your labels leave rows of the namespace out). |
 | `decisions` | `SourceDecisions` | Decisions mined from this source's live documents: those a removal would retire or delete, and those a person stands behind that would stay. |
 | `card` | `SourceCardSummary \| None` | The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it could not be read. |
 | `contract` | `ContractView \| None` | The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its qualification and why a word is unproven; null when its card could not be read. |
@@ -2696,17 +2697,17 @@ Add items to a registered document source or remove them, change a gdrive source
 | `reader_count` | `int \| None` |  |
 | `ack_hash` | `str` |  |
 | `name` | `str` | The source updated. |
-| `items` | `list[dict[str, Any]]` | The source's items as now stored; a Slack source's channel items as its channels are shown. |
+| `items` | `list[dict[str, Any]]` | The source's items as now stored; a Slack source's channel items as its channels are shown; on a request narrowed to an audience no team item of a mirrored tracker source. |
 | `include` | `list[str]` | The file kinds a gdrive source reads; [] for another kind. |
-| `config` | `dict[str, Any]` | The config in the form that names ids per kind, or {} when an item has no place in it. |
-| `added` | `list[dict[str, Any]]` | The items this call added, a Slack source's channel items as its channels are shown. |
-| `removed` | `list[dict[str, Any]]` | The items this call removed, as the source held them, a Slack source's channel items as its channels are shown. |
-| `confirmed` | `list[str]` | Slack only: the channels confirm_channels confirmed, each waiting for its notice read from the next sync pass, and each the propose item offered once a person adds the app; [] otherwise. |
+| `config` | `dict[str, Any]` | The config in the form that names ids per kind, or {} when an item has no place in it; on a request narrowed to an audience a recording source's people only as the call sent them. |
+| `added` | `list[dict[str, Any]]` | The items this call added, a Slack source's channel items as its channels are shown; on a request narrowed to an audience no team item of a mirrored tracker source. |
+| `removed` | `list[dict[str, Any]]` | The items this call removed, as the source held them, a Slack source's channel items as its channels are shown; on a request narrowed to an audience no team item of a mirrored tracker source. |
+| `confirmed` | `list[str]` | Slack only, [] otherwise: the channels confirm_channels confirmed, on a request narrowed to an audience those of them its view shows. |
 | `proposed_channels` | `list[str]` | Slack only: the channels of `confirmed` the propose item offered; [] otherwise. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
 | `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
-| `probe` | `KnowledgeSourceProbe` | What the probe of the added items found, or with none added, of the kept file items a changed `include` probes; nothing checked when neither ran. |
+| `probe` | `KnowledgeSourceProbe` | What the probe of the added items found, or with none added, of the kept file items a changed `include` probes; empty on a request narrowed to an audience for a mirrored recording source or tracker source with member access. |
 | `copies` | `str` | What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a mirrored source Loom syncs itself (shared, connected or crawl), whose copies are… |
 | `copies_withheld_at` | `str` | With `copies` `expiring`: when the paused source's copies stop being served unless it is resumed and verified first, ISO UTC; '' otherwise. |
 | `copies_delete_at` | `str` | With `copies` `expiring`: when the paused source's copies are deleted unless it is resumed and verified first, ISO UTC; '' otherwise. |
@@ -2726,7 +2727,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a mail source whose mail fields the call set, to a namespace admin: each mailbox with its verdict; left out otherwise. |
 | `applied` | `list[Applied]` | What the call stored that it did not ask for: an acknowledgement left due, `collection_wide_ack` with reason acknowledgement_due, when a card edit names a mailbox the mail source's acknowledgement does not cover, or an attestation of a… |
 | `profile` | `ProfileAnswer \| None` | The link profile after an applied profile change; left out otherwise. |
-| `preview` | `ProfilePreview \| None` | With profile and dry_run: what the change would do to the source's stored items; left out otherwise. |
+| `preview` | `ProfilePreview \| None` | With profile and dry_run: what the change would do to the source's stored items, answered with the source's name and nothing else of it; left out otherwise. |
 | `group_evidence` | `KnowledgeSourceGroupEvidencePreview \| None` | With group_evidence and dry_run: what the change admits; left out otherwise. |
 | `audience_admission` | `KnowledgeSourceAudienceAdmission \| None` | With audience_admission: the enrolments as stored after the call, or with dry_run as it would store them, with what each binding admits; left out otherwise. |
 | `derivation` | `KnowledgeSourceDerivation \| None` | The re-derivation after a call that sent derivation, or after an applied profile change that started one; left out otherwise. |

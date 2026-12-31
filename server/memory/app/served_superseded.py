@@ -10,14 +10,16 @@ value is `memory.history`, by key.
 This module is the read-side rule, the mirror of `served_duplicates`: a
 search, ask or list carries no `superseded` row unless the call asks
 (`include_superseded`); when it does, each superseded hit names its successor
-(`superseded_by`, the key when the successor row is live, else its id) and
+(`superseded_by`, the key when the successor row is live, else its id when the caller
+may read that row, deleted or not, and '' when it may not) and
 the moment it was retired (`superseded_at`), read by key from the memory
 authority's heads (`loom.memory_current` under Postgres, `loom.memory` under
-ClickHouse). The mirror's own `status` is trusted for the predicate: the
-supersession write re-emits both tables (`supersede_duplicates` in the
-repository), so the `memory_embeddings` rows behind superseded memories carry
-`superseded` and every superseded row names a successor. The successor
-read stays inside the request's read scope, like `served_duplicates`.
+ClickHouse). `memory.get`, `memory.bulk_get` and `memory.statuses` name a superseded row's
+successor by id under the same rule (`shown_successors`). The mirror's own `status` is
+trusted for the predicate: the supersession write re-emits both tables
+(`supersede_duplicates` in the repository), so the `memory_embeddings` rows behind
+superseded memories carry `superseded` and every superseded row names a successor. The
+successor read stays inside the request's read scope, like `served_duplicates`.
 """
 
 from __future__ import annotations
@@ -72,6 +74,15 @@ def _is_superseded_fact(h: Any) -> bool:
     )
 
 
+def named_successor(m: Any) -> str:
+    """The row that replaced a superseded hit, as the hit carries it (`superseded_by`): what
+    its line names (`superseded_label`). '' for a hit that is not superseded and for one
+    that names none."""
+    if str(getattr(m, "status", "") or "") != "superseded":
+        return ""
+    return str(getattr(m, "superseded_by", "") or "")
+
+
 def superseded_label(m: Any, *, label: Callable[[str], str] = str) -> str:
     """The inline note a superseded memory line carries so a reader states
     the value as history, never as current: `[superseded <date>; replaced by
@@ -86,7 +97,7 @@ def superseded_label(m: Any, *, label: Callable[[str], str] = str) -> str:
     if str(getattr(m, "status", "") or "") != "superseded":
         return ""
     at = "" if getattr(m, "matched_on", None) else str(getattr(m, "superseded_at", "") or "")[:10]
-    by = str(getattr(m, "superseded_by", "") or "")
+    by = named_successor(m)
     parts = ["superseded" + (f" {at}" if at else "")]
     if by:
         parts.append(f"replaced by {label(by)}")
@@ -207,25 +218,26 @@ async def annotate_pool_superseded(ctx: Any) -> None:
         r = by_row.get(hit_row_key(h, ns_default))
         if r is None:
             continue
-        # A bounded read sees the raw id only when the successor resolved inside
-        # its scope; otherwise the id may name another user's row.
-        h.superseded_by = r.successor_key or ("" if scope.narrowed else r.superseded_by)
+        # The raw id only of a successor the read resolved inside its scope and the
+        # caller's label scope, deleted or not: otherwise the id may name another user's
+        # row or one the caller's labels hide, which answers as one no row holds.
+        h.superseded_by = r.successor_key or (r.superseded_by if r.successor_read else "")
         h.superseded_at = r.superseded_at
 
 
 async def shown_successors(org: str, namespace: str, rows: list[Any]) -> dict[str, str]:
-    """memory_id -> the `superseded_by` id a read may show for each row. A read bounded
-    to one user or session sees a successor id only when that row resolves inside its
-    scope: otherwise the id may name another user's row, and gone and foreign look alike."""
-    from server.identity.app.request_scope import request_narrowed
-
+    """memory_id -> the `superseded_by` id a read may show for each row: the id of a
+    successor whose newest row, live or deleted and of any status, resolves inside the
+    read's scope and the request's label scope (`read_ids_in_scope`), '' otherwise, as a
+    search names a superseded hit's successor. An id outside them may name another user's
+    row or one the caller's labels hide, so one no row holds reads alike. One read, none
+    when no row names a successor."""
     ids = {str(r.memory_id): str(getattr(r, "superseded_by", "") or "") for r in rows}
-    if not request_narrowed() or not any(ids.values()):
+    if not any(ids.values()):
         return ids
     import server.memory.store as memory_repo
 
-    # Any live status: a successor that is itself superseded is still a row this read sees.
-    seen = await memory_repo.live_ids_in_scope(
+    seen = await memory_repo.read_ids_in_scope(
         org, [namespace], [s for s in ids.values() if s], scope=request_scope()
     )
     return {mid: (s if s in seen else "") for mid, s in ids.items()}

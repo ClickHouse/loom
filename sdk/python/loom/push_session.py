@@ -669,8 +669,13 @@ class PushSession:
     async def _flush(self) -> None:
         """Send the buffered entries and commit. A call refused whole, for its size or a
         field of one entry, goes again in halves until the entry at fault goes alone and
-        is counted. Each put_batch call answers at least one entry, sends smaller parts
-        again, or raises, so the flush ends."""
+        is counted. An entry the server deferred at the call's unfurl deadline answers
+        `not_attempted` with every entry after it, the call's first entry too when it is
+        an email thread deferred at a later part, whose earlier parts are kept: it and the
+        rest go again in the next call, which unfurls under a deadline of its own. Each
+        call answers an entry or a thread's part, sends smaller parts again, or raises,
+        and none starts with less than `DEADLINE_MARGIN_S` of the turn left (`_call`), so
+        the flush ends."""
         entries, self._buffer, self._buffer_chars = self._buffer, [], 0
         self._buffer_threads = 0
         if not entries:
@@ -701,9 +706,7 @@ class PushSession:
                 if status == "failed":
                     self._failed(result, chunk, i, queue)
                     break
-                if status == "not_attempted":
-                    if i == 0:
-                        raise PushError("the put_batch answer is unreadable", code="UNREADABLE")
+                if status == "not_attempted":  # deferred: it and the rest go again
                     queue.appendleft(chunk[i:])
                     break
                 self._answer(status)

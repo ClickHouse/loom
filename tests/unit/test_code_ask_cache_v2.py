@@ -353,6 +353,57 @@ def test_a_hit_needs_the_same_key_and_a_mismatch_is_a_miss(env: dict[str, Any]) 
     assert len({(r["question_id"]) for r in repo._ch.live() if r["tombstoned_at"] is None}) == 2
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "See [src/a.cpp:1-10]. COVERAGE: full",
+        "See [src/a.cpp:1-10]. COVERAGE: partial",
+        "COVERAGE: partial\n\nSee [src/a.cpp:1-10].",
+        "COVERAGE: full\r\nSee [src/a.cpp:1-10].",
+    ],
+)
+def test_a_misplaced_grade_is_not_part_of_the_answer_or_a_cache_hit(
+    env: dict[str, Any], text: str
+) -> None:
+    repo, q = env["repo"], "What drops old parts?"
+    llm = _LLM(text)
+    first = _ask(repo, q, llm=llm)
+    hit = _ask(repo, q, llm=llm)
+    assert first.answer == repo.inserts[-1]["answer"] == hit.answer == "See [src/a.cpp:1-10]."
+    assert first.coverage == "partial"
+    assert hit.cache == "hit" and llm.synth_calls == 1
+    assert first.tokens_returned == hit.tokens_returned == len(first.answer) // 4
+    assert len(first.citations) == 1 and hit.citations == first.citations
+
+
+@pytest.mark.parametrize("text", ["No evidence. COVERAGE: none", "COVERAGE: none\nNo evidence."])
+def test_a_misplaced_none_keeps_the_answer_out_of_the_cache(env: dict[str, Any], text: str) -> None:
+    repo, q = env["repo"], "What drops old parts?"
+    llm = _LLM(text)
+    for _ in range(2):
+        result = _ask(repo, q, llm=llm)
+        assert result.answer == "No evidence." and result.coverage == "none"
+    assert not repo.inserts and llm.synth_calls == 2
+
+
+@pytest.mark.parametrize(
+    ("question", "text"),
+    [
+        ("What two lines does report() write to stdout?", "COVERAGE: full\nSTATUS: OK"),
+        ("What exactly does summary() print?", "Build succeeded. COVERAGE: none"),
+        ("Give the output verbatim.", "COVERAGE: partial\nSome results."),
+    ],
+)
+def test_requested_program_output_is_preserved_on_miss_and_hit(
+    env: dict[str, Any], question: str, text: str
+) -> None:
+    repo, llm = env["repo"], _LLM(text)
+    first = _ask(repo, question, llm=llm)
+    hit = _ask(repo, question, llm=llm)
+    assert first.answer == text == hit.answer
+    assert first.coverage == "partial" and hit.cache == "hit"
+
+
 def test_a_hit_does_not_pay_for_the_identifier_proposal(env: dict[str, Any]) -> None:
     repo, q = env["repo"], "how does TTL drop old parts?"
     _ask(repo, q)

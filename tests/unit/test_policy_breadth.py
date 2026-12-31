@@ -863,7 +863,12 @@ def test_a_failed_recount_is_logged_and_the_next_call_counts_again(clock, caplog
 
 
 def test_the_count_runs_outside_the_callers_context(clock):
+    """Every caller in the namespace shares the count: it carries its own tag, the org's
+    quota key and tenant key, and no caller's deadline. Fails when it counts under the `-`
+    tenant key, so the counts of every org share the slots the tenant reserve leaves one
+    key."""
     from server.core import ch as ch_mod
+    from server.core import tenant_pool
 
     seen: dict = {}
 
@@ -871,6 +876,7 @@ def test_the_count_runs_outside_the_callers_context(clock):
         async def query_one(self, sql, params=None):
             seen.update(
                 quota=ch_mod.quota_key_var.get(),
+                tenant=tenant_pool.current_key(),
                 tag=ch_mod.current_query_tag(),
                 timeout=ch_mod.statement_timeout_var.get(),
             )
@@ -887,7 +893,12 @@ def test_the_count_runs_outside_the_callers_context(clock):
 
     assert asyncio.run(call()) == "memory.search req-1"
     # The caller's deadline stays behind: the count sees the default.
-    assert seen == {"quota": "acme:", "tag": "policy.namespace_rows", "timeout": 0.0}
+    assert seen == {
+        "quota": "acme:",
+        "tenant": "acme",
+        "tag": "policy.namespace_rows",
+        "timeout": 0.0,
+    }
 
 
 def test_a_cancelled_caller_leaves_the_shared_count_to_the_others(clock):

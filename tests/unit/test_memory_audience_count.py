@@ -54,6 +54,7 @@ from server.core.label_scope import LabelScope
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.core.vectors.index import domain as vi
 from server.knowledge.app import coverage_tally, vector_index_read
+from server.llm.embedding_route import Reads
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.app import retrieval
 from server.memory.app.retrieval import memory_vector_leg
@@ -70,6 +71,10 @@ from tests.unit.test_knowledge_audience_count import ANSWER_TOKEN, CUT_SHADOW, G
 from tests.unit.test_memory_vector_leg_plan import _CH as _FactLegCH
 from tests.unit.test_memory_vector_leg_plan import NS as GRAPH_NS
 from tests.unit.test_memory_vector_leg_plan import world as world  # the fixture
+
+
+async def _no_ceiling(*_args: Any) -> None:
+    """The scope ceiling's check, serving every search."""
 
 
 def _hit(key: str, score: float) -> SearchHit:
@@ -114,6 +119,7 @@ def _ctx(*, top_k: int = 2, planes: tuple[str, ...] = ("fact", "chunk")) -> Sear
         pool_top_k=10,
         endpoint="",
         prompt_template="",
+        reads=Reads.of("acme", ("k",)),
         actual_work={"vector_queries": 0},
     )
 
@@ -793,7 +799,7 @@ async def _answered(
     monkeypatch.setattr(retrieval, "vector_search", vector_search)
     monkeypatch.setattr(vector_legs.namespace_visibility, "visibility_map", no_visibility)
     monkeypatch.setattr(handler, "_memory_search", search)
-    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", lambda *_a: None)
+    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", _no_ceiling)
     monkeypatch.setattr(handler.serve_line, "mark_ended", not_ended)
     degradations.begin()
     return await handler.handle_memory_search_op(asked)
@@ -901,7 +907,7 @@ def test_memory_search_reports_the_cut_of_the_label_scope_its_hits_are_labelled_
         return False
 
     monkeypatch.setattr(handler, "_memory_search", search)
-    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", lambda *_a: None)
+    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", _no_ceiling)
     monkeypatch.setattr(handler.serve_line, "mark_ended", not_ended)
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(audience_label, "audience_labels", labels)
@@ -1215,7 +1221,7 @@ async def _replied(
     install_search_fakes(monkeypatch)
     monkeypatch.setattr(retrieval, "vector_search", vector_search)
     monkeypatch.setattr(vector_legs.namespace_visibility, "visibility_map", no_visibility)
-    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", lambda *_a: None)
+    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", _no_ceiling)
     monkeypatch.setattr(handler.serve_line, "mark_ended", not_ended)
     monkeypatch.setattr(reach, "_namespaces", group_reads)
     context.set_current_auth(ANSWER_TOKEN)

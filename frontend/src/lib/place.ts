@@ -170,7 +170,7 @@ export function keyedTarget(key: string): HTMLElement | null {
   return el.querySelector<HTMLElement>("[data-row-open]") ?? el.querySelector<HTMLElement>(FOCUSABLE);
 }
 
-function viewHeading(): HTMLElement | null {
+export function viewHeading(): HTMLElement | null {
   return mainElement()?.querySelector<HTMLElement>("h1") ?? null;
 }
 
