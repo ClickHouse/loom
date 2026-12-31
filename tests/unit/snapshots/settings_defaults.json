@@ -615,6 +615,7 @@
  "content_move_postings_rows": 20000000,
  "content_move_range_seconds": 86400,
  "content_move_statement_seconds": 3600,
+ "content_move_term_df_rows": 100000,
  "content_org_lists_state_ttl_s": 60.0,
  "content_org_max_bytes": 0,
  "content_org_max_written_bytes_per_hour": 0,
