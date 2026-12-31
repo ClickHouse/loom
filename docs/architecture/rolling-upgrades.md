@@ -34431,6 +34431,111 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_keyed_label_reads.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1308. **The label loader keeps a capped shadow's flag with no set of it loaded and keeps a
+      cut shadow only when its own sets filled the read, and a rollback past a bound names
+      the bound** (no migration, no setting, no wire field; no stored row changes shape).
+      N builds the whole scope for a capped shadow when no shadow of the scope has a set
+      to read (none loaded, or under the item check none that carries items), where N-1
+      returned the scope without `capped` or `admit`; for a scope of one target, that is a
+      capped shadow with no set loaded. On N such a shadow keeps its flag and, on
+      ClickHouse, its subquery term, which with no set loaded admits only the sets every
+      entry of which is a person entry the request holds, and under `admitted` it serves
+      the versions an open publication request lets the caller read; N-1 serves no row of
+      it. The readers that refuse a capped shadow, `namespace.rollback`, the kept count
+      and `memory.list` `kept_only`, refuse it on N, where N-1 answers without it. N also
+      keeps a shadow a read stopped in only when that shadow's own sets filled the read,
+      where N-1 keeps it after a read of several shadows too, so N-1 can refuse the kept
+      count, or a rollback in that process while its copy lasts, for a shadow that N reads
+      again and loads whole. While both builds serve, the same read can serve other rows,
+      and the same count, list or rollback can be refused by one replica and answered by
+      another. N's refusal of a rollback past a bound names the bound and what lifts it,
+      where N-1 answers one message for every bound. The rows of either build are rows of
+      the other's shape. No operator step is needed.
+      `tests/unit/test_label_scope_shadows.py` and
+      `tests/unit/test_rollback_unread_label_state.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1309. **A code document draft quotes a listed decision's line as text UTF-8 encodes** (no
+      migration, setting or wire field; the answer differs by build). A decision record
+      that a build before rule 1127 stored can hold half of a surrogate pair in its
+      scenario or outcome (rule 1204). For a scope that lists such a decision, N's
+      `code.draft_doc` writes the draft with each half quoted as `?` and stores the hash
+      of that content. N-1 raises `UnicodeEncodeError` where it hashes the drafted text,
+      and answers as N does where the call writes nothing (`unchanged`, `skipped`,
+      `edited_since_draft`): the step is decided from the scope's digest, which holds the
+      decisions' keys and versions and not their lines. A build before rule 1204 raises
+      earlier, where it computes a listed decision's digests, whatever the call would
+      write. The line and the hash of every other text are the same on both builds, and a
+      draft N wrote is an ordinary draft to N-1. Nothing either build misreads is stored:
+      no fleet gate, and a rollback needs no step. `tests/unit/test_code_draft_doc.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
+1310. **A name whose first part holds a square bracket is keyed with that part whole and
+      names a host only as an IPv6 address in brackets** (no migration; no stored form:
+      the registry stores no key and no id). The rule is about an operator's entry whose
+      remote `repo_key` reads no host from (a path, a `file://` URL, or any other text it
+      reads neither as a URL with a host nor as `login@host:path`) and whose name it reads
+      as neither of the two and has a path after a first part that, percent-decoded, holds
+      a square bracket, and about a branch `code.repo.add_branch` copies from such an
+      entry. The names of rule 853 are among them. N keys such a name with that first part
+      whole, as written, percent-decoded and lower-cased, with every `:` it holds, then
+      the path after it, percent-decoded, its dot segments and empty parts folded,
+      lower-cased, without `.git` (`repo_key`): no `..` segment of the path removes the
+      first part, and a path that folds to nothing leaves the first part alone. The first
+      part ends at the first `/` the name writes, so a `/` written percent-encoded stays
+      in it. Where the remote is a path on the machine, whatever `repo_key` reads from it,
+      N gives the entry an id only where that first part names a host: one IPv6 address in
+      brackets, with nothing before the brackets, nothing or a `:` with digits or without
+      after them, and a zone of letters, digits, `_`, `.` and `-` or none. The id is the
+      one a checkout names whose remote spells the address as the name spells it,
+      percent-decoded and lower-cased, with the zone and without the port. For any other
+      such first part (brackets around anything else, text before or after them, a
+      percent-encoded `/` in it, a zone that holds any other character, a `%` with no zone
+      after it) N derives no id, as for a name of one part. Both builds derive one key and
+      one id for a name whose first part is such an address and whose path holds no `..`
+      segment. For any other name of this rule N-1, the build before this rule, can derive
+      another key, another id, an id where N derives none, or none where N derives one.
+      Both are derived at each read from the stored name and remote, so N reads a row N-1
+      wrote with N's key and id, and no registry row is rewritten. Each build compares the
+      keys it derives itself, so which entries are one repository, and which trunk a
+      branch of such an entry is given, follow the build that serves the call. What rule
+      619 says of the two keys of an entry on a host in brackets holds for these two: the
+      name of the claim an add holds on the repository and branch, so the branches of such
+      an entry are added one call at a time until every replica runs N, and again during a
+      rollback; the shape `code.paths_status` answers and the header a staged batch of an
+      `external` entry keeps, so a complete snapshot of such an entry is shipped once the
+      indexer instance and every replica and worker run N; the mirror of a branch row,
+      which each host of N clones again under N's name before its sweep removes the
+      directory under N-1's (rule 583); and the `repo_key` `code.repos` answers, which the
+      clients compare with the host and path of a checkout's origin, with the key a shown
+      reference states. The candidates a `code.repos` call asks of the public host follow
+      the key a reference states on the build that serves the call. The Markdown documents
+      of such an entry follow its id on the build whose worker leads (rules 403 and 416):
+      a pass of N retires those of an entry N gives no id (rule 379), and a pass of N-1
+      writes them under the id N-1 derives, or retires them where it derives none. The
+      documents of a synced source on its trunk take the `repo:<id>` tag of the build that
+      writes or rewrites them (the rule "Card tags reach every copy"); the rest stays
+      under the id it was written with, as
+      [operator-configured repositories](../features/code-index/repositories.md#operator-configured-repositories)
+      says for an edit of such an entry's `repo`, a legal hold placed on the repository
+      and an instruction ref included; an operator places the hold again by the entry's
+      `repo:<id>`, where N gives it one, after the first ingest pass of N. The provider,
+      the PR source and the coverage host of such an entry are the same on both builds.
+      N's `code.repo.add` and `code.repo.remote_branches` take a URL on a host in brackets
+      whose path, percent-decoded, folds above the host to `local/<10 hex>/<name>`, as
+      both builds take one on a host name. N-1 answers it `BAD_REPO` where the address
+      holds no `.`, and a worker of N-1 starts no clone or fetch for the row N stored
+      (rule 667) until it runs N. No fleet gate. After a rollback N-1 derives its own key
+      and id again: its next pass writes the Markdown documents under its id, where it
+      derives one, and retires those under N's, a source's documents take its tag again,
+      and the other rows keep the id they were written with. To keep one key and one id
+      while both builds serve, name the entry `[address]/owner/name` before the upgrade,
+      with the address in hex groups and no `..` segment in the path
+      (`[2001:db8::1]/owner/name`): both builds, and the build before rule 853, read that
+      name alike. `tests/unit/test_code_remote_spec.py` and
+      `tests/unit/test_repo_config_inheritance.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 1308. **The audit rows of a source's stored copies, of the decision cascade, of the extractor's
       placements, said times, settles, moves and re-derivation receipts, and of the
       `decision.record` and `memory.delete_version` rows of `loom decisions extract` carry the

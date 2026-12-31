@@ -4208,13 +4208,21 @@ request does not hold; more label sets in the shadow than one read loads (`cappe
 `SETS_READ_MAX`), past which no term reads a set the read did not load under the Postgres
 authority, nor one that carries items under ClickHouse; or more sets that carry items, of
 those whose entries the caller holds, than one check takes (`SHADOW_IDS_BOUND_MAX`), or
-more item rows than it loads (`LABEL_ITEM_ROWS_LOADED_MAX`, both `items_past_bound`). Only
-`label_removals_max` is a setting, and the refusal past a bound names it for that bound
-alone. Under such a scope the plan reads a key whose version then is a hidden row as one
-with no version then the caller reads, so it would delete a key that a whole read sets
-back, and a dry run would count it under `remove`. The refusal is decided from the label
-state alone, before any memory row is read: rows the caller does not read move it only by
-the label sets they add to a bound's count.
+more item rows than it loads (`LABEL_ITEM_ROWS_LOADED_MAX`, both `items_past_bound`). The
+short read's flags are read first, so a rollback whose scope is also past a bound answers
+the 503 a resend may pass. Only `label_removals_max` is a setting; the refusal past a
+bound names the bound, and the setting for that bound alone. Under such a scope the plan
+reads a key whose version then is a hidden row as one with no version then the caller
+reads, so it would delete a key that a whole read sets back, and a dry run would count it
+under `remove`. A key whose head the scope hides, though the caller may read it, would be
+the pass's (below), which sets it back by its own history to its version then, even one
+the caller does not read, so that once the caller's reads were whole again
+`memory.history` would list that head ending with no delete. The refusal is decided from
+the label state alone, before any memory row is read: rows the caller does not read move
+it only by the label sets they add to a bound's count. Nothing else narrows the scope: the
+op takes no `include_per_item` and has no census class, so it reads under the `admitted`
+mode with no collection limit, and its answer holds no content, so it reads for no
+audience.
 
 The keys whose head the caller does not read, those that come into its reads among them,
 are written once the call has answered, by `namespace_rollback.roll_back_apart`: a task of
@@ -4436,12 +4444,19 @@ too (`label_scope.read_names`). Past `SHADOW_IDS_BOUND_MAX` (1,000) readable set
 term reads the shadow's sets in a subquery of `label_sets` that applies the same rule, so
 no statement binds an unbounded array. One read of the sets keeps at most `SETS_READ_MAX`
 rows: the shadow it stopped in and every shadow after it are capped, and their terms read
-the subquery; the process keeps the shadow it stopped in and reads the later ones again.
-Under the Postgres memory authority, which keeps the sets in Postgres, no subquery is
-built: the term binds the ids read, so a capped shadow serves only the sets read. A read
-of the sets that fails serves no shadow row, keeps the removal part of the scope and marks
-the scope `shadows_unread`, as a set naming a namespace whose gate answer could not be
-verified does: a read serves the rows the scope holds, while an erasure's plan refuses
+the subquery. The process keeps the shadow it stopped in only when that shadow's own sets
+filled the read, so a copy kept capped holds more sets than one read loads; a cut shadow
+whose own sets did not fill the read, and every shadow after the cut, is read again by
+the next request (`namespace_labels.shadow_sets`). A capped shadow with no set of it
+loaded keeps its flag, and on ClickHouse its subquery term, as one with sets loaded does
+(`namespace_labels._with_shadows`); with no set loaded the request is judged on no
+namespace, so that term admits only the sets every entry of which is a person entry the
+request holds. Under the Postgres memory authority, which keeps the sets in Postgres, no
+subquery is built: the term binds the ids read, so a capped shadow serves only the sets
+read. A read of the sets that fails serves no shadow row, keeps the removal part of the
+scope and marks the scope `shadows_unread`, as a set naming a namespace whose gate answer
+could not be verified does: a read serves the rows the scope holds, while an erasure's
+plan refuses
 ([Erasure](#erasure)). Where the request checks items, to serve or to count them
 ([per-item entries](#per-item-entries)), either names no per-item count
 (`left_out: null`): the sets left unread, or a set that carries items refused for want of
