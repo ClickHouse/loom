@@ -14262,9 +14262,10 @@ which takes the viewer role: `remove_what` `item` keeps the meeting, thread or p
 Loom, and `my_words` removes the requester's words from it. Those are the documents a
 person erasure acts on. The target is the item's address, a Slack or Drive link to it, or
 a decision's memory id, read as the caller reads it; one they cannot read answers as not
-found. The request is a report of kind `remove`, and it reaches the admins with the
-requester's name and verified email. Asking again returns the same request, and a
-declined one opens again with the new note.
+found, and a Slack message link whose thread they cannot read names its channel-day, as
+one with no thread stored does. The request is a report of kind `remove`, and it reaches
+the admins with the requester's name and verified email. Asking again returns the same
+request, and a declined one opens again with the new note.
 
 An admin resolves it with what was done, sent as `resolution_action` on
 `knowledge.reports.update`: `excluded`, `deleted_for_good`, `rule_added` (with the rule's

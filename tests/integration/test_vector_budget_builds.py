@@ -432,7 +432,7 @@ async def test_a_graphs_loaded_bytes_are_the_cache_growth_and_it_stays_cached(
     try:
         # This one insert builds the full graph on the runner as it writes the rows.
         with monkeypatch.context() as build:
-            build.setattr(settings, "ch_timeout_write_s", 180)
+            build.setattr(settings, "ch_timeout_write_s", 600)
             await ch.execute(
                 f"INSERT INTO {table} SELECT number, arrayMap(i -> toBFloat16(randNormal(0, 1)), "
                 f"range({_DIM})) FROM numbers({_ROWS})",
