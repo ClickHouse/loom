@@ -487,7 +487,7 @@ def _cmd_erasure_re_verify(args: argparse.Namespace) -> int:
     refs, the folded rows, the rows of the history of shared copies, the parse records,
     anchors and marks of documents, the lineage edges of mined decisions and the
     centroids of clustered document copies a rollout left (rules 14, 158, 202, 247, 253,
-    296, 730 and 1299 of docs/architecture/rolling-upgrades.md) and the read receipts that
+    296, 730 and 1301 of docs/architecture/rolling-upgrades.md) and the read receipts that
     landed after their census (docs/architecture/read-receipts.md). For a saga whose steps name
     `chunk_ivf.delete` it counts the clustered copies that erasure may have left computed
     from erased vectors, and `--resume` re-centres each under its namespace's clusters

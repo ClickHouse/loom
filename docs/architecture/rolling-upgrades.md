@@ -32945,7 +32945,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       label, served day and pin to the live rows the reader reads, under the name each is
       stored in (`curator._read_rows`, `curator.usage_labelled`, `curator.used_since`,
       `curator.served_days_of`, `curator.shown_chars`). Which folded row each read of a
-      folded count takes, on N and on N-1, is rule 1299. N-1's `flagged` and `unpin`
+      folded count takes, on N and on N-1, is rule 1301. N-1's `flagged` and `unpin`
       sections count the harm reports and `used` labels of an id under both names, the
       rows its reader does not read included, and its `unpin` section probes the totals
       for a label of any such row. N-1's `pin` section counts served days under the
@@ -34226,7 +34226,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_event_ref_reads.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1299. **A memory's folded count is a row of its own, under the name the memory is stored
+1301. **A memory's folded count is a row of its own, under the name the memory is stored
       in** (`550_memory_folds.sql`, a new table `loom.memory_folds` filled from
       `loom.memory_reinforcement`): N's usage fold writes one row per memory, keyed by
       `(org, namespace, agent, user_id, memory_key, memory_id)`, into `loom.memory_folds`,
