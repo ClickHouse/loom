@@ -156,7 +156,7 @@ class _CH:
         self.queries.append(sql)
         if "FROM loom.agent_runs" in sql:
             return {"memories_used": list(self.run_used)}
-        if "AS rid" in sql:  # the key's newest active record
+        if "AS rid" in sql and "AS mid" in sql:  # the key's newest active record
             key = (params or {}).get("key")
             if key not in self.records:
                 return None
@@ -180,6 +180,8 @@ class _CH:
                 "record_json": json.dumps(rec),
                 "created_at": datetime(2026, 1, 1),
                 "source_class": self.classes.get(key, ""),
+                "rid": f"rec-{key}",
+                "version": 10,
             }
         return None
 
@@ -187,7 +189,9 @@ class _CH:
 @pytest.fixture
 def env(monkeypatch):
     from server.memory.app import decision as h
+    from tests.unit.claims_fake import held_leases
 
+    held_leases(monkeypatch)
     ch = _CH()
     calls: dict[str, list[Any]] = {
         "record": [],
@@ -209,7 +213,10 @@ def env(monkeypatch):
         calls["schema"].append(inp)
         return SimpleNamespace(schema_id="sid")
 
-    async def fake_record_write(inp, *, retire_unless_live=False, raise_pending=True, removals=()):
+    async def fake_record_write(
+        inp, *, retire_unless_live=False, raise_pending=True, removals=(), decision_locked=False
+    ):
+        assert decision_locked
         calls["record"].append(inp)
         calls.setdefault("flags", []).append((retire_unless_live, raise_pending))
         calls.setdefault("removals", []).append(list(removals))
@@ -359,6 +366,35 @@ def env(monkeypatch):
         yield ch, calls, h
 
 
+def test_a_record_holds_the_same_key_from_the_row_through_the_record(env, monkeypatch) -> None:
+    from server.memory.app import records
+    from server.memory.store.key_write_lock import record_lock_name
+    from tests.unit.claims_fake import held_leases
+
+    _, _, decision = env
+    taken = held_leases(monkeypatch)
+    row, record = decision.set_decision_row, records.write_record
+    locks = []
+
+    async def set_row(**kw):
+        saved = await row(**kw)
+        locks.extend(lock for lock in taken if not lock.released)
+        return saved
+
+    async def set_record(inp, **kw):
+        (lock,) = locks
+        assert lock.name == record_lock_name(
+            inp.org, inp.namespace, inp.schema_name, inp.memory_key
+        )
+        assert not lock.released
+        return await record(inp, **kw)
+
+    monkeypatch.setattr(decision, "set_decision_row", set_row)
+    monkeypatch.setattr(records, "write_record", set_record)
+    asyncio.run(decision.handle_decision_record(record_input()))
+    assert locks[0].released
+
+
 def test_record_writes_schema_once_record_memory_and_edges(env) -> None:
     ch, calls, h = env
     out = asyncio.run(h.handle_decision_record(record_input()))
@@ -414,26 +450,34 @@ def test_a_per_item_decision_keeps_the_key_and_scope_it_was_given(env, monkeypat
         "C0456",
         "slack://T1/C2/1.000100#s",
     )
-    # A wire call keeps the namespace key, with no scope, until the mirror holds it.
+    # A wire call keeps the namespace key, with no scope.
     wide = asyncio.run(h.handle_decision_record(record_input()))
     assert calls["record"][1].fields["scope"].state == "absent"
-    moved = decision_key("Other", "Moved into the mirror?")
-    mirror_holds = {moved}
+    moved = item.key("Other", "Moved into the collection?")
+    collection_holds = {moved}
 
     async def recorded(org: str, k: str, scope: Any) -> tuple[str, Any]:
-        # As `recorded_key`: the disambiguated key while the mirror holds `k` or a
-        # decision stands under it.
+        # As `recorded_key` for a per-item decision: the disambiguated key while the
+        # collection holds `k`, as a widening leaves it, or a decision stands under it.
         free = decision_scope.disambiguated(k, scope)
         own = await h.active_record(org, scope.store, "decision", free, ch=ch)
-        return (free, own) if own is not None or k in mirror_holds else (k, None)
+        return (free, own) if own is not None or k in collection_holds else (k, None)
 
     monkeypatch.setattr(h, "recorded_key", recorded)
-    asked = record_input(category="Other", scenario="Moved into the mirror?")
-    out = asyncio.run(h.handle_decision_record(asked))
-    assert out.memory_key == decision_scope.disambiguated(moved, decision_scope.scope_of("n"))
+    asked = record_input(namespace=mirror, category="Other", scenario="Moved into the collection?")
+
+    def record(sent: Any) -> Any:
+        return asyncio.run(
+            h.handle_decision_record(
+                sent, key=moved, scope=item, origin_item="slack://T1/C2/1.000100#s"
+            )
+        )
+
+    out = record(asked)
+    assert out.memory_key == decision_scope.disambiguated(moved, item)
     assert wide.memory_key != out.memory_key and not out.superseded_prior
-    mirror_holds.clear()
-    again = asyncio.run(h.handle_decision_record(asked.model_copy(update={"outcome": "hotfix"})))
+    collection_holds.clear()
+    again = record(asked.model_copy(update={"outcome": "hotfix"}))
     assert again.memory_key == out.memory_key and again.superseded_prior
 
 
@@ -1005,10 +1049,10 @@ def test_resting_documents_whose_field_classes_cannot_be_read_are_not_listed(
     async def supersede(input, *, new_key, new_row, follows):
         return SupersedeResult([old], [])
 
-    async def resting_pages(org, namespace, keys, *, limit, ch=None):
+    async def resting_pages(org, namespace, keys, *, limit, after=None, ch=None):
         return [page]
 
-    async def readable(org, targets, *, verified=False):
+    async def readable(org, targets):
         return set(targets)
 
     async def document_heads(org, targets, *, deleted=False):
@@ -1025,7 +1069,7 @@ def test_resting_documents_whose_field_classes_cannot_be_read_are_not_listed(
     monkeypatch.setattr(h, "supersede_keys", supersede)
     monkeypatch.setattr(h, "resting_documents", resting_documents)
     monkeypatch.setattr(document_links, "resting_pages", resting_pages)
-    monkeypatch.setattr(link_targets, "readable", readable)
+    monkeypatch.setattr(link_targets, "readable_rows", readable)
     monkeypatch.setattr(link_targets, "document_heads", document_heads)
     monkeypatch.setattr(documents, "page_documents", page_documents)
     monkeypatch.setattr(field_masking, "org_classes", unread)
@@ -1231,6 +1275,40 @@ def test_a_stored_provenance_this_build_does_not_know_reads_empty(env) -> None:
         h.handle_decision_precedents(DecisionPrecedentsInput(org="o", namespace="n", query="q"))
     ).precedents
     assert row.answered_via == ""
+
+
+@pytest.mark.parametrize(
+    ("stored", "read"),
+    [
+        pytest.param(10**400, None, id="integer-past-a-float"),
+        pytest.param(float("nan"), None, id="nan"),
+        pytest.param(float("inf"), None, id="infinity"),
+        pytest.param(float("-inf"), None, id="negative-infinity"),
+        pytest.param("0.4", None, id="text"),
+        pytest.param(True, None, id="boolean"),
+        pytest.param(0.4, 0.4, id="number"),
+        pytest.param(1, 1.0, id="integer"),
+    ],
+)
+def test_a_stored_confidence_that_is_no_finite_number_reads_as_none(env, stored, read) -> None:
+    """Fails when a read of a decision whose record stores a confidence that is no
+    finite number does not answer, or serves it (JSON has no token for a NaN or an
+    infinity, and the field takes no boolean): the decision is read with no confidence,
+    in the row and in the JSON answer, and a number a float holds is read as stored."""
+    from server.memory.api.models_decision import DecisionPrecedentsInput
+    from server.transport.arg_check import served
+
+    ch, calls, h = env
+    out = asyncio.run(h.handle_decision_record(record_input()))
+    ch.records[out.memory_key]["confidence"] = stored
+    result = asyncio.run(
+        h.handle_decision_precedents(DecisionPrecedentsInput(org="o", namespace="n", query="q"))
+    )
+    (row,) = result.precedents
+    assert row.confidence == read
+    _result, body = served(result)
+    assert body["precedents"][0]["confidence"] == read
+    json.dumps(body, allow_nan=False)
 
 
 def test_ops_registered_and_search_accepts_decision_type() -> None:
@@ -1800,7 +1878,7 @@ def test_a_pinned_decision_peer_is_marked_conflicted_and_stays_pinned(monkeypatc
     async def mirror(versions, ch=None, **_):
         return None
 
-    monkeypatch.setattr(memory_repo, "heads_by_ids", heads_from(get_by_id))
+    monkeypatch.setattr(memory_repo, "own_heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(get_by_id))
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)

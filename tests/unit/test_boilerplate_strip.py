@@ -31,6 +31,7 @@ from server.knowledge.domain.machine_blocks import remapper, strip
 from server.knowledge.domain.source_profile import BoilerplateRule, SourceProfile, StoredProfile
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.domain.provenance import pipeline_actor
+from tests.unit.code_fixtures import untraced
 from tests.unit.loop_lag import worst_lag
 from tests.unit.test_knowledge_source_sync import DOCS, REV1, _file, _stored, _World
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
@@ -324,7 +325,8 @@ async def test_a_mebibyte_strip_runs_in_a_worker_thread_while_the_loop_ticks(
 
     monkeypatch.setattr(machine_blocks, "strip", spy)
     text = (TEXT * ((1 << 20) // len(TEXT) + 1))[: 1 << 20]
-    got, lag = await worst_lag(source_profile.strip_text(world.sources[0], text))
+    with untraced():
+        got, lag = await worst_lag(source_profile.strip_text(world.sources[0], text))
     assert ran_on and ran_on[0] != threading.get_ident()
     assert "Reply above" not in got
     # matches past the bound stay

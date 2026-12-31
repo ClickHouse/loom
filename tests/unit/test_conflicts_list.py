@@ -2,7 +2,8 @@
 out a row whose listed version was gone before its value was read; a row names the class
 its text is read by when its memory stores a copied class or none Loom knows; over MCP
 such a row's value and type are fenced, and a conflicted decision's people are fenced
-with or without a basis, under an empty key too."""
+with or without a basis, under an empty key too. A `high` decision is listed without its
+value, its people and its check flags."""
 
 from __future__ import annotations
 
@@ -13,20 +14,25 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.ch import sequential_reads_active
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_conflicts import ConflictsListInput, ConflictsListOutput
 from server.memory.app import conflicts_ops
+from server.memory.app.decision_trust import PEOPLE_WIRE
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import conflicts as conflicts_repo
-from tests.unit.test_decision_trust import _classed_record
+from server.memory.store.reads import LiveHead
+from tests.unit.test_decision_trust import _classed_record, _minute
 from tests.unit.test_decision_trust import reads as reads  # the fixture
 from tests.unit.test_decision_trust import records as records  # the fixture
 
 
 def _located(version: int, value: str | None, sensitivity: str = "") -> dict[str, Any]:
-    """One row as the store returns it: `value` None for a high row and for a row its
-    fetch did not return."""
+    """One row as the store returns it, stored in the namespace `n`: `value` None for a
+    high row and for a row its fetch did not return."""
     return {
+        "namespace": "n",
         "memory_id": f"m{version}",
         "memory_key": f"decision/{version}",
         "memory_type": "fact",
@@ -195,6 +201,7 @@ async def test_conflicts_list_projects_persisted_capture_origin(
     async def list_conflicted(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
         return [
             {
+                "namespace": "n",
                 "memory_id": "m1",
                 "memory_key": "decision",
                 "memory_type": "fact",
@@ -382,6 +389,108 @@ async def test_a_row_keeps_its_class_when_the_people_read_fails(
     row["source_class"] = "external"
     (served,) = (await _listed(monkeypatch, [row], 1)).model_dump()["rows"]
     assert served["source_class"] == "external" and "owner" not in served
+
+
+# ------------------------------------------------- a high decision among the rows
+
+MINED = {"agent": EXTRACTOR_AGENT, "user_id": "-", "session_id": "-"}
+
+
+def _conflicted(
+    reads: SimpleNamespace, records: SimpleNamespace, sensitivity: str
+) -> dict[str, Any]:
+    """A conflicted meeting decision the extractor mined (`_minute`), located with
+    `sensitivity`, its value read unless it is `high`."""
+    value = None if sensitivity == "high" else '"Ship the beta on the 18th"'
+    row = {**_located(3, value, sensitivity), "memory_type": "decision", **MINED}
+    row |= {"memory_id": "0b9c6f3e-5d0a-4c1e-9a43-1f6f2c7d8e90", "source_class": "derived"}
+    _minute(reads, records, {**row, "namespace": "n"})
+    return row
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields", [None, ["owner", "decision_maker", "due", "check_flags"], ["owner", "due"]]
+)
+async def test_a_high_decision_is_listed_without_its_people_and_check_flags(
+    monkeypatch: pytest.MonkeyPatch,
+    reads: SimpleNamespace,
+    records: SimpleNamespace,
+    fields: list[str] | None,
+) -> None:
+    """A `high` row is listed without its value, and the listing writes no audit row.
+    Fails when a conflicted decision whose sensitivity is `high` is served with its
+    record's decision maker, owner or due date, with a check flag, whose `text` is a word
+    of the decision, or under the class of a record whose people it does not carry,
+    whole or under `fields` that name them; or when it is listed without its key, id,
+    type or sensitivity."""
+    row = _conflicted(reads, records, "high")
+    (served,) = (await _listed(monkeypatch, [row], 1, fields=fields)).model_dump(mode="json")[
+        "rows"
+    ]
+    assert not PEOPLE_WIRE & served.keys()
+    if fields is None or "check_flags" in fields:
+        assert served["check_flags"] == []
+    else:
+        assert "check_flags" not in served
+    assert "source_class" not in served
+    kept = {"memory_id": row["memory_id"], "memory_key": "decision/3", "sensitivity": "high"}
+    assert {k: served[k] for k in kept} == kept
+    if fields is None:
+        assert (served["memory_type"], served["value"]) == ("decision", None)
+        assert (served["origin"], served["content_sha256"]) == ("meeting", "")
+        assert served["confirmation"]["state"] == "unconfirmed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sensitivity", ["", "medium"])
+async def test_a_decision_that_is_not_high_is_listed_with_its_people_and_check_flags(
+    monkeypatch: pytest.MonkeyPatch,
+    reads: SimpleNamespace,
+    records: SimpleNamespace,
+    sensitivity: str,
+) -> None:
+    """Fails when a conflicted decision that is not `high` loses its people, its check
+    flags or the class its record is read by."""
+    row = _conflicted(reads, records, sensitivity)
+    (served,) = (await _listed(monkeypatch, [row], 1)).model_dump(mode="json")["rows"]
+    assert (served["decision_maker"], served["owner"], served["due"]) == (
+        "Ana Ruiz",
+        "Ben Lee",
+        "2026-12-01",
+    )
+    assert [f["text"] for f in served["check_flags"]] == ["18"]
+    assert (served["source_class"], served["value"]) == ("external", "Ship the beta on the 18th")
+
+
+@pytest.mark.asyncio
+async def test_a_kept_version_of_a_mined_decision_takes_its_lineage_beside_its_shared_row(
+    monkeypatch: pytest.MonkeyPatch,
+    reads: SimpleNamespace,
+    records: SimpleNamespace,
+) -> None:
+    """A person's kept version of a mined meeting decision is stored in the derived shadow
+    under the shared row's identity and id, and its lineage edges stay under the namespace,
+    where the extractor mined it. A listed row carries no label entries, so the listing
+    tells it a kept version by its own head. While the caller is served the shared row, the
+    kept version is served its meeting origin, its check flag and its people; beside no
+    shared row it takes no trust field, as a mined decision whose edges were not read within
+    the listing's 40 ms. Fails when the kept version takes the namespace's lineage whatever
+    the shared row's reach, or never."""
+    row = _conflicted(reads, records, "")
+    row["namespace"] = "n~derived"
+    identity = (row["agent"], row["user_id"], row["session_id"], row["memory_key"])
+    kept = (label_scope.kept_entry("ann"),)
+    reads.shared[("o", "n~derived", *identity)] = LiveHead(row["memory_id"], kept)
+    reads.shared[("o", "n", *identity)] = LiveHead(row["memory_id"], ())
+    (served,) = (await _listed(monkeypatch, [row], 1)).model_dump(mode="json")["rows"]
+    assert served["origin"] == "meeting"
+    assert [f["text"] for f in served["check_flags"]] == ["18"]
+    assert (served["decision_maker"], served["source_class"]) == ("Ana Ruiz", "external")
+    del reads.shared[("o", "n", *identity)]
+    (served,) = (await _listed(monkeypatch, [row], 1)).model_dump(mode="json")["rows"]
+    fields = ("origin", "check_flags", "decision_maker")
+    assert {f: served.get(f) for f in fields} == dict.fromkeys(fields)
 
 
 # ---------------------------------------------------------------- rows over MCP

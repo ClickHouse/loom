@@ -64,7 +64,7 @@ from server.auth import (
     reader_identity,
 )
 from server.core import grant_cache, instances, label_scope, naming, pg
-from server.core.ch import get_client
+from server.core.ch import get_client, uncounted_in_request
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms, to_naive_utc
 from server.core.diagnostics import public_diagnostics
 from server.core.errors import (
@@ -326,13 +326,17 @@ async def unrecorded_until() -> datetime:
     below `PER_ITEM_MIGRATION` records none, and keeps every process of its deployment from
     recording any while it is live, so it is that process's newest beat and
     `_unrecorded_margin_s`. The beat is kept after the process is gone
-    (`instances.read_below`) and read at most once every `instances.FLEET_CACHE_S`. Raises
-    `RunReadsUnavailable` when it cannot be read, and keeps that for no later call."""
+    (`instances.read_below`) and read at most once every `instances.FLEET_CACHE_S`, as the
+    request's private work (`ch.uncounted_in_request`). Raises `RunReadsUnavailable` when it
+    cannot be read, and keeps that for no later call."""
     global _unrecorded
     now = time.monotonic()
     if _unrecorded is None or now - _unrecorded[0] >= instances.FLEET_CACHE_S:
         try:
-            age_ms, _live = await instances.read_below(get_client(), label_scope.PER_ITEM_MIGRATION)
+            with uncounted_in_request():
+                age_ms, _live = await instances.read_below(
+                    get_client(), label_scope.PER_ITEM_MIGRATION
+                )
         except Exception as e:
             raise RunReadsUnavailable(type(e).__name__) from e
         beat = naive_utc_now_ms() - timedelta(milliseconds=age_ms)
@@ -603,9 +607,11 @@ async def _record_served(
 # history or a timeline, the matches and source entities of a related read, the hits and
 # documents of a file's read, the sections of a pack or a profile, what points at a key,
 # and the pages of briefs, proposals, conflicts and link suggestions, whose counts and
-# keys serve no row. An answer whose fields are all empty served no row (`_served_none`).
+# keys serve no row; and what a write's conflict check answers of other rows. An answer whose
+# fields are all empty served no row (`_served_none`).
 _SERVED_IN: Final[Mapping[str, tuple[str, ...]]] = {
     "memory.get": ("found",),
+    "memory.set": ("peers", "older", "merged_into_key", "duplicate_of"),
     "memory.search": ("results", "taken_up_results", "private_results"),
     "memory.list": ("entries", "private_entries"),
     "memory.bulk_get": ("results",),

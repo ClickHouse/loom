@@ -11,9 +11,11 @@ import pytest
 
 from server.core import ch as core_ch
 from server.core import ch_params
+from server.core.request_work import RequestWork, bind
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import instructions
 from server.memory.domain.instruction_lines import NIL_ID
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.store import instructions as store
 from server.memory.store.instructions import LocateTooBroad, MemoryRef, RefRow
 from server.observability import degradations
@@ -21,6 +23,9 @@ from server.settings import settings
 from tests.unit.ch_fake import RecordingCH, server_error
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.schema_ddl import column_names
+from tests.unit.test_decision_trust import reads  # noqa: F401 — the fixture
+from tests.unit.test_memory_get_decision_people import _served, recorded  # noqa: F401
+from tests.unit.test_memory_get_if_version import env  # noqa: F401 — the fixture
 
 ORG, REPO, TAG = "acme", "0123456789", "repo:0123456789"
 MID = "00000001-aaaa-4bbb-8ccc-dddddddddddd"
@@ -46,16 +51,23 @@ def _ref_row(memory_id: str = MID, **kw: Any) -> dict[str, Any]:
     } | kw
 
 
-async def test_refs_for_repo_reads_the_repository_under_final_without_a_state_filter() -> None:
+async def test_refs_for_repo_binds_the_names_under_final_without_a_state_filter() -> None:
     ch = RecordingCH().on("FROM loom.memory_instruction_refs FINAL", [_ref_row()])
-    refs = await store.refs_for_repo(ORG, REPO, ch=ch)
+    read = await store.refs_for_repo(ORG, REPO, ["P~derived", "P"], ch=ch)
     (stmt,) = ch.statements()
     assert "WHERE org = {org:String} AND repo_id = {repo:String}" in stmt.sql
-    assert "state =" not in stmt.sql and "PREWHERE" not in stmt.sql
-    # Sort-key order: a cut past the cap keeps each surviving namespace's watermark.
-    assert "ORDER BY namespace, memory_id\nLIMIT" in stmt.sql
-    assert stmt.params == {"org": ORG, "repo": REPO, "cap": store.REFS_PER_REPO + 1}
-    assert refs == {
+    assert "AND (namespace IN {names:Array(String)})" in stmt.sql
+    assert "state =" not in stmt.sql and "PREWHERE" not in stmt.sql and "/*" not in stmt.sql
+    # Sort-key order, a cap a name: a cut past it keeps each name's watermark.
+    assert "ORDER BY namespace, memory_id\nLIMIT {cap:UInt32} BY namespace" in stmt.sql
+    assert stmt.params == {
+        "org": ORG,
+        "repo": REPO,
+        "names": ["P", "P~derived"],
+        "cap": store.REFS_PER_NAMESPACE + 1,
+    }
+    assert read.over == frozenset()
+    assert read.refs == {
         ("P", MID): RefRow(
             namespace="P",
             memory_id=MID,
@@ -75,20 +87,146 @@ async def test_refs_for_repo_reads_the_repository_under_final_without_a_state_fi
     }
 
 
-async def test_refs_for_repo_keeps_the_first_rows_past_its_cap(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+async def test_refs_for_repo_with_ids_reads_their_refs_of_every_name_and_nothing_bare() -> None:
+    """With ids, the refs of every other name whose memory id starts with one of them are
+    read in the same statement, sorted first within each name; with no name and no id
+    nothing is read."""
+    ch = RecordingCH().on("FROM loom.memory_instruction_refs FINAL", [])
+    await store.refs_for_repo(ORG, REPO, ["P"], ids=["00000001-aaaa"], ch=ch)
+    assert (await store.refs_for_repo(ORG, REPO, [], ch=ch)).refs == {}
+    (stmt,) = ch.statements()
+    assert (
+        "AND (namespace IN {names:Array(String)}"
+        " OR substring(toString(memory_id), 1, 13) IN {ids:Array(String)})\n"
+    ) in stmt.sql
+    assert (
+        "ORDER BY namespace, substring(toString(memory_id), 1, 13) NOT IN {ids:Array(String)},"
+        " memory_id\nLIMIT {cap:UInt32} BY namespace"
+    ) in stmt.sql
+    assert stmt.params["ids"] == ["00000001-aaaa"]
+
+
+@pytest.mark.parametrize(
+    ("scope", "bound"),
+    [
+        (WHOLE_NAMESPACE, ""),
+        (
+            ReadFilters(scope="own", user_id="u", session_id=None),
+            " AND user_id = {scope_uid:String}",
+        ),
+        (
+            ReadFilters(scope="own_session", user_id="u", session_id="s"),
+            " AND user_id = {scope_uid:String} AND session_id = {scope_sid:String}",
+        ),
+    ],
+    ids=["whole", "own-user", "own-session"],
+)
+async def test_refs_for_repo_binds_a_narrowed_read_scope(scope: ReadFilters, bound: str) -> None:
+    """Under a narrowed read scope the read selects only the refs of rows the scope reads,
+    so the cap counts no other user's. Fails when the scope is left to the caller."""
+    ch = RecordingCH().on("FROM loom.memory_instruction_refs FINAL", [])
+    await store.refs_for_repo(ORG, REPO, ["P"], scope=scope, ch=ch)
+    (stmt,) = ch.statements()
+    assert f"AND (namespace IN {{names:Array(String)}}){bound}\nORDER BY" in stmt.sql
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_refs_for_repo_caps_each_name_alone_and_reads_no_other_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(store, "REFS_PER_REPO", 2)
-    rows = [_ref_row(f"0000000{i}-aaaa-4bbb-8ccc-dddddddddddd") for i in range(3)]
-    refs = await store.refs_for_repo(ORG, REPO, ch=RecordingCH().on("FINAL", rows))
-    assert len(refs) == 2
-    assert "holds more than 2" in caplog.text
+    """Each name keeps its first refs in memory-id order up to the cap, its watermark
+    first, whatever another name holds, and one past it is named in `over`. A name not
+    asked is read only for the ids given. Under `FINAL` a key's newest version is the one
+    read, and two versions of a key count once. Fails when one cap is shared by the names,
+    or a name not asked is read whole."""
+    monkeypatch.setattr(store, "REFS_PER_NAMESPACE", 3)
+    ch = KeptCH(tmp_path, ddl("memory_instruction_refs"))
+
+    def ref(namespace: str, i: int, **kw: Any) -> dict[str, Any]:
+        row = _ref_row(f"0000000{i}-aaaa-4bbb-8ccc-dddddddddddd", namespace=namespace) | kw
+        return {**row, "org": ORG, "repo_id": REPO}
+
+    wm = {"memory_id": NIL_ID, "state": "synced", "memory_key": ""}
+    rows = [ref("A", 0, **wm), *(ref("A", i) for i in range(1, 5))]  # one past the cap
+    rows += [ref("B", 1), ref("B", 2), ref("B", 2, state="declined", version=8)]
+    rows += [ref("C", 1), ref("C", 2)]  # a name not asked
+    for row in rows:
+        await ch.insert("loom.memory_instruction_refs", [row])
+    read = await store.refs_for_repo(ORG, REPO, ["A", "B"], ch=ch)
+    assert read.over == frozenset({"A"})
+    assert sorted(read.refs) == [
+        ("A", NIL_ID),
+        ("A", "00000001-aaaa-4bbb-8ccc-dddddddddddd"),
+        ("A", "00000002-aaaa-4bbb-8ccc-dddddddddddd"),
+        ("B", "00000001-aaaa-4bbb-8ccc-dddddddddddd"),
+        ("B", "00000002-aaaa-4bbb-8ccc-dddddddddddd"),
+    ]
+    assert read.refs[("B", "00000002-aaaa-4bbb-8ccc-dddddddddddd")].state == "declined"
+    assert "holds more than 3 under a name" in caplog.text
+    with_ids = await store.refs_for_repo(ORG, REPO, ["B"], ids=["00000002-aaaa"], ch=ch)
+    assert sorted(with_ids.refs) == [
+        ("A", "00000002-aaaa-4bbb-8ccc-dddddddddddd"),
+        ("B", "00000001-aaaa-4bbb-8ccc-dddddddddddd"),
+        ("B", "00000002-aaaa-4bbb-8ccc-dddddddddddd"),
+        ("C", "00000002-aaaa-4bbb-8ccc-dddddddddddd"),
+    ]
+    assert with_ids.over == frozenset()
 
 
-async def test_refs_for_memories_reads_by_id_in_the_namespace_and_drops_undone_declines() -> None:
-    def row(repo: str, state: str, sha8: str) -> dict[str, Any]:
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_refs_for_repo_keeps_a_ref_of_an_id_asked_past_the_cut_of_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A name past the cap (3 here) whose ref of an id asked for sorts after the cut still
+    returns that ref, beside its watermark, and is named in `over`; under a narrowed scope
+    another user's refs count toward no cap. Fails when the cut drops the refs of the ids
+    a sync names, or counts refs the scope does not read."""
+    monkeypatch.setattr(store, "REFS_PER_NAMESPACE", 3)
+    ch = KeptCH(tmp_path, ddl("memory_instruction_refs"))
+
+    def ref(i: int, **kw: Any) -> dict[str, Any]:
+        row = _ref_row(f"0000000{i}-aaaa-4bbb-8ccc-dddddddddddd", namespace="A") | kw
+        return {**row, "org": ORG, "repo_id": REPO}
+
+    wm = {"memory_id": NIL_ID, "state": "synced", "memory_key": "", "user_id": "-"}
+    rows = [ref(0, **wm), *(ref(i) for i in range(1, 9))]
+    await ch.insert("loom.memory_instruction_refs", rows)
+    read = await store.refs_for_repo(ORG, REPO, ["A"], ids=[NIL_ID[:13], "00000008-aaaa"], ch=ch)
+    assert read.over == frozenset({"A"})
+    assert sorted(read.refs) == [
+        ("A", NIL_ID),
+        ("A", "00000001-aaaa-4bbb-8ccc-dddddddddddd"),
+        ("A", "00000008-aaaa-4bbb-8ccc-dddddddddddd"),
+    ]
+    bob = [
+        ref(i, user_id="bob", memory_id=f"0000000{i}-bbbb-4bbb-8ccc-dddddddddddd")
+        for i in (1, 2, 3)
+    ]
+    await ch.insert("loom.memory_instruction_refs", bob)
+    mine = ReadFilters(scope="own", user_id="u", session_id=None)
+    read = await store.refs_for_repo(ORG, REPO, ["A"], scope=mine, ch=ch)
+    assert read.over == frozenset({"A"}), "u's own eight refs pass the cap"
+    assert all(r.user_id == "u" for r in read.refs.values())
+    monkeypatch.setattr(store, "REFS_PER_NAMESPACE", 8)
+    read = await store.refs_for_repo(ORG, REPO, ["A"], scope=mine, ch=ch)
+    assert (read.over, len(read.refs)) == (frozenset(), 8)
+
+
+async def test_refs_for_memories_reads_both_names_of_a_key_and_drops_undone_declines() -> None:
+    """A ref is its memory's under the name it is stored under, and under the other name
+    of the memory's namespace when the version under its own name is the one a move left
+    (`moved`): a key moves between a namespace and its derived shadow with its id, and its
+    ref stays under the name it was synced in. A ref under the other name whose version no
+    move left is another version's (a person's kept version beside its shared one), and
+    another namespace's ref of the id (a restore keeps ids) is not the memory's. One
+    statement reads both names and judges the move in ClickHouse."""
+
+    def row(
+        repo: str, state: str, sha8: str, namespace: str = "P", *, moved: bool = True
+    ) -> dict[str, Any]:
         return {
             "repo_id": repo,
+            "namespace": namespace,
             "memory_id": MID,
             "last_repo_name": "o/app",
             "last_path": "AGENTS.md",
@@ -96,19 +234,40 @@ async def test_refs_for_memories_reads_by_id_in_the_namespace_and_drops_undone_d
             "last_state": state,
             "last_sha8": sha8,
             "last_declined_sha8": "",
+            "moved": moved,
         }
 
     ch = RecordingCH().on(
         "FROM loom.memory_instruction_refs",
-        [row("r1", "present", "aaaaaaaa"), row("r2", "declined", ""), row("r3", "declined", "b")],
+        [
+            row("r1", "present", "aaaaaaaa"),
+            row("r2", "declined", ""),
+            row("r3", "declined", "b"),
+            row("r4", "present", "aaaaaaaa", namespace="P~derived", moved=False),
+            row("r5", "present", "aaaaaaaa", namespace="Q", moved=False),
+            row("r6", "present", "aaaaaaaa", moved=False),
+        ],
     )
-    refs = await store.refs_for_memories(ORG, "P", [MID], ch=ch)
+    refs = await store.refs_for_memories(ORG, [("P~derived", MID)], ch=ch)
     (stmt,) = ch.statements()
-    assert "FINAL" not in stmt.sql and "argMax(state, version)" in stmt.sql
-    assert "namespace = {ns:String}" in stmt.sql
-    assert stmt.params == {"org": ORG, "ns": "P", "ids": [MID]}
-    assert [(r.repo_id, r.state) for r in refs[MID]] == [("r1", "present"), ("r3", "declined")]
-    assert await store.refs_for_memories(ORG, "P", [], ch=ch) == {}
+    assert "argMax(state, version)" in stmt.sql
+    assert "namespace IN {nss:Array(String)} AND memory_id IN {ids:Array(UUID)}" in stmt.sql
+    assert "GROUP BY repo_id, namespace, memory_id" in stmt.sql
+    assert "(namespace, memory_id) IN (" in stmt.sql and "AS moved" in stmt.sql
+    assert "source_trace = {ref_moved:String}" in stmt.sql
+    assert stmt.params == {
+        "org": ORG,
+        "nss": ["P", "P~derived"],
+        "ids": [MID],
+        "ref_moved": SUPERSEDED_TRACE,
+    }
+    assert list(refs) == [("P~derived", MID)]
+    assert [(r.repo_id, r.state) for r in refs[("P~derived", MID)]] == [
+        ("r1", "present"),
+        ("r3", "declined"),
+        ("r4", "present"),
+    ]
+    assert await store.refs_for_memories(ORG, [], ch=ch) == {}
     assert len(ch.statements()) == 1
 
 
@@ -278,14 +437,16 @@ def refs_read(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         calls.append(("has", org))
         return org == ORG
 
-    async def for_memories(org: str, ns: str, ids: list[str]) -> dict[str, list[MemoryRef]]:
-        calls.append((org, ns, ids))
+    async def for_memories(
+        org: str, keys: list[tuple[str, str]]
+    ) -> dict[tuple[str, str], list[MemoryRef]]:
+        calls.append((org, keys))
 
         def ref(repo: str, state: str, sha8: str, declined: str = "") -> MemoryRef:
             return MemoryRef(repo, "o/app", "AGENTS.md", "1" * 40, state, sha8, declined)
 
         return {
-            MID: [
+            ("P", MID): [
                 ref("r1", "present", "aaaaaaaa"),
                 ref("r2", "kept", "cccccccc", declined="aaaaaaaa"),
                 ref("r3", "declined", "cccccccc"),
@@ -300,7 +461,7 @@ def refs_read(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 async def test_a_memorys_refs_say_whether_they_are_at_its_current_hash(refs_read) -> None:
     sha = "aaaaaaaa" + "0" * 56
     refs = await instructions.instruction_refs_of(ORG, "P", MID, sha, op="memory.get")
-    assert refs_read == [("has", ORG), (ORG, "P", [MID])]
+    assert refs_read == [("has", ORG), (ORG, [("P", MID)])]
     assert [(r.repo, r.state, r.current, r.rewrite_declined) for r in refs] == [
         ("repo:r1", "present", True, False),
         ("repo:r2", "kept", False, True),
@@ -315,6 +476,51 @@ async def test_a_memorys_refs_say_whether_they_are_at_its_current_hash(refs_read
         "current": True,
         "rewrite_declined": False,
     }
+
+
+@pytest.mark.parametrize("read", ["memory.get", "memory.get_by_id"])
+async def test_a_ref_the_caller_does_not_read_changes_no_get_answer_and_no_count(
+    recorded: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    read: str,
+) -> None:
+    """Whether the org holds a ref, and the refs of a served memory's id under both names
+    of its namespace (a person's kept version's too), are read as private work. The answer,
+    the statements, rows and bytes the request counts, and its `Server-Timing` are the same
+    with no ref in the org and with one ref of a namespace the caller does not read. Each
+    refs read notes one statement of 100 bytes a ref the org holds, and the get's own
+    read one of 1,000 bytes, as the client notes a statement's summary. Fails when the
+    request counts either refs read, or leaves its store parts out of `Server-Timing` only
+    in an org that holds a ref."""
+    from server.core import request_work
+    from server.transport.http import server_timing_header
+
+    def note(refs: list[str]) -> None:
+        n = len(refs)
+        request_work.note_ch_summary({"read_rows": n, "read_bytes": 100 * n, "elapsed_ns": 1})
+
+    seen = []
+    for refs in ([], ["hidden-team"]):
+
+        async def has_refs(org: str, refs: list[str] = refs) -> bool:
+            note(refs)
+            return bool(refs)
+
+        async def for_memories(org: str, keys: Any, refs: list[str] = refs) -> dict[Any, Any]:
+            note(refs)
+            return {}  # the one ref is of a namespace the caller does not read
+
+        monkeypatch.setattr(store, "org_has_refs", has_refs)
+        monkeypatch.setattr(store, "refs_for_memories", for_memories)
+        instructions.instruction_hide._ORG.clear()
+        bag = RequestWork()
+        with bind(bag):
+            request_work.note_ch_summary({"read_rows": 1, "read_bytes": 1000, "elapsed_ns": 1})
+            answer = await _served(read)
+            header = server_timing_header(0, 0, narrowed=False)
+        seen.append((answer, (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes), header))
+    assert seen[0] == seen[1]
+    assert seen[0][1] == (1, 1, 1000) and "ch;" in seen[0][2]
 
 
 async def test_a_memory_with_no_hash_matches_no_ref(refs_read) -> None:

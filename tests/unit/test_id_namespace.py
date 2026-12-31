@@ -24,6 +24,8 @@ pytestmark = pytest.mark.asyncio
 # The directory read itself: every unit test runs with none soft-deleted and no read
 # (`conftest._no_namespace_soft_deleted`).
 _SOFT_DELETED = id_namespace.soft_deleted
+# The id the lookups ask about: a UUID, as every stored head carries one.
+_ID = "00000000-0000-4000-8000-000000000001"
 
 
 class _Wired(NamedTuple):
@@ -70,7 +72,7 @@ def _wire(
 
 async def test_the_one_reachable_holder_answers(monkeypatch: pytest.MonkeyPatch) -> None:
     wired = _wire(monkeypatch, ["a", "b"], {"b": True})
-    assert await namespace_for_id("o", "m", Role.WRITER, strong=True) == "b"
+    assert await namespace_for_id("o", _ID, Role.WRITER, strong=True) == "b"
     assert wired.noted == []
 
 
@@ -87,16 +89,16 @@ async def test_a_head_under_a_target_and_its_shadow_resolves_to_the_target(
 
     _wire(monkeypatch, ["a", "a~derived"], {})
     monkeypatch.setattr("server.auth.authz.row_reach", _reach)
-    assert await namespace_for_id("o", "m", Role.WRITER, strong=True) == "a"
+    assert await namespace_for_id("o", _ID, Role.WRITER, strong=True) == "a"
     _wire(monkeypatch, ["a~derived"], {})
     monkeypatch.setattr("server.auth.authz.row_reach", _reach)
-    assert await namespace_for_id("o", "m", Role.WRITER, strong=True) == "a"
+    assert await namespace_for_id("o", _ID, Role.WRITER, strong=True) == "a"
     assert asked == ["a", "a"]
 
 
 async def test_two_reachable_holders_answer_none(monkeypatch: pytest.MonkeyPatch) -> None:
     _wire(monkeypatch, ["a", "b"], {"a": True, "b": True})
-    assert await namespace_for_id("o", "m", Role.WRITER, strong=True) is None
+    assert await namespace_for_id("o", _ID, Role.WRITER, strong=True) is None
 
 
 async def test_an_unverified_holder_is_the_servers_failure_whatever_the_others(
@@ -104,7 +106,7 @@ async def test_an_unverified_holder_is_the_servers_failure_whatever_the_others(
 ) -> None:
     """Choosing `b` past an unread grant on `a` could pick the wrong one of two."""
     wired = _wire(monkeypatch, ["a", "b"], {"a": None, "b": True})
-    assert await namespace_for_id("o", "m", Role.WRITER, strong=True) is None
+    assert await namespace_for_id("o", _ID, Role.WRITER, strong=True) is None
     assert wired.noted == [True]
 
 
@@ -117,7 +119,7 @@ async def test_a_soft_deleted_copy_leaves_the_id_to_its_other_holder(
     both = {"copy": True, "source": True}
     wired = _wire(monkeypatch, ["copy", "source"], both, deleted={"copy"})
     request_work.begin()
-    assert await namespace_for_id("o", "m", Role.WRITER, strong=True) == "source"
+    assert await namespace_for_id("o", _ID, Role.WRITER, strong=True) == "source"
     assert request_work.row_namespace() == ("o", "source")
     assert wired == ([], ["source"])
 
@@ -129,7 +131,7 @@ async def test_a_soft_deleted_namespace_holds_no_id(monkeypatch: pytest.MonkeyPa
     noted for the call's row."""
     wired = _wire(monkeypatch, ["gone"], {"gone": True}, deleted={"gone"})
     request_work.begin()
-    assert await namespace_for_id("o", "m", Role.WRITER, strong=True) is None
+    assert await namespace_for_id("o", _ID, Role.WRITER, strong=True) is None
     assert request_work.row_namespace() is None
     assert wired == ([], [])
 
@@ -143,7 +145,7 @@ async def test_an_unread_directory_is_the_servers_failure(
     wired = _wire(monkeypatch, ["b"], {"b": True}, deleted=None)
     request_work.begin()
     with caplog.at_level(logging.WARNING, logger=id_namespace.__name__):
-        assert await namespace_for_id("o\nrg", "m", Role.WRITER, strong=True) is None
+        assert await namespace_for_id("o\nrg", _ID, Role.WRITER, strong=True) is None
     assert request_work.row_namespace() is None
     assert wired == ([True], [])
     (line,) = caplog.messages
@@ -170,7 +172,7 @@ async def test_an_id_no_namespace_holds_reads_no_directory(
     so an unreadable one marks no request and logs nothing."""
     wired = _wire(monkeypatch, [], {}, deleted=None)
     with caplog.at_level(logging.WARNING, logger=id_namespace.__name__):
-        assert await namespace_for_id("o", "m", Role.WRITER, strong=True) is None
+        assert await namespace_for_id("o", _ID, Role.WRITER, strong=True) is None
     assert wired.noted == [] and caplog.messages == []
 
 
@@ -285,7 +287,7 @@ async def test_only_the_one_reachable_holder_is_noted_for_the_calls_row(
     reachable holders, none, or a holder whose grant could not be read."""
     _wire(monkeypatch, ["a", "b"], reach)
     request_work.begin()
-    answer = await namespace_for_id("o", "m", Role.WRITER, strong=True)
+    answer = await namespace_for_id("o", _ID, Role.WRITER, strong=True)
     assert answer == (filed[1] if filed else None)
     assert request_work.row_namespace() == filed
 
@@ -352,5 +354,5 @@ async def test_verify_by_id_ignores_the_namespace_mcp_fills_in(
         return None
 
     monkeypatch.setattr(memory_repo, "get_by_id", _get_by_id)
-    await verify._resolve_row(MemoryVerifyInput(org="o", memory_id="m", namespace="home"))
+    await verify._resolve_row(MemoryVerifyInput(org="o", memory_id=_ID, namespace="home"))
     assert asked == ["team"]

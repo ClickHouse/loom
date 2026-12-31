@@ -24,6 +24,7 @@ person's."""
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from dataclasses import dataclass
@@ -37,6 +38,7 @@ from server.knowledge.domain.findings import finding_address, parse_finding_addr
 from server.knowledge.domain.item_links import agent_asserter, person_asserter
 from server.transport.mcp_op import PERSON_DECISION
 from tests.fixtures import linked_corpus as corpus
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._consolidation import process_stores
 from tests.integration._eventually import eventually
 from tests.integration._resources import auth_on, past_rate_limit, unique_org
@@ -135,7 +137,12 @@ class Space:
             requester="ops@example.com",
         )
         assert out["status"] == "completed", out
+        erasure_counts.withheld(out)
         return dict(out)
+
+    async def census(self, erased: dict[str, Any]) -> dict[str, int]:
+        """The census of an erasure as its ledger row keeps it: its receipt withholds it."""
+        return await asyncio.to_thread(erasure_counts.ledger_census, None, erased["erasure_id"])
 
 
 def record(item: str, key: str = "") -> dict[str, Any]:
@@ -248,7 +255,7 @@ async def test_confirm_makes_the_finding_decided_with_both_asserters(space: Spac
 async def test_erasing_the_records_user_removes_the_finding_link(space: Space) -> None:
     finding = (await space.write(ISSUE_2))["finding"]
     assert (await space.confirm(space.admin, finding)).status_code == 200
-    census = (await space.erase(USER))["census"]
+    census = await space.census(await space.erase(USER))
     assert census["loom.item_links"] == census["loom.item_link_ends"] == 0, census
     assert findings(await space.graph(reader(space))) == []
 
@@ -258,7 +265,7 @@ async def test_erasing_the_confirming_admin_removes_the_confirmation(
 ) -> None:
     finding = (await space.write(ISSUE_2))["finding"]
     assert (await space.confirm(space.admin, finding)).status_code == 200
-    census = (await space.erase(space.admin_subject))["census"]
+    census = await space.census(await space.erase(space.admin_subject))
     assert census["loom.item_links"] == census["loom.item_link_ends"] == 0, census
 
     [edge] = findings(await space.graph(reader(space)))

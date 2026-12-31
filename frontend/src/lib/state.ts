@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { Identity, MyNamespaceEntry, WhoAmI } from "../api";
+import type { Identity, MineRows, MyNamespaceEntry, WhoAmI } from "../api";
 import {
   getSavedNamespace,
   hasToken,
@@ -14,8 +14,16 @@ import { VIEW_LOADERS } from "../views/registry";
 import { sameIdentity } from "./boot";
 import type { ReviewWork } from "../api/reviewWork";
 import type { EarlierCheck } from "./earlierCheck";
-import { invalidateReviewWork } from "./sharedReads";
-import { NAMESPACE_NAME, canReadNamespace, isCollectionName, sameAnswer, withReached } from "./namespace";
+import { openedOrg } from "./openedOrg";
+import { invalidateOtherMemberships, invalidateReviewWork } from "./sharedReads";
+import {
+  NAMESPACE_NAME,
+  canReadNamespace,
+  isCollectionName,
+  referenceKinds,
+  sameAnswer,
+  withReached,
+} from "./namespace";
 import { hasOwnReach, readsOrg } from "./role";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
 import {
@@ -204,18 +212,10 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "worker_account",
     "from",
     "to",
-    "passage_from",
-    "passage_to",
-    "passage_tags",
-    "passage_mode",
-    "passage_order",
-    "passage_match",
-    "passage_text",
-    "passage_whole",
-    "passage_folder",
-    "passage_source",
-    "passage_date",
-    "passage_facets",
+    // The passage search's keys, built from one prefix to keep the index chunk small.
+    ...["from", "to", "tags", "mode", "order", "match", "text", "whole", "folder", "source", "date", "facets"].map(
+      (k) => `passage_${k}`,
+    ),
     "settings_tab",
   ],
   // Conversations also carries the search hit whose turns are open (`?ref=`).
@@ -242,6 +242,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   "admin:legal_holds": ["tab", "hold", "hold_ns", "all"],
   // Usage carries its open tab (`?tab=clients`).
   "admin:usage": ["tab"],
+  // Users carries its open tab (`?tab=bots`).
+  "admin:users": ["tab"],
   // Namespaces in your org carries the page namespace's open settings and their tab
   // (`?settings=open&settings_tab=vector_search`).
   browse: ["settings", "settings_tab"],
@@ -257,7 +259,7 @@ const NAMESPACE_KEY = "namespace";
 
 /** The namespace the address names: the page's, or the one a link asked for while the
  *  account cannot read it. */
-function pageNamespace(): string {
+export function pageNamespace(): string {
   const s = useStore.getState();
   return s.deniedNamespace ?? s.identity?.namespace ?? "";
 }
@@ -759,7 +761,8 @@ export interface AppState {
   setAuthed: (v: boolean) => void;
   setGateReason: (r: GateReason) => void;
   setSessionExpired: (v: boolean) => void;
-  setMyNamespaces: (rows: MyNamespaceEntry[] | null) => void;
+  // A reach check can refine the shared list without invalidating its request.
+  setMyNamespaces: (rows: MyNamespaceEntry[] | null, source?: MyNamespaceEntry[] | null) => void;
   addReachedNamespace: (row: MyNamespaceEntry) => void;
   setOrgNamespaces: (rows: MyNamespaceEntry[]) => void;
   setReachRefused: (namespace: string) => void;
@@ -897,7 +900,12 @@ export const useStore = create<AppState>((set, get) => ({
   setAuthed: (authed) => set({ authed }),
   setGateReason: (gateReason) => set({ gateReason }),
   setSessionExpired: (sessionExpired) => set({ sessionExpired }),
-  setMyNamespaces: (rows) => set((s) => ({ myNamespaces: rows && withReached(rows, s.reachedNamespaces) })),
+  setMyNamespaces: (rows, source = rows) =>
+    set((s) => {
+      if (rows && !(rows as MineRows).listUnread) referenceKinds.clear();
+      invalidateOtherMemberships(s.identity?.org ?? openedOrg(s.whoami) ?? s.whoami?.org, source);
+      return { myNamespaces: rows && withReached(rows, s.reachedNamespaces) };
+    }),
   // Once per namespace: a second boot (StrictMode's) asks namespace.get again. Neither
   // reach setter keeps anything once whoami lacks the reach (gone while the read was out).
   addReachedNamespace: (row) =>

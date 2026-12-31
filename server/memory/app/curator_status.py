@@ -30,14 +30,17 @@ opinion. The `budget`
 section gives the namespace's daily cost cap and the curator's share of it. The
 `stewardship` section counts the items under stewardship by state, as
 `stewardship.list` does, and names the inbox of the weekly reminder with the newest
-reminder posted there. The `drafts` section lists the drafted answers that wait
-for review, each with the question it answers and the passage it quotes
-(`curator_draft_status`). Under the Postgres memory authority the reads start once
-ClickHouse holds every revision the namespace committed
-(`pg_validation.published_reads`); past that wait, or with Postgres down, the call
-answers that 503. No model is called and nothing is written. A process
+reminder posted there. The `drafts` section counts the drafted answers that wait for
+review and lists those whose cited document the request's label condition keeps, each
+with the question it answers and the passage it quotes (`curator_draft_status`). Under
+the Postgres memory authority the reads start once ClickHouse holds every revision the
+namespace committed (`pg_validation.published_reads`); past that wait, or with Postgres
+down, the call answers that 503. No model is called and nothing is written. A process
 computes `CALLS_AT_ONCE` calls at once, one of an org under a tenant reserve, so the
 calls together hold a part of its ClickHouse pool and a call past them waits its turn.
+Before its first read a call decides its store figures by its label scope of the
+namespace and the org (`request_work.scope_and_withhold`), whichever sections it asks
+for.
 The transport admits a namespace admin with a whole-namespace read scope before any read
 here (docs/architecture/curator.md)."""
 
@@ -53,6 +56,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core import request_work
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.tenant_pool import TenantPool, current_key
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
@@ -104,6 +108,7 @@ from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import curator as store
 from server.memory.store import reminders as reminder_store
 from server.memory.store.reads import statuses_by_ids
+from server.memory.store.rows import KeyInNamespace, key_in_namespace
 from server.observability import degradations
 from server.observability.budget import budget_snapshot
 from server.settings import settings
@@ -130,6 +135,10 @@ class _Listed:
     # A pin candidate's readers and their sessions; None when they were not counted.
     readers: int | None = None
     sessions: int | None = None
+    # A restored copy with the same ID cannot answer for a different writer or key.
+    at_key: KeyInNamespace | None = None
+    version: int | None = None
+    stored_namespace: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +153,12 @@ class _Section:
     partial: str = ""
     citing_unavailable: str = ""
     reports: CuratorReports | None = None
+    # A source change can have several candidate rows until we read its revision.
+    reason_count: int | None = None
+
+    @property
+    def count(self) -> int:
+        return len(self.listed) if self.reason_count is None else self.reason_count
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +167,9 @@ class _Pin:
 
     memory_id: str
     tokens: int
+    version: int
+    at_key: KeyInNamespace
+    stored_namespace: str
 
 
 # The calls a process computes at once; a call past them waits its turn. A call that
@@ -179,6 +197,9 @@ async def _turn() -> AsyncIterator[None]:
 
 
 async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutput:
+    # Several sections read labelled rows by the names and hold nothing on their own: the
+    # scope and the org decide the store figures once, before the first read.
+    await request_work.scope_and_withhold(input.org, [input.namespace])
     # The barrier is taken before a turn: a call waiting for ClickHouse to publish holds
     # no part of the pool.
     async with pg_validation.published_reads(input.org, [input.namespace]), _turn():
@@ -228,7 +249,13 @@ async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
     lists = (flagged, stale, pin, unpin)
     shown = {f.memory_id for s in lists if s is not None for f in s.listed}
     revisions, request, links = await asyncio.gather(
-        revisions_for(org, ns, [{"memory_id": i} for i in sorted(shown)], scope=request_scope()),
+        revisions_for(
+            org,
+            ns,
+            [{"memory_id": i} for i in sorted(shown)],
+            scope=request_scope(),
+            for_update=True,
+        ),
         newest_request(org, ns) if codes.OPINIONS in wanted else _not_asked(),
         _corrections(org, ns, flagged),
     )
@@ -514,22 +541,31 @@ async def count_sections(
     """What a scheduled pass stores of each of `sections`: the number of findings the
     section lists, at most `limit` (the pending proposals for `proposals`, 1 for a
     `primer` over a startup budget), and the code of a section that cannot be computed.
-    The sections are read one after the other, and no fact a section lists is returned."""
+    The sections are read one after the other, then one read cites the live revision of
+    every fact they list, as for the answer but with no hash, and each counts the facts
+    the answer shows (`_shown`). No fact a section lists is returned."""
     out: dict[str, tuple[int, str]] = {}
     if "proposals" in sections:
         queue = await _proposals(org, ns)
         out["proposals"] = (queue.pending, queue.unavailable)
+    found: dict[str, _Section] = {}
     for name, read in (("flagged", _flagged), ("stale", _stale), ("pin", _pin)):
         if name in sections:
-            found = await read(org, ns, limit)
-            out[name] = (len(found.listed), found.unavailable)
+            found[name] = await read(org, ns, limit)
     primer, unpin = await _pinned(
         org, ns, limit, primer="primer" in sections, unpin="unpin" in sections
     )
     if primer is not None:
         out["primer"] = (int(primer.over), primer.unavailable)
     if unpin is not None:
-        out["unpin"] = (len(unpin.listed), unpin.unavailable)
+        found["unpin"] = unpin
+    # No write is offered: neither the write targets of an id nor a hash is read.
+    shown = sorted({f.memory_id for s in found.values() for f in s.listed})
+    revisions = await revisions_for(
+        org, ns, [{"memory_id": i} for i in shown], scope=request_scope(), hashes=False
+    )
+    for name, section in found.items():
+        out[name] = (len(_shown(ns, section, revisions)), section.unavailable)
     return out
 
 
@@ -595,7 +631,13 @@ async def _reported(org: str, ns: str, limit: int) -> tuple[list[_Listed], Curat
     }
     # In the targets' order, which the statement gave: most open reports first.
     listed = [
-        _Listed(ids[identity], codes.PROBLEM_REPORTED, t.reports, t.newest_report_id)
+        _Listed(
+            ids[identity],
+            codes.PROBLEM_REPORTED,
+            t.reports,
+            t.newest_report_id,
+            at_key=identity,
+        )
         for identity, t in at.items()
         if identity in ids
     ]
@@ -643,11 +685,20 @@ async def _flagged(org: str, ns: str, limit: int) -> _Section:
         for h in harmed
         if str(h["id"]) in accepted
     ]
+    # A person's kept version holds the shared row's identity and id under the shadow:
+    # the two rows are one fact.
+    held = {(str(r["id"]), key_in_namespace(r)): r for r in by_key}
     by_fails = sorted(
-        by_key, key=lambda r: (-fails[str(r["memory_key"])], str(r["memory_key"]), str(r["id"]))
+        held.values(),
+        key=lambda r: (-fails[str(r["memory_key"])], str(r["memory_key"]), str(r["id"])),
     )
     listed += [
-        _Listed(str(r["id"]), codes.GRADED_FAILS, count=fails[str(r["memory_key"])])
+        _Listed(
+            str(r["id"]),
+            codes.GRADED_FAILS,
+            count=fails[str(r["memory_key"])],
+            at_key=key_in_namespace(r),
+        )
         for r in by_fails
     ]
     return _Section(tuple(listed[:limit]), reports=reports)
@@ -688,13 +739,45 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
             str(a["memory_id"]),
             codes.STALE_LINK,
             ref=codes.link_ref(str(a["path"]), str(a["qualified_name"])),
+            at_key=key_in_namespace(a),
+            version=int(a["version"]),
+            stored_namespace=a.get("stored_namespace"),
         )
         for a in links
     ]
-    listed += [_Listed(str(r["id"]), codes.SOURCE_CHANGED) for r in tagged]
-    by_tag = {str(r["id"]) for r in tagged}
-    listed += [_Listed(f.memory_id, f.code, ref=f.ref) for f in citing if f.memory_id not in by_tag]
-    return _Section(tuple(listed[:limit]), citing_unavailable=citing_unavailable)
+    listed += [
+        _Listed(
+            str(r["id"]),
+            codes.SOURCE_CHANGED,
+            at_key=key_in_namespace(r),
+            version=int(r["version"]),
+            stored_namespace=str(r["namespace"]),
+        )
+        for r in tagged
+    ]
+
+    listed += [
+        _Listed(
+            f.memory_id,
+            f.code,
+            ref=f.ref,
+            at_key=f.at_key,
+            version=f.version,
+            stored_namespace=f.stored_namespace,
+        )
+        for f in citing
+    ]
+    # Resolve all reasons for the same ID before the limit. A tag on a
+    # different copy must not displace a citation of the selected record.
+    # Each code link counts once. A tag and a citation share one source change.
+    reasons = [str(link["memory_id"]) for link in links]
+    reasons.extend(dict.fromkeys(item.memory_id for item in listed[len(links) :]))
+    selected = set(reasons[:limit])
+    return _Section(
+        tuple(item for item in listed if item.memory_id in selected),
+        citing_unavailable=citing_unavailable,
+        reason_count=min(limit, len(reasons)),
+    )
 
 
 async def _citing(org: str, ns: str) -> tuple[list[CitingFinding], str]:
@@ -714,9 +797,9 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
     in them, that are served facts now and not pinned: a proposal, a rejected or a
     deleted fact is no candidate. Most days first, then most readers, then by id. The
     days come from the served-read log and the readers from the read record, which
-    names a key: a key one live row holds counts for that row, and a key several rows
-    hold counts for none. With the read record not counted, the section lists the facts
-    of the day rule alone and says so in `partial`."""
+    names a key: a key one fact holds counts for that fact, and a key several facts hold
+    counts for none. With the read record not counted, the section lists the facts of
+    the day rule alone and says so in `partial`."""
     cap = store.SCAN_CAP
     served, broad = await asyncio.gather(
         store.served_days(
@@ -724,6 +807,7 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
             ns,
             window_days=codes.PIN_WINDOW_DAYS,
             min_days=codes.PIN_MIN_DAYS,
+            statuses=SERVED_STATUSES,
             limit=cap + 1,
         ),
         _broad_keys(org, ns, cap),
@@ -733,18 +817,26 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
     counted = None if broad is None else await _counted_rows(org, ns, broad, cap)
     days = {str(s["id"]): int(s["days"]) for s in served}
     by_row = counted or {}
-    wide = [i for i, (readers, _) in by_row.items() if readers >= codes.PIN_MIN_READERS]
-    candidates = await store.unpinned_ids(org, ns, sorted({*days, *wide}), statuses=SERVED_STATUSES)
+    wide = {i for i, (readers, _, _) in by_row.items() if readers >= codes.PIN_MIN_READERS}
+    # The served-days read returns candidates alone: live, not pinned, with a served status.
+    # The others are read by the name each is stored in, where its served days are too.
+    others = await store.unpinned_ids(org, ns, sorted(wide - set(days)), statuses=SERVED_STATUSES)
+    candidates = set(days) | {i for _name, i in others}
     # A fact that qualifies by its readers alone was served on fewer days than the day
     # rule reads, or on none the log holds.
-    days |= await store.served_days_of(
-        org, ns, sorted(candidates - set(days)), window_days=codes.PIN_WINDOW_DAYS
-    )
+    days |= await store.served_days_of(org, sorted(others), window_days=codes.PIN_WINDOW_DAYS)
     listed = []
     for i in candidates:
-        readers, sessions = by_row.get(i, (None, None))
+        readers, sessions, at_key = by_row.get(i, (None, None, None))
         listed.append(
-            _Listed(i, codes.SERVED_OFTEN, count=days.get(i, 0), readers=readers, sessions=sessions)
+            _Listed(
+                i,
+                codes.SERVED_OFTEN,
+                count=days.get(i, 0),
+                readers=readers,
+                sessions=sessions,
+                at_key=at_key,
+            )
         )
     listed.sort(key=lambda f: (-f.count, -(f.readers or 0), f.memory_id))
     return _Section(
@@ -778,18 +870,20 @@ async def _broad_keys(org: str, ns: str, cap: int) -> dict[str, tuple[int, int]]
 
 async def _counted_rows(
     org: str, ns: str, broad: Mapping[str, tuple[int, int]], cap: int
-) -> dict[str, tuple[int, int]] | None:
+) -> dict[str, tuple[int, int, KeyInNamespace]] | None:
     """The readers and sessions of each served row whose key `broad` counts, by memory
     id. A receipt names a key, and every identity that holds the key holds a fact under
-    it: only a key one live row holds is that row's. None when more than `cap` rows sit
-    under the keys."""
+    it: only a key one fact holds is that fact's. A person's kept version holds the
+    shared row's identity and id under the shadow, so the two rows are one fact. None
+    when more than `cap` rows sit under the keys."""
     rows = await store.rows_by_key(org, ns, list(broad), statuses=SERVED_STATUSES, limit=cap + 1)
     if len(rows) > cap:
         return None
-    holders = Counter(str(r["memory_key"]) for r in rows)
+    facts = {(str(r["id"]), key_in_namespace(r)): r for r in rows}
+    holders = Counter(str(r["memory_key"]) for r in facts.values())
     return {
-        str(r["id"]): broad[str(r["memory_key"])]
-        for r in rows
+        str(r["id"]): (*broad[str(r["memory_key"])], key_in_namespace(r))
+        for r in facts.values()
         if holders[str(r["memory_key"])] == 1
     }
 
@@ -818,8 +912,17 @@ async def _pins(org: str, ns: str, rows: list[dict[str, Any]]) -> list[_Pin]:
     the order given. A pin revised after it was listed can have no row left at the
     version listed; it is left out, since its text was not measured."""
     chars = await store.shown_chars(org, ns, rows)
-    ids = [str(r["id"]) for r in rows]
-    return [_Pin(i, tokens_of(chars[i])) for i in ids if i in chars]
+    return [
+        _Pin(
+            str(r["id"]),
+            tokens_of(chars[key]),
+            int(r["version"]),
+            key_in_namespace(r),
+            str(r["namespace"]),
+        )
+        for r in rows
+        if (key := store.citation_key(r)) in chars
+    ]
 
 
 def _guide_shown(guide: NamespaceGuideGetOutput) -> str:
@@ -852,52 +955,111 @@ async def _primer(org: str, ns: str, pins: list[_Pin] | None) -> CuratorPrimer:
 async def _unpin(org: str, ns: str, pins: list[_Pin] | None, limit: int) -> _Section:
     """The pins with no `used` label in the window, in key order, then, while the pins
     left are over their startup budget, the least used of those first. Where no fact of
-    the namespace has a `used` label, a pin without one is not known to be unused, so
-    the section lists nothing and says why."""
+    the namespace the caller reads has a `used` label, a pin without one is not known to
+    be unused, so the section lists nothing and says why. A label on a pin answers that
+    already, so the namespace is probed only when no pin has one."""
     if pins is None:
         return _Section(unavailable=codes.TOO_LARGE)
     if not pins:
         return _Section()
-    if not await store.usage_labelled(org, ns):
-        return _Section(unavailable=codes.NO_USAGE_LABELS)
     used = await store.used_since(
-        org, ns, [p.memory_id for p in pins], days=codes.UNPIN_UNUSED_DAYS
+        org, [(p.stored_namespace, p.memory_id) for p in pins], days=codes.UNPIN_UNUSED_DAYS
     )
-    listed = [_Listed(p.memory_id, codes.UNUSED_PIN) for p in pins if p.memory_id not in used]
-    kept = [(p.memory_id, p.tokens, used[p.memory_id]) for p in pins if p.memory_id in used]
+    if not used and not await store.usage_labelled(org, ns):
+        return _Section(unavailable=codes.NO_USAGE_LABELS)
+    # Each pin counts the labels recorded under its own name and spends its own tokens: a
+    # person can hold two pins of one id, the shared row's and their kept version, so each
+    # is lifted with its own count.
+    uses = [(p, used.get((p.stored_namespace, p.memory_id), 0)) for p in pins]
+    listed = [
+        _Listed(
+            p.memory_id,
+            codes.UNUSED_PIN,
+            version=p.version,
+            at_key=p.at_key,
+            stored_namespace=p.stored_namespace,
+        )
+        for p, n in uses
+        if not n
+    ]
+    kept = [((p, n), p.tokens, n) for p, n in uses if n]
     listed += [
-        _Listed(memory_id, codes.OVER_BUDGET_PIN, count=used[memory_id])
-        for memory_id in codes.over_budget(kept)
+        _Listed(
+            p.memory_id,
+            codes.OVER_BUDGET_PIN,
+            count=n,
+            version=p.version,
+            at_key=p.at_key,
+            stored_namespace=p.stored_namespace,
+        )
+        for p, n in codes.over_budget(kept)
     ]
     return _Section(tuple(listed[:limit]))
+
+
+def _shown(
+    ns: str, section: _Section, revisions: Mapping[Any, dict[str, Any]]
+) -> list[tuple[_Listed, Mapping[str, Any]]]:
+    """The facts of `section` the answer shows, each with its live revision, in the
+    section's order and `section.count` at most: what the answer lists and the scheduled
+    pass counts. A fact with no live revision is left out: it changed after the section
+    read it. So is a fact the revision names at another key, version or namespace than
+    the section found it at, except an unpin pin `_pin_copy` judges by its own row, and
+    a fact whose count is kept by its id (harm reports, days served) where the report
+    reads the id at several keys. The revision read, over
+    the rows the report reads, decides it: the count of an id's write targets takes only
+    the write away (`_apply`) and leaves the fact listed."""
+    shown: list[tuple[_Listed, Mapping[str, Any]]] = []
+    cited: set[str] = set()
+    for f in section.listed:
+        revision = _pin_copy(f, revisions.get(f.memory_id), ns)
+        if (
+            revision is None
+            # Usage and pin eligibility are counted by ID even when a reader
+            # count also identifies the key.
+            or ((f.at_key is None or f.code == codes.SERVED_OFTEN) and revision.get("ambiguous_id"))
+            or (f.at_key is not None and key_in_namespace(revision) != f.at_key)
+            or (f.version is not None and int(revision["version"]) != f.version)
+            or (
+                f.stored_namespace is not None
+                and revision.get("stored_namespace", ns) != f.stored_namespace
+            )
+        ):
+            continue
+        if f.code in (codes.SOURCE_CHANGED, codes.SOURCE_GONE):
+            if f.memory_id in cited:
+                continue
+            cited.add(f.memory_id)
+        shown.append((f, revision))
+        if len(shown) == section.count:
+            break
+    return shown
 
 
 def _findings(
     org: str, ns: str, section: _Section | None, revisions: Mapping[Any, dict[str, Any]]
 ) -> CuratorFindings | None:
-    """A section's findings, each with its key and the write that applies it; None for a
-    section that was not asked for. A fact with no live revision is left out: it changed
-    after the section read it."""
+    """A section's findings (`_shown`), each with its key and the write that applies it;
+    None for a section that was not asked for."""
     if section is None:
         return None
-    items = []
-    for f in section.listed:
-        revision = revisions.get(f.memory_id)
-        if revision is None:
-            continue
-        items.append(
-            CuratorFinding(
-                memory_id=f.memory_id,
-                memory_key=str(revision["memory_key"]),
-                code=f.code,
-                title=codes.FINDING_TITLES[f.code],
-                count=f.count,
-                readers=f.readers,
-                sessions=f.sessions,
-                ref=f.ref,
-                apply=_apply(org, ns, f.code, revision),
-            )
+    items = [
+        CuratorFinding(
+            memory_id=f.memory_id,
+            memory_key=str(revision["memory_key"]),
+            agent=str(revision["agent"]),
+            user_id=str(revision["user_id"]),
+            session_id=str(revision["session_id"]),
+            code=f.code,
+            title=codes.FINDING_TITLES[f.code],
+            count=f.count,
+            readers=f.readers,
+            sessions=f.sessions,
+            ref=f.ref,
+            apply=_apply(org, ns, f.code, revision),
         )
+        for f, revision in _shown(ns, section, revisions)
+    ]
     # The one code a section carries as `partial` is the pin section's.
     partial = (
         CuratorCode(code=section.partial, title=codes.BREADTH_UNREAD_TITLE)
@@ -910,6 +1072,38 @@ def _findings(
         partial=partial,
         citing_unavailable=section.citing_unavailable,
     )
+
+
+def _pin_copy(f: _Listed, revision: dict[str, Any] | None, ns: str) -> Mapping[str, Any] | None:
+    """The revision a finding of `f` is judged by: the one the read cites for its id. An
+    `unpin` finding is one stored copy of its id: a person's kept version beside the
+    shared row, or a restored copy at another key, is a pin of its own (`_unpin`), and
+    the read cites one copy an id. A pin it does not cite, while it cites another copy of
+    the id under the other name at the pin's key, or at another key while it reads the id
+    at several keys (`ambiguous_id`), is judged as the read of the pinned rows listed it,
+    and names no write: no write names that copy alone. The revision read alone decides
+    it, over the rows the report reads, as it decides what `_shown` leaves out."""
+    if revision is None or f.code not in (codes.UNUSED_PIN, codes.OVER_BUDGET_PIN) or not f.at_key:
+        return revision
+    same_key = key_in_namespace(revision) == f.at_key
+    # The cited copy is judged by its revision, so one revised or unpinned since the
+    # pinned rows were read is left out at its version check; a copy at another key, with
+    # the id read at that key alone, is the pin moved, left out at its key check.
+    if (same_key and revision.get("stored_namespace", ns) == f.stored_namespace) or not (
+        same_key or revision.get("ambiguous_id")
+    ):
+        return revision
+    agent, user_id, session_id, memory_key = f.at_key
+    return {
+        "memory_id": f.memory_id,
+        "memory_key": memory_key,
+        "agent": agent,
+        "user_id": user_id,
+        "session_id": session_id,
+        "version": f.version,
+        "stored_namespace": f.stored_namespace,
+        "not_one_target": True,
+    }
 
 
 def _flagged_findings(
@@ -935,9 +1129,15 @@ def _flagged_findings(
                 plan_state=link.plan_state,
                 by_curator=link.opened_by == CURATOR_ACTOR,
             )
-    return CuratorFlagged(
-        **dict(findings), reports=section.reports, corrections_unavailable=links is None
-    )
+    reports = section.reports
+    if reports is not None:
+        # Count targets that disappeared or changed hands after the first read.
+        omitted = sum(f.code == codes.PROBLEM_REPORTED for f in section.listed) - sum(
+            item.code == codes.PROBLEM_REPORTED for item in findings.items
+        )
+        if omitted:
+            reports = reports.model_copy(update={"not_listed": reports.not_listed + omitted})
+    return CuratorFlagged(**dict(findings), reports=reports, corrections_unavailable=links is None)
 
 
 def _apply(org: str, ns: str, code: str, revision: Mapping[str, Any]) -> TuneApply | None:
@@ -956,6 +1156,10 @@ def _apply(org: str, ns: str, code: str, revision: Mapping[str, Any]) -> TuneApp
             guard=guard,
         )
 
+    # An ID edit can address another key. Even a key-based unpin may reach
+    # a different copy under the writer's own labels.
+    if revision.get("ambiguous_id") or revision.get("not_one_target"):
+        return None
     # '' for a fact whose hash a report does not cite (high sensitivity, a value over
     # the report's hash bound): an empty `if_match_sha256` guards nothing, so such a
     # fact is listed without a guarded write.

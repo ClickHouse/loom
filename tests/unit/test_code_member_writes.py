@@ -537,12 +537,13 @@ async def test_memory_update_by_key_checks_the_author(monkeypatch: pytest.Monkey
     row = _row("human:alice")
 
     async def _candidates(_inp: Any, _ch: Any) -> list[dict[str, Any]]:
-        return [{"memory_id": row.memory_id}]
+        return [row.model_dump()]
 
     async def _by_id(*_: Any, **__: Any) -> memory_repo.MemoryRow:
         return row
 
-    async def _update(inp: Any, existing: Any, ch: Any, *, op: str) -> Any:
+    async def _update(inp: Any, existing: Any, ch: Any, *, op: str, labelled: bool) -> Any:
+        assert labelled  # a wire call's revision takes its writer's label
         return SimpleNamespace(
             updated=True,
             new_version=2,

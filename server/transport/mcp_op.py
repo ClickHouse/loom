@@ -701,6 +701,11 @@ _INSTEAD: dict[str, str] = {
         "an org admin sets the org's sign-in secret through the API or an SDK"
     ),
     "org.sso.get": _ORG_TRUST_READ,
+    # The dashboard sets no embedding route.
+    "org.set_embedding_endpoint": _credential_instead(
+        "an org admin sets the org's embedding endpoint and its key through the API or an SDK"
+    ),
+    "org.embedding_endpoint": _ORG_TRUST_READ,
     "org.sso.delete": _org_admin_change("removes the org's sign-in connection"),
     "org.issuers.get": _ORG_TRUST_READ,
     "org.issuers.set": _org_admin_change("registers the org's token issuers"),
@@ -729,6 +734,11 @@ _INSTEAD: dict[str, str] = {
     ),
     "person.alias_add": _ALIAS_CHANGE,
     "person.alias_remove": _ALIAS_CHANGE,
+    "person.remove": person_decision(
+        "in the dashboard, where an org admin opens Users and presses Remove person on the "
+        "person's row",
+        "the CLI's `loom call` with this operation",
+    ),
     "extraction_policy.set": _EXTRACTION_RULES,
     "extraction_policy.clear": _EXTRACTION_RULES,
     "org.set_model_calls": person_decision(

@@ -205,6 +205,23 @@ memory's key, and neither stores a session to test, so a search bounded to a ses
 a set of sessions serves no entity summary and adds no entity-vector match to a row's
 entity boost.
 
+These reads beside the legs take the same conditions: the `recent_first` and
+`anchor_first` rows, the rows a chunk takes its parent's entity overlap, dates and classes
+from, the entities `mention_boost` weighs and a hit's `include_usage` counters. The
+`recent_first` and `anchor_first` rows are those of the session the search is bounded to,
+inside the set of sessions when it names one too; a search bounded to a set alone reads
+the rows of the set's sessions, and one bounded to neither reads the rows written for no
+session. The rows that give a chunk its parent's entity overlap, dates and classes are the
+rows of the parent key inside the read's agent, user, session and run bounds, under either
+memory authority. The entities `mention_boost` weighs are read from the rows inside the
+read's user, session, set of sessions and run and, when the search names an agent, among
+that agent's rows and the shared rows. A hit's `include_usage` counters are read from the
+rows of the read's user, session and set of sessions; the folded reinforcement they are
+compared with is kept per user, not per session. `retrieval_cost_estimate` counts the
+reads that run: no entity-vector query and no entity embedding under a session bound, and
+no graph query or triple call for a search the graph stages do not run for (one bounded to
+a user, a session, a set of sessions or a run, and a private search of one agent's rows).
+
 `entity_filter` accepts at most 64 names before deduplication. In each namespace searched,
 a name expands to its cluster in that namespace's identity ([a name's cluster](../entity-graph.md#a-names-cluster))
 and to the other spellings of it that the namespace holds (`repo` for `repos`, a stored `toma` for `Tomas`; see
@@ -220,8 +237,10 @@ the refused read with an empty or partial result.
 
 A search that reads the whole namespace (scope `private`, no agent, `user_id`,
 `session_id` or `session_ids`) over a namespace past `LOOM_SEARCH_SCOPE_CEILING_ROWS`
-vector rows returns 422 `SCOPE_TOO_LARGE` with `field: read_scope`; `memory.search_trace`
-does the same. Narrow it by agent, user or session, or with `read_scope` ([search cost
+vector rows returns 422 `SCOPE_TOO_LARGE` with `field: read_scope` and `ceiling`;
+`memory.search_trace` does the same. The answer carries the namespace's count in
+`vector_rows` only when the caller's labels hide no row of the namespace. Narrow it by
+agent, user or session, or with `read_scope` ([search cost
 per tenant](../../architecture/failure-and-recovery.md#search-cost-per-tenant)).
 
 `namespace_scope: "taken_up"` answers the addressed namespace as `this` does and adds a
@@ -698,9 +717,22 @@ from the tags the search legs already read with each hit:
   `loom.memory` returns the fact, not the record. The records leg serves an active record
   while its `valid_to` has not passed, as `memory.record.query` does; a requirement,
   hypothesis, experiment or decision record whatever its end
-  ([typed records](writing.md#typed-records)). Under `unit` a record keeps the text the
-  records leg renders from its own row, the text `full` serves: up to 12 of its fields, with
-  no length clip. It is not marked `body_truncated`.
+  ([typed records](writing.md#typed-records)). It serves none to a reader its writer's
+  memory row at the key is not served to, whatever label the record carries
+  ([labels](../../architecture/labels.md#every-rewrite-carries-them)). Under `unit` a record
+  keeps the text the records leg renders from its own row, the text `full` serves: up to 12
+  of its fields, with no length clip. It is not marked `body_truncated`.
+- Under `source`, a fact is served the turn of its oldest live link whose evidence row the
+  read's scope admits, with that link's span. `loom.memory_belief_sources` keeps one row
+  per namespace, key and turn, with no memory id in its key, so a later link of another
+  memory with the same key replaces a memory's link to that turn, and a later live link
+  ends a tombstone. A link is read by its latest row, the one a merge keeps, and dated by
+  it. A turn two memories of one key link in different seconds is the passage of the
+  memory of the later link alone, and a link written again in a later second than its
+  tombstone is open, merged or not. `created_at` is whole seconds and a tombstone wins a
+  tie, so a link written again in its tombstone's second is closed until a merge keeps the
+  row written last; of two live links of one second the read takes the first it meets until
+  a merge keeps the one written last.
 - Under `source`, a shared row other than a governed definition, and a record, are
   served the passage linked to their key, as a fact is; a governed definition keeps its
   whole value. A shared row's `next` there is the one the `unit` step named, which
@@ -789,6 +821,15 @@ When the best hit is not good enough, the response says `abstain=true`:
 as "Loom does not know". Branch on `abstain_code`, never on the free-text
 `abstain_reason`. If `pending_extraction > 0`, a deferred `memory.set_from_messages` for
 this scope has not run yet, so a thin result is not evidence of absence.
+
+`calibration_explanation` names what `retrieval_confidence` weighs. Its `evidence_support`
+counts the live links from the memories the hits name to their source turns, and no link
+of another row of the same key that the caller is not served. A record hit names the
+memory it cites. A shared hit names the row its copy was promoted from and counts the
+memory of that row's newest version, only where the search reads it and while that version
+in the namespace is live: a restored memory's own links, and after the key is set again
+the new memory's alone. A copy that names no memory counts nothing. A conversation chunk
+and an observation count nothing either: no link is stored under their keys.
 
 ### Where an empty answer looked
 
@@ -921,7 +962,9 @@ records only when its composer knows that none of them is a rolling source's cop
 ([rolling sources](../../architecture/source-governance.md#rolling-sources)). A non-admin
 sees only its own rows, and an empty answer names its reason in `empty_reason`
 (`log_off`: the deployment does not record searches; `own_rows_only`: only the caller's
-own searches are listed).
+own searches are listed). A row lists only the keys whose rows, chunks, digests or summaries
+the reader's labels read now, and its `result_count` counts those alone
+([labels](../../architecture/labels.md)).
 `run.get` uses this log to report which keys a run was served.
 
 ## `memory.ask`
@@ -1052,15 +1095,28 @@ others a share. The prompt names the role of a source turn or a dated turn as `u
 `assistant` or `tool`, and as `turn` for any other role its row stores, `system`
 included; a dated turn that stores no role is named `user`.
 
+The rows and chunks an ask adds beside its searches are read under the agent, the user and
+the session its search reads under: the rows and chunks the question names outright and
+each hop of their chase, the chunks of the sessions its dates mention, the rows that
+state each option of a multiple-choice question, and bridge and facet completion. An ask
+bounded to a session (`session_id`, or `read_scope` `own_session`) adds no row or chunk of
+another session there, and a chunk it adds takes its parent's classes, and the hold of an
+unattested `external` parent, from the rows of the parent key under that agent, user and
+session.
+
 An ask reads raw conversation turns inside what its caller may read. The dated turns are
 `memory.recall`'s, so they lie in the caller's
 [session reach](../../architecture/security.md#session-reach) and the request's read
-scope. The turns that state a value a count question names and the turns of a batch still
-waiting for extraction are read inside the same reach and scope, the first only from the
-user the ask names, when it names one. Where the caller reads only its own sessions,
-another writer's turn joins no pool and counts as no statement. Under an `audience` that
-narrows the read, an ask reads these turns only from a namespace that records
-conversations, and there only the turns stored for no one user
+scope. The turns an ordering question reads from the time window it names, and those
+recalled for the second reading of an answer that says the memories do not record the
+fact, are those of the session the ask is bounded to, when it is bounded to one. The turns
+that state a value a count question names and the turns of a batch still waiting for
+extraction are read inside the same reach and scope and, for an ask bounded to a session,
+from that session alone, the first only from the user the ask names, when it names one.
+Where the caller reads only its own sessions, another writer's turn joins no pool and
+counts as no statement. Under an `audience` that narrows the read, an ask reads these
+turns only from a namespace that records conversations, and there only the turns stored
+for no one user
 ([reading for an audience](../../architecture/sharing.md#reading-for-an-audience)). The
 source turns behind the selected facts are the evidence of memories the caller reads. A
 caller who reads fewer turns gets an answer written from fewer turns, never a refusal;
@@ -1093,25 +1149,37 @@ publishes one list of keys when its window is settled, and every model response 
 from then on lists it: the keys of each row of the window and of each ranked row the
 window leaves out. A model call of the ask that prints memory rows while the list is
 empty runs outside the cache. A hit is listed under its own key and under the keys of the
-memories it quotes, as its leg read them: a chunk's parent memory (`parent_memory_key`),
-the memories a session digest compressed, the memory a current-state observation repeats
-and the memories whose derived facts a derived aggregate lists (`derived_from`). A
-derived aggregate is a count, a sum or a date span over derived facts, and lists the
-object, amount and date of up to eight of them; a sum also prints the unit of the first
-fact that carries one, and names that fact's memory. The count, the total and a span's two
-dates are computed over every matching fact and add no key. A synthesis prompt stands for
-the ranked rows the window leaves out with one line (their count, a date span and some of
-their keys), the choice of the facts whose source turns to open prints them as candidates,
-and the consistency check reads an answer written from such a prompt. An entity summary
-restates memories and carries none of their keys, so a call that prints one runs outside
-the cache too. A hit that neither quotes nor restates a memory row (the interval between
-two event dates, which prints the dates alone, and a typed record or a session passage
-with no parent memory) is listed under its own key. A stored answer lists each hit of its
-window under the hit's own key alone, since the read that serves it compares that list
-with the fresh window. So an answer is not stored when its window holds an entity summary,
-or a hit that quotes a memory under another key (a chunk with a parent memory, a digest of
-memories it names, an observation, a derived aggregate) while no hit of the window has
-that memory's key.
+memories it quotes or names, as its leg read them: a chunk's parent memory
+(`parent_memory_key`), the memories a session digest compressed, the memory a
+current-state observation repeats, the memories whose derived facts a derived aggregate
+lists, the memories the note on code that moved, changed or went
+([memories linked to code](../../concepts/memory.md#memories-linked-to-code)) names
+(`derived_from`), and the row that replaced a superseded row (`superseded_by`), which that
+row's line names in an ask that includes superseded rows. A derived aggregate is a count,
+a sum or a date span over derived facts, and lists the object, amount and date of up to
+eight of them; a sum also prints the unit of the first fact that carries one, and names
+that fact's memory. The count, the total and a span's two dates are computed over every
+matching fact and add no key. A synthesis prompt stands for the ranked rows the window
+leaves out with one line (their count, a date span and some of their keys), the choice of
+the facts whose source turns to open prints them as candidates, and the consistency check
+reads an answer written from such a prompt. An entity summary restates memories and
+carries none of their keys, so a call that prints one runs outside the cache too. A hit
+that neither quotes nor restates a memory row (the interval between two event dates, which
+prints the dates alone, and a typed record or a session passage with no parent memory) is
+listed under its own key. A stored answer lists each hit of its window under the hit's own
+key alone, since the read that serves it compares those rows with the fresh window. So an
+answer is not stored when its window holds an entity summary, or a hit that quotes or
+names a memory under another key (a chunk with a parent memory, a digest of memories it
+names, an observation, a derived aggregate, the note on code that moved, changed or went,
+a superseded row that names the row that replaced it) while no hit of the window has that
+memory's key. A stored answer also lists each ranked row its window leaves out, under the
+row's key and the keys of the memories it quotes or names, as a cached response lists it.
+The read that serves a stored answer compares none of those rows. No answer is stored when
+one of them is a row of a namespace the ask does not read, or a labelled row its label
+scope leaves out, as for a row of the window
+([labels](../../architecture/labels.md#reading-labelled-rows)). A `user_id` erasure and
+`memory.redact` delete a stored answer by their keys, and a `namespace` erasure by the
+namespace such a row is stored in.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out). The synthesis prompt fences each passage's text

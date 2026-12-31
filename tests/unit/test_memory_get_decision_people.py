@@ -125,7 +125,9 @@ def recorded(
     own (`row_class`, `record_class`), read by the trust read itself and served by
     memory.get and by memory.get_by_id."""
     import server.memory.store as memory_repo
+    from tests.unit.claims_fake import held_leases
 
+    held_leases(monkeypatch)
     w = SimpleNamespace(row_class="derived", record_class="external", sensitivity="", text=None)
 
     def row() -> Any:
@@ -154,6 +156,7 @@ def recorded(
                 f"r-{k}",
                 writer,
                 source_class=w.record_class,
+                version=2**60 + 7,
             )
             for k in keys
         ]
@@ -186,6 +189,35 @@ async def _served(read: str, **kw: Any) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
+async def test_the_edit_reads_its_owner_after_the_key_finishes_writing(
+    recorded: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.store.key_write_lock import record_lock_name
+    from tests.unit.claims_fake import held_leases
+
+    taken = held_leases(monkeypatch)
+    active = decision_trust.active_decision_records
+    from server.core.ch import sequential_reads_active
+
+    held: list[bool] = []
+    strong: list[bool] = []
+
+    async def read(org: str, ns: str, keys: list[str], **kw: Any) -> Any:
+        name = record_lock_name(org, ns, "decision", keys[0])
+        held.append(any(lock.name == name and not lock.released for lock in taken))
+        strong.append(sequential_reads_active())
+        return await active(org, ns, keys, **kw)
+
+    monkeypatch.setattr(decision_trust, "active_decision_records", read)
+    await _served("memory.get_by_id", include_review_text=True)
+    assert held == [True]
+    assert all(lock.released for lock in taken)
+    await _served("memory.get_by_id")
+    assert held == [True, False]
+    assert strong == [True, False]
+
+
+@pytest.mark.asyncio
 async def test_an_edit_uses_the_reviewers_record_and_never_a_withheld_value(
     recorded: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
@@ -204,7 +236,11 @@ async def test_an_edit_uses_the_reviewers_record_and_never_a_withheld_value(
     assert "review_text" not in await _served("memory.get_by_id", include_review_text=True)
     actions.append("correct")
     assert "review_text" not in await _served("memory.get_by_id")
+    assert "review_record_version" not in await _served("memory.get_by_id")
     served = await _served("memory.get_by_id", include_review_text=True)
+    from server.core.hashing import served_content_sha256
+
+    assert served["review_record_version"] == served_content_sha256(["r-k", str(2**60 + 7)])
     assert served["review_text"] == recorded.text
     assert served["source_class"] == "external"
     fenced, _ = fence_untrusted(served, NONCE)
@@ -214,6 +250,7 @@ async def test_an_edit_uses_the_reviewers_record_and_never_a_withheld_value(
     recorded.sensitivity = "high"
     omitted = await _served("memory.get_by_id", include_review_text=True, omit_high_value=True)
     assert omitted["found"] and "review_text" not in omitted and not omitted["content_sha256"]
+    assert "review_record_version" not in omitted
 
 
 @pytest.mark.asyncio

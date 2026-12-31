@@ -1125,7 +1125,9 @@ async def _site_dedup_collapse(ch, mp):
     from server.memory.app import dedup
 
     ch.remember([M.build_memory_version_row(_memory_row(), status="duplicate")])
-    pair = SimpleNamespace(agent="a", user_id="u", session_id="s", memory_key="k", duplicate_of="c")
+    pair = SimpleNamespace(
+        namespace="n", agent="a", user_id="u", session_id="s", memory_key="k", duplicate_of="c"
+    )
 
     async def pairs(*_a, **_k):
         return [pair]

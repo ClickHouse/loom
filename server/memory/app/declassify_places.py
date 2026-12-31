@@ -18,7 +18,7 @@ from server.core.errors import ValidationError
 from server.knowledge.app import move
 from server.memory.app import labels, working_memory
 from server.memory.app.embed_queue import queue_written
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import LabelSet, left_by_a_move
 from server.memory.domain.webhook_events import EventType
 from server.memory.store.declassify import Selected
 from server.memory.store.pg_memory import AdmissionContendedError
@@ -65,9 +65,13 @@ async def _memory(
     the row is left. A row whose key holds a newer live version under the other name,
     left live by a supersede that failed (reads serve the newer), is superseded as that
     write would have done, and not counted: writing it over the newer version would serve
-    older text. A row that stays where it is keeps its vectors and chunks, relabelled; a
-    row that moves is queued for the embedding worker, as a copy is. Returns the
-    announcement of a row moved to the target (`Moved`), else None."""
+    older text. A decision's or another kind's row whose new label still names a namespace
+    is rewritten in the shadow as any row is: its text does not change, as a touch, a
+    verify, an unpin and an item re-point write such a row's versions there, and leaving it
+    would make the confirm's count depend on the type of rows the caller may not read. A
+    row that stays where it is keeps its vectors and chunks, relabelled; a row that moves
+    is queued for the embedding worker, as a copy is. Returns the announcement of a row
+    moved to the target (`Moved`), else None."""
     namespace, agent, user_id, session_id, key = row.key
     store_in = labels.store_namespace(target, label)
     other = naming.shadow_of(target) if store_in == target else target
@@ -117,11 +121,9 @@ async def _memory(
 def _event_over(head: MemoryRow | None) -> EventType:
     """The event of a version moved to the target over `head`, its key's version there:
     `memory.revised` over one the target's webhooks last announced as live, a live version
-    or the deletion a write to the shadow left unannounced (`labels.SUPERSEDED_TRACE`),
+    or the deletion a write to the shadow left unannounced (`left_by_a_move`),
     else `memory.written`."""
-    if head is not None and (
-        head.tombstoned_at is None or head.source_trace == labels.SUPERSEDED_TRACE
-    ):
+    if head is not None and (head.tombstoned_at is None or left_by_a_move(head)):
         return "memory.revised"
     return "memory.written"
 

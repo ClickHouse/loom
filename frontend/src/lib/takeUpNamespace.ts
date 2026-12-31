@@ -1,6 +1,6 @@
 import { markNamespaceSeen } from "../api";
 import { sameAnswer } from "./namespace";
-import { invalidateShared } from "./sharedReads";
+import { forgetShared } from "./sharedReads";
 import { useStore } from "./state";
 
 /** Takes `namespace` up with the caller's visit (`namespace.mark_seen`). The stored
@@ -17,5 +17,5 @@ export async function takeUpNamespace(org: string, namespace: string): Promise<v
       ),
     );
   }
-  invalidateShared("mine:");
+  forgetShared(`mine:${org}`);
 }

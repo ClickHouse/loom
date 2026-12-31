@@ -37,6 +37,7 @@ import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import {
   canPlace,
   causeWords,
+  COUNTS_WITHHELD,
   conflictsLine,
   holdLink,
   letGoSentence,
@@ -295,7 +296,13 @@ function HoldList({ all }: { all: boolean }) {
                 },
                 ...(wide ? [{ label: placeOf(h.namespace) }] : []),
                 { label: <span title={h.reason}>{h.reason}</span> },
-                { label: `Covers ${plural(h.documents, "document")}` },
+                {
+                  label: h.counts_withheld ? (
+                    <span title={COUNTS_WITHHELD}>Counts withheld</span>
+                  ) : (
+                    `Covers ${plural(h.documents ?? 0, "document")}`
+                  ),
+                },
                 {
                   label: h.placed_at ? (
                     <span>
@@ -438,7 +445,7 @@ function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: stri
             · Released by {person(hold.released_by)} <ListTime time={hold.released_at} />
           </span>
         )}
-        <span>· Covers {plural(hold.documents, "document")}</span>
+        <span>· {hold.counts_withheld ? COUNTS_WITHHELD : `Covers ${plural(hold.documents ?? 0, "document")}`}</span>
       </div>
       {active && conflictsLine(hold) && (
         <div className="mb-3">
@@ -469,8 +476,12 @@ function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: stri
             )}
             {t.source_state === "retired" && <Badge text="Retired" state="neutral" size="sm" />}
             <span className="text-xs text-text-muted">
-              {plural(covered.get(`${t.kind}:${t.value}`) ?? 0, "document")}
-              {mirrored.has(`${t.kind}:${t.value}`) && ` · ${MIRROR_KEPT}`}
+              {[
+                hold.counts_withheld ? "" : plural(covered.get(`${t.kind}:${t.value}`) ?? 0, "document"),
+                mirrored.has(`${t.kind}:${t.value}`) ? MIRROR_KEPT : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </span>
             {active && hold.targets.length > 1 && (
               <Button

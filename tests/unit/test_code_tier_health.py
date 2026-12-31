@@ -90,6 +90,18 @@ FAILING_FULL = tier_health.failed(None, "clang_full", "harness exit 1: x", T0).t
         ),
         ("RuntimeError: harness timed out after 600.0s", "timeout"),
         ("TimeoutError: git fetch origin in /c exceeded 600s", "timeout"),
+        # a Loom timeout, as `caller_text` writes it into a tier's text
+        ("reconcile: BACKEND_TIMEOUT: ClickHouse read statement exceeded 30 s", "timeout"),
+        (
+            "rechunk: 1 round(s) lost a write at 0/3: BACKEND_TIMEOUT: ClickHouse write "
+            "statement exceeded 60 s",
+            "timeout",
+        ),
+        (
+            "BACKEND_TIMEOUT: a mutation of loom.code_files was not done on every replica "
+            "within 300 s",
+            "timeout",
+        ),
         ("write error: No space left on device", "disk"),
         ("RuntimeError: harness exit 2: cmake: error in CMakeLists.txt", "harness"),
         ("ValueError: something else", "unknown"),
@@ -402,6 +414,32 @@ async def test_a_disk_reserve_refusal_is_recorded_as_disk_with_the_setting() -> 
     record = await recorder.record(repo, "o", "ns", "scip_py_delta", full)
     assert record is not None and record.kind == "disk"
     assert "LOOM_CODE_MIN_FREE_DISK_GB" not in record.fix
+
+
+async def test_a_statement_the_client_cut_at_its_deadline_is_a_timeout_with_that_deadlines_fix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The client's own error, recorded as a compiler tier records an exception and as the
+    ingest pass records a leg's text. Fails when its code reads as no known cause."""
+    from server.core.errors import BackendTimeoutError, caller_text
+    from tests.unit.test_ch_client_hygiene import _client, _FakeAsync
+
+    fake = _FakeAsync(plan={"SELECT": [5.0]})
+    c = _client(monkeypatch, fake, ch_timeout_read_s=0.05, ch_pool_maxsize=4, ch_pool_wait_ms=500)
+    with pytest.raises(BackendTimeoutError) as cut:
+        await c.query_all("SELECT sleep(5)")
+    repo = _StateRepo()
+    for tier, error in (("python", cut.value), ("ingest", f"reconcile: {caller_text(cut.value)}")):
+        record = await recorder.record(repo, "o", "ns", tier, error)
+        assert record is not None and record.kind == "timeout", record
+        assert "BACKEND_TIMEOUT: ClickHouse read statement exceeded 0.05 s" in record.error
+        assert "LOOM_CH_TIMEOUT_READ_S" in record.fix
+    harness = await recorder.record(
+        repo, "o", "ns", "clang", recorder.ToolOutputError("harness timed out after 600s")
+    )
+    assert harness is not None and harness.kind == "timeout"
+    assert harness.fix == tier_health.fix_for("timeout", "")
+    assert "LOOM_CH_TIMEOUT" not in harness.fix
 
 
 @pytest.mark.asyncio

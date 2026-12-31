@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from server.core.datetimes import naive_utc_now
+from server.core.label_scope import LabelScope
 from server.knowledge.app import sources
 from server.knowledge.store import documents as documents_repo
 
@@ -113,3 +114,59 @@ async def test_a_long_list_slices_the_head_read_and_reads_teams_once(stored) -> 
     assert len(store.head_reads) > 1  # one parameter carries at most 64 KiB
     # each value, the permalink without its query, and its thread and day
     assert len({u for read in store.head_reads for u in read}) == 500 + 3
+
+
+# A removal entry of another namespace, which a scope that does not hold it leaves out once
+# it lapsed (`label_scope.removals_admit`).
+LAPSED = "elsewhere#0:dropped"
+
+
+async def test_a_form_the_caller_s_labels_hide_holds_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, under a label scope, a form whose newest row carries a removal entry the
+    scope does not hold resolves or keeps a later form from resolving; when values whose
+    forms are hidden are read in other statements than values whose forms hold nothing;
+    or when a call with no scope leaves a row out or sends the label read. The rows are
+    judged by the real label read (`documents.label_hidden`) over one faked keyed read."""
+    rows: dict[str, list[str]] = {}  # address: the removal entries of its newest row
+    sent: list[tuple[tuple[str, ...], list[str]]] = []
+
+    async def newest(
+        org: str,
+        namespace: str,
+        uris: list[str],
+        include_superseded: bool,
+        ch: Any,
+        columns: tuple[str, ...] = (),
+        own_write: bool = False,
+    ) -> dict[str, dict[str, Any]]:
+        assert (org, namespace) == (ORG, NS)
+        sent.append((tuple(columns), sorted(uris)))
+        return {
+            u: {"source_uri": u, "version": 1, "superseded_at": None, "reach_removed": rows[u]}
+            for u in uris
+            if u in rows
+        }
+
+    async def teams(org: str, namespace: str) -> tuple[str, ...]:
+        return (TEAM,)
+
+    monkeypatch.setattr(documents_repo, "_newest", newest)
+    monkeypatch.setattr(sources.store, "slack_team_ids", teams)
+    hiding = LabelScope(targets=(NS,), unheld={NS: (LAPSED,)})
+    values = [PERMALINK, EDIT]
+
+    async def resolved(scope: LabelScope | None) -> tuple[dict[str, str | None], list[Any]]:
+        sent.clear()
+        return await sources.document_addresses_in(ORG, NS, values, scope=scope), list(sent)
+
+    nothing, read_on_nothing = await resolved(hiding)
+    assert nothing == {PERMALINK: None, EDIT: None}
+    rows.update({THREAD: [LAPSED], DAY: [LAPSED], EDIT: [LAPSED]})
+    assert await resolved(hiding) == (nothing, read_on_nothing)
+    assert len(read_on_nothing) == 2  # the heads, then the labels of every form
+    rows[DAY] = []  # the thread hidden, its day not: the permalink names the day
+    assert (await resolved(hiding))[0] == {PERMALINK: DAY, EDIT: None}
+    found, read = await resolved(None)
+    assert found == {PERMALINK: THREAD, EDIT: EDIT} and len(read) == 1

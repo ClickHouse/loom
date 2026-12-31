@@ -4,11 +4,13 @@ the personal tie-break and the rerank."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from typing import Any
 
 from server.code.app import fan_in as code_fan_in
 from server.code.app.search.connectivity import directed_request, rank_connected
 from server.code.app.search.definitions import _held_definitions, _place_definitions
+from server.code.app.search.entries import EntryPrior, entry_prior, lead_units
 from server.code.app.search.fusion import _extra_via_labels, leg_provenance
 from server.code.app.search.navigation import source_picks
 from server.code.app.search.preview import preview_source_path
@@ -17,6 +19,7 @@ from server.code.app.search.priors import (
     _apply_kind_prior,
     _apply_outcome_boost,
     _catalogue_penalty,
+    _function_report,
     _generated_penalty,
     _kind_prior_table,
     _noise_path,
@@ -26,8 +29,14 @@ from server.code.app.search.priors import (
 )
 from server.code.app.search.rerank import _rerank_plan, _rerank_stage
 from server.code.app.search.state import _SearchState
+from server.code.app.search.stem_files import (
+    include_definitions,
+    lead_definitions,
+    stem_definitions,
+)
 from server.code.app.search.window import _diversify
 from server.code.app.spans import code_span, span_attrs
+from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo
 from server.memory.domain.rerank_names import BUILTIN_PICK
@@ -98,6 +107,26 @@ def _fused_units(st: _SearchState, fused: list[tuple[dict[str, Any], float]]) ->
     return ranked
 
 
+async def _pool_fan_in(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    units: list[CodeUnit],
+    symbols: dict[str, list[str]],
+    cap: float,
+    promoted: Collection[str],
+) -> str:
+    """Read caller counts once, giving promoted units priority under the symbol cap."""
+    if promoted:
+        units = sorted(units, key=lambda unit: unit.unit_id not in promoted)
+    with code_span("search.fan_in") as sp:
+        count = await code_fan_in.annotate_units(repo, org, ns, units, symbols)
+        span_attrs(sp, results=count)
+    if cap > 0:
+        return f"fan_in={count}(prior_cap={cap:g})"
+    return f"fan_in={count}" if count else ""
+
+
 async def _rank_units(
     repo: CodeRepo,
     org: str,
@@ -131,6 +160,7 @@ async def _rank_units(
     work, constrained, shape, history_units = st.work, st.constrained, st.shape, st.history_units
     prose = not constrained and shape != "symbol"
     ranked = _fused_units(st, fused)
+    rerank_plan = _rerank_plan(rerank_endpoint, ranked, work, prose=prose, issue=shape == "issue")
     # the named definitions no other leg found: annotated with the pool, placed last
     held = _held_definitions(st.definition_rows, ranked)
     # chunk -> the symbols it defines (a function chunk carries one); the fan-in
@@ -140,46 +170,55 @@ async def _rank_units(
         for row in (*(row for row, _ in fused), *st.definition_rows)
     }
 
-    # ---- symbol fan-in: the field on every unit, and the inputs to the optional capped
-    # prior, the min_fan_in filter and sort_by='fan_in'. One point read on the stats
-    # table's ORDER BY; fails open to zeros (dropped from the wire).
+    kind_table = _kind_prior_table(kind_prior)
+    stems = {}
+    if (
+        ranked
+        and prose
+        and st.run_lexical
+        and settings.code_fusion_signals
+        and not path_prefix
+        and sort_by == "score"
+        and not min_fan_in
+        and not rerank_plan[0]
+        and connectivity == "off"
+        and not exclude_unit_ids
+        and not _function_report(kind_table, code_tokens(query))
+    ):
+        stems = await stem_definitions(repo, org, ns, st, query)
+        include_definitions(stems, ranked, symbol_ids_of)
     prior_cap = max(float(settings.code_fan_in_prior_cap), 0.0)
-    fan_in_explain = ""
-    # Previews omit counts and cannot page. Choose a representative per file
-    # before looking up callers so a popular helper cannot replace it.
-    rerank_plan = _rerank_plan(rerank_endpoint, ranked, work, prose=prose, issue=shape == "issue")
+    # Previews look up only file leaders after the outcome boost.
     file_prior = preview and not rerank_plan[0] and connectivity == "off"
+    fan_in_explain = ""
     if ranked and not file_prior:
-        with code_span("search.fan_in") as sp:
-            n_fan_in = await code_fan_in.annotate_units(repo, org, ns, ranked + held, symbol_ids_of)
-            span_attrs(sp, results=n_fan_in)
-        if n_fan_in:
-            fan_in_explain = f"fan_in={n_fan_in}"
-        if prior_cap > 0:
-            fan_in_explain = (fan_in_explain or "fan_in=0") + f"(prior_cap={prior_cap:g})"
+        fan_in_explain = await _pool_fan_in(
+            repo, org, ns, ranked + held, symbol_ids_of, prior_cap, stems
+        )
 
     # ---- fusion rank priors: path-noise penalty, query<->path stem affinity, file
     # coherence. Applied to RRF scores BEFORE the outcome boost so both stay
     # multiplicative-capped priors under relevance; calibration already ran on the raw
     # fusion, so abstention is unaffected.
-    fusion_signals = False
-    if settings.code_fusion_signals:
-        ranked = _apply_fusion_signals(
-            ranked,
-            query,
-            prior_cap=0.0 if file_prior else prior_cap,
-            catalogue_penalty=_catalogue_penalty(work, prose=prose),
-            prose_penalty=_prose_penalty(eligible=prose),
-            generated_penalty=_generated_penalty(eligible=prose),
-        )
-        fusion_signals = True
+    ranked, entries = await _fusion_stage(
+        repo,
+        org,
+        ns,
+        st,
+        ranked,
+        query,
+        prose=prose,
+        path_prefix=path_prefix,
+        by_score=sort_by == "score" and not min_fan_in,
+        file_preview=file_prior,
+        prior_cap=0.0 if file_prior else prior_cap,
+    )
 
     # ---- chunk-kind prior (default `flat`): the implementing
     # unit outranks the header that mentions it. Multiplicative, bounded to [0.6, 1.15],
     # skipped when the query names a file or asks about tests; structural phrasing ("the
     # class that ...") prefers the named kind. Under `functions_first` a long question is
     # ranked functions first, unless the rerank seam below has a reranker to call.
-    kind_table = _kind_prior_table(kind_prior)
     kind_explain = ""
     if kind_table is not None:
         ranked, kind_explain = _apply_kind_prior(
@@ -200,6 +239,8 @@ async def _rank_units(
         )
         else None
     )
+    if stems:
+        ranked = lead_definitions(stems, ranked)
     if risk_prefetch is not None and not request:  # The path reads run beside what follows
         # with the definitions where they are served, whatever the stages below reorder
         head = _place_definitions(ranked, held, st.definition_rows)
@@ -220,7 +261,7 @@ async def _rank_units(
 
     if (
         file_prior
-        and fusion_signals
+        and st.fusion_signals
         and prior_cap
         and not st.definition_rows
         and preview_caller_boost_allowed(query, kind_table)
@@ -251,7 +292,7 @@ async def _rank_units(
         allow_source_pick=allow_source_pick and not constrained and not history_units,
     )
 
-    st.fan_in_explain, st.fusion_signals = fan_in_explain, fusion_signals
+    st.fan_in_explain = fan_in_explain
     st.kind_explain, st.tiebreak_applied = kind_explain, tiebreak_applied
     if connected:
         ranked = await rank_connected(
@@ -270,7 +311,43 @@ async def _rank_units(
         if risk_prefetch is not None and request:
             # A route can bring several new paths. Read the final head in one batch.
             risk_prefetch.start(_diversify(ranked, top_k))
+    if entries.lead and not st.reranked:
+        return lead_units(entries.lead, [*entries.extra, *ranked])
     return ranked
+
+
+async def _fusion_stage(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    query: str,
+    *,
+    prose: bool,
+    path_prefix: str,
+    by_score: bool,
+    file_preview: bool,
+    prior_cap: float,
+) -> tuple[list[CodeUnit], EntryPrior]:
+    """Only unconstrained searches by score can introduce a package entry."""
+    st.fusion_signals = settings.code_fusion_signals
+    entries = EntryPrior()
+    if st.fusion_signals:
+        if prose and not path_prefix and by_score:
+            entries = await entry_prior(repo, org, ns, st, query, ranked)
+        ranked = _apply_fusion_signals(
+            ranked,
+            query,
+            prior_cap=prior_cap,
+            catalogue_penalty=_catalogue_penalty(st.work, prose=prose),
+            prose_penalty=_prose_penalty(eligible=prose),
+            generated_penalty=_generated_penalty(eligible=prose),
+            prose=prose and not path_prefix,
+            file_preview=file_preview,
+            entry_paths=entries.paths,
+        )
+    return ranked, entries
 
 
 async def _rerank_and_place(

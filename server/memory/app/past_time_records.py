@@ -3,20 +3,26 @@
 The records are read from their version history (`loom.memory_record_versions`) by one
 statement (`server.memory.store.record_query._build_record_query_at`): at a record time,
 the records the query with no time field returned then; about a world time, the record
-that applied then, one a logical key. Each item is the version row chosen, never the
-record's current row; a decision version whose maker is the extractor serves an empty
-maker, as every decision read does.
+that applied then, one a logical key, or one a key and writer for a requirement,
+hypothesis or experiment, whose records are each writer's own. Each item is the version
+row chosen, never the record's current row; a decision version whose maker is the
+extractor serves an empty maker, as every decision read does.
 
 Two checks keep a removed record from coming back. An erasure deletes a record's version
 history, so a finished one leaves nothing to read; one still running, or finished since
 the read started, is found by the erasure fence, read after the content statement, and a
-failed read of the ledger fails the request. The head check then reads the current row
-of each record of the page: a record with no current row, or with one tombstoned where
-the history's newest row is not (an erasure stamped it in place), is dropped and counted
-nowhere. So is the key's active record when the request may not read its writer's
-memory row (`record_query.hidden_records`): a version written before that row took a
-removal lacks it. A redaction of a decision deletes its record and that record's history,
-so nothing of it is read and no other record stands in.
+failed read of the ledger fails the request. The fence drops a record by its writer:
+every record under an erasure of the namespace, a user erasure's user's, and under an
+erasure of a person's words whose decisions reach the namespace the decision extractor's,
+which that erasure purges where its decision quotes the person. The head check then reads
+the current row of each record of the page: a record with no current row, or with one
+tombstoned where the history's newest row is not (an erasure stamped it in place), is
+dropped and counted nowhere. So is the key's active record when the request may not read
+its writer's memory row (`record_query.hidden_records`): a version written before that row
+took a removal lacks it. A redaction of a decision deletes its record and that record's
+history, so nothing of it is read and no other record stands in. Where the record history
+starts, which the coverage reports, is read over the versions the request's label scope
+admits.
 
 The read writes nothing.
 """
@@ -27,8 +33,8 @@ import json
 import time
 from typing import Any
 
-from server.core import label_scope
-from server.core.ch import caller_shaped, get_client, sequential_reads
+from server.core import label_scope, pg
+from server.core.ch import caller_shaped, get_client, sequential_reads, uncounted_in_request
 from server.core.ifc import copied_class
 from server.core.past_time import (
     KIND_LEVELS,
@@ -53,6 +59,7 @@ from server.memory.domain.provenance import fenced_class
 from server.memory.store.record_query import (
     _build_record_query_at,
     hidden_records,
+    judges_writers,
     record_field_states,
     record_heads,
     record_history_start,
@@ -62,8 +69,10 @@ from server.settings import settings
 
 
 def _withheld(row: dict[str, Any], fence: Fence, heads: dict[str, bool]) -> bool:
-    """Whether the fence or the head check drops the record `row` was read for."""
-    if fence.whole or str(row["user_id"]).lower() in fence.users:
+    """Whether the fence or the head check drops the record `row` was read for: the fence
+    by the record's writer (`Fence.drops_writer`), as it drops a memory key."""
+    writer = (str(row["identity_agent"]), str(row["user_id"]), str(row["session_id"]))
+    if fence.drops_writer(*writer):
         return True
     retired = heads.get(str(row["rid"]))
     return retired is None or (retired and not bool(row["retired_now"]))
@@ -134,18 +143,34 @@ def _coverage(
 
 
 async def _history_start(
-    org: str, namespace: str, record_ns: int, fence: Fence, *, held: bool
+    org: str,
+    namespace: str,
+    label: label_scope.LabelScope,
+    record_ns: int,
+    fence: Fence,
+    *,
+    held: bool,
 ) -> HistoryStart:
     """Whether the time asked is before the namespace's record history, and with
     `past_time_retained_from` where that history starts. `held` says the answer serves
     a record: the time asked is then inside the history, and without the setting no
-    statement is sent. Otherwise one statement reads the oldest version of the
-    namespace's records, the records of the fenced users left out. A fence over the
-    whole namespace answers as a history that holds nothing."""
+    statement is sent. Otherwise one statement, uncounted in a request
+    (`uncounted_in_request`), reads the oldest version of the namespace's records that
+    `label` admits, the records of the fenced users left out. A fence over the whole
+    namespace answers as a history that holds nothing. Under the Postgres authority a
+    scope that leaves out a removal first waits at the namespace's delivery barrier for
+    memory rows, or answers 503 PROJECTION_BEHIND."""
     dated = settings.past_time_retained_from
     if fence.whole or (held and not dated):
         return HistoryStart()
-    oldest = await record_history_start(org, namespace, sorted(fence.users))
+    if pg.enabled() and judges_writers(label, namespace):
+        from server.memory.app.search import pg_validation
+
+        # ClickHouse's copy of the writers' rows trails their commits.
+        await pg_validation.admit_review_rows(org, [namespace])
+    # The statement reads past the versions of records the caller may not read.
+    with uncounted_in_request():
+        oldest = await record_history_start(org, namespace, label, sorted(fence.users))
     start = HistoryStart.of(oldest, record_ns)
     return start if dated else HistoryStart(after_asked=start.after_asked)
 
@@ -176,7 +201,9 @@ async def query_at(input: MemoryRecordQueryInput, instants: Instants) -> MemoryR
         served = [r for r in page if not _withheld(r, fence, heads) and str(r["rid"]) not in hidden]
         kept = [str(r["rid"]) for r in served]
         states = await record_field_states(org, namespace, schema, kept) if kept else {}
-        history = await _history_start(org, namespace, instants.record_ns, fence, held=bool(served))
+        history = await _history_start(
+            org, namespace, label, instants.record_ns, fence, held=bool(served)
+        )
     items = [_item(r, states, schema) for r in served]
     return MemoryRecordQueryOutput(
         rows=items,

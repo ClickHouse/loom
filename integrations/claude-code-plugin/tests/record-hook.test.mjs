@@ -17,7 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertMode, hostEnv, withTmpdir } from "./host-env.mjs";
-import { removeSandbox } from "./hook-sandbox.mjs";
+import { UNHURRIED, removeSandbox } from "./hook-sandbox.mjs";
 import { PROMPT_HOOK_ANSWER_MS, RECORDERS, WAITED, mergedAnswer, waitedScripts } from "../hooks/loom-record.mjs";
 import { codeStashPath } from "../lib/after-tool.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
@@ -1710,8 +1710,9 @@ test("a session that ends before the prompt's copy has started leaves no run ope
     // The hook is back and its copy has asked nothing: the begin is on disk all the same.
     assert.deepEqual(runOps(), []);
     assert.equal(withTmpdir(box.tmp, () => readRunState(SESSION)).body.goal, PROMPT.prompt);
-    // The session ends first (an abort right after the prompt): its own copy opens the run and closes it.
-    assert.deepEqual(await runHook("SessionEnd", box, loom.url), { code: 0, stdout: "", stderr: "" });
+    // The gate fixes the order. Give the closing copy time to retry the begin
+    // on a busy host. The deadline itself is tested in run-id-stash.
+    assert.deepEqual(await runHook("SessionEnd", box, loom.url, UNHURRIED), { code: 0, stdout: "", stderr: "" });
     assert.ok(await until(() => runOps().length >= 2), `run ops: ${runOps().join(", ")}`);
     assert.deepEqual(runOps(), ["run.begin", "run.complete"]);
     assert.ok(await until(() => handedOff(box).length === 1), `left behind: ${handedOff(box)}`);
@@ -2700,7 +2701,7 @@ test("a session that went off the record sends no commit made while it was off, 
     const loom = await heldLoom();
     loom.release();
     try {
-      const hookEnv = env(box, loom.url, { LOOM_NAMESPACE_HEALTH: "off" });
+      const hookEnv = env(box, loom.url, { ...UNHURRIED, LOOM_NAMESPACE_HEALTH: "off" });
       // Back on the record, a `git commit` that made nothing: HEAD is still the commit made while off.
       const call = payload("PostToolUse", box, {
         tool_name: "Bash",
@@ -2725,13 +2726,7 @@ test("a session that went off the record sends no commit made while it was off, 
     }
   };
   // A session that never went off sends the commit, and its close the range since the run's start.
-  // Its git reads are bounded (GIT_MS, the close's three in one bound), which a loaded runner
-  // stretches: require a witnessed run.
-  let on;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    on = await sent(false);
-    if (on.report.length && on.close.length) break;
-  }
+  const on = await sent(false);
   assert.deepEqual(on.report, [on.made], "report, went off: false");
   assert.deepEqual(on.close, [on.made], "close, went off: false");
   const off = await sent(true);

@@ -325,7 +325,10 @@ def test_every_handle_is_short_lived_and_never_a_stored_column() -> None:
     handles = {
         purpose
         for path in sorted(Path("server").rglob("*.py"))
-        for purpose in _purposes_passed(path, "seal_handle").values()
+        # A sealed cursor's purpose is the one its caller passes `cursors.seal_bound`.
+        for function in ("seal_handle", "seal_bound")
+        for written, purpose in _purposes_passed(path, function).items()
+        if (path.as_posix(), written) != ("server/core/cursors.py", "purpose")
     }
     assert handles and handles <= set(SHORT_LIVED), handles - set(SHORT_LIVED)
     assert not handles & {c.purpose for c in (*STORED, *STORED_PG)}
@@ -436,6 +439,7 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
     purpose = "org_oidc_connections.client_secret"
     old_root = seal(purpose, "kept")
     old_token = seal("code_repos.token", "ghp")
+    route_key = seal("org_embedding_endpoints.key", "route-key")
     lost = "gAAAA-not-a-token"
     rows = [
         {"org": "acme", "connection_id": "c-1", "client_secret_sealed": old_root},
@@ -466,6 +470,8 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
                 return []  # no governance journal month key here
             # Read in key order from past the cursor: one page holds every row.
             assert args == ("", "") and f"LIMIT {secrets._PG_BATCH}" in sql
+            if "FROM loom.org_embedding_endpoints" in sql:
+                return [{"org": "acme", "role": "served", "key_enc": route_key}]
             if "FROM loom.code_repos" in sql:
                 return repos
             assert "FROM loom.org_oidc_connections" in sql
@@ -496,6 +502,7 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
         keys: 0,
         key: 1,
         repo_key: 1,
+        "loom.org_embedding_endpoints.key_enc": 1,
         "loom.provider_configuration.envelope": 0,
         "loom.provider_configuration.progress": 0,
         "loom.audit_keys.sealed_private": 0,
@@ -515,6 +522,9 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
     monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert unseal(purpose, new, warn=False) == "kept"
     assert unseal("code_repos.token", new_token, warn=False) == "ghp"
+    ((org, role, new_key, read_key),) = written["key_enc"]
+    assert (org, role, read_key) == ("acme", "served", route_key)
+    assert unseal("org_embedding_endpoints.key", new_key, warn=False) == "route-key"
     # With ClickHouse alone there is no table to read.
     monkeypatch.setattr(pg, "enabled", lambda: False)
     assert await secrets.reseal_postgres(dry_run=False) == ({}, {})
@@ -596,9 +606,24 @@ SHORT_LIVED: dict[str, str] = {
         "a worker setup preview's evidence, which the caller holds and registration refuses "
         "after the 300-second evidence age"
     ),
+    "audit-page-cursor": (
+        "the position inside an audit listing's page cursor, which only the caller holds: "
+        "nothing is stored to reseal, and one that does not open is refused with "
+        "CURSOR_INVALID, so the listing is started again"
+    ),
+    "erasure-export-cursor": (
+        "the position inside an erasure export's cursor, which only the caller holds: nothing "
+        "is stored to reseal, and one that does not open is refused, so the export is started "
+        "again"
+    ),
     "memory.list position": (
         "the position inside a memory.list cursor, which only the caller holds: nothing is "
         "stored to reseal, and a cursor sealed under a root no longer configured is refused "
+        "with VALIDATION_FAILED, so the list is started again"
+    ),
+    "memory.list mirror position": (
+        "the position inside a memory.list mirror cursor, which only the caller holds: nothing "
+        "is stored to reseal, and a cursor sealed under a root no longer configured is refused "
         "with VALIDATION_FAILED, so the list is started again"
     ),
     "memory.changes position": (

@@ -69,6 +69,7 @@ from tests.unit.test_labelled_row_rewrites import (
     _run_read,
     _set,
     _signed_in,
+    settling_heads,
 )
 from tests.unit.test_labelled_row_rewrites import recorded as recorded  # the fixture
 from tests.unit.test_labelled_row_rewrites import store as store  # the fixture
@@ -120,6 +121,7 @@ def table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -
     monkeypatch.setattr(instances, "fleet_at_cached", at_build)
     monkeypatch.setattr(memory_reads, "heads_by_ids", heads_from(mr.get_by_id))
     monkeypatch.setattr(memory_reads, "heads_by_ids_for_write", heads_from(mr.get_by_id))
+    monkeypatch.setattr(memory_reads, "settling_heads_by_ids", settling_heads)
     app._TOTALS.pop((ORG, NS))
     return ch
 
@@ -723,7 +725,7 @@ async def test_a_moved_decisions_labelled_ask_is_erased_with_its_label_in_the_mi
 
         monkeypatch.setattr(move_store, "copy_rows", filing)
     await decision_moves._copy_keyed(
-        ORG, OLD, [row["memory_id"]], from_store=COLLECTION, to_store=MIRROR, scope=""
+        ORG, OLD, [row["memory_id"]], from_store=COLLECTION, to_store=MIRROR, to_key=OLD, scope=""
     )
     assert moved.read == [(naming.shadow_of(COLLECTION), R_SET)]
     assert moved.labels() == [(MIRROR, ("r#5",), R_SET)]
@@ -753,7 +755,7 @@ async def test_an_ask_filed_on_a_moved_decisions_copy_keeps_the_label_its_write_
     there = _ask(COLLECTION, "r2", input_namespaces=["q#5"], label_set_id=q_set)
     await ch.insert(domain.TABLE, [row, there])
     await decision_moves._copy_keyed(
-        ORG, OLD, [row["memory_id"]], from_store=MIRROR, to_store=COLLECTION, scope=""
+        ORG, OLD, [row["memory_id"]], from_store=MIRROR, to_store=COLLECTION, to_key=OLD, scope=""
     )
     assert moved.labels() == [(COLLECTION, ("r#5",), R_SET)]
     assert moved.read == [
@@ -780,7 +782,13 @@ async def test_a_move_of_an_ask_whose_set_no_shadow_holds_fails_and_records_noth
     await ch.insert(domain.TABLE, [row])
     with pytest.raises(namespace_labels.LabelStateUnavailable):
         await decision_moves._copy_keyed(
-            ORG, OLD, [row["memory_id"]], from_store=COLLECTION, to_store=MIRROR, scope=""
+            ORG,
+            OLD,
+            [row["memory_id"]],
+            from_store=COLLECTION,
+            to_store=MIRROR,
+            to_key=OLD,
+            scope="",
         )
     assert moved.carried == []
     assert moved.read == [(naming.shadow_of(COLLECTION), R_SET), (naming.shadow_of(MIRROR), R_SET)]

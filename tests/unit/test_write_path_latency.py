@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.llm.embedding_route import Stored
 from server.memory.app import after_write
 from server.memory.app import set_commit as set_commit
 from server.memory.app import update as update_mod
@@ -599,10 +600,17 @@ class _OneCallEmbedder:
 @pytest.mark.asyncio
 async def test_value_and_key_embed_in_one_round_trip() -> None:
     e = _OneCallEmbedder()
-    value, key, _ = await update_mod._embed_value_and_key(e, "value text", "deploy day")
+    stored = Stored("o", "ns")
+    value, key, _ = await update_mod._embed_value_and_key(
+        e, "value text", "deploy day", stored=stored
+    )
     assert e.calls == [["value text", "deploy day"]] and value and key
 
-    assert await update_mod._embed_value_and_key(e, "v", "") == ([0.1, 0.2, 0.3], [], [])
+    assert await update_mod._embed_value_and_key(e, "v", "", stored=stored) == (
+        [0.1, 0.2, 0.3],
+        [],
+        [],
+    )
     assert e.calls == [["value text", "deploy day"], ["v"]]
 
 

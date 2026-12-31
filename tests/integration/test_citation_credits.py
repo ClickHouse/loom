@@ -22,6 +22,7 @@ import httpx
 import pytest
 
 from server.knowledge.store import citation_credits as store
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration import _in_process
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
@@ -380,9 +381,12 @@ def test_an_erasure_takes_the_credits_of_its_scope_and_leaves_the_others(
     everyone = sorted((ns, f"human:{email}") for ns in (kb.ns, kb.other) for email in (ada, bo))
     assert wait_until(lambda: actors() == everyone or None, description="four credits")
 
+    # Each receipt withholds its counts from its signed-in caller; the ledger row keeps them.
     receipt = kb.erased("user_id", ada)
-    assert receipt["census"][store.TABLE] == 0, receipt["census"]
+    erasure_counts.withheld(receipt)
+    assert erasure_counts.ledger_census(ch_client, receipt["erasure_id"])[store.TABLE] == 0
     assert actors() == sorted((ns, f"human:{bo}") for ns in (kb.ns, kb.other))
     receipt = kb.erased("namespace", kb.other)
-    assert receipt["census"][store.TABLE] == 0, receipt["census"]
+    erasure_counts.withheld(receipt)
+    assert erasure_counts.ledger_census(ch_client, receipt["erasure_id"])[store.TABLE] == 0
     assert actors() == [(kb.ns, f"human:{bo}")]

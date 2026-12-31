@@ -11,7 +11,8 @@ Covers:
     gate), aggregate result shaping, empty→None.
   * write_derived_facts (write leg) — per-occurrence row build:
     category canonicalization, subject default, numeric coercion, occurred_at
-    fallback, the per-memory cap, and the empty-derived no-op.
+    fallback, the per-memory cap, the empty-derived no-op, and the content hash of
+    the memory row each fact was stated beside.
 """
 
 from __future__ import annotations
@@ -21,11 +22,12 @@ from typing import Any
 
 import pytest
 
+from server.core.hashing import sha256_value
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.app import retrieval as ms
 from server.memory.domain.search_parsing import expand_predicate_class
 from server.memory.store.sql import probationary_sql
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
 # ----------------------------------------------------------------------
 # Read leg — fetch_derived_aggregate
@@ -49,7 +51,8 @@ async def _agg_where(**kw) -> tuple[str, dict[str, Any]]:
     return the captured (agg_sql, params) so we can assert the WHERE shape.
     predicate is omitted so no verb-synonym LLM call fires."""
     ch = _GrabCH([[{"cnt": 0}]])
-    out = await ms.fetch_derived_aggregate(ch, org="dev", namespace="ns", **kw)
+    bound = {"session_id": None, "session_ids": [], **kw}
+    out = await ms.fetch_derived_aggregate(ch, org="dev", namespace="ns", **bound)
     assert out is None  # cnt==0 path
     return ch.calls[0]
 
@@ -141,7 +144,9 @@ async def test_aggregate_result_shaping_count_sum_and_span() -> None:
         },
     ]
     ch = _GrabCH([[agg_row], items])
-    out = await ms.fetch_derived_aggregate(ch, org="dev", namespace="ns", subject="user")
+    out = await ms.fetch_derived_aggregate(
+        ch, org="dev", namespace="ns", subject="user", session_id=None, session_ids=[]
+    )
     assert out is not None
     assert out["count"] == 3
     assert out["sum"] == 540.0
@@ -153,7 +158,9 @@ async def test_aggregate_result_shaping_count_sum_and_span() -> None:
 @pytest.mark.asyncio
 async def test_empty_match_returns_none() -> None:
     ch = _GrabCH([[{"cnt": 0}]])
-    out = await ms.fetch_derived_aggregate(ch, org="dev", namespace="ns")
+    out = await ms.fetch_derived_aggregate(
+        ch, org="dev", namespace="ns", session_id=None, session_ids=[]
+    )
     assert out is None
 
 
@@ -208,7 +215,9 @@ async def test_aggregate_predicate_in_list_includes_class_verbs() -> None:
     from server.memory.domain.search_text import canonicalize_verb
 
     ch = _GrabCH([[{"cnt": 0}]])
-    out = await ms.fetch_derived_aggregate(ch, org="dev", namespace="ns", predicate="spent")
+    out = await ms.fetch_derived_aggregate(
+        ch, org="dev", namespace="ns", predicate="spent", session_id=None, session_ids=[]
+    )
     assert out is None
     sql, params = ch.calls[0]
     assert "predicate IN {verbs:Array(String)}" in sql
@@ -228,7 +237,13 @@ async def test_aggregate_predicate_in_list_is_the_given_verbs_and_the_class() ->
     spend = canonicalize_verb("spend")
     ch = _GrabCH([[{"cnt": 0}]])
     await ms.fetch_derived_aggregate(
-        ch, org="dev", namespace="ns", predicate="spent", verbs=[spend, "splurg"]
+        ch,
+        org="dev",
+        namespace="ns",
+        predicate="spent",
+        verbs=[spend, "splurg"],
+        session_id=None,
+        session_ids=[],
     )
     _sql, params = ch.calls[0]
     assert set(params["verbs"]) == {spend, "splurg"} | expand_predicate_class(spend)
@@ -237,6 +252,10 @@ async def test_aggregate_predicate_in_list_is_the_given_verbs_and_the_class() ->
 # ----------------------------------------------------------------------
 # Write leg — write_derived_facts
 # ----------------------------------------------------------------------
+
+# The ids of two memory rows the entries of a write wrote.
+_ROW_ID = "00000000-0000-0000-0000-0000000000e1"
+_OTHER_ROW_ID = "00000000-0000-0000-0000-0000000000e2"
 
 
 class _InsertCH:
@@ -297,6 +316,136 @@ async def test_write_canonicalizes_category_and_predicate() -> None:
     assert r["numeric_value"] == 540.0  # str coerced to float
     assert r["memory_key"] == "k1"
     assert r["user_id"] == "alice"
+
+
+@pytest.mark.asyncio
+async def test_write_stamps_each_fact_with_the_hash_of_the_row_its_entry_wrote() -> None:
+    """Each fact carries the content hash of the memory row its entry wrote, which a
+    redaction of that text deletes it by. An entry's facts share its hash, and a result
+    that names no row (no id, no version or neither) stamps none: an operand stated
+    beside no stored text."""
+    from server.memory.app.triple_projections import write_derived_facts
+
+    operands = [{"predicate": "buy", "object": o} for o in ("bike", "helmet")]
+    inp = _input_with_derived(operands)
+    for key in ("k2", "k3", "k4", "k5"):
+        value = {"text": key}  # an object, hashed as its row is
+        inp.entries.append(_BulkSetEntry(memory_key=key, value=value, derived=operands[:1]))
+    results = [
+        _BulkSetResult(memory_key="k1", version=11, memory_id=_ROW_ID),
+        _BulkSetResult(memory_key="k2", version=12, memory_id=_OTHER_ROW_ID),
+        _BulkSetResult(memory_key="k3", version=0),
+        _BulkSetResult(memory_key="k4", version=0, memory_id=_ROW_ID),
+        _BulkSetResult(memory_key="k5", version=13),
+    ]
+    ch = _InsertCH()
+    await write_derived_facts(inp, results, ch=ch)
+    [(_table, rows, _settings)] = ch.inserts
+    assert [(r["memory_key"], r["object"], r["content_sha256"]) for r in rows] == [
+        ("k1", "bike", sha256_value("v")),
+        ("k1", "helmet", sha256_value("v")),
+        ("k2", "bike", sha256_value({"text": "k2"})),
+        ("k3", "bike", ""),
+        ("k4", "bike", ""),
+        ("k5", "bike", ""),
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_written_fact_reads_back_with_every_column(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row the writer inserts is stored whole in `loom.derived_facts`, under the
+    content hash of its memory row. Fails when the insert names a column the table lacks
+    or leaves one of the table's columns to its default."""
+    from server.memory.app import triple_projections
+
+    monkeypatch.setattr(triple_projections, "naive_utc_now", lambda: datetime(2024, 3, 4, 5, 6, 7))
+    ch = KeptCH(tmp_path, ddl("derived_facts"))
+    operand = {
+        "subject": "Alice",
+        "predicate": "bought",
+        "object": "trek bike",
+        "category": "Bikes",
+        "numeric_value": "540",
+        "unit": "USD",
+        "occurred_at": "2023-05-01",
+    }
+    inp = _input_with_derived([operand])
+    inp.entries[0] = inp.entries[0].model_copy(update={"confidence": 0.5})
+    await triple_projections.write_derived_facts(
+        inp, [_BulkSetResult(memory_key="k1", version=7, memory_id=_ROW_ID)], ch=ch
+    )
+    [stored] = await ch.query_all("SELECT * FROM loom.derived_facts")
+    assert stored == {
+        "org": "dev",
+        "namespace": "ns",
+        "agent": "a",
+        "user_id": "alice",
+        "memory_key": "k1",
+        "subject": "alice",
+        "predicate": "buy",
+        "object": "trek bike",
+        "category": "bike",
+        "numeric_value": 540.0,
+        "unit": "USD",
+        "occurred_at": datetime(2023, 5, 1),
+        "session_id": "s1",
+        "confidence": 0.5,
+        "created_at": datetime(2024, 3, 4, 5, 6, 7),
+        "content_sha256": sha256_value("v"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_bulk_write_stamps_each_fact_with_the_hash_its_memory_row_stores(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`memory.bulk_set` builds an entry's memory row and its facts from the same entry.
+    Each fact carries the `content_sha256` its row is stored with, for a text value and
+    for an object, and an entry that restates the stored row unchanged writes neither.
+    Fails when the fact writer hashes a value another way than the row builder: a
+    redaction of the row's text then finds none of the facts stated beside it."""
+    from server.memory.app import bulk_set, triple_projections
+    from server.memory.app.extract import handler
+    from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
+
+    repeated = "The pump cost 25."
+    held = {"memory_key": "pump", "memory_id": _ROW_ID, "content_sha256": sha256_value(repeated)}
+    ch = StubCH(lookup_rows=[held])
+    no_delete_in_flight(monkeypatch)
+    wire_stubs(monkeypatch, ch, BatchEmbedder(), [])
+    monkeypatch.setattr(bulk_set, "write_derived_facts", triple_projections.write_derived_facts)
+
+    def entry(key: str, value: Any, bought: str) -> _BulkSetEntry:
+        operand = {"predicate": "bought", "object": bought, "category": "gear"}
+        return _BulkSetEntry(memory_key=key, value=value, derived=[operand])
+
+    await handler.handle_memory_bulk_set(
+        MemoryBulkSetInput(
+            org="test",
+            namespace="personal",
+            agent="cursor",
+            user_id="u",
+            session_id="s",
+            entries=[
+                entry("bike", "I bought a Trek bike.", "trek bike"),
+                entry("trip", {"by": "ferry", "cost": 30}, "ferry ticket"),
+                entry("pump", repeated, "pump"),
+            ],
+        )
+    )
+
+    rows = {r["memory_key"]: r["content_sha256"] for r in ch.rows_for("loom.memory")}
+    assert sorted(rows) == ["bike", "trip"]
+    facts = ch.rows_for("loom.derived_facts")
+    assert [(f["memory_key"], f["object"]) for f in facts] == [
+        ("bike", "trek bike"),
+        ("trip", "ferry ticket"),
+    ]
+    assert [f["content_sha256"] for f in facts] == [rows["bike"], rows["trip"]]
+    assert all(len(sha) == 64 for sha in rows.values())
 
 
 @pytest.mark.asyncio
@@ -403,7 +552,9 @@ async def test_both_statements_keep_only_operands_of_a_memory_that_holds_facts()
     from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
 
     ch = _GrabCH([[{"cnt": 1, "s": 2.0, "a": 2.0}], [{"object": "tea", "numeric_value": 2.0}]])
-    out = await ms.fetch_derived_aggregate(ch, org="dev", namespace="ns", category="drinks")
+    out = await ms.fetch_derived_aggregate(
+        ch, org="dev", namespace="ns", category="drinks", session_id=None, session_ids=[]
+    )
     assert out is not None and out["count"] == 1
     matched = (
         "org = {org:String} AND namespace = {ns:String} AND subject = {subject:String} "
@@ -442,7 +593,9 @@ async def test_the_aggregate_names_the_strictest_class_of_the_memories_it_counts
     counts, under the same test as the operands, so the items' text takes the strictest;
     a memory that names no class counts as copied."""
     ch = _GrabCH([[{"cnt": 1, "s": 2.0, "source_classes": classes}], [{"object": "tea"}]])
-    out = await ms.fetch_derived_aggregate(ch, org="dev", namespace="ns", category="drinks")
+    out = await ms.fetch_derived_aggregate(
+        ch, org="dev", namespace="ns", category="drinks", session_id=None, session_ids=[]
+    )
     assert out is not None and out["source_class"] == served
     sql, _ = ch.calls[0]
     live = sql.removesuffix(") SETTINGS use_skip_indexes = 0").split(
@@ -461,7 +614,13 @@ async def test_only_a_read_for_memory_ask_leaves_out_a_memory_on_probation(
     nobody attested, or names its class, or when any other read leaves them out."""
     ch = _GrabCH([[{"cnt": 1, "s": 2.0, "source_classes": ["asserted"]}], [{"object": "tea"}]])
     await ms.fetch_derived_aggregate(
-        ch, org="dev", namespace="ns", category="drinks", probation=probation
+        ch,
+        org="dev",
+        namespace="ns",
+        category="drinks",
+        probation=probation,
+        session_id=None,
+        session_ids=[],
     )
     held = f" AND NOT {probationary_sql()})"
     scalars, items = (sql for sql, _ in ch.calls)
@@ -509,7 +668,14 @@ async def test_an_aggregate_for_memory_ask_counts_no_memory_on_probation(
         *_memory("fetched_tea", "external", attested_sha),
     )
     out = await ms.fetch_derived_aggregate(
-        ch, org="o", namespace="n", agent="a", category="drinks", probation=probation
+        ch,
+        org="o",
+        namespace="n",
+        agent="a",
+        category="drinks",
+        probation=probation,
+        session_id=None,
+        session_ids=[],
     )
     assert out is not None
     assert (out["count"], out["sum"], out["source_class"]) == (count, 2.0 * count, served)

@@ -26,11 +26,12 @@ flowchart LR
     N --> W
     W -->|"after the answer"| Q["the process's read batch"]
     Q -->|"one sender, one insert a table each half second"| T["loom.read_receipts"]
-    Q -->|"a private answer"| P["loom.read_receipts_private"]
+    Q -->|"a private answer, or an item under a reserved name"| P["loom.read_receipts_private"]
 ```
 
-An answer that read a mirror, ran or noted under private work or carried an item under a
-reserved name writes its rows to `loom.read_receipts_private` instead
+An answer that read a mirror or ran or noted under private work writes its rows to
+`loom.read_receipts_private` instead, and any other answer files there each item it
+carried under a reserved name, such as a derived shadow's
 ([the private store](#the-private-store)). Both stores keep a receipt for
 `retention_read_receipts_days` ([retention](#retention)).
 
@@ -187,7 +188,7 @@ so one id can name several bodies. A `code_unit` row's `content_sha256` is the h
 the body the answer carried (`body_hash`, the hash of the defining chunk's text), which
 tells those apart, and is empty for a `code.ask` citation, which carries none. Its path
 is not stored: a path is content of the repository, and the id names the unit without
-it. A unit under a code store's reserved name sends its answer to the private store
+it. A unit under a code store's reserved name has its receipt in the private store
 ([the private store](#the-private-store)).
 
 ### Live legs
@@ -382,10 +383,11 @@ holds no row for a document's address, also when a memory's key equals that addr
 
 ## The private store
 
-Three kinds of answer write their rows to `loom.read_receipts_private`, never to
+Two kinds of answer write all their rows to `loom.read_receipts_private`, never to
 `loom.read_receipts` (`is_private_answer` in `server/memory/app/read_receipts.py`):
 
-- **A request that runs a mirror leg**, for every item of its answer, a memory row or an
+- **A request that reads a mirror**: one that runs a mirror leg, or whose answer carries
+  an item under a mirror's name, for every item of its answer, a memory row or an
   ordinary document included
   ([access follows the source](document-sources.md#the-mirror): what a marked request
   writes may depend on what a mirror holds). With auth on, that is every request of
@@ -397,18 +399,24 @@ Three kinds of answer write their rows to `loom.read_receipts_private`, never to
   source.
 - **An answer made under private work** (`public_diagnostics()` false), and one whose
   read noted a revision under private work.
-- **An answer that carries an item under a reserved name**: a mirror's, a code store's,
-  a derived shadow's (`<namespace>~derived`, [labels](labels.md)) or the org layer's
-  (`_org`, [team vocabulary](team-vocabulary.md)). The ordinary table
-  refuses such a row (`ordinary_namespaces_only`, the reserved forms of
-  `naming.not_reserved_sql`), and with it every row of the insert it arrived in; the
-  private table has no such check.
 
-An answer goes whole to one store, so one request's rows are never split between them.
-An answer that carries an item under a reserved name beside ordinary items therefore
-files those ordinary items in the private store too, and every reader of the ordinary
-table ([reading the table](#reading-the-table): `run.reliance`, `run.revision_runs`,
-`run.compare_revisions`, a copy rule's `served_to`) misses those reads. A private row holds no content hash: `content_sha256` is empty, since a hash of a short
+Any other answer files each item by the name it is stored under (`_shares`), whatever
+else the answer carries. An item under a reserved name, a code store's, a derived
+shadow's (`<namespace>~derived`, [labels](labels.md)) or the org layer's (`_org`,
+[team vocabulary](team-vocabulary.md)), goes to the private store: the ordinary table
+refuses such a row (`ordinary_namespaces_only`, the reserved forms of
+`naming.not_reserved_sql`), and with it every row of the insert it arrived in, and the
+private table has no such check. Every other item goes to the ordinary table. So whether
+an answer also carried a shadow's row, which some readers of the namespace do not read,
+does not move its ordinary rows' receipts: every reader of the ordinary table counts them
+([reading the table](#reading-the-table): `run.reliance`, `run.revision_runs`,
+`run.compare_revisions`, a copy rule's `served_to`, the `pin` section of
+`curator.status`). Such an answer's rows are split between the two stores: the read batch
+queues each store's share on that store's queue, and a read `audit_reads_required` covers
+commits the private store's share first, then the ordinary table's, each a waited insert
+of its own, so a refusal the private store causes leaves no row in the ordinary table.
+
+A private row holds no content hash: `content_sha256` is empty, since a hash of a short
 mirrored message would let anyone who holds the row test a guessed text. A note made
 under private work is kept, and the answer it was made for goes whole to the private
 store, so a private answer's rows name the revisions its read held, as an ordinary
@@ -1760,7 +1768,8 @@ The handler is `server/insights/app/session_receipt.py`.
   at 40 to 60 bytes a row, over the default 190 days. Whole monthly parts drop, so the
   table peaks a sixth higher, at about 221 days of rows (9.5 billion rows, 380 to 570
   GB), just before a month's parts drop. The reader indexes add a few bytes a row. The
-  private store holds the rows of private answers alone.
+  private store holds the rows of private answers and of items under a reserved name
+  alone.
 - **A list read** writes a row for each entry it lists: up to 1,000 for a `memory.list`
   page and 500 for a `knowledge.list` page. A busy listing loop fills the read batch's
   queue faster than recalls do, and past its bound an answer's rows are dropped as any
@@ -1789,12 +1798,16 @@ bearer. Such a deployment still verifies a bearer it is sent, and covers that re
 deployment does. At `off`, the default, every
 read queues its receipts after the answer as [cost](#cost) describes.
 
-A covered read builds its rows as any read does, then sends them as one waited async
-insert under a majority quorum (`receipt_commit.commit_receipts`,
-`store.insert_committed`): `async_insert = 1` with `wait_for_async_insert = 1`, the
-buffer written `audit_receipt_commit_ms` after its first read joined it
-(`async_insert_use_adaptive_busy_timeout = 0`), `insert_quorum = 'auto'`,
-`insert_quorum_parallel = 1` and a 5-second `insert_quorum_timeout`. The async-insert
+A covered read builds its rows as any read does, then sends each store's share, the
+private store's first, as one waited async insert under a majority quorum
+(`receipt_commit.commit_receipts`, `store.insert_committed`): `async_insert = 1` with
+`wait_for_async_insert = 1`, the buffer written `audit_receipt_commit_ms` after its first
+read joined it (`async_insert_use_adaptive_busy_timeout = 0`), `insert_quorum = 'auto'`,
+`insert_quorum_parallel = 1` and a 5-second `insert_quorum_timeout`. An answer whose rows
+all go to one store sends one insert, and one whose items are split between the stores
+([the private store](#the-private-store)) sends two: when the second is not committed the
+read is refused, and the private store keeps the first share's rows of the answer the
+server built. The async-insert
 buffer on each ClickHouse server is the group commit. ClickHouse keys a buffer by the
 insert's settings, leaving out its `log_comment`, query id and deduplication token, so
 the commit sends no setting that differs between callers: no quota key. Every process's
@@ -1803,12 +1816,12 @@ most `1000 / audit_receipt_commit_ms` parts a second per server (20 at the defau
 50 ms), whatever the read rate or the number of Loom processes. The wait is fixed
 because ClickHouse's adaptive one writes a part for each insert while they arrive
 further apart than its shortest wait. Inserts with other settings go to another buffer,
-so the read batch's rows never share a covered read's part. The commit is a statement
+so the read batch's rows never share a covered read's part. Each commit is a statement
 of the request: it carries the op's query tag and counts in the request's ledger row.
 Under a reply budget the commit runs when the transport has fitted the reply, before it
 sends it (`flush_deferred`), so a read cut to its budget commits the rows of the items
-it kept and is refused as a direct read is. The ledger row's `latency_ms` counts the
-commit's wait on both paths, served or refused.
+it kept and is refused as a direct read is. The ledger row's `latency_ms` counts each
+commit's wait on both paths, served or refused: two for a split answer.
 
 What acknowledges the commit depends on where the receipt tables live:
 
@@ -1949,7 +1962,7 @@ When reads answer and this returns nothing, the server log says why:
 | Log line                                                              | Meaning                                                                                                                                                                                                                                             |
 | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `read receipts not written: a live replica is older than migration …` | A replica of an older build still serves. The line carries the answers not recorded since the process started, or says the read was refused for a read `audit_reads_required` covers.                                                               |
-| `read receipts not written: no recent read of the replica list`       | The process's heartbeat has no recent read of the list of live replicas. The line carries the answers not recorded since the process started, or says the read was refused for a read `audit_reads_required` covers.                                |
+| `read receipts not written: no recent read of the replica list`       | The process has no recent read of the list of live replicas. The line carries the answers not recorded since the process started, or says the read was refused for a read `audit_reads_required` covers.                                            |
 | `loom.read_receipts rows dropped past the queue bound`                | The store is slower than the reads. The line carries the rows dropped since the process started. `loom.read_receipts_private` has a line of its own.                                                                                                |
 | `loom.read_receipts insert failed`                                    | An insert failed. The line carries the inserts failed since the process started, the rows this insert lost and the error. `loom.read_receipts_private` has a line of its own.                                                                       |
 | `read-receipt note failed`                                            | A note raised. The read answered, and that revision was not noted.                                                                                                                                                                                  |
@@ -2140,7 +2153,12 @@ end-user token for them carries the subject `user:<id>`, which a row stores as i
   not), an account whose verified contact email it is, a grant written under it (revoked
   included), or a `request` row of the op ledger whose subject it is with no
   `impersonated_by`, the trace an operator-minted user token leaves
-  (`aliases.held_by_loom_principal`). Under the Postgres authority the grants, the accounts
+  (`aliases.held_by_loom_principal`). The grant and the `request` row are matched by the
+  bare address: a grant written under `user:<address>` and the `request` rows of an
+  end-user token (`subject` = `user:<address>`) do not make the address a Loom principal,
+  so a person erasure deletes that end user's read records and scrubs its ledger rows,
+  while its `user:<address>` grants stay until a user erasure of the address. Under the
+  Postgres authority the grants, the accounts
   and their links are read from their Postgres heads, which hold every grant written and
   every link made or dropped since the copy, and a non-ASCII capital folds there as it does
   in ClickHouse. Until the grants' and the links' copies have passed the check cannot be
@@ -2578,10 +2596,10 @@ removed answer answers as missing.
   (`server/operations/receipt_census.py`) with its reason;
   `test_every_content_op_writes_receipts_or_names_why_not` in
   `tests/unit/test_read_receipts.py` checks the registry against both.
-- A request that runs a mirror leg, an answer made under private work and an answer
-  that carries an item under a reserved name write their receipts to
-  `loom.read_receipts_private` alone, with no content hash, under the reader any other
-  receipt of the request would name.
+- A request that reads a mirror, and an answer made or noted under private work, write
+  all their receipts to `loom.read_receipts_private`; any other answer writes there only
+  its items under a reserved name. A private row holds no content hash and names the
+  reader any other receipt of the request would name.
 - Over MCP the session's run labels every receipted read, not every call of one: a
   read whose input takes no `run_id`, or whose `run_id` names the run it reads, is in
   `_LABELLED_READS`, and

@@ -49,6 +49,7 @@ from tests.unit.test_memory_set_verdict import (
     _Embedder,
     _existing_row,
     _input,
+    _kept_version,
     _peer,
     _wire,
 )
@@ -70,6 +71,9 @@ def _tables(ch: Any) -> list[str]:
 
 async def _steps_ran() -> None:
     await after_write.drain(timeout_s=2.0)
+    # A step that ended before the drain leaves it nothing to wait for, so it returns at
+    # once, before that step's done callbacks (its admission's release) ran.
+    await asyncio.sleep(0)
 
 
 def _heads(monkeypatch, ch: Any, *stored: MemoryRow) -> None:
@@ -498,6 +502,45 @@ async def test_a_failure_after_the_insert_still_judges_the_stored_row(
     await _steps_ran()
     assert _tables(ch) == ["loom.memory", "loom.memory_embeddings"]
     assert len(calls.check) == 1
+    assert outcomes == ["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_late_merge_bumps_the_shared_row_when_the_writer_holds_a_kept_version_of_it(
+    monkeypatch,
+) -> None:
+    """The row, stored in the namespace, merged into the shared row after the answer, and
+    the read of its canonical answers the writer's kept version of it. Fails when the
+    evidence takes the name of that read: the kept version would be reinforced by a write
+    that restated the shared row."""
+    ch, calls = _wire(monkeypatch, _duplicate("merge"))
+    _heads(monkeypatch, ch, _kept_version())
+    marks = _judged(monkeypatch)
+    await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    assert len(marks) == 1
+    bumps = [(u["namespace"], u["memory_id"], u["event_type"]) for u in calls.usage]
+    assert bumps == [("personal", _PEER_ID, "evidence")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent", [{}, {"sensitivity": "high"}], ids=["embedded", "high"])
+async def test_a_write_that_waits_and_whose_receipt_fails_counts_once(
+    monkeypatch, sent: dict[str, str]
+) -> None:
+    """Fails when a stored row whose audit receipt failed counts its result beside the
+    `error` of the failed request."""
+    _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    outcomes: list[str] = []
+    for module in (set_commit, write_mod):
+        monkeypatch.setattr(module, "count_write", outcomes.append)
+
+    async def fails(*_: Any, **__: Any) -> None:
+        raise RuntimeError("the receipt failed")
+
+    monkeypatch.setattr("server.observability.audit.emit_strict", fails)
+    with pytest.raises(BackendUnavailableError):
+        await write_mod.handle_memory_set(_input(wait_for_verdict=True, **sent))
     assert outcomes == ["error"]
 
 
@@ -988,7 +1031,7 @@ def _stored_beside_a_peer(monkeypatch, ch: Any) -> Any:
         return row
 
     async def query_all(sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
-        if "SELECT DISTINCT agent, user_id, session_id, memory_key" in sql:
+        if "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key" in sql:
             return [row for row in ch.heads.values() if row["memory_id"] in params["ids"]]
         if "FROM loom.memory_embeddings FINAL" in sql:
             newest = {identity_key(d): d for d in sorted(_documents(ch), key=_version)}
@@ -1166,6 +1209,53 @@ async def test_a_step_that_fails_before_its_document_queues_the_row_for_the_work
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("served", [True, False], ids=["served", "held"])
+async def test_an_org_whose_route_holds_its_text_embeds_before_it_answers(
+    monkeypatch, served: bool
+) -> None:
+    """An org whose embedding route keeps its text from the deployment's provider
+    (fallback off) embeds a new key before the answer: a held embed refuses the write with
+    nothing stored, and a served one answers its verdict as a write that waits does. An
+    org whose route falls back answers first (`test_a_new_key_answers_pending_once...`)."""
+    from server.core.errors import EmbeddingRouteHeld
+    from server.llm.embedding_route import Route
+    from tests.unit.switch_state import routes_read_now
+
+    route = Route(
+        org="test",
+        base_url="https://embed.test.example/v1",
+        key="k",
+        key_lost=False,
+        fallback=False,
+        concurrency=4,
+        spaces=frozenset(),
+        generation=1,
+        held=False,
+        admitted_host="",
+        admitted_private=False,
+        admitted_ranges=(),
+    )
+    routes_read_now({"test": route})
+    ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    if not served:
+
+        class _Held(_Embedder):
+            async def embed(self, _text: str) -> list[float]:
+                raise EmbeddingRouteHeld("the org's embedding route is held", hold_s=30)
+
+        monkeypatch.setattr("server.memory.app.write.get_embedder", lambda: _Held())
+        with pytest.raises(EmbeddingRouteHeld):
+            await write_mod.handle_memory_set(_new())
+        await _steps_ran()
+        assert ch.inserts == [] and calls.check == []
+        return
+    out = await write_mod.handle_memory_set(_new())
+    assert (out.conflict_verdict, out.status) == ("clear", "active")
+    assert _tables(ch) == ["loom.memory", "loom.memory_embeddings"]
+    assert len(calls.check) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_step_that_fails_after_its_document_leaves_the_row_unjudged(monkeypatch) -> None:
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     outcomes = _counted(monkeypatch)
@@ -1293,7 +1383,7 @@ def test_only_an_ordinary_write_answers_before_its_verdict(write: Any) -> None:
     assert not set_after_answer.answers_before_verdict(write)
 
 
-def test_under_postgres_a_write_over_a_profile_section_waits_for_its_verdict(
+def test_under_postgres_a_write_of_a_profile_section_waits_for_its_verdict(
     monkeypatch,
 ) -> None:
     """Its commit waits for its publication, the search document included, which the step
@@ -1301,21 +1391,25 @@ def test_under_postgres_a_write_over_a_profile_section_waits_for_its_verdict(
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     write = _write()
     write.memory_row = {"memory_type": "semantic", "sensitivity": "normal"}
-    write.existing = NS(memory_type="semantic")
+    write.existing = None
     assert set_after_answer.answers_before_verdict(write)
-    write.existing = NS(memory_type="profile")
+    write.memory_row = {"memory_type": "profile", "sensitivity": "normal"}
     assert not set_after_answer.answers_before_verdict(write)
 
 
 def test_under_postgres_a_keys_next_value_waits_for_its_verdict(monkeypatch) -> None:
-    """Fails when a write over a live head answers before its verdict under Postgres, where
-    only a new key answers at its commit; a deleted head counts as none."""
+    """Fails when a write served a live version of its key answers before its verdict under
+    Postgres, where only a new key answers at its commit; or when a head the caller is not
+    served counts as one, as a deleted head does not: its answer would tell the caller a
+    version it cannot read exists."""
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     write = _write()
     write.memory_row = {"memory_type": "semantic", "sensitivity": "normal"}
-    write.existing = NS(memory_type="semantic")
     write.head = _existing_row()
+    write.existing = write.head
     assert not set_after_answer.answers_before_verdict(write)
+    write.existing = None
+    assert set_after_answer.answers_before_verdict(write)
     write.head = _existing_row().model_copy(update={"tombstoned_at": _NOW})
     assert set_after_answer.answers_before_verdict(write)
 
@@ -1976,8 +2070,8 @@ def _under_postgres(monkeypatch) -> _Authority:
 async def test_under_postgres_a_new_key_answers_at_its_commit(monkeypatch) -> None:
     """The row is committed with its receipt, owing a search document with no vectors
     staged, and the answer waits neither for the lanes nor for the embedder. The step then
-    embeds the row, waits for its memory row's publication alone (the lanes hold the
-    document for it, so no stub of theirs lands over it), writes its document from the
+    embeds the row while it waits for its memory row's publication alone (the lanes hold
+    the document for it, so no stub of theirs lands over it), writes its document from the
     authority's head and checks the rows written before its own, reading them itself."""
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     authority = _under_postgres(monkeypatch)
@@ -2009,6 +2103,56 @@ async def test_under_postgres_a_new_key_answers_at_its_commit(monkeypatch) -> No
     [check] = calls.check
     written_s = calendar.timegm(row["updated_at"].utctimetuple())
     assert check["inserted"] == (written_s, out.version) and check["candidate_rows"] is None
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_step_reads_its_rows_publication_from_its_due_time_on(
+    monkeypatch,
+) -> None:
+    """The step reads whether its row is published beside its embed, a poll after the
+    delivery comes due and a poll apart from then on, and not again before its document:
+    with the lanes publishing 90 ms after the due time, four reads. Fails when the wait
+    reads from the step's start, when no lane can have published the row, or when the step
+    waits again before its document."""
+    from tests.unit.clock_fake import ManualClock, idle_time
+
+    _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    publish, wait = pg_publish.publish, pg_publish.own_write_published
+    authority = _under_postgres(monkeypatch)
+    clock = ManualClock(t=1000.0)
+    due: list[float] = []
+    reads: list[float] = []
+
+    async def at_commit(_committed: Any, *, wait: bool) -> None:
+        due[:] = [clock.monotonic() + pg_memory.DUE_AFTER_S]
+        committed = NS(seqs=[("o", "n", 1)], deadline=clock.monotonic() + 30, due=due[0])
+        await publish(committed, wait=wait)
+
+    async def owing(_seqs: Any, targets: int) -> bool:
+        if targets == pg_memory.MEMORY_ROW:
+            reads.append(clock.monotonic() - due[0])
+        return clock.monotonic() < due[0] + 0.09
+
+    embed = set_after_answer._set_embed
+
+    async def provider(w: Any, embedder: Any) -> None:
+        await asyncio.sleep(0.5)
+        await embed(w, embedder)
+
+    monkeypatch.setattr(pg_publish, "publish", at_commit)
+    monkeypatch.setattr(pg_publish, "own_write_published", wait)
+    monkeypatch.setattr(pg_publish, "time", NS(monotonic=clock.monotonic))
+    monkeypatch.setattr(pg_memory, "owing", owing)
+    monkeypatch.setattr(settings, "pg_delivery_enabled", True)
+    monkeypatch.setattr(settings, "pg_publish_interval_ms", 100)
+    monkeypatch.setattr(set_after_answer, "_set_embed", provider)
+    with idle_time(asyncio.get_running_loop(), clock):
+        await write_mod.handle_memory_set(_new())
+        await _steps_ran()
+    poll = pg_publish.POLL_S
+    assert reads == pytest.approx([poll, 2 * poll, 3 * poll, 4 * poll])
+    [document] = authority.documents
+    assert document["embedding_dim"] == 4
 
 
 @pytest.mark.asyncio
@@ -2057,4 +2201,5 @@ async def test_under_postgres_a_row_replaced_before_its_document_is_owed_nothing
     queued = _queued(monkeypatch)
     await write_mod.handle_memory_set(_new())
     await _steps_ran()
-    assert authority.order == [] and queued == []
+    # The publication was waited for beside the embed, before the step read the head.
+    assert authority.order == ["published"] and queued == []

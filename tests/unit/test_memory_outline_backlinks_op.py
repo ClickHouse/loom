@@ -126,6 +126,44 @@ async def test_outline_composes_counts_sessions_hubs_communities_and_profile(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("explain", [False, True], ids=["lean", "whole"])
+async def test_the_outline_s_type_names_are_fenced_over_mcp(
+    monkeypatch: pytest.MonkeyPatch, explain: bool
+) -> None:
+    """The outline counts its live rows by memory type in a mapping, over rows of every
+    class and with no class of them. Over MCP each key a writer chose as a type is fenced
+    as data, in the text block and in `structuredContent`, a name shaped like a fence
+    marker inside its block; one of Loom's own type names stays the key as written, so a
+    reader that looks a count up by that name finds it, and every count is the handler's.
+    The handler's answer, which HTTP sends, holds every key as written. Fails when a type
+    a writer chose is a key as written over MCP, when one of Loom's own is fenced, or
+    when a count changes."""
+    from tests.unit.test_untrusted_fence import (
+        _MARKED_NAME,
+        _OWN_TYPE,
+        _WRITER_S_TYPE,
+        _count_name,
+        _mcp_reply,
+    )
+
+    counted = {_WRITER_S_TYPE: 120, _OWN_TYPE: 6, _MARKED_NAME: 2}
+    by_type = [{"memory_type": kind, "c": n} for kind, n in counted.items()]
+    monkeypatch.setattr(
+        "server.core.ch.get_client", lambda: _RoutedCH({"GROUP BY memory_type": by_type})
+    )
+    out = await cur.handle_memory_outline(MemoryOutlineInput(org="o", namespace="n", agent="a"))
+    assert out.rows_by_type == counted
+
+    shown, noted = _mcp_reply(monkeypatch, "memory.outline", out, explain=explain)
+    for sent in shown:
+        assert sent["rows_by_type"] == {
+            _count_name("rows_by_type", kind): n for kind, n in counted.items()
+        }
+        assert sent["rows_by_type"][_OWN_TYPE] == 6
+    assert noted
+
+
+@pytest.mark.asyncio
 async def test_outline_skips_the_profile_read_for_the_dash_user(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -196,7 +234,7 @@ async def test_backlinks_reads_the_six_inverse_sources(
                     "created_at": "2026-09-12",
                 }
             ],
-            "loom.memory_belief_sources": [{"c": 4}],
+            "loom.memory_belief_sources": [{"n": 4}],
             "loom.entity_edge_memories": [
                 {"memory_key": "user_parish_role", "shared": ["parish", "ottawa"]},
                 {"memory_key": "user_retreat", "shared": ["parish"]},
@@ -233,8 +271,9 @@ async def test_backlinks_reads_the_six_inverse_sources(
     # newer version of the same key, so the reads take the latest version only.
     edge_sql = [sql for sql, _ in ch.calls if "loom.operator_edges" in sql]
     assert len(edge_sql) == 2 and all("loom.operator_edges FINAL" in sql for sql in edge_sql)
+    # The evidence count is one read, which judges each link by its latest row.
     [ev_sql] = [sql for sql, _ in ch.calls if "loom.memory_belief_sources" in sql]
-    assert "argMax(tombstoned_at, created_at)" in ev_sql and "HAVING tomb_latest IS NULL" in ev_sql
+    assert "LIMIT 1 BY" in ev_sql
 
 
 @needs_clickhouse
@@ -460,7 +499,7 @@ async def test_backlinks_list_a_link_only_beside_the_items_at_both_its_ends(
             "AND to_key = {key:String}": [link("secret"), link("plan")],
             "AND from_key = {key:String}": [link("summary:s9"), link("notes")],
             "loom.memory_versions": [{"version": 1, "status": "active"}],
-            "loom.memory_belief_sources": [{"c": 2}],
+            "loom.memory_belief_sources": [{"n": 2}],
         }
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)

@@ -127,6 +127,15 @@ def label_of(row: object, namespace: str = "") -> dict[str, Any] | None:
     return {"namespace": stored, **columns}
 
 
+def unread_entry(namespace: str) -> dict[str, Any]:
+    """The label entry of an audit row that stands for rows of `namespace`'s target it could
+    not name, since what it records turns on rows it did not read: an entry of the target's
+    shadow with no label set, whose columns no label scope admits, as an item entry's, so
+    the row is served to no reader."""
+    target = naming.target_of(namespace)
+    return {"namespace": naming.shadow_of(target), **_COLUMNS}
+
+
 def subject_field(*rows: object, namespace: str = "") -> dict[str, list[dict[str, Any]]]:
     """`{FIELD: [...]}` with the label entry of each labelled row of `rows`, once each, for
     a receipt that names those rows: empty when none is labelled, which keeps the labels
@@ -202,9 +211,10 @@ def unnoted() -> Iterator[None]:
 def note(row: object, namespace: str = "") -> None:
     """Note `row`'s label for the audit rows of the current request or worker pass that
     name it (`stored_subject`), when the row is labelled (`label_of`): under its org, its
-    target and each identifier it carries. Nothing outside a request or pass, or inside
-    `unnoted`. A row noted marks the request as one that touched a labelled row
-    (`request_work.note_labelled_row`)."""
+    target and each identifier it carries; inside `request_work.rows_apart`, for each
+    request that takes that block's notes. Nothing outside a request, a pass and such a
+    block, or inside `unnoted`. A row noted marks the request as one that touched a
+    labelled row (`request_work.note_labelled_row`)."""
     label = label_of(row, namespace)
     noted = request_work.row_labels()
     if label is None or noted is None or _unnoted.get():
@@ -270,16 +280,24 @@ def stored_subject(org: str, namespace: str, subject: Any) -> Any:
         subject = {k: v for k, v in subject.items() if k != _RESOURCE}
     if FIELD in subject:
         return subject if subject[FIELD] else {k: v for k, v in subject.items() if k != FIELD}
+    mine = noted_labels(org, namespace, subject)
+    return {**subject, FIELD: mine} if mine else subject
+
+
+def noted_labels(org: str, namespace: str, subject: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The labels the current request noted (`note`) of the rows of `namespace`'s target in
+    `org` that `subject` names by a value, once each: what `stored_subject` gives a subject
+    that sets no `FIELD`, for one that sets it with labels of its own besides."""
     noted = request_work.row_labels()
     if not noted:
-        return subject
+        return []
     target = naming.target_of(namespace)
     mine: list[dict[str, Any]] = []
     for value in sorted(_named(subject, set())):
         for label in noted.get((org, target, value), ()):
             if label not in mine:
                 mine.append(label)
-    return {**subject, FIELD: mine} if mine else subject
+    return mine
 
 
 class _Entries(NamedTuple):

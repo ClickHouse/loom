@@ -66,6 +66,7 @@ import {
   registerNamespace,
   storedToken,
 } from "../api";
+import { heldRole } from "../lib/role";
 import { toast, toastError } from "../components/Toast";
 
 const ORG = "dev";
@@ -82,6 +83,7 @@ function row(namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamespa
     ...over,
   };
 }
+const rolesRead = (...rows: MyNamespaceEntry[]) => Object.assign(rows, { token_roles_read: true });
 const ROWS = [
   row("ns-a"),
   row("ns-b", { role: "writer" }),
@@ -222,6 +224,310 @@ describe("the token form", () => {
     expect(request.namespaces).toEqual([{ namespace: "ns-a", role: "writer" }]);
     expect(request).toMatchObject({ capture_origin: "claude-code" });
     expect(request.namespaces).not.toContain("*");
+  });
+
+  it("clears the old save hint after switching to capture", async () => {
+    vi.mocked(registerNamespace).mockResolvedValueOnce({
+      registered: true,
+      created: true,
+      namespace: "weekly-review",
+      updated_at: "",
+    });
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+    await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Read ns-b" }));
+    await pickOption(/Saves memories to/, /^ns-b$/);
+    vi.mocked(listMine).mockResolvedValueOnce([row("ns-a", { role: "writer" }), row("weekly-review")]);
+    await createNamespaceNamed("weekly-review");
+    const old = "Saves to ns-a now: ns-b is no longer ticked.";
+    expect(await screen.findByText(old, undefined, WAIT)).toHaveAttribute("aria-live", "polite");
+    await userEvent.click(screen.getByRole("radio", { name: "Codex capture" }));
+    expect(savesTo()).toHaveTextContent("weekly-review");
+    expect(savesTo()).not.toHaveAccessibleDescription(old);
+    expect(screen.queryByText(old)).toBeNull();
+    expect(await create()).toMatchObject({
+      namespaces: [{ namespace: "weekly-review", role: "writer" }],
+      saves_to: "weekly-review",
+      capture_origin: "codex",
+    });
+  });
+
+  describe("a delegated standard token", () => {
+    const team = row("team", { role: "jwt", token_role: "viewer" });
+    beforeEach(() => {
+      useStore.setState({
+        whoami: { ...admin, subject: "sa:review", is_service_account: true, delegated: true, namespaces: ["team"] },
+        myNamespaces: [team],
+      });
+      vi.mocked(listMine).mockResolvedValue(rolesRead(team));
+    });
+
+    it.each([false, undefined])(
+      "blocks Everything on an unread role list (%s) until a retry",
+      async (token_roles_read) => {
+        vi.mocked(listMine).mockResolvedValueOnce(Object.assign([{ ...team, token_role: null }], { token_roles_read }));
+        render(<Setup />);
+        const button = await screen.findByRole("button", { name: /Create token/ }, WAIT);
+        await waitFor(() => expect(listMine).toHaveBeenCalledTimes(1), WAIT);
+        expect(button).toBeDisabled();
+        expect(screen.queryByTestId("token-read-scope")).toBeNull();
+        await userEvent.click(screen.getByRole("button", { name: "Retry loading namespaces" }));
+        await waitFor(() => expect(button).toBeEnabled(), WAIT);
+        expect(listMine).toHaveBeenCalledTimes(2);
+        expect(screen.getByTestId("token-read-scope")).toHaveTextContent("team");
+        expect((await create()).namespaces).toEqual(["*"]);
+      },
+    );
+
+    it("keeps the listed choice and lower role across an unread role list", async () => {
+      const direct = row("ns-a", { token_role: "admin" });
+      const adminTeam = { ...team, token_role: "admin" as const };
+      const granted = rolesRead(direct, adminTeam, row("weekly-review", { token_role: "admin" }));
+      vi.mocked(listMine)
+        .mockResolvedValueOnce(rolesRead(direct, adminTeam))
+        .mockResolvedValueOnce(
+          Object.assign(
+            granted.map((r) => ({ ...r, token_role: null })),
+            { token_roles_read: false },
+          ),
+        )
+        .mockResolvedValueOnce(granted);
+      vi.mocked(registerNamespace).mockResolvedValueOnce({
+        registered: true,
+        created: true,
+        namespace: "weekly-review",
+        updated_at: "",
+      });
+      render(<Setup />);
+      await userEvent.click(await screen.findByRole("radio", { name: "Only what you choose" }, WAIT));
+      await userEvent.click(await screen.findByRole("checkbox", { name: "Read team" }, WAIT));
+      await pickOption(/Role on team/i, /^Writer$/);
+      await createNamespaceNamed("weekly-review");
+      await userEvent.click(await screen.findByRole("button", { name: "Retry loading namespaces" }, WAIT));
+      expect(await screen.findByRole("checkbox", { name: "Read weekly-review" }, WAIT)).toBeChecked();
+      expect(registerNamespace).toHaveBeenCalledTimes(1);
+      expect(await create()).toMatchObject({
+        namespaces: [
+          { namespace: "team", role: "writer" },
+          { namespace: "weekly-review", role: "admin" },
+        ],
+        saves_to: "team",
+      });
+    });
+
+    it.each(["everything", "listed"])("uses the mixed parent roles for %s", async (reach) => {
+      const direct = { ...team, namespace: "notes", token_role: "writer" as const };
+      useStore.setState({
+        whoami: {
+          ...admin,
+          subject: "sa:review",
+          delegated: true,
+          is_service_account: true,
+          roles: [],
+          namespaces: ["notes", "team"],
+          ns_roles: { notes: "writer", team: "viewer" },
+        },
+      });
+      vi.mocked(listMine).mockResolvedValue(rolesRead(direct, team));
+      render(<Setup />);
+      const scope = await screen.findByTestId("token-read-scope", undefined, WAIT);
+      expect(await within(scope).findByText("notes", undefined, WAIT)).toBeVisible();
+      if (reach === "everything") {
+        expect(screen.getByTestId("token-saves-nowhere")).toHaveTextContent("only reads");
+        expect((await create()).namespaces).toEqual(["*"]);
+      } else {
+        await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+        await userEvent.click(screen.getByRole("checkbox", { name: "Read notes" }));
+        expect(await create()).toMatchObject({
+          namespaces: [{ namespace: "notes", role: "writer" }],
+          saves_to: "notes",
+        });
+      }
+    });
+
+    it.each([true, false])("uses the collection ceiling only with verified access (%s)", async (verified) => {
+      const notes = { ...team, namespace: "notes", token_role: "writer" as const };
+      const collection = row("col-a", { role: "jwt", kind: "collection", token_role: verified ? "viewer" : null });
+      useStore.setState({
+        whoami: {
+          ...admin,
+          subject: "sa:review",
+          delegated: true,
+          is_service_account: true,
+          roles: [],
+          namespaces: ["notes", "col-a"],
+          ns_roles: { notes: "writer", "col-a": "viewer" },
+        },
+      });
+      vi.mocked(listMine).mockResolvedValue(rolesRead(notes, collection));
+      render(<Setup />);
+      const scope = await screen.findByTestId("token-read-scope", undefined, WAIT);
+      expect(await within(scope).findByText("notes", undefined, WAIT)).toBeVisible();
+      expect(scope).not.toHaveTextContent("any you join later");
+      expect(within(scope).queryByText("col-a") !== null).toBe(verified);
+      if (verified) expect(screen.getByTestId("token-saves-nowhere")).toHaveTextContent("only reads");
+      else expect(savesTo()).toHaveTextContent("notes");
+      expect((await create()).namespaces).toEqual(verified ? ["*"] : ["notes", "*"]);
+    });
+
+    it("shows where the new token writes after retry on an unread inherited role", async () => {
+      const unread = Object.assign([{ ...team, token_role: null }], { token_roles_read: false });
+      const writer = rolesRead({ ...team, token_role: "writer" });
+      useStore.setState({
+        whoami: {
+          ...admin,
+          subject: "sa:review",
+          is_service_account: true,
+          delegated: true,
+          roles: ["writer"],
+          namespaces: ["*"],
+        },
+        myNamespaces: unread,
+      });
+      vi.mocked(listMine).mockResolvedValueOnce(unread).mockResolvedValueOnce(writer);
+      vi.mocked(createToken).mockResolvedValueOnce(
+        created({
+          reads_everything: false,
+          namespaces: ["team"],
+          ns_roles: { team: "writer" },
+          roles: [],
+          saves_to: "team",
+        }),
+      );
+      render(<Setup />);
+      await userEvent.click(await screen.findByRole("button", { name: "Retry loading namespaces" }, WAIT));
+      await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+      await userEvent.click(await screen.findByRole("checkbox", { name: "Read team" }, WAIT));
+      expect(await create()).toMatchObject({ namespaces: [{ namespace: "team", role: "writer" }], saves_to: "team" });
+      expect(await screen.findByTestId("minted-token-scope", undefined, WAIT)).toHaveTextContent("Saves to team.");
+      expect(useStore.getState().myNamespaces?.[0].token_role).toBe("writer");
+    });
+
+    it("includes the named grant in Everything", async () => {
+      render(<Setup />);
+      const scope = await screen.findByTestId("token-read-scope", undefined, WAIT);
+      expect(await within(scope).findByText("team", undefined, WAIT)).toBeVisible();
+      expect((await create()).namespaces).toEqual(["*"]);
+    });
+
+    it("offers the verified role in a list and skips unverified names", async () => {
+      vi.mocked(listMine).mockResolvedValue(
+        rolesRead(team, row("unknown", { role: "jwt" }), row("none", { role: "jwt", token_role: null })),
+      );
+      render(<Setup />);
+      await userEvent.click(await screen.findByRole("radio", { name: "Only what you choose" }, WAIT));
+      await userEvent.click(await screen.findByRole("checkbox", { name: "Read team" }, WAIT));
+      expect(screen.queryByRole("checkbox", { name: /Read (unknown|none)/ })).toBeNull();
+      expect((await create()).namespaces).toEqual([{ namespace: "team", role: "viewer" }]);
+    });
+
+    it("limits the creator's grant to the verified role", async () => {
+      vi.mocked(listMine).mockResolvedValue(rolesRead(row("team", { inherited: true, token_role: "viewer" })));
+      render(<Setup />);
+      await userEvent.click(await screen.findByRole("radio", { name: "Only what you choose" }, WAIT));
+      await userEvent.click(await screen.findByRole("checkbox", { name: "Read team" }, WAIT));
+      const request = await create();
+      expect(request.namespaces).toEqual([{ namespace: "team", role: "viewer" }]);
+      expect(request.saves_to).toBeUndefined();
+    });
+
+    it("keeps a named choice at the new lower role after a refresh", async () => {
+      const direct = row("ns-a", { token_role: "admin" });
+      vi.mocked(listMine)
+        .mockResolvedValueOnce(rolesRead(direct, { ...team, token_role: "writer" }))
+        .mockResolvedValueOnce(rolesRead(direct, team, row("weekly-review", { token_role: "admin" })));
+      render(<Setup />);
+      await userEvent.click(await screen.findByRole("radio", { name: "Only what you choose" }, WAIT));
+      await userEvent.click(await screen.findByRole("checkbox", { name: "Read team" }, WAIT));
+      await createNamespaceNamed("weekly-review");
+      expect(await screen.findByRole("checkbox", { name: "Read weekly-review" }, WAIT)).toBeChecked();
+      expect(await create()).toMatchObject({
+        namespaces: [
+          { namespace: "team", role: "viewer" },
+          { namespace: "weekly-review", role: "admin" },
+        ],
+        saves_to: "weekly-review",
+      });
+    });
+
+    it("requires a direct grant for capture even when the token can administer a name", async () => {
+      vi.mocked(listMine).mockResolvedValue(
+        rolesRead(
+          { ...team, token_role: "admin" },
+          row("from-creator", { inherited: true, token_role: "admin" }),
+          row("direct", { token_role: "admin" }),
+        ),
+      );
+      render(<Setup />);
+      await userEvent.click(await screen.findByRole("radio", { name: "Only what you choose" }, WAIT));
+      await userEvent.click(await screen.findByRole("checkbox", { name: "Read team" }, WAIT));
+      await userEvent.click(screen.getByRole("radio", { name: "Codex capture" }));
+      expect(screen.queryByRole("checkbox", { name: /Read (team|from-creator)/ })).toBeNull();
+      await userEvent.click(screen.getByRole("checkbox", { name: "Read direct" }));
+      expect(await create()).toMatchObject({
+        namespaces: [{ namespace: "direct", role: "writer" }],
+        saves_to: "direct",
+        capture_origin: "codex",
+      });
+    });
+
+    it("does not complete registration on a named role without its own grant", async () => {
+      const direct = row("ns-a", { token_role: "admin" });
+      vi.mocked(registerNamespace).mockResolvedValueOnce({
+        registered: true,
+        created: true,
+        namespace: "weekly-review",
+        updated_at: "",
+      });
+      vi.mocked(listMine)
+        .mockResolvedValueOnce(rolesRead(direct))
+        .mockResolvedValue(rolesRead(direct, row("weekly-review", { role: "jwt", token_role: "admin" })));
+      render(<Setup />);
+      await createNamespaceNamed("weekly-review");
+      await userEvent.click(await screen.findByRole("button", { name: "Stop waiting" }, WAIT));
+      expect(await screen.findByRole("checkbox", { name: "Read weekly-review" }, WAIT)).not.toBeChecked();
+      expect(createToken).not.toHaveBeenCalled();
+    });
+  });
+
+  it("keeps claim-only names out of the everything summary without dropping pending joins", async () => {
+    vi.mocked(listMine).mockResolvedValue([
+      row("ns-a"),
+      row("pending-team", { status: "pending" }),
+      row("token-only", { role: "jwt", token_role: "admin" }),
+      row("claim-repo", { kind: "code", role: "jwt", token_role: "viewer" }),
+    ]);
+    render(<Setup />);
+    const scope = await screen.findByTestId("token-read-scope", undefined, WAIT);
+    expect(await within(scope).findByText("ns-a", undefined, WAIT)).toBeVisible();
+    expect(scope).not.toHaveTextContent("token-only");
+    expect(scope).not.toHaveTextContent("claim-repo");
+    expect(scope).toHaveTextContent("Awaiting approval: pending-team.");
+    expect((await create()).namespaces).toEqual(["ns-a", "*"]);
+  });
+
+  it("uses the grant when the optional status is absent during a refresh", async () => {
+    vi.mocked(registerNamespace).mockResolvedValueOnce({
+      registered: true,
+      created: true,
+      namespace: "weekly-review",
+      updated_at: "",
+    });
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+    vi.mocked(listMine).mockResolvedValueOnce([...ROWS, row("weekly-review", { status: undefined })]);
+    await createNamespaceNamed("weekly-review");
+    await waitFor(() => expect(listMine).toHaveBeenCalledTimes(2), WAIT);
+    expect(screen.queryByRole("button", { name: "Retry loading namespaces" })).toBeNull();
+    await userEvent.click(screen.getByRole("radio", { name: "Codex capture" }));
+    expect(screen.getByRole("checkbox", { name: "Read weekly-review" })).toBeChecked();
+    expect(await create()).toMatchObject({
+      namespaces: [{ namespace: "weekly-review", role: "writer" }],
+      saves_to: "weekly-review",
+      capture_origin: "codex",
+    });
   });
 
   it("a namespace still awaiting approval is named as readable once approved", async () => {
@@ -445,6 +751,25 @@ describe("the token form", () => {
     );
   });
 
+  it("keeps an earlier denial when a namespace creation refresh has no token roles", async () => {
+    const jwt = row("sealed", { role: "jwt" });
+    useStore.setState({
+      whoami: { ...admin, roles: ["ORG_ADMIN"], namespaces: ["sealed"], reads_org: true },
+      myNamespaces: Object.assign([...ROWS, jwt], { token_roles_read: true }),
+    });
+    vi.mocked(listMine).mockResolvedValue(
+      Object.assign([...ROWS, jwt, row("nightly-bot")], { token_roles_read: false }),
+    );
+    render(<Setup />);
+    await createNamespaceNamed("nightly-bot");
+    await waitFor(
+      () => expect(useStore.getState().myNamespaces?.some((m) => m.namespace === "nightly-bot")).toBe(true),
+      WAIT,
+    );
+    const s = useStore.getState();
+    expect(heldRole(s.whoami!, s.myNamespaces, "sealed")).toBe("none");
+  });
+
   it("only what you choose: a namespace created here joins the order last and clears the status", async () => {
     render(<Setup />);
     await userEvent.click(await screen.findByRole("radio", { name: "Only what you choose" }, WAIT));
@@ -611,6 +936,98 @@ describe("the token form", () => {
     await answer(storedNs("ns-b"));
     await waitFor(() => expect(screen.getByRole("checkbox", { name: "Read ns-b" })).toBeChecked(), WAIT);
     expect(tokenName).toHaveFocus();
+  });
+
+  it.each(["kept", "lost", "failed"])(
+    "keeps focus inside the form across a delayed registration (%s)",
+    async (result) => {
+      let stored!: () => void;
+      vi.mocked(registerNamespace).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            stored = () => resolve({ registered: true, created: true, namespace: "weekly-review", updated_at: "" });
+          }),
+      );
+      render(<Setup />);
+      await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+      await createNamespaceNamed("weekly-review");
+      await waitFor(() => expect(registerNamespace).toHaveBeenCalledTimes(1), WAIT);
+      let listed!: () => void;
+      vi.mocked(listMine).mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            listed = () =>
+              result === "failed"
+                ? reject(new Error("down"))
+                : resolve([...(result === "kept" ? ROWS : []), row("weekly-review")]);
+          }),
+      );
+      const box = screen.getByRole("checkbox", { name: "Read ns-a" });
+      await userEvent.click(box);
+      expect(box).toHaveFocus();
+      await act(async () => stored());
+      await waitFor(() => expect(listMine).toHaveBeenCalledTimes(2), WAIT);
+      expect(box).toHaveFocus();
+      expect(box).toBeChecked();
+      expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+      await act(async () => listed());
+      if (result === "failed") {
+        expect(await screen.findByRole("button", { name: "Retry loading namespaces" }, WAIT)).toBeVisible();
+        expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+      } else {
+        expect(await screen.findByRole("checkbox", { name: "Read weekly-review" }, WAIT)).toBeChecked();
+      }
+      if (result === "kept") expect(box).toHaveFocus();
+      else expect(screen.getByLabelText("New namespace name")).toHaveFocus();
+      expect(createToken).not.toHaveBeenCalled();
+      if (result === "lost") {
+        expect(await create()).toMatchObject({
+          namespaces: [{ namespace: "weekly-review", role: "admin" }],
+          saves_to: "weekly-review",
+        });
+      }
+    },
+  );
+
+  it.each(["skip", "pending", "downgrade"])("rechecks earlier choices on a fresh list (%s)", async (stage) => {
+    vi.mocked(registerNamespace).mockResolvedValueOnce({
+      registered: true,
+      created: true,
+      namespace: "weekly-review",
+      updated_at: "",
+    });
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+    await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT));
+    if (stage !== "skip") {
+      await userEvent.click(screen.getByRole("checkbox", { name: "Read ns-b" }));
+      await pickOption(/Role on ns-b/, /^Viewer$/);
+    }
+    vi.mocked(listMine).mockResolvedValueOnce(ROWS);
+    await createNamespaceNamed("weekly-review");
+    const skip = stage === "skip";
+    const retry = await screen.findByRole("button", { name: skip ? "Stop waiting" : "Retry loading namespaces" }, WAIT);
+    const a = stage === "pending" ? row("ns-a", { status: "pending" }) : row("ns-a", { role: "viewer" });
+    vi.mocked(listMine).mockResolvedValueOnce(skip ? [] : [row("weekly-review"), row("ns-b"), a]);
+    await userEvent.click(retry);
+    await waitFor(() => expect(listMine).toHaveBeenCalledTimes(3), WAIT);
+    if (skip) {
+      expect(await screen.findByText("No namespaces are available for this token yet.", undefined, WAIT)).toBeVisible();
+      expect(screen.queryByRole("list", { name: "Search order" })).toBeNull();
+      expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+      expect(createToken).not.toHaveBeenCalled();
+      return;
+    }
+    expect(await screen.findByRole("checkbox", { name: "Read weekly-review" }, WAIT)).toBeChecked();
+    expect(await create()).toMatchObject({
+      namespaces: [
+        ...(stage === "pending" ? [] : [{ namespace: "ns-a", role: "viewer" }]),
+        { namespace: "ns-b", role: "viewer" },
+        { namespace: "weekly-review", role: "admin" },
+      ],
+      saves_to: "weekly-review",
+    });
   });
 
   it("only what you choose: a failed read of the name stops the create, and nothing is written", async () => {
@@ -1033,12 +1450,353 @@ describe("the token form", () => {
     );
   });
 
-  it("says so, and creates nothing, when your namespaces cannot be read", async () => {
+  it.each(["failed", "pending", "refreshing"])(
+    "keeps the new namespace when the original membership read is %s",
+    async (first) => {
+      let answer!: (rows: MyNamespaceEntry[]) => void;
+      if (first === "failed") vi.mocked(listMine).mockRejectedValueOnce(new Error("down"));
+      else vi.mocked(listMine).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      let refresh!: (rows: MyNamespaceEntry[]) => void;
+      if (first === "refreshing") vi.mocked(listMine).mockImplementationOnce(() => new Promise((r) => (refresh = r)));
+      vi.mocked(listMine).mockResolvedValue([...ROWS, row("weekly-review")]);
+      render(<Setup />);
+      await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+      if (first === "failed") expect(await screen.findByText(/Could not load your namespaces/)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+      await userEvent.type(screen.getByLabelText("New namespace name"), "weekly-review");
+      await userEvent.click(screen.getByRole("button", { name: "Create namespace" }));
+      if (first === "refreshing") {
+        await waitFor(() => expect(listMine).toHaveBeenCalledTimes(2), WAIT);
+        await act(async () => answer(ROWS));
+        expect(screen.queryByText(/Could not load your namespaces/)).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+        await act(async () => refresh([...ROWS, row("weekly-review")]));
+      }
+      const read = { name: "Read weekly-review" };
+      await screen.findByRole("checkbox", read, WAIT);
+      if (first === "pending") await act(async () => answer(ROWS));
+      expect(screen.queryByText(/Could not load your namespaces/)).not.toBeInTheDocument();
+      expect(screen.getByRole("checkbox", read)).toBeChecked();
+      expect(screen.getByRole("button", { name: /Create token/ })).toBeEnabled();
+      expect(createToken).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["loading", "failed"])("keeps the first registered name while its grant read is %s", async (stage) => {
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+    await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+    await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT);
+    let respond!: (rows: MyNamespaceEntry[]) => void;
+    const first = [...ROWS, row("weekly-review")];
+    if (stage === "failed") vi.mocked(listMine).mockRejectedValueOnce(new Error("down"));
+    vi.mocked(listMine).mockImplementationOnce(() => new Promise((resolve) => (respond = resolve)));
+    const input = screen.getByLabelText("New namespace name");
+    const createNamespace = screen.getByRole("button", { name: "Create namespace" });
+    await userEvent.type(input, "weekly-review");
+    await userEvent.click(createNamespace);
+    await waitFor(() => expect(input).toHaveValue(""), WAIT);
+    await userEvent.type(input, "nightly-bot");
+    expect(createNamespace).toBeDisabled();
+    if (stage === "failed") {
+      await userEvent.click(await screen.findByRole("button", { name: "Retry loading namespaces" }, WAIT));
+      expect(createNamespace).toBeDisabled();
+    }
+    expect(registerNamespace).toHaveBeenCalledTimes(1);
+    await act(async () => respond(first));
+    expect(await screen.findByRole("checkbox", { name: "Read weekly-review" }, WAIT)).toBeChecked();
+    expect(input).toHaveValue("nightly-bot");
+    expect(createNamespace).toBeEnabled();
+    vi.mocked(listMine).mockResolvedValue([...first, row("nightly-bot")]);
+    await userEvent.click(createNamespace);
+    expect(await screen.findByRole("checkbox", { name: "Read nightly-bot" }, WAIT)).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Read weekly-review" })).toBeChecked();
+    expect(registerNamespace).toHaveBeenCalledTimes(2);
+  });
+
+  it("explains a one-time storage refusal inside the namespace request and retries", async () => {
+    vi.mocked(listMine).mockRejectedValueOnce(new DOMException("blocked", "SecurityError"));
+    render(<Setup />);
+    expect(await screen.findByText(/Allow site storage for Loom to read your session/, {}, WAIT)).toBeVisible();
+    expect(screen.queryByText(/Check your connection/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Retry loading namespaces" }));
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    expect(screen.queryByText(/Allow site storage/)).not.toBeInTheDocument();
+    expect(listMine).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["missing", "pending", "claim", "skip"])("waits for the new grant (%s)", async (stage) => {
+    vi.mocked(registerNamespace).mockResolvedValueOnce({
+      registered: true,
+      created: true,
+      namespace: "weekly-review",
+      updated_at: "",
+    });
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+    await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT));
+    const input = screen.getByLabelText("New namespace name");
+    const add = screen.getByRole("button", { name: "Create namespace" });
+    await userEvent.type(input, "weekly-review");
+    const pending = row("weekly-review", { status: "pending" });
+    const claim = row("weekly-review", { role: "jwt", token_role: "admin" });
+    const first = stage === "pending" ? pending : stage === "claim" ? claim : null;
+    vi.mocked(listMine).mockResolvedValueOnce(first ? [...ROWS, first] : ROWS);
+    await userEvent.click(add);
+    await waitFor(() => expect(listMine).toHaveBeenCalledTimes(2), WAIT);
+    expect(screen.getByText(/Your access is not listed yet/)).toHaveTextContent("Created weekly-review");
+    await userEvent.type(input, "nightly-bot");
+    expect(add).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+    const skip = stage === "skip";
+    const fresh = skip ? ROWS : [...ROWS, row("weekly-review")];
+    vi.mocked(listMine).mockResolvedValue(fresh);
+    await userEvent.click(screen.getByRole("button", { name: skip ? "Stop waiting" : "Retry loading namespaces" }));
+    expect(input).toHaveFocus();
+    expect(await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT)).toBeChecked();
+    if (!skip) expect(screen.getByLabelText("Role on weekly-review")).toHaveTextContent("Admin");
+    expect(listMine).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText(/Your access is not listed yet/)).not.toBeInTheDocument();
+    expect(input).toHaveValue("nightly-bot");
+    expect(add).toBeEnabled();
+    expect(screen.getByRole("button", { name: /Create token/ })).toBeEnabled();
+    expect(registerNamespace).toHaveBeenCalledTimes(1);
+    vi.mocked(listMine).mockResolvedValue([...fresh, row("nightly-bot")]);
+    await userEvent.click(add);
+    expect(await screen.findByRole("checkbox", { name: "Read nightly-bot" }, WAIT)).toBeChecked();
+    const choice = screen.queryByRole("checkbox", { name: "Read weekly-review" });
+    if (skip) expect(choice).toBeNull();
+    else expect(choice).toBeChecked();
+    expect(registerNamespace).toHaveBeenCalledTimes(2);
+    expect(createToken).not.toHaveBeenCalled();
+  });
+
+  it("keeps only the current save destination in the retry hint", async () => {
+    vi.mocked(registerNamespace).mockResolvedValueOnce({
+      registered: true,
+      created: true,
+      namespace: "weekly-review",
+      updated_at: "",
+    });
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+    await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Read ns-b" }));
+    await pickOption(/Saves memories to/, /^ns-b$/);
+    vi.mocked(listMine).mockResolvedValueOnce([row("ns-a")]);
+    await createNamespaceNamed("weekly-review");
+    const retry = await screen.findByRole("button", { name: "Retry loading namespaces" }, WAIT);
+    const old = "Saves to ns-a now: ns-b is no longer ticked.";
+    expect(savesTo()).toHaveAccessibleDescription(old);
+    vi.mocked(listMine).mockResolvedValueOnce([row("weekly-review")]);
+    await userEvent.click(retry);
+    expect(await screen.findByRole("checkbox", { name: "Read weekly-review" }, WAIT)).toBeChecked();
+    expect(savesTo()).toHaveTextContent("weekly-review");
+    expect(screen.queryByText(old)).toBeNull();
+    expect(savesTo()).not.toHaveAccessibleDescription(old);
+    expect((await create()).saves_to).toBe("weekly-review");
+  });
+
+  it("does not offer token claims as grants for a new token", async () => {
+    vi.mocked(registerNamespace).mockResolvedValueOnce({
+      registered: true,
+      created: false,
+      namespace: "project",
+      updated_at: "",
+    });
+    const claim = (name: string) => row(name, { role: "jwt", token_role: "admin" });
+    vi.mocked(listMine)
+      .mockResolvedValueOnce([...ROWS, claim("sealed")])
+      .mockResolvedValueOnce([...ROWS, claim("sealed"), claim("project")]);
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+    await createNamespaceNamed("project");
+    await waitFor(() => expect(toast).toHaveBeenCalled(), WAIT);
+    expect(screen.queryByRole("checkbox", { name: "Read sealed" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Read project" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "Search order" })).toBeNull();
+    expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+  });
+
+  it.each(["repeat", "skip", "retry", "during", "failed before", "failed during"])(
+    "keeps only usable choices across a delayed grant (%s)",
+    async (stage) => {
+      vi.mocked(registerNamespace).mockResolvedValueOnce({
+        registered: true,
+        created: true,
+        namespace: "weekly-review",
+        updated_at: "",
+      });
+      render(<Setup />);
+      await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+      await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+      const box = () => screen.getByRole("checkbox", { name: "Read ns-a" });
+      await userEvent.click(await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT));
+      const failed = stage.startsWith("failed");
+      if (failed) vi.mocked(listMine).mockRejectedValueOnce(new DOMException("blocked", "SecurityError"));
+      else vi.mocked(listMine).mockResolvedValueOnce(ROWS);
+      await createNamespaceNamed("weekly-review");
+      const skip = stage === "skip";
+      const next = skip ? "Stop waiting" : "Retry loading namespaces";
+      const retry = await screen.findByRole("button", { name: next }, WAIT);
+      const change = () => userEvent.click(screen.getByRole("radio", { name: "Codex capture" }));
+      if (stage === "skip" || stage === "retry" || stage === "failed before") await change();
+      let reply!: () => void;
+      vi.mocked(listMine).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            reply = () =>
+              resolve(
+                stage === "repeat"
+                  ? ROWS
+                  : skip
+                    ? [row("ns-a", { role: "viewer" }), row("other-admin")]
+                    : [...ROWS, row("weekly-review")],
+              );
+          }),
+      );
+      await userEvent.click(retry);
+      await waitFor(() => expect(listMine).toHaveBeenCalledTimes(3), WAIT);
+      if (stage === "during" || stage === "failed during") await change();
+      if (failed) expect(screen.queryByRole("list", { name: "Search order" })).toBeNull();
+      expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+      await act(async () => reply());
+      if (stage === "repeat") {
+        expect(await screen.findByRole("button", { name: next }, WAIT)).toBeEnabled();
+        expect(box()).toBeChecked();
+        expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+        vi.mocked(listMine).mockResolvedValueOnce([...ROWS, row("weekly-review")]);
+        await userEvent.click(screen.getByRole("button", { name: next }));
+        expect(await screen.findByRole("checkbox", { name: "Read weekly-review" }, WAIT)).toBeChecked();
+        expect((await create()).namespaces).toEqual([
+          { namespace: "ns-a", role: "admin" },
+          { namespace: "weekly-review", role: "admin" },
+        ]);
+      } else {
+        if (skip) {
+          expect(screen.queryByRole("checkbox", { name: "Read ns-a" })).toBeNull();
+          expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+          await userEvent.click(screen.getByRole("checkbox", { name: "Read other-admin" }));
+        } else {
+          expect(box()).toBeChecked();
+          expect(screen.getByRole("checkbox", { name: "Read weekly-review" })).not.toBeChecked();
+        }
+        const target = skip ? "other-admin" : "ns-a";
+        expect(await create()).toMatchObject({
+          namespaces: [{ namespace: target, role: "writer" }],
+          saves_to: target,
+          capture_origin: "codex",
+        });
+      }
+      expect(registerNamespace).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("does not wait for a personal grant when the name already existed", async () => {
+    vi.mocked(registerNamespace).mockResolvedValueOnce({
+      registered: true,
+      created: false,
+      namespace: "project",
+      updated_at: "",
+    });
+    render(<Setup />);
+    await createNamespaceNamed("project");
+    await waitFor(
+      () =>
+        expect(toast).toHaveBeenCalledWith("project already exists: its settings were changed", "info", {
+          stays: true,
+        }),
+      WAIT,
+    );
+    expect(screen.queryByRole("button", { name: "Retry loading namespaces" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Read project" })).toBeNull();
+    await userEvent.type(screen.getByLabelText("New namespace name"), "nightly-bot");
+    expect(screen.getByRole("button", { name: "Create namespace" })).toBeEnabled();
+  });
+
+  it("retries only the membership read after registering a namespace", async () => {
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+    await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+    await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT);
+    await userEvent.type(screen.getByLabelText("New namespace name"), "weekly-review");
+    vi.mocked(listMine).mockRejectedValueOnce(new Error("down"));
+    await userEvent.click(screen.getByRole("button", { name: "Create namespace" }));
+    const retry = await screen.findByRole("button", { name: "Retry loading namespaces" }, WAIT);
+    expect(screen.getByText(/Could not load your namespaces/)).toHaveTextContent("Created weekly-review");
+    expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+    expect(toastError).not.toHaveBeenCalled();
+    vi.mocked(listMine).mockResolvedValue([...ROWS, row("weekly-review")]);
+    await userEvent.click(retry);
+    expect(await screen.findByRole("checkbox", { name: "Read weekly-review" }, WAIT)).toBeChecked();
+    expect(registerNamespace).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: /Create token/ })).toBeEnabled();
+    expect(createToken).not.toHaveBeenCalled();
+  });
+
+  it("shows the server's retry delay and request id when loading namespaces", async () => {
+    vi.mocked(listMine).mockRejectedValueOnce(
+      new ApiError({
+        status: 429,
+        code: "RATE_LIMITED",
+        message: "Too many requests",
+        retryAfter: 30,
+        requestId: "request-47",
+      }),
+    );
+    render(<Setup />);
+    const failure = await screen.findByText(/Could not load your namespaces/, undefined, WAIT);
+    expect(failure).toHaveTextContent("Too many requests");
+    expect(failure).toHaveTextContent("Try again in 30 s.");
+    expect(failure).toHaveTextContent("Request id request-47");
+    expect(failure).not.toHaveTextContent("Check your connection");
+    await userEvent.click(screen.getByRole("button", { name: "Retry loading namespaces" }));
+    await waitFor(() => expect(failure).not.toBeInTheDocument(), WAIT);
+    expect(createToken).not.toHaveBeenCalled();
+  });
+
+  it.each(["empty", "pending"])("keeps the creation field when retry finds no usable grants (%s)", async (kind) => {
     vi.mocked(listMine).mockRejectedValue(new Error("down"));
     render(<Setup />);
-    expect(await screen.findByText(/Could not load your namespaces/, undefined, WAIT)).toBeInTheDocument();
-    expect(screen.getByTestId("token-saves-loading")).toHaveTextContent("Unknown");
+    const retry = await screen.findByRole("button", { name: "Retry loading namespaces" }, WAIT);
+    await userEvent.click(screen.getByRole("radio", { name: "Standard token" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+    const input = screen.getByLabelText("New namespace name");
+    await userEvent.type(input, "nightly-bot");
+    vi.mocked(listMine).mockResolvedValue(kind === "pending" ? [row("pending", { status: "pending" })] : []);
+    await userEvent.click(retry);
+    await waitFor(() => expect(screen.queryByTestId("token-saves-loading")).toBeNull(), WAIT);
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue("nightly-bot");
+    expect(screen.getByRole("button", { name: "Create namespace" })).toBeEnabled();
     expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+    expect(registerNamespace).not.toHaveBeenCalled();
+  });
+
+  it("waits for a fresh membership read on retry without discarding the token name", async () => {
+    vi.mocked(listMine).mockRejectedValue(new Error("down"));
+    render(<Setup />);
+    expect(await screen.findByText(/Could not load your namespaces/, undefined, WAIT)).toHaveTextContent(
+      "Check your connection",
+    );
+    expect(screen.getByTestId("token-saves-loading")).toHaveTextContent("Unknown");
+    await userEvent.click(screen.getByRole("radio", { name: "Standard token" }));
+    const create = screen.getByRole("button", { name: /Create token/ });
+    expect(create).toBeDisabled();
+    const name = screen.getByRole("textbox", { name: "Name" });
+    await userEvent.type(name, "weekly-review");
+    let answer!: (rows: MyNamespaceEntry[]) => void;
+    vi.mocked(listMine).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await userEvent.click(screen.getByRole("button", { name: "Retry loading namespaces" }));
+    expect(document.getElementById("new-token-title")).toHaveFocus();
+    expect(create).toBeDisabled();
+    expect(createToken).not.toHaveBeenCalled();
+    await act(async () => answer(ROWS));
+    await waitFor(() => expect(create).toBeEnabled());
+    expect(name).toHaveValue("weekly-review");
+    expect(screen.queryByText(/Could not load your namespaces/)).not.toBeInTheDocument();
   });
 
   it("a read-only list token says so, and a script gets the export line and the Python snippet", async () => {
@@ -1614,6 +2372,7 @@ describe("the token form", () => {
     ["a delegated session", { delegated: true }],
   ])("standard preselected and my coding agent hidden for %s", async (_who, over) => {
     useStore.setState({ whoami: { ...admin, ...over } });
+    vi.mocked(listMine).mockResolvedValue(rolesRead(row("ns-a", { token_role: "admin" })));
     render(<Setup />);
     await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
     expect(screen.queryByRole("radio", { name: "My coding agent (acts as you)" })).toBeNull();

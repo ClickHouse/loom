@@ -31,15 +31,22 @@ from server.core import (
     governance_journal,
     lease_writes,
     leases,
+    naming,
     pg,
+    request_work,
     retention_stamps,
     rmt_carry,
 )
-from server.core.ch import sequential_reads, set_query_tag, write_limit_s
+from server.core.ch import decision_reads, sequential_reads, set_query_tag, write_limit_s
 from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
 from server.core.datetimes import naive_utc_now
-from server.core.errors import BackendUnavailableError, ChecksRequiredError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    ChecksRequiredError,
+    ErasureUnfinished,
+    ValidationError,
+)
 from server.core.hashing import (
     canonical_json,
     clickhouse_row_value,
@@ -48,8 +55,9 @@ from server.core.hashing import (
     sha256_value,
 )
 from server.core.naming import target_of
-from server.core.repo_base import _CHClient
+from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
+from server.erasure.domain import stored_hold
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.erasure.domain.scopes import may_cover, may_cover_intake
 from server.memory.domain import refusals
@@ -113,18 +121,6 @@ class RefusalLocked(pg.PostgresUnavailableError):
     """An erasure holds, or waits for, a namespace's or a user's `user_erasure` refusal
     lock (`lock_postgres`). Raised before any statement that writes, so nothing was sent;
     the answer stays the retryable 503 of a Postgres outage."""
-
-
-class ErasureUnfinished(BackendUnavailableError):
-    """An unfinished erasure may reach the rows a write checks (`_wait_for_erasures`).
-    Raised before anything is sent: the write was not tried, so a sender counts no attempt
-    for it and holds back only that scope. `whole_namespace` is false only when session
-    erasures refuse it, which reach their own sessions' rows: a send of the namespace's
-    other sessions may land."""
-
-    def __init__(self, message: str = "", *, whole_namespace: bool = False) -> None:
-        super().__init__(message)
-        self.whole_namespace = whole_namespace
 
 
 _CH_SCOPE = (
@@ -333,6 +329,7 @@ async def source_publication(
         async with AsyncExitStack() as stack:
             conn = None
             if pg.enabled():
+                await request_work.withhold_store_parts_in(key[0])
                 durable = await pg_memory.heads_by_keys(
                     [key], include_tombstoned=True, durable=True
                 )
@@ -899,6 +896,28 @@ async def lock_postgres(
     await pg.bound_lock_waits(conn)
     for name, exclusive in sorted(users.items()):
         await _advisory_lock(conn, name, exclusive=exclusive)
+
+
+async def hold_stored(
+    org: str, namespace: str, *, what: str, conn: Any = None, ch: _CHClient | None = None
+) -> None:
+    """Refuse `what`, a working-memory write or a context offload stored under
+    `namespace`, with `ErasureUnfinished` while an unfinished erasure holds it back
+    (`stored_hold.refuse_held`). Read on Postgres's ledger on the write's transaction
+    `conn`, after its `lock_postgres`, which an erasure page takes exclusively, or with no
+    transaction under the Postgres authority; else on ClickHouse's with sequential
+    consistency, for a block under its lease."""
+    if conn is not None:
+        rows = await conn.fetch(stored_hold.PG_OPEN, *stored_hold.pg_args(org, namespace))
+    elif pg.enabled():
+        rows = await pg.fetch(stored_hold.PG_OPEN, *stored_hold.pg_args(org, namespace))
+    else:
+        client = ch or _default_client()
+        with sequential_reads(), decision_reads():
+            rows = await client.query_all(
+                stored_hold.CH_OPEN, params=stored_hold.ch_params(org, namespace)
+            )
+    stored_hold.refuse_held(rows, namespace, what=what)
 
 
 async def lock_erasure(conn: Any, org: str, user_id: str | None = None) -> None:
@@ -1798,15 +1817,31 @@ def raw_content_policy_row(row: Mapping[str, Any]) -> dict[str, Any]:
     return content_policy_row(row, _raw_content_values(row))
 
 
-async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[str, Any]]) -> None:
-    """Refuse raw content under the same policy checks as canonical memory. Under Postgres
-    the send commits a content delivery row (`content_deliveries`) and takes no fence;
-    under ClickHouse alone it holds the refusal fence. Memory chunks send their copies
-    in the namespace's chunk index first (`chunk_vector_index.write_index_rows`): a write
-    whose copies cannot be sent fails before its chunks are findable."""
+def raw_content_policy_rows(
+    row: Mapping[str, Any], *, under_target: bool = False
+) -> list[dict[str, Any]]:
+    """`raw_content_policy_row`, and with `under_target`, for a `row` stored in a derived
+    shadow, the same policy row under the shadow's target: a deletion recorded in the
+    target refuses the text written into its shadow as it would the text written into the
+    target. The shadow row's own erasure hold already reads the target."""
+    own = raw_content_policy_row(row)
+    if not (under_target and naming.is_shadow(own["namespace"])):
+        return [own]
+    return [own, {**own, "namespace": naming.target_of(own["namespace"])}]
+
+
+async def insert_content_rows(
+    ch: _CHClient, table: str, rows: Sequence[Mapping[str, Any]], *, under_target: bool = False
+) -> None:
+    """Refuse raw content under the same policy checks as canonical memory, with
+    `under_target` under the policy of a shadow row's target too (`raw_content_policy_rows`).
+    Under Postgres the send commits a content delivery row (`content_deliveries`) and takes
+    no fence; under ClickHouse alone it holds the refusal fence. Memory chunks send their
+    copies in the namespace's chunk index first (`chunk_vector_index.write_index_rows`): a
+    write whose copies cannot be sent fails before its chunks are findable."""
     if table not in {"loom.memory_evidence", "loom.memory_chunks", "loom.memory_user_corrections"}:
         raise ValueError("unsupported refusal-protected content table")
-    policy = [raw_content_policy_row(row) for row in rows]
+    policy = [p for row in rows for p in raw_content_policy_rows(row, under_target=under_target)]
     if policy and table == "loom.memory_chunks":
         # Warms each org's cached state before the publication takes its locks.
         await chunk_vector_index.read_targets(rows)
@@ -1858,6 +1893,8 @@ async def _embedding_sources(
 
     keys = [identity_key(r) for r in rows]
     if pg.enabled():
+        for org in sorted({k[0] for k in keys}):
+            await request_work.withhold_store_parts_in(org)
         heads = await pg_memory.heads_by_keys(keys, include_tombstoned=True, durable=True)
     else:
         found = (

@@ -328,7 +328,8 @@ async def list_requests(
     after: tuple[datetime, str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The org's sagas newest first, each with its reversal count, narrowed by
+    """The org's sagas newest first, each with its reversal count and the JSON of the
+    count state its `detail` holds ('' for none, `count_readers.COUNT_STATE`), narrowed by
     `status` and by `scope_where` (bare-column AND fragments over
     erasure_requests, bound by `scope_params`), from just past `after` (the
     `requested_at` and id of the last one read)."""
@@ -369,6 +370,7 @@ async def list_requests(
                e.residue_count AS residue_count, e.verified_at AS verified_at,
                e.mirror_marked AS mirror_marked, e.reference AS reference,
                JSONExtract(e.detail, 'counts', 'Map(String, UInt64)') AS speaker_counts,
+               JSONExtractRaw(e.detail, 'count_state') AS count_state,
                e.speaker_namespaces AS speaker_namespaces, e.n_emails AS n_emails,
                e.n_slack AS n_slack, e.n_names AS n_names, e.n_upstream AS n_upstream
         FROM (
@@ -507,7 +509,8 @@ async def open_session_sagas(
 ) -> list[dict[str, Any]]:
     """The org's session sagas that will still run (queued, in progress, or failed and not
     abandoned) of this session or of `requester`, at most 4: enough to see one of the
-    session and 3 of the requester's. Each row has `erasure_id`, `requester`, `state`,
+    session and 3 of the requester's. The session's come first, `requester`'s own before
+    another's, so the limit never cuts that one. Each row has `erasure_id`, `requester`, `state`,
     `namespace` and `session_id`. A session row older than 6 days is a straggler the TTL
     left (`LIVE_LEDGER`). Read with sequential consistency: the dedup must see a saga
     another replica just registered."""
@@ -524,7 +527,8 @@ async def open_session_sagas(
             "AND (requester = {req:String} "
             "OR (JSONExtractString(scope_value, 'namespace') = {ns:String} "
             "AND JSONExtractString(scope_value, 'session_id') = {sid:String})) "
-            "LIMIT 4",
+            "ORDER BY (namespace = {ns:String} AND session_id = {sid:String}) DESC, "
+            "requester = {req:String} DESC LIMIT 4",
             params={
                 "org": org,
                 "ns": namespace,

@@ -1,6 +1,114 @@
 {
-  "description": "Not-applied vectors: every Loom SDK checks a 2xx answer against the op's row of request field to proof field (applied, in order, or null for the op's row in the SDK's own generated table; \"\" when ignored_args alone tells, entries[].f for a field of each entries item). A field is sent when the payload carries it not null, entries[].f when some entry does, and audience also when the row names audience and headers carry a non-blank X-Loom-Audience, named in any case. A sent field is not applied when the answer's ignored_args names it (the bare name of entries[].f) or its proof is absent or null. raises is null when nothing is missing; else fields are the missing names in the row's order with entries[]. dropped, stored is the opposite of read_only, and message, when given, is the error's text. The Python and TypeScript SDKs raise OlderReplicaError, with words of its own, when expected_revision is among the fields.",
+  "description": "Not-applied vectors: every Loom SDK checks a 2xx answer against the op's row of request field to proof field (applied, in order, or null for the op's row in the SDK's own generated table; \"\" when ignored_args alone tells, entries[].f for a field of each entries item). A field is sent when the payload carries it not null, entries[].f when some entry does, and audience also when the row names audience and headers carry a non-blank X-Loom-Audience, named in any case. A sent field is not applied when the answer's ignored_args names it (the bare name of entries[].f) or its proof is absent or null. raises is null when nothing is missing; else fields are the missing names in the row's order with entries[]. dropped, stored is false for reads and acknowledged decision.review previews, and message, when given, is the error's text. A preview needs dry_run true in the request and answer with no dry_run in ignored_args. The Python and TypeScript SDKs raise OlderReplicaError, with words of its own, when expected_revision is among the fields.",
   "vectors": [
+    {
+      "name": "a decision preview ignored the active record version",
+      "op": "decision.review",
+      "read_only": false,
+      "applied": null,
+      "payload": {
+        "action": "correct",
+        "if_version": "1152921504606846977",
+        "if_record_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "dry_run": true
+      },
+      "headers": {},
+      "answer": { "dry_run": true, "changed": false, "ignored_args": ["if_record_version"] },
+      "raises": {
+        "fields": ["if_record_version"],
+        "stored": false,
+        "message": "decision.review: this server does not support if_record_version; it answered without it"
+      }
+    },
+    {
+      "name": "a decision preview ignored the requested version",
+      "op": "decision.review",
+      "read_only": false,
+      "applied": null,
+      "payload": { "action": "correct", "if_version": "1152921504606846977", "dry_run": true },
+      "headers": {},
+      "answer": { "dry_run": true, "changed": false, "ignored_args": ["if_version"] },
+      "raises": {
+        "fields": ["if_version"],
+        "stored": false,
+        "message": "decision.review: this server does not support if_version; it answered without it"
+      }
+    },
+    {
+      "name": "a decision edit ignored the requested version",
+      "op": "decision.review",
+      "read_only": false,
+      "applied": null,
+      "payload": { "action": "correct", "if_version": "1152921504606846977" },
+      "headers": {},
+      "answer": { "changed": true, "ignored_args": ["if_version"] },
+      "raises": {
+        "fields": ["if_version"],
+        "stored": true
+      }
+    },
+    {
+      "name": "a decision answer ignored the preview flag and the version",
+      "op": "decision.review",
+      "read_only": false,
+      "applied": null,
+      "payload": { "action": "correct", "if_version": "1152921504606846977", "dry_run": true },
+      "headers": {},
+      "answer": { "dry_run": true, "changed": false, "ignored_args": ["dry_run", "if_version"] },
+      "raises": {
+        "fields": ["dry_run", "if_version"],
+        "stored": true
+      }
+    },
+    {
+      "name": "a decision answer declined the preview and ignored the version",
+      "op": "decision.review",
+      "read_only": false,
+      "applied": null,
+      "payload": { "action": "correct", "if_version": "1152921504606846977", "dry_run": true },
+      "headers": {},
+      "answer": { "dry_run": false, "changed": true, "ignored_args": ["if_version"] },
+      "raises": {
+        "fields": ["if_version"],
+        "stored": true
+      }
+    },
+    {
+      "name": "a decision answer alone cannot turn a write into a preview",
+      "op": "decision.review",
+      "read_only": false,
+      "applied": null,
+      "payload": { "action": "correct", "if_version": "1152921504606846977", "dry_run": false },
+      "headers": {},
+      "answer": { "dry_run": true, "changed": false, "ignored_args": ["if_version"] },
+      "raises": {
+        "fields": ["if_version"],
+        "stored": true
+      }
+    },
+    {
+      "name": "a string cannot acknowledge a decision preview",
+      "op": "decision.review",
+      "read_only": false,
+      "applied": null,
+      "payload": { "action": "correct", "if_version": "1152921504606846977", "dry_run": true },
+      "headers": {},
+      "answer": { "dry_run": "true", "changed": true, "ignored_args": ["if_version"] },
+      "raises": {
+        "fields": ["if_version"],
+        "stored": true
+      }
+    },
+    {
+      "name": "a decision preview honored the requested version",
+      "op": "decision.review",
+      "read_only": false,
+      "applied": null,
+      "payload": { "action": "correct", "if_version": "1152921504606846977", "dry_run": true },
+      "headers": {},
+      "answer": { "dry_run": true, "changed": false, "ignored_args": [] },
+      "raises": null
+    },
     {
       "name": "an ignored top-level field on a read",
       "op": "probe.read",

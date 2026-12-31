@@ -2,6 +2,9 @@
 // shell calls made them, what is read back from git, and the bodies that
 // carry them.
 import "./temp-home.mjs";
+// The ranges depend on the checkout and commit times. Give Git room to
+// start on a busy host. An exhausted budget still permits no read.
+import "./unhurried.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -334,10 +337,12 @@ test("the cap counts the run's commits alone, under the address the commit holds
   // A .mailmap that maps the checkout's committer elsewhere changes nothing.
   fs.writeFileSync(path.join(repo.dir, ".mailmap"), "Other <other@example.com> <t@example.com>\n");
   // HEAD is theirs, so the read leaves its ref names out: the branch is read apart.
+  // Four git reads share the time, more than the default leaves a slow runner.
+  const timeoutMs = 15_000;
   const shaBranch = (commits) => commits.map(({ sha, branch }) => ({ sha, branch }));
-  const own = (opts) => shaBranch(commitsSince(repo.dir, start, { by: ["t@example.com"], ...opts }));
+  const own = (opts) => shaBranch(commitsSince(repo.dir, start, { by: ["t@example.com"], timeoutMs, ...opts }));
   assert.deepEqual(own({ max: 1 }), [{ sha: ours, branch: "fix/parser" }]);
-  assert.deepEqual(shaBranch(ownCommitsSince(repo.dir, start)), [{ sha: ours, branch: "fix/parser" }]);
+  assert.deepEqual(shaBranch(ownCommitsSince(repo.dir, start, { timeoutMs })), [{ sha: ours, branch: "fix/parser" }]);
   // A detached HEAD is on no branch.
   repo.g(["checkout", "-q", "--detach"]);
   assert.deepEqual(own({ max: 1 }), [{ sha: ours, branch: "" }]);
@@ -425,13 +430,19 @@ test("the range after a rebase still lists HEAD's commits, and leaves the trunk'
   repo.g(["checkout", "-q", "fix/parser"]);
   repo.g(["rebase", "-q", "main"]);
   const head = repo.g(["rev-parse", "HEAD"]);
-  const subjects = () => commitsSince(repo.dir, start).map((c) => c.subject);
   // No remote default branch: the whole range, the trunk's commit included.
-  assert.deepEqual(subjects(), ["one", "work before the session", "their change"]);
+  assert.deepEqual(
+    commitsSince(repo.dir, start).map((c) => c.subject),
+    ["one", "work before the session", "their change"],
+  );
   repo.g(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
-  assert.deepEqual(subjects(), ["one", "work before the session"]);
-  assert.equal(commitsSince(repo.dir, start)[0].sha, head);
-  assert.ok(!commitsSince(repo.dir, start).some((c) => c.sha === base));
+  const commits = commitsSince(repo.dir, start);
+  assert.deepEqual(
+    commits.map((c) => c.subject),
+    ["one", "work before the session"],
+  );
+  assert.equal(commits[0].sha, head);
+  assert.ok(!commits.some((c) => c.sha === base));
 });
 
 test("a commit in a checkout of another repository adds nothing, one in a second checkout of this one does", (t) => {

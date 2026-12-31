@@ -75,6 +75,8 @@ from server.core.label_scope import (
     Removal,
 )
 from server.core.per_item_scope import BULK_LIMIT, RECALL_LIMIT, Items, PerItemScope, Rows
+from server.identity.app import per_item_limits
+from server.identity.store import namespaces as namespaces_repo
 from server.knowledge.app import item_check
 from server.knowledge.store import mirrors as mirrors_repo
 from server.operations.base import Role
@@ -913,6 +915,36 @@ async def test_a_citation_has_the_whole_item_bound_and_leaves_the_requests_memos
     assert (request.loaded, request.sets, request.items) == (4, {}, {})
 
 
+async def test_a_citation_reads_the_collection_limits_apart_from_the_request(
+    world: Any, loader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check of a cited set's items reads their collection's limits, as `item_check`
+    does under a scope a limit clamps. Fails when that read reaches the request's
+    (`per_item_scope.limits_read`): a later plan of the request would take it and run one
+    statement fewer, or fail on a read that failed in the citation, for a cited row its
+    writer may not read. The request's own plan reads them again."""
+    reads: list[tuple[str, ...]] = []
+
+    async def limits(org: str, collections: Sequence[str], **_: Any) -> dict[str, Any]:
+        reads.append(tuple(collections))
+        return {}
+
+    checked = label_scope._item_check
+    assert checked is not None
+
+    async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
+        await per_item_limits.limits_for(org, ["col"])
+        return await checked(org, items)
+
+    monkeypatch.setattr(namespaces_repo, "per_item_limits", limits)
+    monkeypatch.setattr(label_scope, "_item_check", check)
+    with per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.ADMITTED)):
+        assert (await _cited(21)).per_item == {SHADOW: frozenset({21})}
+        await per_item_limits.limits_for(ORG, ["col"])
+        assert per_item_scope.limits_read().keys() == {(ORG, "col")}
+    assert reads == [("col",), ("col",)]
+
+
 async def test_cited_sets_past_the_item_bound_refuse_for_good(
     world: Any, loader: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1406,6 +1438,36 @@ async def test_a_read_inside_a_citation_takes_its_scope_with_no_statement(
     assert taken == cited and taken.per_item == {SHADOW: frozenset({21})}
     assert (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes) == (0, 0, 0)
     assert world.loads == [[101]] and world.check.asked == [[A, B]]
+
+
+@pytest.mark.parametrize("targets", [["c"], ["c", "d"]], ids=["scope", "check"])
+async def test_a_read_inside_a_citation_notes_no_cut_its_build_made_on_the_request(
+    world: Any, loader: None, monkeypatch: pytest.MonkeyPatch, targets: list[str]
+) -> None:
+    """Set 23 of the loaded copy names `r2`, which the request's group audience cuts: the
+    gate check of `r2` in the citation's build notes `r2` as cut, as the gate's audience
+    step does, inside the block the build runs apart in. Fails when a read inside the
+    citation notes the cut on the request, whether it takes the build's scope
+    (`LabelScope.withheld`) or builds one of its own from the build's gate checks
+    (`_Verdict.withheld`): a citation notes no audience cut (`citing`), and the write's
+    answer would name a namespace only a row it never served names."""
+    checked: list[str] = []
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        checked.append(name)
+        if name == "r2":
+            reach.note_withheld(name)
+            return False
+        return name == "r1"
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    audience = reach.Reach(org=ORG, audience=reach.parse_audience("group:g"))
+    with reach.bound(audience, metered=False):
+        async with namespace_labels.citing(ORG, "c", [_head(21)]) as cited:
+            taken = await label_scope.scope(ORG, targets)
+        # The gate checked `r2` once, in the citation's build.
+        assert (taken == cited) is (targets == ["c"]) and checked.count("r2") == 1
+        assert reach.withheld_namespaces() == frozenset() and not reach.audience_cut()
 
 
 async def test_a_memo_changed_in_place_inside_memos_apart_stays_in_the_block() -> None:

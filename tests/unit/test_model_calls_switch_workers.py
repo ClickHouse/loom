@@ -570,8 +570,8 @@ def test_code_backfill_stops_on_a_switched_off_org_and_records_its_pass(monkeypa
 
 def test_the_code_backfill_index_run_sends_nothing_for_a_switched_off_org(monkeypatch) -> None:
     """The run's model calls are the org's: with no customer header the switch
-    still refuses them, and the run stops with its cursor where it was, its
-    pass compacted and recorded like its other exits."""
+    still refuses them. The structural index is written, and the embedding fill
+    stops before a call, its pass compacted and recorded like its other exits."""
     import argparse
 
     from server.cli import code_backfill
@@ -604,6 +604,23 @@ def test_the_code_backfill_index_run_sends_nothing_for_a_switched_off_org(monkey
 
         async def name_candidates(self, *a: Any, **k: Any) -> dict[str, Any]:
             return {}
+
+        async def pending_embed_chunks(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+            return [
+                {
+                    "org": "acme",
+                    "namespace": "code-a",
+                    "path": "a.py",
+                    "chunk_id": "c",
+                    "content": "def f(): pass",
+                }
+            ]
+
+        async def published_chunks_behind(self, *_a: Any, **_k: Any) -> bool:
+            return False
+
+        async def file_identities(self, *_a: Any, **_k: Any) -> list[Any]:
+            return []
 
         def __getattr__(self, name: str) -> Any:
             if not name.startswith("live_") and name != "chunks_full_by_ids":
@@ -646,6 +663,7 @@ def test_the_code_backfill_index_run_sends_nothing_for_a_switched_off_org(monkey
         git_branch="main",
         path_prefixes=("",),
         embed_reuse_from="",
+        source="config",
     )
     monkeypatch.setattr(
         "server.core.ch.get_client", lambda: SimpleNamespace(connected=False, connect=connect)
@@ -669,6 +687,11 @@ def test_the_code_backfill_index_run_sends_nothing_for_a_switched_off_org(monkey
     monkeypatch.setattr(settings, "code_ingest_round_files", 0)
     monkeypatch.setattr(code_backfill, "_record_manual_pass", record)
     monkeypatch.setattr(code_backfill, "_compact_after_bulk", compact)
+
+    async def declared(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(code_backfill, "connect_code_plane", declared)
     free_leases(monkeypatch)
     assert settings.inference_customer_header == ""
     switch_off("acme")
@@ -685,8 +708,9 @@ def test_the_code_backfill_index_run_sends_nothing_for_a_switched_off_org(monkey
     )
     assert asyncio.run(code_backfill._backfill(args)) == 1
     assert sent == []  # nothing of the switched-off org's code went out
-    assert "backfill_cursor:index" not in repo.state
-    assert len(compacted) == 1 and [r["phase"] for r in recorded] == ["index"]
+    assert repo.state.get("backfill_cursor:index", "") == ""
+    assert [r["phase"] for r in recorded] == ["index", "embed"]
+    assert len(compacted) == 2
 
 
 def test_a_switch_gone_stale_mid_reembed_stops_the_page_before_its_write() -> None:

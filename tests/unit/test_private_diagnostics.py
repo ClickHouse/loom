@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import gc
+import inspect
 import logging
+import warnings
+from collections.abc import Coroutine
+from contextlib import nullcontext
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -15,7 +20,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from server.core import ch_request_cost, diagnostics, request_work
+from server.core import ch, ch_request_cost, diagnostics, request_work
 from server.observability import cost_accumulator, genai, metrics, otel
 from server.observability.events import AgentEvent, EventEmitter
 from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
@@ -149,6 +154,63 @@ async def test_nested_private_policy_restores_after_failure_and_cancellation() -
             assert diagnostics.codes_only()
             raise asyncio.CancelledError
     assert not diagnostics.codes_only()
+
+
+@pytest.mark.parametrize("http", [True, False])
+async def test_reads_gathered_uncounted_are_started_inside_private_work(http: bool) -> None:
+    """`ch.gather_uncounted` starts each read inside one `uncounted_in_request` block, so
+    work a read does when it is called, before its first step, is private too, and the
+    answers come back in order. Outside an HTTP request the reads run as written and
+    count where the work is bound."""
+    started: list[bool] = []
+
+    def read(rows: int) -> Coroutine[Any, Any, int]:
+        started.append(diagnostics.codes_only())
+        request_work.note_ch_summary({"read_rows": rows, "read_bytes": rows, "elapsed_ns": 1})
+
+        async def answer() -> int:
+            return rows
+
+        return answer()
+
+    bag = request_work.RequestWork()
+    with request_work.http_owner({}) if http else nullcontext(), request_work.bind(bag):
+        assert await ch.gather_uncounted(lambda: read(3), lambda: read(4)) == [3, 4]
+    assert started == [http, http]
+    assert (bag.ch_statements, bag.ch_read_rows) == ((0, 0) if http else (2, 7))
+
+
+async def test_reads_gathered_uncounted_close_when_their_caller_is_cancelled_first() -> None:
+    """A caller cancelled after `ch.gather_uncounted` made its reads' tasks, before any of
+    them took its first step, closes every read: none runs or counts, and none is left to
+    warn that it was never awaited (a warning fails the test)."""
+    ran: list[int] = []
+    made: list[Coroutine[Any, Any, int]] = []
+
+    async def answer(rows: int) -> int:
+        ran.append(rows)
+        request_work.note_ch_summary({"read_rows": rows, "read_bytes": rows, "elapsed_ns": 1})
+        return rows
+
+    def read(rows: int) -> Coroutine[Any, Any, int]:
+        made.append(answer(rows))
+        return made[-1]
+
+    bag = request_work.RequestWork()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with request_work.http_owner({}), request_work.bind(bag):
+            caller = asyncio.create_task(ch.gather_uncounted(lambda: read(3), lambda: read(4)))
+            await asyncio.sleep(0)  # the caller's first step makes both tasks
+            assert (len(made), ran) == (2, [])
+            caller.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await caller
+        assert [inspect.getcoroutinestate(c) for c in made] == [inspect.CORO_CLOSED] * 2
+        made.clear()
+        gc.collect()
+    assert [str(w.message) for w in caught] == []
+    assert (ran, bag.ch_statements, bag.ch_read_rows) == ([], 0, 0)
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
@@ -289,6 +351,69 @@ def test_private_work_that_logs_after_logs_its_own_records_once_it_ends(
     assert captured.count("audit item check failed") == 1
     assert "private file content" not in captured
     assert "private around it" not in captured
+
+
+def test_private_work_that_logs_apart_logs_its_own_records_from_no_request(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a record logged inside `private_work(logs_apart=True)` is dropped, logged
+    before the block ends or twice, or carries the request id of the context around it,
+    or when one logged in plain private work nested in it reaches the console. A record
+    logged outside it carries the request id, so the formatter prints one."""
+    from server.core import logging_config
+    from server.core.logging_config import request_id_var
+
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])
+    monkeypatch.setattr(root, "level", root.level)
+    monkeypatch.setattr(logging_config, "_configured", False)
+    logging_config.configure_logging()
+    logger = logging.getLogger("diagnostic-test.child")
+    token = request_id_var.set("req-1")
+    try:
+        with diagnostics.private_work(logs_apart=True):
+            logger.warning("hidden row left")
+            with diagnostics.private_work():
+                logger.warning("private file content")
+            assert "hidden row left" not in capsys.readouterr().out
+        logger.warning("ordinary record")
+    finally:
+        request_id_var.reset(token)
+    lines = capsys.readouterr().out.splitlines()
+    held = [line for line in lines if "hidden row left" in line]
+    assert len(held) == 1 and "req-1" not in held[0]
+    assert not [line for line in lines if "private file content" in line]
+    assert [line for line in lines if "ordinary record" in line and "req-1" in line]
+
+
+@pytest.mark.parametrize("around", ["private work", "a marked request"])
+def test_private_work_that_logs_apart_inside_withheld_diagnostics_logs_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], around: str
+) -> None:
+    """Fails when a record logged inside `private_work(logs_apart=True)` reaches the console
+    where the diagnostics around the block withhold it: inside other private work, or in an
+    HTTP request a mirror leg marked. The empty context it is logged from once the block
+    ends would no longer drop it."""
+    from server.core import logging_config
+
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])
+    monkeypatch.setattr(root, "level", root.level)
+    monkeypatch.setattr(logging_config, "_configured", False)
+    logging_config.configure_logging()
+    logger = logging.getLogger("diagnostic-test.child")
+
+    def withheld() -> Any:
+        if around == "private work":
+            return diagnostics.private_work()
+        return request_work.http_owner({})
+
+    with withheld(), request_work.bind(request_work.RequestWork()):
+        if around == "a marked request":
+            assert request_work.mark_mirrored() and request_work.http_mirror_marked()
+        with diagnostics.private_work(logs_apart=True):
+            logger.warning("hidden row left")
+    assert "hidden row left" not in capsys.readouterr().out
 
 
 async def test_private_http_calls_emit_no_client_spans_or_http_metrics(spans: Any) -> None:

@@ -28,7 +28,13 @@ from server.memory.store import pg_memory
 from server.memory.store.embeddings import mirror_status_to_embeddings
 from server.memory.store.lifecycle import insert_versions_over_heads
 from server.memory.store.reads import heads_by_ids_for_write, statuses_by_ids
-from server.memory.store.rows import MemoryRow, build_memory_version_row, version_over
+from server.memory.store.rows import (
+    IdentityKey,
+    MemoryRow,
+    build_memory_version_row,
+    identity_key,
+    version_over,
+)
 
 
 def _s(row: Mapping[str, Any], name: str) -> str:
@@ -58,13 +64,41 @@ class OrphanDuplicate:
 
 
 @dataclass(frozen=True, slots=True)
+class DuplicateRef:
+    """The identity and version behind a comparison, with no memory text."""
+
+    memory_id: str
+    identity: IdentityKey
+    created_at: datetime | None
+    version: int
+    held: bool = False
+
+    @property
+    def agent(self) -> str:
+        return self.identity[2]
+
+    @property
+    def memory_key(self) -> str:
+        return self.identity[-1]
+
+    @classmethod
+    def from_row(cls, r: Mapping[str, Any]) -> DuplicateRef:
+        return cls(
+            memory_id=_s(r, "mid"),
+            identity=identity_key(r),
+            created_at=r.get("created_at"),
+            version=int(r["version"]),
+            held=bool(r.get("held")),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class DuplicateCluster:
-    """One canonical id and the duplicates naming it: each duplicate is
-    (memory_id, memory_key, agent, created_at, version)."""
+    """One original ID and the copies that name it."""
 
     canonical_id: str
     dup_count: int
-    dups: tuple[tuple[Any, ...], ...]
+    dups: tuple[DuplicateRef, ...]
     held: bool = False
 
     @classmethod
@@ -73,28 +107,10 @@ class DuplicateCluster:
             canonical_id=_s(r, "canonical_id"),
             dup_count=int(r.get("dup_count") or 0),
             held=bool(r.get("held")),
-            dups=tuple(tuple(d) for d in (r.get("dups") or [])),
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class CanonicalRef:
-    """The display fields of a live canonical row."""
-
-    memory_key: str
-    agent: str
-    created_at: datetime | None
-    version: int
-    held: bool
-
-    @classmethod
-    def from_row(cls, r: Mapping[str, Any]) -> CanonicalRef:
-        return cls(
-            memory_key=_s(r, "memory_key"),
-            agent=_s(r, "agent"),
-            created_at=r.get("created_at"),
-            version=int(r["version"]),
-            held=bool(r.get("held")),
+            dups=tuple(
+                DuplicateRef(str(mid), identity, at, int(version))
+                for mid, identity, at, version in (r.get("dups") or [])
+            ),
         )
 
 
@@ -185,7 +201,8 @@ class CanonicalRow:
 @dataclass(frozen=True, slots=True)
 class SupersededSuccessor:
     """A superseded key's successor id, the successor's key when it is still
-    live ('' otherwise), and when the row was retired."""
+    live ('' otherwise), whether the request may read the successor's newest version,
+    deleted or not (`successor_read`), and when the row was retired."""
 
     namespace: str
     agent: str
@@ -195,6 +212,7 @@ class SupersededSuccessor:
     superseded_by: str
     successor_key: str
     superseded_at: str
+    successor_read: bool = False
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> SupersededSuccessor:
@@ -207,30 +225,39 @@ class SupersededSuccessor:
             superseded_by=_s(r, "superseded_by"),
             successor_key=_s(r, "successor_key"),
             superseded_at=_s(r, "superseded_at"),
+            successor_read=bool(r.get("successor_read")),
         )
 
 
 @dataclass(frozen=True, slots=True)
 class DuplicatePair:
-    """A live duplicate row, the identity it was written under, and the
-    canonical id it names."""
+    """A live duplicate row, the name it is stored under (a labelled row's is the derived
+    shadow's), the identity it was written under, its label columns
+    (`label_scope.DEPENDENT_COLUMNS`, which its search documents copy), and the canonical
+    id it names."""
 
     memory_id: str
+    namespace: str
     memory_key: str
     agent: str
     user_id: str
     session_id: str
     duplicate_of: str
+    label_set_id: int
+    reach_removed: tuple[str, ...]
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> DuplicatePair:
         return cls(
             memory_id=_s(r, "memory_id"),
+            namespace=_s(r, "namespace"),
             memory_key=_s(r, "memory_key"),
             agent=_s(r, "agent"),
             user_id=_s(r, "user_id"),
             session_id=_s(r, "session_id"),
             duplicate_of=_s(r, "duplicate_of"),
+            label_set_id=int(r.get("label_set_id") or 0),
+            reach_removed=tuple(str(e) for e in r.get("reach_removed") or ()),
         )
 
 
@@ -379,7 +406,8 @@ async def find_duplicate_clusters(
                 WHERE org = {{org:String}} AND {in_label}
                   AND {DUPLICATE_SQL} AND tombstoned_at IS NULL
             )) AS held,
-            groupArray(50)((memory_id, memory_key, agent, created_at, version)) AS dups
+            groupArray(50)((memory_id, (org, namespace, agent, user_id, session_id, memory_key),
+                            created_at, version)) AS dups
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND {in_label}
@@ -400,9 +428,11 @@ async def canonical_refs(
     memory_ids: list[str],
     *,
     ch: _CHClient | None = None,
-) -> dict[str, CanonicalRef]:
+) -> dict[str, DuplicateRef]:
     """Display fields for a page of duplicate groups, including live, non-active
-    originals a person must review individually. No memory text is needed."""
+    originals a person must review individually. No memory text is needed. An id the
+    namespace and its derived shadow hold at one version answers with the namespace's own
+    row, whose name sorts first, as the read by id answers that tie (`reads._row_by_id`)."""
     if not memory_ids:
         return {}
     ch = ch or _default_client()
@@ -412,19 +442,20 @@ async def canonical_refs(
     )
     rows = await ch.query_all(
         f"""
-        SELECT toString(memory_id) AS mid, memory_key, agent, created_at, version,
+        SELECT toString(memory_id) AS mid, org, namespace, agent, user_id, session_id,
+               memory_key, created_at, version,
                ({_HELD} OR status != 'active') AS held
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND {in_label}
           AND memory_id IN {{ids:Array(UUID)}}
           AND tombstoned_at IS NULL
-        ORDER BY version DESC
+        ORDER BY version DESC, namespace
         LIMIT 1 BY memory_id
         """,
         params=params,
     )
-    return {str(r["mid"]): CanonicalRef.from_row(r) for r in rows}
+    return {str(r["mid"]): DuplicateRef.from_row(r) for r in rows}
 
 
 _UUID_RE = re.compile(
@@ -572,7 +603,7 @@ def _canonical_row(head: Mapping[str, Any]) -> CanonicalRow:
     )
 
 
-async def live_ids_in_scope(
+async def read_ids_in_scope(
     org: str,
     namespaces: list[str],
     memory_ids: list[str],
@@ -580,17 +611,19 @@ async def live_ids_in_scope(
     scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> set[str]:
-    """The ids among `memory_ids` whose row is live (not tombstoned) inside `scope` and the
-    request's label scope (the caller's own rows by the writer column, as in
-    `status_by_rows`), whatever its status: a successor that was itself superseded or
-    conflicted still names a row this read may see. Each namespace is scoped by its target
-    (`naming.target_of`). Malformed ids are skipped rather than bound."""
+    """The ids among `memory_ids` whose newest row, live or deleted, is inside `scope` and
+    the request's label scope (the caller's own rows by the writer column, as in
+    `status_by_rows`), whatever its status: the successors a read may name by id, as a
+    search names a superseded hit's (`superseded_successors`). A tombstone carries the
+    label of the row it replaced, so a deleted row stays hidden from a caller who could
+    not read it. Each namespace is scoped by its target (`naming.target_of`). Malformed
+    ids are skipped rather than bound."""
     ids = _uuid_strings(memory_ids)
     nss = sorted({target_of(str(n)) for n in namespaces if n})
     if not ids or not nss:
         return set()
     if pg.enabled():
-        return {mid for _, mid in await pg_memory.keys_by_ids(org, nss, ids, scope=scope)}
+        return {mid for _, mid in await pg_memory.successor_heads(org, nss, ids, scope=scope)}
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
     in_label = await label_scope.where(params, org=org, targets=nss, table="loom.memory")
@@ -601,8 +634,7 @@ async def live_ids_in_scope(
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND {in_label}
-          AND memory_id IN {{ids:Array(UUID)}}
-          AND tombstoned_at IS NULL{in_scope}
+          AND memory_id IN {{ids:Array(UUID)}}{in_scope}
         SETTINGS select_sequential_consistency = 0
         """,
         params=params,
@@ -622,11 +654,15 @@ async def superseded_successors(
     still live, and the retirement instant (`invalid_at`, else the row's own `updated_at`).
     The pooled rows only, a slice of them per statement. Both the superseded row and its
     successor are read inside `scope` and the request's label scope, the caller's own rows
-    by the writer column as in `status_by_rows`: a successor outside them is unnamed ('').
+    by the writer column as in `status_by_rows`: a successor outside them is unnamed (''),
+    and `successor_read` says whether the successor's newest version, a deleted one too,
+    is inside them, so a reply names a deleted successor's id only to a caller who may
+    read it.
 
     The successors are read keys first, as in `canonical_rows_by_ids` and with its settings:
     `FINAL` merges only the keys that hold, in any version, an id that a version of a pooled
-    row names. The join then keeps only a link between two newest versions."""
+    row names. The join then keeps only a link between two newest versions. Of a successor
+    id held under two keys, the live row is joined before a deleted one, then the newest."""
     wanted = sorted({r for r in rows if r.memory_key})
     if not wanted:
         return []
@@ -654,7 +690,9 @@ async def superseded_successors(
         f"""
         SELECT m.namespace AS namespace, m.agent AS agent, m.user_id AS user_id,
                m.session_id AS session_id, m.memory_key AS memory_key,
-               m.superseded_by AS superseded_by, s.memory_key AS successor_key,
+               m.superseded_by AS superseded_by,
+               if(isNull(s.deleted_at), s.memory_key, '') AS successor_key,
+               s.mid != '' AS successor_read,
                toString(coalesce(m.invalid_at, m.updated_at, m.created_at)) AS superseded_at
         FROM (
             SELECT namespace, agent, user_id, session_id, memory_key, superseded_by,
@@ -666,11 +704,12 @@ async def superseded_successors(
               AND tombstoned_at IS NULL{in_scope}
         ) AS m
         LEFT JOIN (
-            SELECT namespace, toString(memory_id) AS mid, memory_key
+            SELECT namespace, toString(memory_id) AS mid, memory_key, tombstoned_at AS deleted_at
             FROM loom.memory FINAL
             PREWHERE org = {{org:String}} AND {in_keys}
-            WHERE {in_label}
-              AND tombstoned_at IS NULL{in_scope}
+            WHERE {in_label}{in_scope}
+            ORDER BY isNotNull(deleted_at), version DESC
+            LIMIT 1 BY namespace, mid
         ) AS s ON s.namespace = m.namespace AND s.mid = m.superseded_by
         SETTINGS select_sequential_consistency = 0, enable_shared_storage_snapshot_in_query = 1,
             use_query_condition_cache = 0
@@ -685,26 +724,30 @@ async def _successors_from_heads(
     org: str, rows: list[RowKey], scope: ReadFilters
 ) -> list[SupersededSuccessor]:
     """`superseded_successors` from the heads: the pooled rows' heads by key, then the
-    successors' keys by id, both inside `scope` and scoped by their namespaces' targets.
-    `superseded_at` becomes the string ClickHouse's toString writes, as the ClickHouse read
-    returns it."""
+    successors' newest heads by id, deleted ones too, both inside `scope` and scoped by
+    their namespaces' targets. `superseded_at` becomes the string ClickHouse's toString
+    writes, as the ClickHouse read returns it."""
     old = await pg_memory.superseded_heads(org, rows, scope=scope)
-    successors = await pg_memory.keys_by_ids(
+    successors = await pg_memory.successor_heads(
         org,
         sorted({h["namespace"] for h in old}),
         _uuid_strings([h["superseded_by"] for h in old]),
         scope=scope,
     )
-    return [
-        SupersededSuccessor.from_row(
-            {
-                **h,
-                "superseded_at": str(h["superseded_at"]),
-                "successor_key": successors.get((h["namespace"], h["superseded_by"]), ""),
-            }
+    out = []
+    for h in old:
+        key, live = successors.get((h["namespace"], h["superseded_by"]), ("", False))
+        out.append(
+            SupersededSuccessor.from_row(
+                {
+                    **h,
+                    "superseded_at": str(h["superseded_at"]),
+                    "successor_key": key if live else "",
+                    "successor_read": (h["namespace"], h["superseded_by"]) in successors,
+                }
+            )
         )
-        for h in old
-    ]
+    return out
 
 
 async def successor_ids(
@@ -742,9 +785,13 @@ async def find_duplicate_pairs(
     ch: _CHClient | None = None,
 ) -> list[DuplicatePair]:
     """Live `status='duplicate'` rows of a namespace that name a canonical
-    (`duplicate_of != ''`), with the identity the row was written under —
-    the worklist of `memory.dedup_collapse`. Ordered by key
-    so a bounded pass is deterministic; `key_prefix` narrows it."""
+    (`duplicate_of != ''`), with the name each is stored under, the identity it was
+    written under and its label columns — the worklist of `memory.dedup_collapse`. The rows
+    of the derived shadow the request reads are among them. Each stored row is a pair of
+    its own, so a kept version there and the row of the target whose memory_id it shares
+    are two, as are two keys of one name that hold one id. Ordered by key, name and
+    identity, which `FINAL` makes unique, so a bounded pass is deterministic; `key_prefix`
+    narrows it."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
     where = [
@@ -761,12 +808,11 @@ async def find_duplicate_pairs(
         params["prefix"] = key_prefix
     rows = await ch.query_all(
         f"""
-        SELECT toString(memory_id) AS memory_id, memory_key, agent, user_id, session_id,
-               duplicate_of
+        SELECT toString(memory_id) AS memory_id, namespace, memory_key, agent, user_id,
+               session_id, duplicate_of, label_set_id, reach_removed
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
-        ORDER BY memory_key ASC, version DESC
-        LIMIT 1 BY memory_id
+        ORDER BY memory_key, namespace, agent, user_id, session_id
         LIMIT {{lim:UInt32}}
         """,
         params=params,

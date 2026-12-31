@@ -367,11 +367,13 @@ class _Accounts:
             and r["revoked_at"] is None
         ]
 
-    async def made_by(self, subjects: list[str]) -> list[dict[str, Any]]:
+    async def made_by(self, subjects: list[str], *, org: str = "") -> list[dict[str, Any]]:
         return [
             {**r, "live": r["revoked_at"] is None}
             for r in self.rows.values()
-            if (r["created_by"] in subjects or set(r["lineage"]) & set(subjects)) and self._live(r)
+            if (r["created_by"] in subjects or set(r["lineage"]) & set(subjects))
+            and self._live(r)
+            and (not org or r["org"] == org)
         ]
 
     async def live_made_by(self, org: str, name: str, subjects: list[str]) -> Any:

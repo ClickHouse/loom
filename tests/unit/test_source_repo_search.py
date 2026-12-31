@@ -20,7 +20,7 @@ from server.knowledge.app import knowledge_search as search
 from server.knowledge.app import repo_docs, source_access
 from server.knowledge.app.source_corpus import LostCorpus
 from server.observability import degradations
-from tests.unit.clock_fake import ManualClock
+from tests.unit.clock_fake import ManualClock, needs_function_loop
 
 
 def hit(uri, score, namespace):
@@ -282,7 +282,8 @@ async def test_actual_checked_children_publish_only_their_cached_ordinary_rerend
 
 
 @pytest_asyncio.fixture(loop_scope="function")
-async def renewal_clock(monkeypatch):
+async def renewal_clock(request, monkeypatch):
+    needs_function_loop(request)
     before = set(asyncio.all_tasks())
     loop = asyncio.get_running_loop()
     idle_clock = ManualClock(t=loop.time())

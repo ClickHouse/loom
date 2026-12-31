@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "./state";
 import type { MyNamespaceEntry } from "../api";
-import { joinMembership, leaveMembership, withdrawRequest } from "./membership";
-import { pendingKey, settleWaiting } from "./waitingRequests";
+import { joinMembership, leaveMembership, settleWaiting, withdrawRequest } from "./membership";
+import { pendingKey } from "./waitingRequests";
 
 // A request that waits; a member's keeps the role they hold beside the role it asks.
 const joinNamespace = vi.fn<typeof import("../api").joinNamespace>(async (_org, ns, opts) => ({
@@ -48,6 +48,7 @@ describe("pendingKey", () => {
 
 describe("the waiting list", () => {
   const saved = () => JSON.parse(localStorage.getItem(pendingKey("alice", "acme")) || "null");
+  const queued = (base: string) => expect.stringMatching(new RegExp(`^${base}::request::.+`));
   const request = (ns: string, role: "writer" | "admin") => joinMembership("acme", ns, { role });
   beforeEach(() => {
     localStorage.clear();
@@ -55,12 +56,41 @@ describe("the waiting list", () => {
   });
   afterEach(() => useStore.setState({ whoami: null }));
 
+  it("keeps a new request for the same role while a membership read settles", async () => {
+    for (const old of ["alpha::writer", "alpha::writer::notice::older"]) {
+      localStorage.setItem(pendingKey("alice", "acme"), JSON.stringify([old]));
+      const first = saved();
+      await request("alpha", "writer");
+      const second = saved();
+      expect(settleWaiting(first, second, [])).toEqual({ waiting: second, ended: [] });
+      const pending: MyNamespaceEntry = {
+        namespace: "alpha",
+        role: "viewer",
+        pending_role: "writer",
+        status: "active",
+        kind: "memory",
+        visibility: "private",
+        description: "",
+        joined_at: null,
+        is_new: false,
+      };
+      expect(settleWaiting(second, second, [pending])).toEqual({ waiting: second, ended: [] });
+      await request("alpha", "writer");
+      const third = saved();
+      expect(settleWaiting(second, third, [])).toEqual({ waiting: third, ended: [] });
+      expect(settleWaiting(third, third, [])).toEqual({
+        waiting: [],
+        ended: [{ namespace: "alpha", asked: "writer" }],
+      });
+    }
+  });
+
   it("records a join that waits, one request per namespace, as the server does", async () => {
     await request("alpha", "writer");
     await request("beta", "writer");
     await request("alpha", "admin");
     expect(joinNamespace).toHaveBeenLastCalledWith("acme", "alpha", { role: "admin" });
-    expect(saved()).toEqual(["beta::writer", "alpha::admin"]);
+    expect(saved()).toEqual([queued("beta::writer"), queued("alpha::admin")]);
   });
   it("records nothing for a join that admits the caller or fails", async () => {
     joinNamespace.mockResolvedValueOnce({
@@ -75,13 +105,53 @@ describe("the waiting list", () => {
     await expect(request("beta", "writer")).rejects.toThrow("unavailable");
     expect(saved()).toBeNull();
   });
+  it.each(["renewed", "new request"] as const)("matches a withdrawal across a %s", async (mode) => {
+    await request("alpha", "writer");
+    const identity = { org: "acme", namespace: "alpha", agent: "loom-ui" };
+    const old = useStore.getState();
+    const pending: MyNamespaceEntry = {
+      namespace: "alpha",
+      role: "viewer",
+      status: "active",
+      pending_role: "writer",
+      kind: "memory",
+      visibility: "private",
+      description: "",
+      joined_at: null,
+      is_new: false,
+    };
+    let finish!: () => void;
+    cancelNamespaceRequest.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      return { cancelled: true, namespace: "alpha", cleared_role: null, cancelled_at: "2026-01-01 00:00:00" };
+    });
+    try {
+      useStore.setState({ identity, myNamespaces: [pending] });
+      const done = withdrawRequest("acme", "alpha");
+      if (mode === "new request") await request("alpha", "writer");
+      const expected = mode === "new request" ? saved() : [];
+      useStore.setState({
+        whoami: mode === "renewed" ? { authenticated: true, subject: "alice", org: "acme" } : old.whoami,
+        myNamespaces: [{ ...pending }],
+      });
+      finish();
+      await done;
+      expect(saved()).toEqual(expected);
+      expect(useStore.getState().myNamespaces?.[0]?.pending_role).toBe(mode === "new request" ? "writer" : null);
+    } finally {
+      useStore.setState(old);
+    }
+  });
+
   it("drops a request the server withdrew, and keeps one it did not", async () => {
     await request("alpha", "writer");
     await request("beta", "writer");
     await request("gamma", "writer");
     await withdrawRequest("acme", "alpha");
     expect(cancelNamespaceRequest).toHaveBeenCalledWith("acme", "alpha");
-    expect(saved()).toEqual(["beta::writer", "gamma::writer"]);
+    expect(saved()).toEqual([queued("beta::writer"), queued("gamma::writer")]);
     // None withdrawn: an approval made meanwhile is still announced on the next visit.
     cancelNamespaceRequest.mockResolvedValueOnce({
       cancelled: false,
@@ -92,17 +162,17 @@ describe("the waiting list", () => {
     await withdrawRequest("acme", "beta");
     cancelNamespaceRequest.mockRejectedValueOnce(new Error("unavailable"));
     await expect(withdrawRequest("acme", "gamma")).rejects.toThrow("unavailable");
-    expect(saved()).toEqual(["beta::writer", "gamma::writer"]);
+    expect(saved()).toEqual([queued("beta::writer"), queued("gamma::writer")]);
   });
   it("drops the request a leave ends, and keeps one with no grant to leave", async () => {
     await request("alpha", "admin"); // a member's request for a higher role
     await request("beta", "writer");
     await leaveMembership("acme", "alpha");
     expect(leaveNamespace).toHaveBeenCalledWith("acme", "alpha");
-    expect(saved()).toEqual(["beta::writer"]);
+    expect(saved()).toEqual([queued("beta::writer")]);
     leaveNamespace.mockResolvedValueOnce({ left: false, namespace: "beta" });
     await leaveMembership("acme", "beta");
-    expect(saved()).toEqual(["beta::writer"]);
+    expect(saved()).toEqual([queued("beta::writer")]);
   });
 });
 

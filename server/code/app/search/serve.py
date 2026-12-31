@@ -161,7 +161,11 @@ def _explain_score(
     shortlist_n: int,
 ) -> None:
     """Write `result.score_explanation`: how the answer was reached, from
-    the fusion label through every phase's part."""
+    the fusion label through every phase's part, and name the optional lookups the
+    deadline cut."""
+    if st.result.budget is not None:
+        st.result.budget.drop(st.definitions_cut)
+        st.result.budget.drop(st.entries_cut)
     result, work, constrained, scope = st.result, st.work, st.constrained, st.scope
     lexical_rows, vector_rows, history_rows = st.lexical_rows, st.vector_rows, st.history_rows
     use_history, history_stats, history_cap = st.use_history, st.history_stats, st.history_cap
