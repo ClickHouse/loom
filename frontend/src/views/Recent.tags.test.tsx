@@ -165,9 +165,11 @@ describe("Memories: filtering by tags", () => {
   // The namespace holds more than a page: the filter is asked of the server, so a match
   // past the first page shows, and there is no pager over rows the filter left out.
   it("asks the server for the tagged rows of one agent, not the current page", async () => {
-    await openMemories();
+    // The tagged row answers the read that names the agent too. The keys of ` agent:` change
+    // no filter, so a host that takes longer than the view's pause for them reads for the
+    // tag alone on the way, and that read is not the one this case is about.
     vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) =>
-      opts?.tags?.length
+      opts?.tags?.length && opts.agent === "claude-desktop"
         ? {
             entries: [{ ...entry("far_away", ["kind:artifact"]), agent: "claude-desktop" }],
             total: 1,
@@ -176,20 +178,14 @@ describe("Memories: filtering by tags", () => {
           }
         : { entries: [entry("both", ["Alerts", "storage"])], total: 250, today: 0, truncated: false },
     );
+    await openMemories();
+    expect(await screen.findByRole("navigation", { name: "Memories pages" })).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("Search memories"), "tag:kind:artifact agent:claude-desktop");
     expect(await screen.findByText("far_away")).toBeInTheDocument();
-    // The keys of ` agent:` change no filter, so on a host that takes longer than the
-    // view's pause for them the tag alone is read first, and the stub's row shows at that
-    // read. The read that names the agent is sent a pause after the last key.
-    await waitFor(() =>
-      expect(vi.mocked(listMemories).mock.calls.at(-1)?.[2]).toMatchObject({
-        tags: ["kind:artifact"],
-        agent: "claude-desktop",
-        offset: 0,
-      }),
-    );
-    expect(vi.mocked(listMemories).mock.calls.at(-1)?.[1]).toBe(1000);
-    expect(screen.queryByRole("navigation", { name: "Pagination" })).toBeNull();
+    const [, limit, opts] = vi.mocked(listMemories).mock.calls.at(-1)!;
+    expect(opts).toMatchObject({ tags: ["kind:artifact"], agent: "claude-desktop", offset: 0 });
+    expect(limit).toBe(1000);
+    expect(screen.queryByRole("navigation", { name: "Memories pages" })).toBeNull();
     // The search box kept its focus through the refetch.
     expect(screen.getByLabelText("Search memories")).toHaveFocus();
   });
