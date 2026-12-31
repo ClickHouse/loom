@@ -3,7 +3,8 @@ can put right the ones its note makes untrue. Which of them those are is the age
 
 The rows are read by key with no scope of the read's own (`memory_rows_by_identity_keys`), so
 the label check of `_read` and every condition of `pick` are what keeps a note the caller may
-not read, or could not rightly change, out of the answer."""
+not read, or could not rightly change, out of the answer. The read is handed the scope of that
+check, which decides the request's store figures (`judged_under`)."""
 
 from __future__ import annotations
 
@@ -128,11 +129,10 @@ async def _read(input: MemorySetInput, new: Mapping[str, Any], near: list[Any]) 
     keys = [(input.org, *ident) for ident, similarity in near[:READ_KEYS] if similarity >= floor]
     if not keys:
         return []
+    label = await label_scope.scope(input.org, [input.namespace])
     with query_step_tag("older_notes"):
-        held = await memory_rows_by_identity_keys(keys)
-    rows = await label_scope.kept_rows(
-        input.org, input.namespace, [held[k] for k in keys if k in held]
-    )
+        held = await memory_rows_by_identity_keys(keys, judged_under=label)
+    rows = [held[k] for k in keys if k in held and label_scope.admits(held[k], label)]
     return await pick(rows, new, now=naive_utc_now(), limit=settings.memory_set_older_max)
 
 

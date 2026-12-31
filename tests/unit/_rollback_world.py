@@ -129,7 +129,7 @@ class World:
             return min(versions(namespace), default=0)
 
         async def _earliest_read(org: str, namespace: str, **_k: object) -> int:
-            # As the statement's name, of the versions the caller reads.
+            # The versions stored under the name that the caller reads.
             note("earliest", namespace)
             return min(versions(namespace, readable=True), default=0)
 
@@ -463,7 +463,11 @@ class World:
             newest_sha256=str(rows[-1].content_sha256),
             newest_status=rows[-1].status,
         )
-        seen = Head(head.version, head.tombstoned_at, None, head.created_at) if read else None
+        seen = (
+            Head(head.version, head.tombstoned_at, None, head.created_at, head.status)
+            if read
+            else None
+        )
         if head_verdict(seen, bounds, None, datetime.now(UTC)) != "serve":
             return []
         return [

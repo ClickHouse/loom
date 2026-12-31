@@ -14,11 +14,12 @@ pytestmark = pytest.mark.asyncio(loop_scope="function")
 
 
 @pytest_asyncio.fixture(autouse=True, loop_scope="function")
-async def _control_clock(monkeypatch):
+async def _control_clock(request, monkeypatch):
     import sys
 
-    from tests.unit.clock_fake import ManualClock
+    from tests.unit.clock_fake import ManualClock, needs_function_loop
 
+    needs_function_loop(request)
     before = set(asyncio.all_tasks())
     loop = asyncio.get_running_loop()
     clock = ManualClock(t=loop.time())

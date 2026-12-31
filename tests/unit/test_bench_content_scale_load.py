@@ -21,11 +21,14 @@ from bench import content_scale_load as load
 from server.core import ch, content_directory
 from server.core.errors import OverloadedError
 from server.embedding import content as content_embedding
+from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+from server.knowledge.app import content_search
 from server.knowledge.app.writer_client import WriterStarting
 from server.knowledge.domain import vector_lists
 from server.knowledge.domain.access_groups import namespace_group
 from server.knowledge.domain.content_batch import Refusal
 from server.knowledge.domain.content_seal import DIRECT, doc_address
+from server.llm.embedding_route import Reads
 from server.settings import settings
 
 SPEC = corpus.Spec(seed=5, dims=16, topics=8, words=6)
@@ -349,7 +352,8 @@ async def test_a_directory_holding_another_org_or_an_earlier_run_is_refused(monk
     with pytest.raises(load.SharedStack, match=load.ORG):
         await load.register(load.Stack("w:1", "s:1", "db", 1 << 40))
     assert asked == [(load.ladder_orgs(), False), (load.ladder_orgs(), True)]
-    assert load.ladder_orgs()[1:] == [load.neighbour(k) for k in range(1, 9)]
+    neighbours = [load.neighbour(k) for k in range(1, 9)]
+    assert load.ladder_orgs()[1:] == [*neighbours, load.ANSWERS_ORG]
 
 
 @pytest.mark.parametrize(("count", "databases"), [(1, ["db"]), (3, ["db_0", "db_1", "db_2"])])
@@ -637,13 +641,36 @@ async def test_a_busy_servers_query_log_is_read_again(monkeypatch) -> None:
         await load.reads([Server(busy=load.READ_TRIES)], "t")
 
 
+async def test_a_search_weighs_its_lexical_leg_as_knowledge_search_does(monkeypatch) -> None:
+    seen: dict[str, Any] = {}
+
+    async def search(org, namespaces, text, caller, **kw):
+        seen.update(org=org, namespaces=namespaces, text=text, **kw)
+        return content_search.ContentAnswer([], [], 1, 1)
+
+    monkeypatch.setattr(content_search, "search", search)
+
+    await load.search_of(["ns0"], "a b", [1], whole_org=False, early=True)()
+
+    assert seen == {
+        "org": load.ORG,
+        "namespaces": ["ns0"],
+        "text": "a b",
+        "limit": 10,
+        "whole_org": False,
+        "early": True,
+        "lexical_weight": KnowledgeSearchInput.model_fields["lexical_weight"].default,
+    }
+
+
 async def test_a_search_embeds_its_query_as_the_generators_vector() -> None:
     queries = corpus.queries(SPEC, 3)
     before = content_embedding.documents_vector
+    reads = Reads.of("t", ["docs"])
 
     with load.generator_embeds(queries):
-        got = await content_embedding.documents_vector(queries[1].text, MODEL)
-        unknown = await content_embedding.documents_vector("not a query", MODEL)
+        got = await content_embedding.documents_vector(queries[1].text, MODEL, reads=reads)
+        unknown = await content_embedding.documents_vector("not a query", MODEL, reads=reads)
 
     assert np.allclose(got, queries[1].vector)
     assert unknown is None

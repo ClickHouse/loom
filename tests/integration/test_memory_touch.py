@@ -29,7 +29,7 @@ async def test_touch_extends_ttl(control_plane_url: str, mint_test_token) -> Non
     async with Agent(
         org=ORG, namespace=ns, agent="w", base_url=control_plane_url, api_key=tok
     ) as a:
-        await a.memory.set("k", {"v": 1}, memory_type="semantic", ttl_seconds=3600)
+        await a.memory.set("k", {"v": 1}, memory_type="semantic", ttl_seconds=3600, labels=[])
         first = await a.memory.get("k")
         result = await a.memory.touch("k", ttl_seconds=7200)
         second = await a.memory.get("k")
@@ -57,7 +57,7 @@ async def test_a_versioned_clear_cannot_remove_a_later_timer(
         base_url=control_plane_url,
         api_key=mint_test_token(org=ORG),
     ) as a:
-        await a.memory.set("k", "Payment deadline", memory_type="semantic")
+        await a.memory.set("k", "Payment deadline", memory_type="semantic", labels=[])
         await a.memory.touch("k", ttl_seconds=300)
         old = await a.memory.get("k")
         written = await a.memory.touch("k", ttl_seconds=3600, expire_reason="Reviewed again")
@@ -99,7 +99,7 @@ async def test_touch_tombstoned_returns_false(control_plane_url: str, mint_test_
     async with Agent(
         org=ORG, namespace=ns, agent="w", base_url=control_plane_url, api_key=tok
     ) as a:
-        await a.memory.set("k", {"v": 1}, memory_type="semantic")
+        await a.memory.set("k", {"v": 1}, memory_type="semantic", labels=[])
         await a.memory.delete("k")
         result = await a.memory.touch("k", ttl_seconds=60)
     assert result["touched"] is False
@@ -119,6 +119,7 @@ async def test_touch_preserves_value_and_type(control_plane_url: str, mint_test_
             {"x": "complex", "y": [1, 2, 3]},
             memory_type="preference",
             confidence=0.7,
+            labels=[],
         )
         await a.memory.touch("k", ttl_seconds=120)
         result = await a.memory.get("k")

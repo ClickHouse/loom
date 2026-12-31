@@ -5,7 +5,7 @@ reads a batch writer makes before its commit: the rows the commit would refuse
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
 
 import server.memory.store as memory_repo
@@ -57,7 +57,11 @@ async def read_required(
 
 
 async def held_now(
-    rows: Sequence[Any], heads: Mapping[Any, Any] | None = None, *, ch: _CHClient | None
+    rows: Sequence[Any],
+    heads: Mapping[Any, Any] | None = None,
+    *,
+    ch: _CHClient | None,
+    reads: Callable[[Any], bool] | None = None,
 ) -> list[Held]:
     """The rows of `rows` the commit would refuse, in the order given, for a writer that
     leaves them out before it builds anything. Every row that would be served is judged
@@ -66,9 +70,11 @@ async def held_now(
     for the rows' identity keys; with None, only the heads of the rows the suites would
     hold are read, so a row that restates what its key serves is not held. The target's head
     of a held row of a derived shadow is read either way, since the commit compares the row
-    with it too. One selections statement a namespace, and counts only for a key a required
-    suite covers. A candidate the suites did not answer for raises 503. It never raises the
-    commit's refusal: the caller decides what a held row means."""
+    with it too. With `reads`, a target head `reads` refuses, one the caller may not read, is
+    compared as a head that serves other text, so what holds the row does not follow what
+    that head serves. One selections statement a namespace, and counts only for a key a
+    required suite covers. A candidate the suites did not answer for raises 503. It never
+    raises the commit's refusal: the caller decides what a held row means."""
     by_scope: dict[tuple[str, str], dict[tuple[str, str], None]] = {}
     for org, namespace, key, sha in suite_gate.pairs(rows):
         by_scope.setdefault((org, namespace), {})[(key, sha)] = None
@@ -81,13 +87,15 @@ async def held_now(
     known = dict(heads or {})
     over, _ = suite_gate.held(rows, known, answer)
     # `Held.identity` is the six-part identity key of its row.
-    unread = {h.identity for h in over} if heads is None else set()
-    unread |= {other_name(h.identity) for h in over if is_shadow(h.identity[1])}
+    targets = {other_name(h.identity) for h in over if is_shadow(h.identity[1])}
+    unread = ({h.identity for h in over} if heads is None else set()) | targets
     if unread:
         keys = cast("list[IdentityKey]", sorted(unread))
         known |= await memory_repo.memory_rows_by_identity_keys(
             keys, ch=ch, sequential=True, include_tombstoned=True
         )
+    if reads is not None:
+        known = {k: h for k, h in known.items() if k not in targets or h is None or reads(h)}
     held, unanswered = suite_gate.held(rows, known, answer)
     if unanswered:
         raise BackendUnavailableError(suite_gate.SUITES_UNREAD)

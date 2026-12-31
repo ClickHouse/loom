@@ -24,6 +24,7 @@ import pytest
 import server.memory.store as store
 from server.core import audit_label, label_scope, leases, request_work
 from server.core.errors import ChecksRequiredError, ValidationError
+from server.core.event_source import STORE_PARTS_WITHHELD
 from server.core.past_time import record_bound_ns
 from server.identity.api.models import NamespaceRollbackInput
 from server.identity.app import namespace_rollback as handler
@@ -58,12 +59,12 @@ pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
-# A third label set of the caller's.
 _OTHER = (3, ("user:owner#other",))
 _READS_BOTH = label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (1, 2)})
 _READS_MINE_AND_OTHER = label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (1, 3)})
 # The pattern check itself, which the module's fixture replaces.
 _FIND_MATCH = blacklist_guard.find_match
+
 
 _CALLS = [
     pytest.param({}, id="every-key"),
@@ -205,7 +206,11 @@ async def test_a_hidden_row_a_check_refuses_is_left_and_tells_nothing(
     world.heads.pop((SHADOW, f"{PREFIX}new"))
     audited = list(world.audited)
     out = await rollback(dry_run=False)
-    assert (out.reinstate, out.remove, out.applied_at, world.audited) == (0, 0, None, audited)
+    assert (out.reinstate, out.remove, out.applied_at) == (0, 0, None)
+    # The pass wrote nothing and did not complete: its row says so, served to no reader.
+    (row,) = world.audited[len(audited) :]
+    assert (row["completed"], row[audit_label.FIELD]) == (False, [audit_label.unread_entry(NS)])
+    assert await served(world.audited) == await served(audited)
     assert world.heads[SHADOW, HIDDEN].value == f"{HIDDEN} now"
 
 
@@ -357,7 +362,8 @@ async def test_a_shutdown_waits_for_the_pass_then_stops_it_and_says_so(
 ) -> None:
     """Fails when the shutdown drain does not wait for a pass, or leaves one running past
     its wait without a log that names the namespace and the instant and says that the
-    next rollback to that instant finishes it."""
+    next rollback to that instant finishes it, or when the pass it stops before it counts
+    a key leaves no audit row that says it did not complete, served to no reader."""
     world = seeded_world(monkeypatch, hidden=True)
     release = asyncio.Event()
     reads = store.rollback_change_rows
@@ -375,6 +381,15 @@ async def test_a_shutdown_waits_for_the_pass_then_stops_it_and_says_so(
     assert f"namespace.rollback of o/{NS} to {asked.as_of.isoformat()} stopped" in caplog.text
     assert "the next rollback of the namespace to that instant" in caplog.text
     assert world.heads[SHADOW, HIDDEN].value == f"{HIDDEN} now"
+    (stopped,) = [a for a in world.audited if a.get("apart")]
+    assert {k: stopped[k] for k in ("reinstate", "remove", "left", "completed")} == {
+        "reinstate": 0,
+        "remove": 0,
+        "left": 0,
+        "completed": False,
+    }
+    assert stopped["skipped_protected"] == 0
+    assert stopped[audit_label.FIELD] == [audit_label.unread_entry(NS)]
     assert await memory_rollback.drain_passes(timeout_s=1.0) == 0
 
     caplog.clear()
@@ -710,7 +725,7 @@ async def test_a_key_that_goes_out_of_the_callers_reads_answers_as_one_created_s
     assert shown == [None, None if not max_keys else "b/y now"]
     # Every statement column left out, the arguments withheld, and the call's audit row
     # served only to a reader of the caller's set, which `a/x`'s row carries.
-    assert ledger == ({}, True, True)
+    assert ledger == ({STORE_PARTS_WITHHELD: "true"}, True, True)
     mine = {"namespace": SHADOW, "label_set_id": 1, "input_namespaces": list(MINE[1])}
     assert [[{k: e[k] for k in mine} for e in r[audit_label.FIELD]] for r in own] == [[mine]]
     assert logged == [
@@ -1261,7 +1276,8 @@ async def test_a_pass_of_named_keys_a_later_whole_calls_pass_came_before_writes_
     """A rollback of the whole namespace to `t2`, its pass ended, then one to `t1` made
     before it that names `h/1`, whose head already stands as of `t2`, so the later pass
     left it. Fails when the earlier call's pass, spawned after the later call's took the
-    mark, writes `h/1` back to `t1`, or does not log once that it wrote nothing."""
+    mark, writes `h/1` back to `t1`, does not log once that it wrote nothing, or leaves no
+    audit row that says it did not complete, served to no reader."""
     calls = _Calls(monkeypatch)
     calls.world.heads[SHADOW, "h/1"] = calls.world.history[SHADOW, "h/1"][-1]
     await calls.send(calls.t2, calls.made + timedelta(seconds=2))
@@ -1276,6 +1292,13 @@ async def test_a_pass_of_named_keys_a_later_whole_calls_pass_came_before_writes_
     assert written == [["h/2"], ["h/3"]]
     nothing = "wrote nothing: the pass of a later rollback of the whole namespace"
     assert caplog.text.count(nothing) == 1
+    last = [a for a in calls.world.audited if a.get("apart")][-1]
+    assert (last["reinstate"], last["remove"], last["completed"], last[audit_label.FIELD]) == (
+        0,
+        0,
+        False,
+        [audit_label.unread_entry(NS)],
+    )
 
 
 async def test_a_mark_read_the_store_does_not_answer_is_asked_again_and_one_refused_ends_the_pass(
@@ -1581,21 +1604,28 @@ async def test_a_suite_hold_reads_the_shadow_as_private_work(
 
 
 @_SINCE
+@pytest.mark.parametrize("check", ["suite", "pattern", "deletion"])
 async def test_the_pass_leaves_uncounted_a_key_whose_head_was_written_since_its_page(
-    monkeypatch: pytest.MonkeyPatch, since: Any
+    monkeypatch: pytest.MonkeyPatch, since: Any, check: str
 ) -> None:
-    """The pass's checks of a page under a required suite that holds every text: a key
-    whose head was written since the page read it, under a label the caller does not read
-    or under its own, and a key whose head is the one the page read. Fails when the checks
-    leave the first, which the apply leaves as written since, counting it under `left` or
-    keeping its labels for the pass's audit row, or when they do not leave the second."""
+    """The pass's checks of a page under a required suite that holds every text, a
+    blacklist pattern that matches every value or a deletion that refuses every value: a
+    key whose head was written since the page read it, under a label the caller does not
+    read or under its own, and a key whose head is the one the page read. Fails when the
+    checks leave the first, which the apply leaves as written since, counting it under
+    `left` or keeping its labels for the pass's audit row, or when they do not leave the
+    second."""
     world = World(monkeypatch, READS_MINE)
-    world.required = True
+    world.required = check == "suite"
 
-    async def _not_forgotten(ch: object, items: list, rows: list) -> tuple[list, list]:
-        return list(items), []
+    async def _forgotten(ch: object, items: list, rows: list) -> tuple[list, list]:
+        return ([], list(rows)) if check == "deletion" else (list(items), [])
 
-    monkeypatch.setattr(memory_rollback.refusals, "without_forgotten", _not_forgotten)
+    async def _matched(rows: list, **_k: object) -> list:
+        return list(rows) if check == "pattern" else []
+
+    monkeypatch.setattr(memory_rollback.refusals, "without_forgotten", _forgotten)
+    monkeypatch.setattr(blacklist_guard, "matched_rows", _matched)
     plan = svc.RollbackPlan()
     for key, head in ((f"{PREFIX}moved", 301), (f"{PREFIX}kept", 300)):
         world.at[SHADOW, key] = memory_row(SHADOW, key, 200, f"{key} then", _OTHER)
@@ -1655,6 +1685,105 @@ async def test_a_shadow_head_written_between_the_applys_read_and_its_write_is_le
         assert applied.removed == 1
 
 
+@pytest.mark.parametrize("apart", [False, True], ids=["call", "pass"])
+async def test_a_shadow_head_erased_between_the_applys_read_and_its_write_is_left(
+    monkeypatch: pytest.MonkeyPatch, apart: bool
+) -> None:
+    """The apply, of the call or of the pass, of two batches of the shadow to reinstate:
+    the first key's head is erased after the batch read it and before the write's fenced
+    check. Fails when the key is written back, when the batch fails rather than reading
+    the heads again, or when the key is counted as written since: an erased key has no
+    head, and a rollback never brings one back."""
+    world = ApplyWorld(monkeypatch)
+    monkeypatch.setattr(memory_rollback, "_INSERT_BATCH", 1)
+    plan = _two_keys(world, "reinstate")
+    read = store.memory_rows_by_identity_keys
+
+    async def _erased(keys: list, **k: object) -> dict:
+        # The batch's read, then an erasure of the key before the write's fenced check.
+        found = await read(keys, **k)
+        world.heads.pop("raced", None)
+        return found
+
+    monkeypatch.setattr(store, "memory_rows_by_identity_keys", _erased)
+    applied = await world.apply(plan, apart=apart)
+    assert [r["memory_key"] for r in world.inserted] == ["later"]
+    assert (applied.reinstated, applied.reinstate_moved) == (1, 0)
+
+
+async def _raced_statements(monkeypatch: pytest.MonkeyPatch, refusal: Exception | None) -> list:
+    """The statements the call's apply of `_two_keys` sends on ClickHouse, one key a batch,
+    when the first key's head is written, under a label the caller does not read, after the
+    batch read it and before the write's fenced check, and the write's admission raises
+    `refusal` over that head (None: admits it). Each read of heads, of the heads held
+    apart, ClickHouse query and insert is listed in order."""
+    from server.memory.domain.admission import admit
+    from server.memory.store import write_fence
+
+    world = ApplyWorld(monkeypatch)
+    monkeypatch.setattr(memory_rollback, "_INSERT_BATCH", 1)
+    plan = _two_keys(world, "reinstate")
+    sent: list[str] = []
+    read = store.memory_rows_by_identity_keys
+    query, insert = world.ch.query_all, world.ch.insert
+
+    async def _raced(keys: list, **k: object) -> dict:
+        sent.append("heads")
+        found = await read(keys, **k)
+        world.heads["raced"] = memory_row(SHADOW, "raced", 301, "raced since", THEIRS)
+        return found
+
+    async def _query(sql: str, *a: Any, **k: Any) -> list:
+        sent.append(" ".join(sql.split())[:60])
+        return await query(sql, *a, **k)
+
+    async def _insert(table: str, *a: Any, **k: Any) -> None:
+        sent.append(f"insert {table}")
+        await insert(table, *a, **k)
+
+    async def _held_apart(heads: Any, **_k: object) -> set:
+        sent.append("held apart")
+        return set()
+
+    def _admit(rows: Any, current: Any, **k: Any) -> None:
+        head = next((h for key, h in current.items() if key[-1] == "raced"), None)
+        if refusal is not None and head is not None and head.version == 301:
+            raise refusal
+        admit(rows, current, **k)
+
+    monkeypatch.setattr(store, "memory_rows_by_identity_keys", _raced)
+    monkeypatch.setattr(world.ch, "query_all", _query)
+    monkeypatch.setattr(world.ch, "insert", _insert)
+    monkeypatch.setattr(write_fence, "admit", _admit)
+    monkeypatch.setattr(memory_rollback.protection_gate, "keys_held_apart", _held_apart)
+    applied = await world.apply(plan, apart=False)
+    assert [r["memory_key"] for r in world.inserted] == ["later"]
+    assert (applied.reinstated, applied.reinstate_moved) == (1, 1)
+    return sent
+
+
+@pytest.mark.parametrize("refusal", ["suite", "review", "protection"])
+async def test_a_hidden_head_written_before_the_write_sends_the_same_statements_either_way(
+    monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    """The call's apply of two batches of the shadow on ClickHouse: the first key's head is
+    written, under a label the caller does not read, after the batch read it and before the
+    write's fenced check, and the write's admission would refuse that head (a required
+    suite, the review rule, a protection) or admit it. Fails when the two send different
+    statements, so the call's time would tell the caller what that head holds, or when
+    either does not leave the key and write the other."""
+    from server.core.errors import AuthInsufficientError
+    from server.memory.domain.protection import MemoryProtectedError
+
+    error = {
+        "suite": ChecksRequiredError([]),
+        "review": AuthInsufficientError("review", reason="review_required"),
+        "protection": MemoryProtectedError("raced", "pin", "text", memory_id=_ID, version=301),
+    }[refusal]
+    admitted = await _raced_statements(monkeypatch, None)
+    assert await _raced_statements(monkeypatch, error) == admitted
+
+
 async def test_a_delete_the_commit_refuses_a_live_copy_over_is_left_after_a_second_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1687,18 +1816,14 @@ async def test_a_delete_the_commit_refuses_a_live_copy_over_is_left_after_a_seco
     assert (applied.reinstated, applied.reinstate_moved) == (1, 1)
 
 
-@pytest.mark.parametrize("moved", ["moved", "erased", "unmoved"])
 @pytest.mark.parametrize("refusal", ["suite", "review"])
-async def test_an_admission_refusal_over_a_head_written_since_reads_the_batch_again(
-    monkeypatch: pytest.MonkeyPatch, moved: str, refusal: str
+async def test_an_admission_refusal_over_unmoved_heads_reaches_the_caller(
+    monkeypatch: pytest.MonkeyPatch, refusal: str
 ) -> None:
     """The call's apply of the shadow's reinstates, whose commit's admission refuses the
-    batch (a required suite, the review rule), as it judges the heads it reads under its
-    fences. With the first key's head written since the batch read it, under a label the
-    caller does not read and with another text, or erased since, the refusal may be of that
-    head: fails when it reaches the caller rather than the batch reading its heads again,
-    which leaves that key. With no head moved, fails when the refusal does not reach the
-    caller."""
+    batch (a required suite, the review rule) over the heads the batch read, which the
+    commit compares first. Fails when the refusal does not reach the caller, or when the
+    batch is committed again."""
     from server.core.errors import AuthInsufficientError
 
     world = ApplyWorld(monkeypatch)
@@ -1710,49 +1835,28 @@ async def test_an_admission_refusal_over_a_head_written_since_reads_the_batch_ag
         else AuthInsufficientError("review", reason="review_required")
     )
 
-    async def _commit(rows: list, read: list, *, landed: Any, on_commit: Any, **_k: object) -> int:
+    async def _commit(rows: list, read: list, **_k: object) -> int:
         commits.append([r["memory_key"] for r in rows])
-        if len(commits) == 1:
-            if moved == "moved":
-                world.heads["raced"] = memory_row(SHADOW, "raced", 301, "raced other", THEIRS)
-            elif moved == "erased":
-                del world.heads["raced"]
-            raise error
-        world.inserted.extend(rows)
-        on_commit()
-        await landed()
-        return len(rows)
+        raise error
 
     monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
-    if moved == "unmoved":
-        with pytest.raises(type(error)):
-            await world.apply(plan, apart=False)
-        assert (commits, world.inserted) == ([["raced", "later"]], [])
-        return
-    applied = await world.apply(plan, apart=False)
-    assert commits == [["raced", "later"], ["later"]]
-    # An erased key has no head to count as written since: it is one with no head.
-    assert (applied.reinstated, applied.reinstate_moved) == (1, int(moved == "moved"))
+    with pytest.raises(type(error)):
+        await world.apply(plan, apart=False)
+    assert (commits, world.inserted) == ([["raced", "later"]], [])
 
 
-@pytest.mark.parametrize("refusal", ["head", "suite"])
 async def test_a_refusal_raised_once_the_batch_landed_is_not_read_again(
-    monkeypatch: pytest.MonkeyPatch, refusal: str
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The call's apply of the shadow's reinstates, whose commit marks the batch in and
-    then raises a moved head's refusal, or a required suite's with a head moved since the
-    read. Fails when the batch is committed a second time, which a batch in already is not,
-    or when the refusal does not reach the caller."""
+    then raises a moved head's refusal. Fails when the batch is committed a second time,
+    which a batch in already is not, or when the refusal does not reach the caller."""
     from server.memory.store import pg_memory
 
     world = ApplyWorld(monkeypatch)
     plan = _two_keys(world, "reinstate")
     commits: list[list[str]] = []
-    error = (
-        pg_memory.HeadChangedError("the memory changed while it was read")
-        if refusal == "head"
-        else ChecksRequiredError([])
-    )
+    error = pg_memory.HeadChangedError("the memory changed while it was read")
 
     async def _commit(rows: list, read: list, *, on_commit: Any, **_k: object) -> int:
         commits.append([r["memory_key"] for r in rows])
@@ -1802,15 +1906,16 @@ async def test_a_batch_refused_at_every_round_answers_503(
 async def test_the_namespaces_own_batches_write_without_the_exact_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The apply of a key to reinstate in the namespace and in its shadow. Fails when the
-    namespace's batch is written with the exact head check, which only the shadow's take,
-    or the shadow's without it."""
+    """The apply of a key to reinstate in the namespace, which the caller reads whole, and
+    in its shadow. Fails when the namespace's batch is written with the exact head check,
+    which only a name whose rows the caller may not read whole takes, or the shadow's
+    without it, or without comparing its heads before the admission (`heads_first`)."""
     world = ApplyWorld(monkeypatch)
     commit = store.insert_versions_over_heads
-    exact: dict[str, bool] = {}
+    exact: dict[str, tuple[bool, bool]] = {}
 
     async def _commit(rows: list, read: list, **k: Any) -> int:
-        exact[rows[0]["namespace"]] = k["exact"]
+        exact[rows[0]["namespace"]] = (k["exact"], k["heads_first"])
         return await commit(rows, read, **k)
 
     monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
@@ -1831,7 +1936,7 @@ async def test_the_namespaces_own_batches_write_without_the_exact_check(
             applied=memory_rollback.Applied(),
             checked=memory_rollback.Checked({}, 0),
         )
-    assert exact == {NS: False, SHADOW: True}
+    assert exact == {NS: (False, False), SHADOW: (True, True)}
     assert [r["namespace"] for r in world.inserted] == [NS, SHADOW]
 
 
@@ -1918,6 +2023,7 @@ def _memory_rows(table: str, rows: Iterable[tuple[Any, ...]]) -> str:
         "actor": "",
         "content_sha256": "",
         "tombstoned_at": None,
+        "reach_removed": [],
     }
     names = list(defaults)
     values = []

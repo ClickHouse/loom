@@ -151,7 +151,8 @@ class _Table:
 
         monkeypatch.setattr(label_scope, "_loader", scope)
         monkeypatch.setattr(reads, "live_heads", self.live_heads)
-        monkeypatch.setattr(reads, "heads_by_ids_for_write", self.heads_by_ids_for_write)
+        # The pair's read of the heads it found, by id (`served_heads_by_ids`).
+        monkeypatch.setattr(reads, "_heads_by_ids", self.heads_by_ids_for_write)
         monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", self.heads_for_write)
         monkeypatch.setattr(dedup, "heads_by_ids_for_write", self.heads_for_write)
         for module in (lifecycle, dedup):
@@ -326,7 +327,7 @@ async def test_a_restore_during_the_full_read_cannot_redirect_a_duplicate_decisi
         table.rows[NS, shared] = original.model_copy(update={"agent": "second", "version": 2})
         return await table.heads_by_ids_for_write(*args, **kwargs)
 
-    monkeypatch.setattr(reads, "heads_by_ids_for_write", read_after_restore)
+    monkeypatch.setattr(reads, "_heads_by_ids", read_after_restore)
     out, _ = await _resolve(table, decision)
     assert out == (409, "DEDUP_AMBIGUOUS_ID")
     assert not table.written and not table.announced

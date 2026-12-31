@@ -292,8 +292,10 @@ SELECT count() AS n FROM loom.namespace_label_settings FINAL WHERE notEmpty(defa
 _DERIVED_STATE = """
 SELECT countIf(notEmpty(reach_removed)) AS reach_removed_rows FROM {table} FINAL"""
 # The derived tables the line counts: the link ends are the links again, by end, written by
-# their view, so each link is counted once, in `item_links`.
-_DERIVED_COUNTED = tuple(sorted(CARRYING_DERIVED - {ENDS_TABLE}))
+# their view, so each link is counted once, in `item_links`. A mark episode carries removals
+# only in a derived shadow, and no build below the derived release reads a shadow
+# document's episodes, so the line leaves `document_marks` out.
+_DERIVED_COUNTED = tuple(sorted(CARRYING_DERIVED - {ENDS_TABLE, "loom.document_marks"}))
 
 # Whether a link target check carries a removal, its link's or its target holders': row
 # metadata alone.
