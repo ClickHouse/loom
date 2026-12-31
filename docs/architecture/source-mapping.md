@@ -1328,19 +1328,22 @@ A turn, in order:
    (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, 600 by default) keeps the whole 180
    seconds, so a call answered at its first try lands before them; a shorter one keeps
    half its reading time, which a slower answer can outlast. An entry's wait that would
-   end after the turn stops reading ends the turn as a rate limit does; a client wait, a
-   resend or a split can still outlast the claim. The turn then ends `lost`, and the
-   next turn finds in `stored` what was written. When the uploads reach the bound while
-   a batch holds some of them, the batch is sent and the bound read again, so a mirrored
-   refresh spends none of it, as by `put`. The page that was cut is not committed, so
-   the next turn lists it again, and the turn ends with `listing: partial`. A reader
-   that stops at its own bound leaves `more` true on its last page. That page is
-   committed, and the turn ends with `listing: partial` too, so the source is due again
-   at once and the next turn goes on from the cursor. Time that ends once the listing's
-   last page is committed cuts no page: the listing is complete, and only the absence
-   check that follows it is cut. That check sends no batch, so it reads until the last
-   commit's 30 seconds in every turn, and so does the qualification of a turn that binds
-   a revision of the spec, which lists nothing.
+   end after the turn stops reading ends the turn as a rate limit does. No call of one
+   send of the queue but its first, sent again for a split, a failed entry or a wait,
+   starts after it, and no call at all once a call of the turn answered after it, which
+   spent the time kept for one call: the page is not committed, and the next turn reads
+   what was not sent. A client wait can still outlast the claim. The turn then ends
+   `lost`, and the next turn finds in `stored` what was written. When the uploads reach
+   the bound while a batch holds some of them, the batch is sent and the bound read
+   again, so a mirrored refresh spends none of it, as by `put`. The page that was cut is
+   not committed, so the next turn lists it again, and the turn ends with
+   `listing: partial`. A reader that stops at its own bound leaves `more` true on its
+   last page. That page is committed, and the turn ends with `listing: partial` too, so
+   the source is due again at once and the next turn goes on from the cursor. Time that
+   ends once the listing's last page is committed cuts no page: the listing is complete,
+   and only the absence check that follows it is cut. That check sends no batch, so it
+   reads until the last commit's 30 seconds in every turn, and so does the qualification
+   of a turn that binds a revision of the spec, which lists nothing.
 6. **Removals.** A page's observations ride its commits, at most 40 a commit, and the
    page's checkpoint is committed with the last of them. A commit that fails moves no
    cursor: the last commit carries the checkpoint of the last commit that landed, so the

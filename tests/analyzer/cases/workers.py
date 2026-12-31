@@ -1189,12 +1189,14 @@ async def _scoped_record_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _resting_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The documents resting on some decisions: the reverse table's prefix, from its
-    start and on from the last document a read took."""
+    start and on from the last document a read took; of one decision, a read on one
+    thread."""
     from server.knowledge.store import document_links
 
     keys = ["decision:0123456789abcdef", "decision:fedcba9876543210"]
     await document_links.resting_pages(ORG, NS, keys, limit=1000, ch=ch)
     await document_links.resting_pages(ORG, NS, keys, limit=1000, after=(NS, "a.md"), ch=ch)
+    await document_links.resting_pages(ORG, NS, keys[:1], limit=1000, after=(NS, "a.md"), ch=ch)
 
 
 async def _derived_into_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1360,8 +1362,10 @@ async def _source_exclusions(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The copies an exclusion names, each a point of the documents' sort key inside
     # (org, namespace): an assigned source's by its key range, any other's by its tag.
     uri = "source-doc:00000000-0000-0000-0000-000000000001:" + "a" * 64
-    await sources.copies_named(ORG, NS, [uri], prefix=uri[:-64], ch=ch)
-    await sources.copies_named(ORG, NS, ["https://docs.example.com/d/1"], tag="source:decks", ch=ch)
+    await sources.copies_named(ORG, NS, [uri], prefix=uri[:-64], scope=None, ch=ch)
+    await sources.copies_named(
+        ORG, NS, ["https://docs.example.com/d/1"], tag="source:decks", scope=None, ch=ch
+    )
 
 
 async def _source_requests(ch: RecordingCH, c: dict[str, Any]) -> None:

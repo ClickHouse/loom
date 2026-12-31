@@ -3413,11 +3413,16 @@ shadow. A curator draft's promotion and rewrite store a `semantic` row only wher
 reviewer is served no live row, so they store no kind's row. Such a row pairs with no
 record: the key's records stay paired with its target versions, so a redaction of the target
 version a record was written with purges the record even while the row in the shadow states
-its text. A rename of a row of another type, or a labelled `memory.set` of another type over
-a kind's key, stores that row in the shadow, where it pairs with no record, and the target's
-records stay paired with the target's versions. So a record is paired with the key's
-versions under the target alone. One call stamps the row and then the record, and only a
-live version stamps one: a tombstone, a pin, a touch or an entity pass copies a head without
+its text. A write of a row of another type through a `memory.set` path, a rename and a
+copy (`memory.copy_to`, `memory.cross_promote`) included, whose label is stored apart
+and that would supersede a kind's row of the namespace at its key that the caller
+reads is refused the same, naming the label's namespaces (`labels.retires_kind_row`);
+a kept row supersedes none. A kind's row the caller does not read is not judged,
+so the refusal says nothing of it: such a write stores its row in the shadow, where
+it pairs with no record, and supersedes that row, whose records stay paired with
+the target's versions. So a record is paired with the key's versions under the
+target alone. One call stamps the row and then the record, and only a live version
+stamps one: a tombstone, a pin, a touch or an entity pass copies a head without
 a record. A record goes with the newest live version at or before its first stamp whose
 `content_sha256` its statement has (built as `decision.record` builds the row's text from
 the same fields), or whose row has no content hash, so a record that lands late, after the
@@ -3713,6 +3718,22 @@ none of the second group: a speaker erasure's `speaker.rewrite` writes documents
 `knowledge.upsert`'s path, and no namespace, list or session step writes through those
 paths, so no saga waits for itself.
 
+While a saga is unfinished, or has finished since a read started, the reads of stored
+history (`server/memory/app/past_time.py`, `server/memory/app/past_time_records.py`,
+`memory.record.history`) and `memory.record.conflicts` read its ledger row after their
+statements and leave out what it may reach (`past_time.Fence`): every row under an erasure
+that may cover the namespace, the rows of a user erasure's user, and under a speaker
+erasure whose decision reach covers the namespace the rows the decision extractor wrote
+under its agent with no user and no session (`Fence.drops_writer`), its memory keys and its
+typed records alike. A record's versions all carry its writer, so `memory.record.history`
+drops them all, and what it counts for an audience, by that writer. A conflict row is
+served only when neither record it quotes is left out, and the conflict read sends its
+statement again with those records left out when the ledger names an erasure it did not
+leave out, so its page and `truncated` hold none of them. The speaker saga purges the
+extractor's decisions that quote the person, with their records and conflict rows
+(`speaker.decisions`), and the fence names no person, so it leaves out every row the
+extractor wrote in the namespace until the saga ends.
+
 The last step is a residue census over every table the read paths touch and, with a
 document bucket configured, the bucket objects left under the erased namespaces
 (`objects.document_originals`, up to one listing page of the scope's own keys per
@@ -3848,7 +3869,14 @@ it reads for re-exports is the one exception, since its module is part of the ex
 stamp), and the mirrors reached. The record is stamped with the run's terminal time, and
 `erasure.status` serves it only when that time is the row's `completed_at`: a build N-1
 run that resumes and ends the saga keeps the `detail` it read, and its row answers no
-record rather than the earlier run's. An abandoned row keeps its last run's record,
+record rather than the earlier run's. A caller with a principal reads a namespace,
+namespace-list or user erasure's receipt without these counts, and every reader a session
+erasure's (`receipts.counts_withheld`, [counts
+withheld](../features/memory/retention-and-erasure.md#counts-withheld)): they count rows
+not every reader is served. A completed namespace or namespace-list erasure still tells an
+org admin the counts of the erased namespaces' own rows where the state its run recorded
+shows none of them could be hidden from the admin ([erasure
+receipts](labels.md#erasure-receipts)). An abandoned row keeps its last run's record,
 restamped, when the record carries that run's end; a record a build N-1 run kept is
 dropped. A resumed saga re-runs the owning step of any table the last census found rows
 in, and always re-runs `verify.residue` and, for a user, `document_people.scrub`, which

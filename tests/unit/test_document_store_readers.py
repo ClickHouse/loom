@@ -62,6 +62,9 @@ REASONS = {
     "preserves: a hold preserves a withheld copy as any other",
     "bound": "it is the bound: the tags it reads of addresses its caller holds decide which "
     "of them a read leaves out",
+    "label term": "it reads the label columns of the documents at the addresses another "
+    "table's rows name only to keep the rows whose document the label condition admits, and "
+    "answers no document",
 }
 
 # The functions of a store module that return documents, chunks, their addresses,
@@ -97,6 +100,7 @@ READS: dict[str, frozenset[str]] = {
             "item_addresses",
             "known_uris",
             "label_hidden",
+            "label_judged",
             "labels_of_versions",
             "label_split",
             "list_deleted",
@@ -384,6 +388,7 @@ APPLIES = frozenset(
         "knowledge.app.link_targets.newly_replaced",
         "knowledge.app.link_targets.readable",
         "knowledge.app.link_targets.readable_rows",
+        "knowledge.app.link_targets.reached_rows",
         "knowledge.app.links_read._dependants",
         "knowledge.app.links_read._judged_replacers",
         "knowledge.app.links_read._named",
@@ -618,7 +623,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.link_targets.document_heads": "writer",
     # the label check of a page's replacers, whose reach and withheld copies are checked
     # next for the replacers it keeps
-    "knowledge.app.links_read._label_hidden": (
+    "knowledge.app.links_read._label_judged": (
         "inner",
         "knowledge.app.links_read._judged_replacers",
     ),
@@ -695,6 +700,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "knowledge.app.source_claims.served_document_heads",
     ),
     "knowledge.app.source_governance._purge_owed": "retirement and sync",
+    # the label check of the addresses a request's exclusion names: an address whose newest
+    # row its scope leaves out answers as one with no copy
+    "knowledge.app.source_retirements._label_hidden": "bound",
     "knowledge.app.source_retirements._owed": "retirement and sync",
     "knowledge.app.source_retirements.copies_at": "retirement and sync",
     "knowledge.app.source_retirements.holding_at": "count",
@@ -717,6 +725,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the sync's own unpublished copies of a stopped Slack channel, handed to removal
     "knowledge.app.source_sync_slack._owed_stopped": "retirement and sync",
     "knowledge.app.source_sync_worker._vouch": "retirement and sync",
+    # the label check of the addresses a document rule names: a form whose newest row the
+    # request's scope leaves out answers as one with no stored copy
+    "knowledge.app.sources.document_addresses_in": "bound",
     # A speaker preview lists the person's words in every copy the erasure that follows it
     # rewrites, a withheld one too.
     "knowledge.app.speaker_documents.derived_heads": "erasure",
@@ -756,6 +767,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._live_versions": "writer",
     "knowledge.app.writes._over_unserved": "writer",
     "knowledge.app.writes._prior_counts": "writer",
+    "knowledge.app.writes._publish_under_claim": "writer",
     "knowledge.app.writes._rebuild": "writer",
     "knowledge.app.writes._remove_document": "writer",
     "knowledge.app.writes._remove_landed_over": "writer",
@@ -823,6 +835,9 @@ TABLE_MODULES: dict[str, str] = {
     # A speaker erasure's residue names the tables as its census keys; it reads documents
     # through `speaker_documents`.
     "server/erasure/app/speaker_saga.py": "text",
+    # A namespace erasure's tables of the counts its receipt may tell name the tables as
+    # census keys; they hold no statement.
+    "server/erasure/domain/count_readers.py": "text",
     # A table TTL is refused while a hold is active where the namespace's retention
     # reaches the document tables; the text names them for that check.
     "server/identity/app/namespace.py": "text",
@@ -947,6 +962,9 @@ TABLE_MODULES: dict[str, str] = {
     # A facets dataset's statement reads the chunks under the count set's terms, which
     # `facet_reads.count_set` takes from a search's scope.
     "server/knowledge/store/facet_query.py": "through: knowledge.app.search._where",
+    # The held list's page and the held values' count read the held rows' documents only
+    # to keep the rows the label condition admits; the count names no document.
+    "server/knowledge/store/held_items.py": "label term, count",
     "server/knowledge/store/inspect.py": "store",
     "server/knowledge/store/item_links.py": "through: knowledge.app.link_filters._not_linked",
     "server/knowledge/store/near_duplicates.py": "count, "

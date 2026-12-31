@@ -25,7 +25,7 @@ from typing import Any
 
 import server.memory.app.records as h
 from server.memory.api.models_records import MemoryRecordConflictsInput, MemoryRecordHistoryInput
-from server.memory.app import past_time_records
+from server.memory.app import past_time, past_time_records
 from server.memory.domain.decision_people import MINING_PROCESS
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from tests.unit.schema_ddl import column_names, columns, ddl, ttl, view_select
@@ -50,6 +50,9 @@ def _row(
         "schema_name": schema_name,
         "memory_key": "k",
         "memory_id": None,
+        "identity_agent": "agent-a",
+        "user_id": "-",
+        "session_id": "-",
         "record_json": record_json,
         "status": status,
         "valid_at": None,
@@ -103,13 +106,21 @@ class _MergingCH:
                 "valid_at": r["valid_at"],
                 "valid_to": r["valid_to"],
                 "source_class": r.get("source_class", ""),
+                "identity_agent": r["identity_agent"],
+                "user_id": r["user_id"],
+                "session_id": r["session_id"],
             }
             for r in rows
         ]
 
 
+async def _no_erasure(*_: Any) -> past_time.Fence:
+    return past_time.Fence()
+
+
 def _history(ch: _MergingCH, monkeypatch) -> list:
     monkeypatch.setattr(h, "get_client", lambda: ch)
+    monkeypatch.setattr(past_time, "_fence", _no_erasure)
     out = asyncio.run(
         h.handle_memory_record_history(
             MemoryRecordHistoryInput(org="o", namespace="n", record_id=RID)
@@ -215,6 +226,7 @@ def test_a_conflict_read_leaves_out_the_extractor_as_maker(monkeypatch) -> None:
             return rows
 
     monkeypatch.setattr(h, "get_client", _Conflicts)
+    monkeypatch.setattr(past_time, "_fence", _no_erasure)
     out = asyncio.run(
         h.handle_memory_record_conflicts(MemoryRecordConflictsInput(org="o", namespace="n"))
     )
