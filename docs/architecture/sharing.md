@@ -414,7 +414,8 @@ Under any other audience a read also leaves out:
   card, its contract, its mailboxes and a chat source's channels) answer to a
   namespace's administrators or to a platform admin alone, and the email addresses of a
   meeting's or a chat's participants: each answers as to a reader who is no
-  administrator
+  administrator, and a refusal of the update names a chat source's channels and a mail
+  source's mailboxes only by the ids and the addresses the call sent
   ([access follows the source](document-sources.md#access-follows-the-source),
   [reads](discussion-contract.md#reads)).
 
@@ -1153,11 +1154,15 @@ sent beside it must be the same (`INVITE_EMAIL_MISMATCH`), and one an account of
 holds already is refused (`EMAIL_IN_USE`). The request spends the link under its lease
 first, alone, so one link makes one account; then it makes the account under the sign-up's
 claims, and then grants the role as `grants.accept_invite` does and writes that op's audit
-row. A refused account (a name or an email in use) opens the link again. A failed grant
-whose role stands anyway (a lost reply) answers `invite_accepted: true` and leaves the link
-used; any other failed grant opens the link again, and the account, made already, is
-answered with its token and `invite_accepted: false`: the dashboard keeps the link in the
-address, for the account to accept. Without `invite`, sign-up keeps its settings.
+row. A refused account (a name or an email in use) opens the link again. The answer's
+`invite_accepted` says whether the server saw the account hold at least the invitation's
+role. A failed grant whose role the server then reads back (a lost reply) answers `true` and
+leaves the link used. Any other failed grant answers the account, made already, with its
+token and `invite_accepted: false`, and opens the link again for the account to accept
+signed in, unless the link was closed meanwhile (a cancel, or an erasure that took its maker
+off). If that reopen fails too the link stays used, and the account's accept answers the
+role if the grant had landed, else that the link is used. On `false` the dashboard keeps the
+link in the address. Without `invite`, sign-up keeps its settings.
 
 A password account's email is never verified, which is why an email reaches one only
 through an invitation: the link went to that address, and opening it proves the reader
@@ -1274,18 +1279,58 @@ place of the org's groups, and the tree comes from its head.
 
 So what a grant map or an org value reads depends on other principals' rows, and whether a
 request reads it at all on their changes since the last read. Other reads of the access
-path do too:
+path, and of whose an address is, do too:
 
 - the gate's read of one namespace's grants (`authz.read_grant_role`), for a check that
   holds no known grant there: a delegated token's creator, a flat token on a namespace
   it holds no grant on, a service account that inherits. It takes in every principal's
   grants there, and under ClickHouse-only the rest of their granules;
-- every read of a subject's accounts and aliases (`aliases._rows`, `aliases._tie_rows`,
-  `aliases.account_handles` and `alias_rows.admitted`), whatever reads it: the spellings
-  the gate ties to a subject, the login handle an address folds onto, the spellings a
-  join, an inheriting service account's creator or a revocation reaches, and the alias
-  holders a grant listing folds, among others. Under ClickHouse-only each reads every
-  account of the org, or every alias;
+- the subject reads of `server.auth.aliases` (`aliases._rows`, `aliases._tie_rows` and
+  `aliases.account_handles`), every read in `server.auth.alias_rows` and the account check
+  of `aliases.held_by_loom_principal` with its namespaces, whatever reads them: the
+  spellings the gate ties to a subject, the login handle an address folds onto, the
+  spellings a join, an inheriting service account's creator or a revocation reaches, the
+  alias holders a grant listing folds, the alias claim check, the accounts that hold a
+  user's spellings, and whether an account holds an address a namespace admin's export of
+  a person names, among others. Under ClickHouse-only a read of the accounts or aliases at
+  an address reads every account of the org, or every alias, and a read of one person's
+  aliases the rest of their granules. A read that checks a verified email
+  (`VERIFIED_EMAIL_SQL`) also reads the org's SSO links, with the rest of their granules:
+  `loom.sso_links` sorts by `email` first, so these reads take the org's links from its
+  `by_org` projection, sorted by `(org, namespace, email)` (`grant_sql.org_links_sql`);
+- the statement that folds each spelling granted on a namespace, or asked about, onto its
+  person (`_PERSON_OF` in `server.identity.store.grants`): the page of `grants.list`, a
+  namespace's member count and the read of `grants.resolve`. Under ClickHouse-only it
+  reads every account of the org and the org's SSO links beside the namespace's grants,
+  so the request counts none of it, the grant rows included; under the Postgres authority
+  the read of the spellings' accounts (`grants._person_of`) is private and the grant rows
+  stay counted;
+- a reader's contact rows (`reader_identity.resolve_reader` and `resolve_readers`), for a
+  connected account, a consent, a source registration, an access explanation, an item
+  check and a mirrored read, among others. Under ClickHouse-only they read every account
+  of the org and the org's SSO links;
+- the mail guard's person stores (`mail_guard.facts_for`), which a mail source's
+  assignment, its preview and a `knowledge.source.update` with mail fields read: each
+  holds other people's addresses;
+- three other reads that check a verified email. Under ClickHouse-only each reads every
+  account of the org and the org's SSO links, so the request counts none of it, the
+  org's own rows included. They are the addresses an admin mail goes to
+  (`namespaces.login_emails`): the admins a `namespace.join` request mails (none of them
+  the caller), the admins a source's removal mails, or the caller's own address for an org
+  deletion's receipt. Under the Postgres authority that read is private too, since for a
+  join or a source's removal it reads other admins' addresses. Under ClickHouse-only, the
+  contact rows of `admin.users` (`admin_users._contacts`); under the Postgres authority
+  they read within the org, with the links by key, and stay counted. And the principal
+  check's statement for an org-wide `person.export`, whether an address names a Loom
+  principal of the org (`aliases.held_by_loom_principal` without namespaces), which also
+  reads the org's whole ledger on a false answer; its head reads stay counted under the
+  Postgres authority;
+- under ClickHouse-only, `person.remove`'s read of the links of the account it releases
+  (`sso_links.forget_account`), from the org's SSO links, and the reads before a
+  link write (`sso_links._write`): the email's newest version and, with a journal store,
+  the written links' stored rows, read by key, each of which takes in the rest of the
+  email's granule, other orgs' links. The writes stay counted, and so does the release
+  under the Postgres authority;
 - the org's namespace kinds (`namespace_kinds`), which under ClickHouse-only read every
   namespace of the org, and the registry snapshots the Postgres authority keeps of an
   org's kinds and classification (`registry_snapshots.OrgSnapshots`), filled as the
@@ -1303,6 +1348,22 @@ private work. An org-wide scope's restricted verdicts take the caller's grant ma
 once, and when the map is read, read no namespace's grants. A worker pass or a CLI
 run counts what it reads and waits for; a grant-cache read-ahead runs with no work bag
 bound, so nothing counts it.
+
+So the wait of a read of an org's SSO links grows with that org's links alone. Under
+ClickHouse-only `loom.sso_links` sorts by `(email, org, namespace)`, and a FINAL read takes
+no projection, so the org-scoped reads read the `by_org` projection (migration
+`545_sso_links_by_org.sql`) and keep each account's newest link themselves: the row of the
+highest version, and on a version tie an unlink while the two rows are in separate parts; a
+merge keeps the row written last, as FINAL answers. A sign-in's read of an email's unlinked
+accounts reads the email's links on the table's own key. Under the Postgres authority the
+links' primary key is `(org, namespace, email)`, so a read within an org already stays in
+it. Measured on clickhouse-local over 4,000,000 links of 36,010 orgs, merged to one part
+(p50 of 3):
+
+| The org's links read | Org of 100 links: rows read | p50   | Org of 40,000 links: rows read | p50   |
+| -------------------- | --------------------------- | ----- | ------------------------------ | ----- |
+| FINAL, by the table  | 4,000,000                   | 32 ms | 4,000,000                      | 62 ms |
+| `by_org`, folded     | 8,192                       | 6 ms  | 49,152                         | 46 ms |
 
 ## Erasure
 

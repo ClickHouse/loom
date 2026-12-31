@@ -103,6 +103,7 @@ class AskResult:
     abstain_reason: str = ""
     retrieval: CodeSearchResult | None = None
     tokens_returned: int = 0
+    context_tokens: int = 0
     # Synthesizer's COVERAGE self-grade (full|partial|none); "" for cached
     # hits (grade belongs to the original synthesis) and abstains.
     coverage: str = ""
@@ -298,6 +299,14 @@ def cache_key_for(search_kwargs: dict[str, Any], synth_model: str) -> CacheKey:
         for k in _SCOPE_ARGS
         if (v := search_kwargs.get(k)) not in (None, "", [], ())
     }
+    # Finite budgets pay for the rendered context. An unlimited call shows the
+    # same evidence, so it can keep serving its existing answer.
+    bucket = token_budget_bucket(search_kwargs.get("token_budget"))
+    if bucket:
+        scope["budget_basis"] = "rendered"
+        # Entries from a page of names and locations could explain behavior
+        # without any source. Keep them out of finite-budget lookups.
+        scope["cache_locations_only"] = False
     # A threshold as the verdict compares it: `finalize_abstain` switches on
     # `top_similarity < abstain_threshold`, so two values inside the fourth decimal
     # are two verdicts for a top hit between them, and an entry computed under one
@@ -311,7 +320,7 @@ def cache_key_for(search_kwargs: dict[str, Any], synth_model: str) -> CacheKey:
     return CacheKey(
         scope=json.dumps(scope, sort_keys=True, separators=(",", ":"), default=str),
         rerank=str(search_kwargs.get("rerank_endpoint") or ""),
-        budget_bucket=token_budget_bucket(search_kwargs.get("token_budget")),
+        budget_bucket=bucket,
         synth_model=synth_model,
         prompt_version=prompt_version(),
         memory_namespace=settings.code_ask_memory_namespace.strip(),

@@ -235,6 +235,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "holds_hidden_sql",  # a term over the hidden-text columns, no statement
             "insert_many",
             "insert_one",
+            "judged_scope",  # a target's label scope and the store-figure hold, no document
             "list_filters_sql",
             "new_source",
             "not_replaced_sql",
@@ -403,6 +404,7 @@ APPLIES = frozenset(
         "knowledge.app.source_corpus.load",
         "knowledge.app.source_locate._served",
         "knowledge.app.source_profile._readable",
+        "knowledge.app.source_profile._sampled",
         "knowledge.app.source_profile.preview",
         "knowledge.app.sources._served_documents",
         "knowledge.app.tune._chunking",
@@ -522,6 +524,12 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_profile._texts": ("inner", "knowledge.app.source_profile.preview"),
     # the lineage of a mined decision records its document's head as stored
     "knowledge.app.document_state.head_facts": "writer",
+    # whether another document keeps each mined decision live, for the decision counts and
+    # ids of a removal preview and the deleted list (`decision_lineage._live_elsewhere`),
+    # which name no document. A withheld copy is stored all the same and keeps its decision
+    # live, as the cascade keeps it; the label condition leaves out a document the caller's
+    # labels hide
+    "knowledge.app.document_state.admitted_head_facts": "count",
     # whether the namespace stores a live document at each hash a keep-out entry holds, for
     # its count of documents kept out whole: a flag per hash its caller names, naming no
     # document, and a withheld copy is stored all the same
@@ -593,7 +601,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "knowledge.app.item_links_read._resolve",
         "knowledge.app.link_audits._readable",
         "knowledge.app.link_filters._holding_among",
-        "knowledge.app.source_profile._readable",
+        "knowledge.app.source_profile._sampled",
         "knowledge.app.source_profile.preview",
     ),
     # a leak probe checks the canary copy its turn put, read only in the source's mirror
@@ -644,7 +652,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.pg_serving.stale": "retirement and sync",
     "knowledge.app.recording_summaries._lost_turns": "retirement and sync",
     "knowledge.app.restore._claimed": "writer",
-    "knowledge.app.restore._restore": "writer",
+    "knowledge.app.restore._served_row": "writer",
     "knowledge.app.restore._undo": "writer",
     "knowledge.app.restore._write_back": "writer",
     "knowledge.app.restore_reconcile._matched_by_purges": "offline",

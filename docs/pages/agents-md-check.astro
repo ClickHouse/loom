@@ -42,7 +42,7 @@ const guidance = "https://code.claude.com/docs/en/memory";
       <label for="paste-text">File text</label>
       <textarea id="paste-text" name="text" required></textarea>
       <Text color="muted">
-        Pasting one file checks its length and lines repeated inside it. A path check needs the repository, which this box does not have.
+        Pasting one file checks its length and lines repeated inside it. Checking paths needs the repository itself, and pasted text doesn't include it. Enter a public GitHub repository URL above to check paths.
       </Text>
       <div class="actions">
         <Button type="primary" htmlType="submit">Check this file</Button>

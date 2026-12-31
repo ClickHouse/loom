@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -32,19 +33,21 @@ CALLER = "test-suite"
 
 
 @pytest.fixture
-def call(control_plane_url: str, mint_test_token: Any) -> Any:
+async def call(control_plane_url: str, mint_test_token: Any) -> AsyncIterator[Any]:
     org = unique_org("copyrefusal")
     token = mint_test_token(org=org, namespaces=["*"], roles=["writer", "admin", "org_admin"])
 
-    async def _call(op: str, body: dict[str, Any]) -> httpx.Response:
-        async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as c:
+    # The blacklist probe must check the worker that will serve the restore.
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as c:
+
+        async def _call(op: str, body: dict[str, Any]) -> httpx.Response:
             return await c.post(
                 f"/v1/{op}",
                 json={"org": org, **body},
                 headers={"Authorization": f"Bearer {token}"},
             )
 
-    return _call
+        yield _call
 
 
 def _name(prefix: str) -> str:

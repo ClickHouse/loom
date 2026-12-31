@@ -66,6 +66,7 @@ from server.knowledge.domain.vector_lists import (
 )
 from server.knowledge.store import access_groups as group_store
 from server.knowledge.store import content_metering
+from server.knowledge.store.content_postings import DOC_KEY8
 from server.knowledge.store.content_vectors import unembedded_metric
 
 # The `pass_marks` passes a slice's training reads and writes: its own mark, the masking
@@ -74,6 +75,8 @@ from server.knowledge.store.content_vectors import unembedded_metric
 TRAINING: Final = "training"
 MASKING: Final = "masking"
 _PROBES: Final = "probes:"
+# A code row's document key's first 8 bytes, which place it in its writer bucket.
+_DOC_KEY8: Final = DOC_KEY8.format("doc_key")
 
 
 def probes_pass(model: str) -> str:
@@ -1037,6 +1040,21 @@ def readable_term(ns_ids: Sequence[int], among: Collection[int] | None = None) -
     return f"multiIf({arms}, 0)"
 
 
+def owned_term(params: dict[str, Any], owned: Mapping[int, tuple[int, int]], key8: str) -> str:
+    """' AND' the term that keeps a row of a namespace of `owned` only when its document's
+    key, whose first 8 bytes `key8` reads, is in the range the shard owns of it
+    (`content_directory.owned_keys`); '' for none. Values bound in `params`."""
+    if not owned:
+        return ""
+    ns = sorted(owned)
+    params.update(own_ns=ns, own_lo=[owned[n][0] for n in ns], own_hi=[owned[n][1] for n in ns])
+    at = "transform(ns_id, {own_ns:Array(UInt64)}, {own_%s:Array(UInt64)}, toUInt64(0))"
+    return (
+        f" AND (NOT has({{own_ns:Array(UInt64)}}, ns_id) OR {key8} BETWEEN {at % 'lo'} "
+        f"AND {at % 'hi'})"
+    )
+
+
 # The newest complete generation of each slice's serving model: of two, the one fewer than
 # 128 steps ahead (`vector_lists.newer`).
 _GENS = (
@@ -1115,9 +1133,11 @@ def leg_parts(
     coarse: int,
     after: Candidate | None = None,
     org_lists: Sequence[int] | None = None,
+    owned: Mapping[int, tuple[int, int]] | None = None,
 ) -> LegParts:
     """The vector leg over `slices` of one shard: each slice's code rows the caller's
-    bitmaps admit, scored against its model's query words, the best `keep` by code score,
+    bitmaps admit, of the documents the shard owns of a namespace of `owned`
+    (`owned_term`), scored against its model's query words, the best `keep` by code score,
     equal scores by key, past `after` when given. A slice that probes reads the code rows
     of its best `probes` lists, chosen from its newest complete generation's `coarse` best
     coarse lists' fine centres; one that does not, every code row of its newest complete
@@ -1140,7 +1160,7 @@ def leg_parts(
         if len(models) != 1:
             raise ValueError("an org's lists hold one model")
         params["org_lists"] = sorted(org_lists)
-        past = _past(params, after)
+        past = _past(params, after) + owned_term(params, owned or {}, _DOC_KEY8)
         scan = _scan(
             models, "vector_codes_org", "list IN {org_lists:Array(UInt32)}", readable, past
         )
@@ -1170,7 +1190,7 @@ def leg_parts(
             "toUInt64(0)))"
         )
         lists.insert(0, "(ns_id, model, list) IN (SELECT ns_id, model, list FROM probed)")
-    past = _past(params, after)
+    past = _past(params, after) + owned_term(params, owned or {}, _DOC_KEY8)
     scan = _scan(models, "vector_codes", " OR ".join(lists), readable, past)
     return LegParts(items, scan, params, _each_model_alone(models))
 
