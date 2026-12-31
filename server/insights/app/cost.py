@@ -524,9 +524,10 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
     if input.namespace:
         scope_where, scope_params = cost_store.namespace_scope(input.namespace)
     else:
-        # Org-wide query: scope to the caller's namespaces unless they're a
-        # platform / org admin (the Loom operator). Without this, a regular
-        # user lands on the Usage tab and sees the entire org's LLM spend.
+        # Org-wide query: scope to the caller's namespaces unless it reads the org whole
+        # (`context.reads_every_namespace`: an org admin's own token, or an org admin's flat
+        # `*` claim in its org) or auth is off; platform_admin reads no org whole. Without
+        # this, a regular user lands on the Usage tab and sees the entire org's LLM spend.
         from server.auth.context import resolve_org_scope
 
         scope = await resolve_org_scope(input.org)
@@ -672,9 +673,9 @@ async def handle_budget_status(input: BudgetStatusInput) -> BudgetStatusOutput:
             unpriced_ops=unpriced if disclose_spend else None,
         )
 
-    # Org-wide rollup. Same scoping as cost.summary: a regular user
-    # without ORG_ADMIN sees only their accessible namespaces; a
-    # platform/org admin (the Loom operator) sees everything.
+    # Org-wide rollup, scoped as cost.summary is (`resolve_org_scope`): a caller that reads
+    # the org whole (`context.reads_every_namespace`) sees every namespace it may read, any
+    # other caller only its accessible namespaces.
     from server.auth.context import resolve_org_scope
 
     org_scope = await resolve_org_scope(input.org)
@@ -815,7 +816,7 @@ async def handle_cost_agent_summary(input: CostAgentSummaryInput) -> CostAgentSu
     """Rollup of loom.agent_turn_usage (FINAL — the ledger is a
     ReplacingMergeTree keyed on session + message). Same org scoping as
     cost.summary: an org-wide call sees only the caller's namespaces unless
-    they are an operator."""
+    it reads the org whole (`context.reads_every_namespace`)."""
 
     dims = list(input.group_by)
     scope_where = ""

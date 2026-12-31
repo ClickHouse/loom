@@ -198,7 +198,7 @@ async def test_a_cited_document_names_the_class_it_is_read_by(
         stored_in=row.namespace,
         key=row.source_uri,
         first=0,
-        text_bytes=len(row.content.encode()),
+        text_bytes=len(SAID),
         citing=[quote],
     )
     answers: dict[int, CitationAnswer] = {}

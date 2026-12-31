@@ -1199,7 +1199,7 @@ returns the holds of every org to the backup's time: a hold placed since is abse
 released since is active, and a change of targets since is undone. After the restore, and
 before any worker or deleting request runs, start the server with its workers off
 (`LOOM_BACKGROUND_WORKERS=off`), on an address no client is configured for, and list the
-holds of each org, as its org admin or a platform admin.
+holds of each org, as its org admin on its own token (`authz.org_reach`).
 `SELECT DISTINCT org, namespace FROM loom.legal_holds` on the restored ClickHouse names
 each org and namespace that holds one.
 `loom holds list --server <address> --org <org> --namespace <ns> --all-namespaces --include-released`
