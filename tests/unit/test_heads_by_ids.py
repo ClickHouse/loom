@@ -60,7 +60,7 @@ class _Memory:
     only when the statement asks); a point read by id finds nothing. Records every
     statement. A locating read not scoped to the org and its names fails; one that takes
     a scope's sets of the shadow (`label_scope.namespaces_sql`) locates no other set's row
-    there."""
+    there, and of the sets its own-row term reads, only the rows of the writer it binds."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows = rows
@@ -78,18 +78,23 @@ class _Memory:
                 assert _READ_NAMES in sql, "unscoped"
                 names = set(p["lk_n"])
             ids = set(p["ids"])
-            sets = "label_set_id IN {ls_l0:Array(UInt64)}" in sql
+            sets = p["ls_l0"] if "label_set_id IN {ls_l0:Array(UInt64)}" in sql else None
+            own = p["ls_l0_k"] if "label_set_id IN {ls_l0_k:Array(UInt64)}" in sql else None
+
+            def in_term(r: dict[str, Any]) -> bool:
+                if (sets is None and own is None) or r["namespace"] != p["ls_s0"]:
+                    return True
+                label = r.get("label_set_id", 0)
+                mine = own is not None and label in own and r.get("actor") == p["ls_o"]
+                return (sets is not None and label in sets) or mine
+
             located = {
                 tuple(r[c] for c in _COLUMNS)
                 for r in self.rows
                 if r["memory_id"] in ids
                 and r["org"] == p["org"]
                 and r["namespace"] in names
-                and not (
-                    sets
-                    and r["namespace"] == p["ls_s0"]
-                    and r.get("label_set_id", 0) not in p["ls_l0"]
-                )
+                and in_term(r)
             }
             return [dict(zip(_COLUMNS, t, strict=True)) for t in sorted(located)]
         if "FROM loom.memory FINAL" in sql and "keys" in p:
@@ -241,17 +246,38 @@ async def test_an_id_stored_in_the_shadow_the_scope_reads_answers_its_head_there
     assert list(written) == [kept]
 
 
-@pytest.mark.parametrize("sets", [(7,), ()], ids=["unread-set", "unread-shadow"])
+def _reading_own_rows(monkeypatch: pytest.MonkeyPatch, **over: Any) -> None:
+    """The request's label scope reads set 13 of each target's derived shadow on the rows
+    `sa:me` wrote alone (`LabelScope.own_only`), with `over`."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        own_only = {shadow_of(t): frozenset({13}) for t in targets or ()}
+        return LabelScope(targets=targets, org="o", own_only=own_only, own_actor="sa:me", **over)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+@pytest.mark.parametrize(
+    ("sets", "own_rows"),
+    [((7,), False), ((), False), ((), True)],
+    ids=["unread-set", "unread-shadow", "another-writers-own-rows-set"],
+)
 async def test_a_hidden_head_of_the_shadow_reads_as_an_absent_id(
-    monkeypatch: pytest.MonkeyPatch, sets: tuple[int, ...]
+    monkeypatch: pytest.MonkeyPatch, sets: tuple[int, ...], own_rows: bool
 ) -> None:
-    """A head of the shadow whose set the request does not read, or of a shadow it reads no
-    set of, answers as an absent id, through the very statements an absent id sends. Fails
-    when the locating read finds the key of a head the scope's sets leave out, which then
-    costs the read of heads under FINAL that an absent id never sends."""
-    _reading_shadow(monkeypatch, *sets)
+    """A head of the shadow whose set the request does not read, of a shadow it reads no
+    set of, or another writer's head of a set the request reads on its own rows alone,
+    answers as an absent id, through the very statements an absent id sends. Fails when
+    the locating read finds the key of a head the scope's sets or its own-row term leave
+    out, which then costs the read of heads under FINAL that an absent id never sends."""
     (hidden,) = _ids(1)
-    ch, absent = _Memory([_row(hidden, "k", 1, namespace=SHADOW, label_set_id=8)]), _Memory([])
+    if own_rows:
+        _reading_own_rows(monkeypatch)
+        row = _row(hidden, "k", 1, namespace=SHADOW, label_set_id=13, actor="sa:other")
+    else:
+        _reading_shadow(monkeypatch, *sets)
+        row = _row(hidden, "k", 1, namespace=SHADOW, label_set_id=8)
+    ch, absent = _Memory([row]), _Memory([])
     assert await reads.heads_by_ids("o", "n", [hidden], ch=ch) == {}
     assert await reads.heads_by_ids("o", "n", [hidden], ch=absent) == {}
     assert (ch.statements, ch.params) == (absent.statements, absent.params)
@@ -268,17 +294,9 @@ async def test_the_reader_s_own_head_of_a_set_read_on_their_own_rows_is_served(
     id, or when it lets in the requested version."""
     mine, theirs, asked = _ids(3)
     sha = "a" * 64
-
-    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(
-            targets=targets,
-            org="o",
-            own_only={SHADOW: frozenset({13})},
-            own_actor="sa:me",
-            requested={SHADOW: (label_scope.RequestedRow(asked, 9, sha, "n"),)},
-        )
-
-    monkeypatch.setattr(label_scope, "_loader", load)
+    _reading_own_rows(
+        monkeypatch, requested={SHADOW: (label_scope.RequestedRow(asked, 9, sha, "n"),)}
+    )
     ch = _Memory(
         [
             _row(mine, "k0", 1, namespace=SHADOW, label_set_id=13, actor="sa:me"),

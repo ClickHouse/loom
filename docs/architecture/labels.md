@@ -4239,31 +4239,31 @@ labelled output cites; and the consolidation candidates, read under per-item `no
 no own term renders. It lists each helper that renders for another table than its caller's
 read with each read that calls it, so a new caller is checked, and a function that renders
 a condition another function's statement runs, or judges rows another read fetched
-(`admits`), as a read of heads by id does, with the table it renders for. It does not see
+(`admits`), as a read of heads by id does, or picks its path by the names such a read takes
+(`read_names`), as the review queue does, with the table it renders for. It does not see
 any other such function, nor a helper called as a method (`self._x()`), which its call
 graph does not resolve. An answer that could not be verified, a check that fails and a
-process with no check installed admit nothing, and an unverified answer marks the reply
-the server's. A request loads at most
-`LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows for the rows it serves, and checks only
-the items it loaded: in order, a set it has not loaded
+process with no check installed admit nothing, and an unverified answer marks the reply the
+server's. A request loads at most `LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows for the
+rows it serves, and checks only the items it loaded: in order, a set it has not loaded
 counts its `item_count` once its load succeeds and one it loaded counts nothing, and a set
-that does not fit is refused and `loom.labels.per_item_check_capped` counts its label
-sets, and the reply's per-item count names no number (`left_out: null`), since the rows it
-left out were checked by no one. A check for a count alone loads within a bound of its own
-of that size, so a request loads at most twice that many item rows for its reads. The
-filter that decides which audit rows a page serves builds each label scope with both
-bounds of its own (`namespace_labels.item_loads_apart`) while the scopes it built for the
-request have loaded fewer than `LABEL_ITEM_ROWS_APART_MAX` (40,000) item rows in all, a
-tally kept on the request's item memo, so a request that binds no work bag, as an evidence
-pack's stream, keeps it too. The build that reaches that adds at most both bounds again,
-and a scope built after it loads within the request's own bounds, so a request that pages
-audit rows loads at most six times `LABEL_ITEM_ROWS_LOADED_MAX` (120,000) item rows. A
-page of `audit.list` ends at the first batch whose filter built a scope past that bound;
-the pages of an evidence pack's audit file cannot end early and read on within the
-request's own bounds ([audit rows of labelled rows](#audit-rows-of-labelled-rows)). A set
-either kind of load loaded costs the other nothing, and a count in one scope of a request
-(a pack's section, a search's leg) never refuses the caller's own rows in another. The
-tasks of one request share those bounds and the memo, which is bound with the principal
+that does not fit is refused and `loom.labels.per_item_check_capped` counts its label sets,
+and the reply's per-item count names no number (`left_out: null`), since the rows it left
+out were checked by no one. A check for a count alone loads within a bound of its own of
+that size, so a request loads at most twice that many item rows for its reads. The filter
+that decides which audit rows a page serves builds each label scope with both bounds of its
+own (`namespace_labels.item_loads_apart`) while the scopes it built for the request have
+loaded fewer than `LABEL_ITEM_ROWS_APART_MAX` (40,000) item rows in all, a tally kept on
+the request's item memo, so a request that binds no work bag, as an evidence pack's stream,
+keeps it too. The build that reaches that adds at most both bounds again, and a scope built
+after it loads within the request's own bounds, so a request that pages audit rows loads at
+most six times `LABEL_ITEM_ROWS_LOADED_MAX` (120,000) item rows. A page of `audit.list`
+ends at the first batch whose filter built a scope past that bound; the pages of an
+evidence pack's audit file cannot end early and read on within the request's own bounds
+([audit rows of labelled rows](#audit-rows-of-labelled-rows)). A set either kind of load
+loaded costs the other nothing, and a count in one scope of a request (a pack's section, a
+search's leg) never refuses the caller's own rows in another. The tasks of one request
+share those bounds and the memo, which is bound with the principal
 (`context.set_current_auth`): one loads and checks at a time, so two scopes built at once
 load and check each item once, and a principal bound another way, as a probe binds its
 viewer, gets a new memo on each call that is kept nowhere. The check itself reads under a

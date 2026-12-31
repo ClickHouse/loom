@@ -1024,9 +1024,13 @@ async def heads_by_ids(
     `shared`, a person's kept version (`label_scope.holds_kept`), which keeps the id beside
     the shared version and is its person's own, is left out: the id answers with its
     newest shared head the scope admits. Each head served is noted for the request's audit
-    rows that name it (`audit_label.note`). The read holds the request's store figures
-    back by its scope (`_heads_by_ids_in`)."""
-    label = await heads_by_ids_scope(org, namespace)
+    rows that name it (`audit_label.note`). The keys' versions the scope leaves out are
+    read too, so the read holds the request's store figures back by the scope the request
+    holds, before it drops the requested versions, which make it one that reads a label
+    column (`request_work.withhold_store_parts_under`)."""
+    held = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, held)
+    label = label_scope.without_requested(held)
     return await _heads_by_ids_in(
         org, namespace, memory_ids, label, ch=ch, strong=strong, shared=shared
     )
@@ -1036,7 +1040,8 @@ async def heads_by_ids_scope(org: str, namespace: str) -> LabelScope:
     """The label scope `heads_by_ids` reads `namespace`'s heads under, on `loom.memory`:
     the request's, with no version an open publication request lets in
     (`label_scope.without_requested`). A caller that picks its path by the names that read
-    takes reads them under it (`label_scope.read_names` on `loom.memory`)."""
+    takes reads them under it (`label_scope.read_names` on `loom.memory`). It decides no
+    hold of the store figures, which `heads_by_ids` decides on the request's scope."""
     return label_scope.without_requested(await label_scope.scope(org, [namespace]))
 
 
@@ -1049,8 +1054,11 @@ async def own_heads_by_ids(
     strong: bool = False,
 ) -> dict[str, MemoryRow]:
     """`heads_by_ids` of the namespace's own rows (`label_scope.without_shadows`), for a
-    read that acts on them alone: no shadow row is read, noted or served."""
+    read that acts on them alone: no shadow row is read, noted or served. The keys'
+    versions that scope leaves out are read too, so the read holds the request's store
+    figures back by it (`request_work.withhold_store_parts_under`)."""
     label = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, label)
     return await _heads_by_ids_in(org, namespace, memory_ids, label, ch=ch, strong=strong)
 
 
@@ -1108,9 +1116,8 @@ async def _heads_by_ids_in(
     """The newest head of each of `memory_ids` that `label` admits under the names it
     reads, with `shared` of the shared ones alone, keyed by each spelling given, each
     noted (`audit_label.note`). The keys' versions `label` leaves out are read too, so the
-    read holds the request's store figures back by `label`
+    caller holds the request's store figures back before it calls this
     (`request_work.withhold_store_parts_under`)."""
-    await request_work.withhold_store_parts_under(org, label)
     canonical = _canonical_ids(memory_ids)
     rows = await _rows_by_ids(org, namespace, canonical, label, ch=ch, strong=strong)
     heads = _newest_by_id(

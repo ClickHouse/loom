@@ -29,11 +29,12 @@ in `NO_TABLE`, or the helper in `PASSED` with that function among its callers wh
 caller names the table, so a new caller of a listed helper fails. An entry no longer found
 naming no table fails the census, so the lists only shrink; an entry whose statement
 `label_reads` does not resolve is listed in `UNRESOLVED` too, and checked by its own calls.
-A function that renders the condition of a statement another function runs, or judges
-rows another read fetched (`admits`), is listed in `HANDED` with the table it renders for,
-and each of its calls names that table. The census does not see any other such function,
-a helper called as a method (`self._x()`, which `label_reads.callees` never resolves), nor
-a render that names another table the function reads than the one its statement reads.
+A function that renders the condition of a statement another function runs, judges rows
+another read fetched (`admits`), or picks its path by the names such a read takes
+(`read_names`), is listed in `HANDED` with the table it renders for, and each of its calls
+names that table. The census does not see any other such function, a helper called as a
+method (`self._x()`, which `label_reads.callees` never resolves), nor a render that names
+another table the function reads than the one its statement reads.
 """
 
 from __future__ import annotations
