@@ -34355,6 +34355,82 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_gate_label_marks_kept.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1305. **A `memory.restore` tombstones a version under the other name that its caller is
+      not served as private work** (no migration, no setting, no stored form, no wire
+      field; `restore._supersede_other_name`, `restore._supersede_unserved`,
+      `labels.remove_unserved`). Once the restored row is in, N splits the key's live
+      versions under the other name by the request's label scope of the target, which it
+      reads whatever the key holds. A version the caller is served is judged and
+      tombstoned on the request, as N-1 does. A version it is not served is judged by the
+      namespace's protection rule and tombstoned as private work, still before the answer.
+      Its statements, under the Postgres authority its commit included, count in no `ch`
+      or `pg` part of `Server-Timing`, no figure of the ledger row and no statement count,
+      span or step of the write trace. Its failure lines are logged from no request. N-1
+      judges and tombstones every such version on the request, as counted statements, and
+      logs a failure with the request id. So while both builds serve, N-1's write trace
+      row for a restore over such a version counts those statements and their spans, and
+      its ledger row's `out_ch_share_wait_ms` and `out_ch_share_peak` can grow with them,
+      where N's do not. Both builds answer the same body, tombstone the same versions and
+      leave the same ones (a kept version, one newer than the restored row, one only a
+      person may change, an accepted fact beside a restored proposal). A rollback needs no
+      step. `tests/unit/test_restore_labelled_key.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1306. **The `namespace_version` of a `memory.list` answer, and the counts it remembers,
+      move for no write to a row the caller is not served** (no migration, no setting, no
+      wire field added or removed; nothing is stored; `reads.namespace_version`,
+      `reads.readable_shadow_version`, `query._change_watermark`, `query._list_counts`).
+      N reads both versions of the watermark under the request's read scope and, for the
+      namespace's rows, under its label scope: a request whose scope leaves out rows of
+      the namespace (those carrying a lapsed removal entry it does not hold or, with the
+      removals unread, any entry it does not hold), and a request whose read scope is
+      narrowed to a user or a session, are answered the newest version among the rows
+      they read. N-1 answers the newest version of every row of the namespace, and the newest
+      among the shadow rows the request's label scope reads, of every user and session.
+      Every other request is answered the same value by both builds. A poll sends the
+      value back as `known_version`, and each build answers `unchanged` only to the value
+      it would answer itself, so while both serve, a poll that carries one build's value
+      to the other is answered the full list in place of `unchanged` wherever the two
+      values differ; the client keeps the value that list names and polls with it, so a
+      client holding an N-1 value works against N at the cost of one list. A client that
+      pages a list (the dashboard's `listPages`) ends the read incomplete when a page names
+      another value than the first, so pages served by both builds can end a read early;
+      on N, as on N-1 for a write stored in the shadow alone, a revision that hides a row
+      leaves the value as it was while the row leaves the list, so two pages can name the
+      same value while their offsets shift by that row, and the read can end as done with
+      the row skipped. N keys the counts it remembers on the two versions alone; N-1 keys
+      them also on the newest version of every row of the namespace and of the whole
+      shadow. Each process remembers its own counts, so a process counts as its own build
+      does. Nothing is stored: a rollback needs no step.
+      `tests/unit/test_memory_list_change_watermark.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1307. **`memory.statuses` judges a memory held under two keys of one namespace by each
+      key** (no migration, setting or wire field; the answer differs by build). One id has
+      a row under two keys of a namespace after `namespace.restore` writes a snapshot of
+      that namespace into it with `rebind_agent`, which keeps each memory's id under the
+      other agent. N reads one entry for each key that holds the id, judged by that key's
+      newest version of it and by the request's label condition on that version, and
+      answers one of them: an undeleted one, then the newer, then the namespace's own, as
+      a read by id that serves no deleted row picks among those keys' heads. N-1 reads one
+      entry for each name, judged by the id's newest version under any key of that name.
+      The two differ where that newest version is one key's tombstone and another key
+      holds an undeleted row the request reads, and where the label condition leaves that
+      newest version out and another key's newest version is one the request reads: for
+      that name N answers the other key's entry, and N-1 `deleted` in the first state and
+      no entry in the second. The curator status reads the same statement, and under the
+      ClickHouse memory authority so does the search's walk from a replaced fact to the
+      fact that replaced it: N-1 reads such a memory as deleted, or as absent in the
+      second state. Under that authority the read of the revision a correction's reader is
+      told a memory reference has groups an id's versions the same way: N-1 reads such a
+      reference as one that finds nothing. Under the Postgres memory authority both builds
+      make that walk and read that revision from the keys' heads in Postgres. In every
+      other state both builds answer alike, an id held under one key among them. Nothing
+      is stored: no fleet gate, and a rollback leaves nothing behind.
+      `tests/unit/test_reads_by_id_version_tie_local_ch.py` and
+      `tests/unit/test_memory_keyed_label_reads.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 1305. **The label loader keeps a capped shadow's flag with no set of it loaded and keeps a
       cut shadow only when its own sets filled the read, and a rollback past a bound names
       the bound** (no migration, no setting, no wire field; no stored row changes shape).
