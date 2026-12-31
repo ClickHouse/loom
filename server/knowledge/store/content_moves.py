@@ -376,10 +376,23 @@ async def flipped_onto(shard: int) -> list[Move]:
     """The flipped moves onto `shard` whose drop no run has claimed (`claim_drop`): until
     the target's next backup holds what they copied, no backup or batch log does, and a
     run claims the drop only once one does."""
+    return await _open_onto(shard, "flipped")
+
+
+async def claimed_onto(shard: int) -> list[Move]:
+    """The open moves onto `shard` whose drop a run claimed (`claim_drop`), which a whole
+    restore of the shard points at the shard it restores into (`retarget`). No worker
+    runs a move, so each one's source copy stays, and every erasure batch of its namespace
+    writes it (`draining`), until `loom content move` runs it again."""
+    return await _open_onto(shard, "dropping")
+
+
+async def _open_onto(shard: int, step: str) -> list[Move]:
     rows = await pg.fetch(
         f"SELECT {_COLUMNS} FROM loom.content_moves "
-        "WHERE target = $1 AND ended_at IS NULL AND step = 'flipped' ORDER BY org, namespace",
+        "WHERE target = $1 AND ended_at IS NULL AND step = $2 ORDER BY org, namespace",
         shard,
+        step,
     )
     return [_move(r) for r in rows]
 
@@ -435,17 +448,19 @@ async def source_lost_onto(shard: int, org: str, started: datetime) -> list[Move
     return [_move(r) for r in rows]
 
 
-async def retarget(conn: Any, lost: int, into: int) -> None:
-    """Point every move onto `lost` whose drop a run claimed at `into`, in the transaction
-    of `conn` that sets `lost` `replaced`: the whole restore of `lost` brought what such a
-    move copied back on `into` from the backup the claim waited for, and its run goes on
-    with the drop from there."""
-    await conn.execute(
+async def retarget(conn: Any, lost: int, into: int) -> list[Move]:
+    """Point at shard `into` every open move onto shard `lost` whose drop a run claimed, in
+    the transaction of `conn` that sets `lost` `replaced`: the whole restore of `lost`
+    brought what such a move copied back on `into` from the backup the claim waited for,
+    and its run goes on with the drop from there. The moves pointed: only their runs drop
+    their source copies (`claimed_onto`)."""
+    rows = await conn.fetch(
         "UPDATE loom.content_moves SET target = $2 "
-        "WHERE ended_at IS NULL AND step = 'dropping' AND target = $1",
+        f"WHERE ended_at IS NULL AND step = 'dropping' AND target = $1 RETURNING {_COLUMNS}",
         lost,
         into,
     )
+    return [_move(r) for r in rows]
 
 
 async def check_no_split(conn: Any, shard: int, org: str) -> None:
