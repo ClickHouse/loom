@@ -6394,6 +6394,42 @@ def test_an_update_narrowed_to_an_audience_names_only_the_people_of_a_config_the
             assert not any(person in json.dumps(subject) for person in sent["users"])
 
 
+def test_a_narrowed_switch_beside_the_stored_config_names_no_person_another_write_stored(
+    fake: _Store, scoped: dict[str, Any], no_grant_reads: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An update narrowed to an audience that sends the stored config beside a switch sets
+    the switch on the source as it is under the lease, and answers the config whole while
+    it is the one the call sent. Where another write stored a config with one more person
+    since the call read the source, the answer names no person."""
+    from server.knowledge.domain import recording_scope
+    from tests.unit.principals import acting_as
+
+    asyncio.run(
+        app.handle_knowledge_source_add(_add_calls(BY_SCOPE | {"participants_notified": True}))
+    )
+    key = (ORG, NS, "calls")
+    wider = BY_SCOPE | {"users": sorted([*PEOPLE, "linus@example.com"])}
+    load, reads = app._source_or_404, []
+
+    async def read(org: str, namespace: str, name: str) -> KnowledgeSource:
+        reads.append(sequential_reads_active())
+        if reads == [False, True, False, True]:  # the second update's read under the lease
+            fake.rows[key] = dataclasses.replace(fake.rows[key], config=wider)
+        return await load(org, namespace, name)
+
+    monkeypatch.setattr(app, "_source_or_404", read)
+    with acting_as(_auth(Role.ADMIN)), _group_audience(monkeypatch):
+        on = _update_calls(config=BY_SCOPE, mine_decisions=True)
+        whole = asyncio.run(app.handle_knowledge_source_update(on))
+        off = _update_calls(config=BY_SCOPE, mine_decisions=False)
+        out = asyncio.run(app.handle_knowledge_source_update(off))
+    assert whole.config == BY_SCOPE and reads == [False, True, False, True]
+    stored = fake.rows[key]
+    assert stored.config == wider and stored.mine_decisions is False
+    assert not recording_scope.PEOPLE_KEYS & out.config.keys()
+    assert out.config == recording_scope.without_people(wider)
+
+
 # ------------------------------------------------------------------ a recording source of an account
 
 ACCOUNT = {"provider": "zoom", "scope": "account", "audience": "namespace"}

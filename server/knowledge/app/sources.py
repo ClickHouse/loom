@@ -5457,7 +5457,14 @@ async def _update(
             updated, config.probe if config is not None else covered
         ),
         notice=config.notice if config is not None else "",
-        **_registration_answer(updated, links.value, config_sent=input.config is not None),
+        # A switch alone is stored on the source as it is now (`_commit_update`), whose
+        # config another write may have replaced since this call read it.
+        **_registration_answer(
+            updated,
+            links.value,
+            config_sent=config is not None
+            or (input.config is not None and updated.config == src.config),
+        ),
         boards_added=boards_added,
         boards_removed=boards_removed,
         applied=registered.applied,

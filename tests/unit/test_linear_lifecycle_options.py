@@ -15,7 +15,6 @@ from typing import Any
 
 import pytest
 
-from server.auth import reach
 from server.core import request_work
 from server.core.errors import BadConfigError
 from server.core.hashing import sha256_text
@@ -377,24 +376,17 @@ def _narrowed_row(
     marked its request, its audit row's subject and the source's entry on a list for the
     same audience."""
 
-    async def read_by(org: str, audience: reach.Audience) -> frozenset[str]:
-        return frozenset({NS})
-
-    # The gate asks whether the audience reads the namespace.
-    monkeypatch.setattr(reach, "_namespaces", read_by)
-    audience = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
-
     async def run() -> tuple[Any, bool, dict[str, Any], Any]:
-        with request_work.bind(request_work.RequestWork()), reach.bound(audience):
-            out = await app.handle_knowledge_source_update(body)
-            marked = request_work.mirror_marked()
-            subject = app.source_update_audit_subject(body, out.model_dump())
-            listed = await app.handle_knowledge_source_list(
-                KnowledgeSourceListInput(org=ORG, namespace=NS)
-            )
+        out = await app.handle_knowledge_source_update(body)
+        marked = request_work.mirror_marked()
+        subject = app.source_update_audit_subject(body, out.model_dump())
+        listed = await app.handle_knowledge_source_list(
+            KnowledgeSourceListInput(org=ORG, namespace=NS)
+        )
         return out, marked, subject, next(s for s in listed.sources if s.name == "tracker")
 
-    return asyncio.run(run())
+    with _group_audience(monkeypatch):
+        return asyncio.run(run())
 
 
 def test_an_update_narrowed_to_an_audience_answers_no_team_item_of_a_source_with_member_access(
