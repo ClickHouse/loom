@@ -32514,6 +32514,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_deep_evidence_replaced_links.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1236. **`memory.proposals` holds the request's store figures back before its first statement
+      where a proposal it scans may be one its caller is not served** (no migration, no
+      setting, no stored form, no wire field; `request_work.decided_scope`). N decides by the
+      scope the listing's reads render, before the Postgres authority's wait for the queue's
+      rows and the first ClickHouse statement: under a scope whose condition reads a label
+      column, and under any scope in an org that may hold a labelled row, a listing or a
+      count, a `mine` one included, carries no `ch` or `pg` part in `Server-Timing` and no
+      `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms` in its ledger
+      row, an error after a read included. N-1 counts them, so while both builds serve, the
+      figures N-1 reports for such a request still grow with a proposal the caller is not
+      served. Both builds answer the same body and write the same rows. A rollback needs no
+      step. `tests/unit/test_proposals_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

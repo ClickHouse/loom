@@ -12,7 +12,7 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
-from server.core import ch_params, label_scope
+from server.core import ch_params, label_scope, request_work
 from server.core.ch import get_client, sequential_reads
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import naive_utc_now as _now
@@ -265,6 +265,12 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     # Refuse a bad cursor before waiting for the namespace's writes.
     bound = _cursor_scope(input, scope, asked_keys, me)
     after = decode_bound_cursor(input.cursor, bound) if input.cursor else None
+    # Every read of the listing and its counts takes the namespace's rows by its names and
+    # applies the label condition after (`proposals._pending`), so the rows and bytes each
+    # reads grow with a row the caller is not served. The scope they render decides the
+    # request's store figures before the first statement, the wait for the queue's rows
+    # included, whatever the reads find or however they fail.
+    await request_work.decided_scope(input.org, [input.namespace])
     sequential = await _admit_proposals(input.org, input.namespace)
     with sequential_reads() if sequential else nullcontext():
         return await _read_proposals(input, asked_keys, scope, me, bound, after)

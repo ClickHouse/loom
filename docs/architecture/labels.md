@@ -1393,6 +1393,18 @@ a caller who is served it. `governance.declassify` selects the rows of the targe
 shadow that carry a dropped entry whatever the caller is served, and passes over the rest,
 so it takes the org check (`withhold_store_parts_in`) before it reads.
 
+`memory.proposals` scans the namespace as well. A proposal's status is no part of the sort
+key, so the listing, its counts (`count_only`, and the waiting, expiring and corrected
+counts of a `mine` listing) and its comparison of equal text read the rows under the
+scope's names and apply the condition after (`proposals._pending`). The handler decides
+under the scope those reads render before its first statement, the Postgres authority's
+wait for the queue's rows included (`request_work.decided_scope`), whatever the reads find.
+So under a scope whose condition reads a label column, and under any scope in an org that
+may hold a labelled row, a listing or a count carries no `ch` or `pg` part in
+`Server-Timing` and no statement figures in its ledger row, beside a proposal the caller is
+not served or without one, and neither does an error after a read. In an org that holds no
+labelled row, the plain filter keeps them.
+
 An `insights.query` report reads one catalog table of one namespace, never its derived
 shadow: the signed scope names the namespace alone. A report over `memory` or `documents`,
 whose own rows carry the label columns, takes its whole namespace condition from the

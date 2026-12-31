@@ -1201,10 +1201,14 @@ beside `agent`, the label the writing client sent. `memory_keys` (at most 500 ke
 together fit one 64 KiB parameter; a longer list is refused with a 422) lists only the
 pending proposals under those keys; `limit` still applies, and `total` and `count_only`
 count the matching rows. A key outside the caller's reach answers as a key with no
-proposal. A token narrowed below the namespace (`read_scope`) gets in `conflict_with` only
-the ids of rows inside its read scope, and its graded counts, `last_graded_at` and `ready`
-come from the runs inside that scope alone. A `high` row lists no `content_sha256`: its
-hash comes with its value from `memory.get_by_id`.
+proposal. In an org that may hold a labelled row, and under labels that leave rows of the
+namespace out, a listing or a count carries no `ch` or `pg` part in `Server-Timing`, so its
+figures do not tell a proposal the caller is not served from none
+([reading labelled rows](../../architecture/labels.md#reading-labelled-rows)). A token
+narrowed below the namespace (`read_scope`) gets in `conflict_with` only the ids of rows
+inside its read scope, and its graded counts, `last_graded_at` and `ready` come from the
+runs inside that scope alone. A `high` row lists no `content_sha256`: its hash comes with
+its value from `memory.get_by_id`.
 
 The listing starts from the newest proposal. `order="oldest"`
 (`loom call memory.proposals order=oldest`) starts it from the proposal that waited longest,
