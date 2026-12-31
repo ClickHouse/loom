@@ -663,8 +663,8 @@ def test_an_audit_row_names_whole_the_items_a_list_shows_a_reader_no_copy_admits
     and with the workspace item."""
     # A later item type of the tracker kind fails here: its author decides how a row names it.
     assert set(ITEM_FIELDS["linear"]) == {"project", "team", "workspace"}
-    # A kind with a private option that the mirror can hold without it fails here: the author
-    # who proves that access decides how a row names its items.
+    # A kind with a private option whose shared source the mirror can hold without it fails here:
+    # the author who proves that access decides how a row names its items.
     assert not any(mirror_capable(k) or k in NATIVE_PERSON_LISTING for k in PRIVATE_OPTION)
     reader = source_items_view.Seen(frozenset(), "knowledge.source.list")
     chat = [
