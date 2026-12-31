@@ -17,6 +17,7 @@ from bench import content_scale_corpus as corpus
 from bench import content_scale_fit as fits
 from bench import content_scale_rig as rig
 from server.core import bm25
+from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import content_search
 from server.knowledge.app.search_legs import read_fusion
 from server.knowledge.domain import content_postings, content_vectors, vector_lists
@@ -275,7 +276,7 @@ def _chunks(wide) -> list[rig.Chunk]:
 def _direct(chunks, queries, case, scopes) -> list[list[int]]:
     """The exact hybrid top 10, scored row by row with the server's own helpers: the
     statistics over the scope's namespace-wide chunks, which every reader reads, equal
-    scores by key."""
+    scores by key, the legs fused at the lexical weight `knowledge.search` serves."""
     namespaces = scopes[case.scope]
     in_scope = [c for c in chunks if c.namespace in namespaces]
     rows = [c for c in in_scope if case.groups is None or c.group is None or c.group in case.groups]
@@ -291,7 +292,7 @@ def _direct(chunks, queries, case, scopes) -> list[list[int]]:
             df[t] = df.get(t, 0) + 1
     avgdl = length / with_terms if with_terms else 1.0
     depth = content_search.fusion_depth(rig.TOP)
-    fusion = read_fusion(1.0)
+    fusion = read_fusion(KnowledgeSearchInput.model_fields["lexical_weight"].default)
     ids = {c.key: c.id for c in chunks}
     out = []
     for vector, text in queries:
