@@ -161,7 +161,7 @@ class ProvisioningContracts(unittest.TestCase):
         self.assertTrue((mirror / "shallow").is_file())
         self.assertEqual(git(source, "for-each-ref"), "")
 
-    def test_source_git_reads_a_checkout_that_another_user_owns(self):
+    def test_start_reads_a_checkout_that_another_user_owns(self):
         # Host git configuration stays out, so a trusted '*' there cannot hide a regression.
         isolated = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
 
@@ -181,11 +181,15 @@ class ProvisioningContracts(unittest.TestCase):
             return subprocess.run(command, **kwargs)
 
         self.provision.run = foreign
-        commit = self.provision._source_git("rev-parse", "HEAD").stdout.strip()
-        self.assertRegex(commit, "^[0-9a-f]{40}$")
+        # The empty checkout has no Dockerfile, so start refuses after three source reads:
+        # the revision, the dirty check and the build context's file list.
+        with self.assertRaisesRegex(PermissionError, "Native build input is not a regular"):
+            self.provision.start()
+        self.assertEqual(len(commands), 3)
         # Only this checkout is trusted, never a wildcard.
-        safe = [arg for arg in commands[0] if arg.startswith("safe.directory=")]
-        self.assertEqual(safe, [f"safe.directory={self.source.resolve()}"])
+        for command in commands:
+            safe = [arg for arg in command if arg.startswith("safe.directory=")]
+            self.assertEqual(safe, [f"safe.directory={self.source.resolve()}"])
 
     def test_runtime_build_uses_the_local_model_stage_in_the_same_recipe(self):
         owner = self.provision.owner
@@ -565,10 +569,6 @@ class ProvisioningContracts(unittest.TestCase):
         private.write_text("hidden-answer-sentinel")
         self.run.return_value.stdout = "\0".join(tracked) + "\0"
         context = self.provision._build_context()
-        # The source list comes through the helper that names the checkout as safe.
-        self.assertEqual(
-            self.run.call_args.args[0][:3], ["git", "-c", f"safe.directory={source.resolve()}"]
-        )
         dockerfile = (context / "Dockerfile").read_text()
         self.assertIn("FROM py-builder AS local-models\n", dockerfile)
         # The production builder takes the pinned toolchain image instead of its apt step.
