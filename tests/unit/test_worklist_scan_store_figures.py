@@ -192,7 +192,7 @@ WORKLIST_READS = {
     "the listed rows' usage": "FROM loom.memory_usage_totals",
     "the served sum": "FROM loom.memory_served_daily",
     "the runs the keys were served to": "FROM loom.read_receipts",
-    # the heads read by their whole identity, `reads.kind_state_heads`, by the columns it selects
+    # `reads.kind_state_heads`, found by the column list `_served_heads` renders
     "the kind states": ", ".join(_KIND_STATE_COLUMNS),
     "the discussion decisions' queue": "has_flags",
     "the page's trust fields": "LIMIT {per_decision_plus_one:UInt32} BY namespace, mid",
