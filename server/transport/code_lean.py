@@ -828,6 +828,12 @@ def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) 
                 place["lines"] = lines
             places.append(place)
         budget = _places_budget(arguments)
+        # A short definition can have long lines. Keep its whole body only when it
+        # fits alongside the other places and their matching lines.
+        if budget and "body" in places[0] and estimate_json_tokens(places) > budget:
+            del places[0]["body"]
+            if lines := _matching_lines(rows[0], words):
+                places[0]["lines"] = lines
         for place in reversed(places):
             if not budget or estimate_json_tokens(places) <= budget:
                 break
