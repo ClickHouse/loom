@@ -4,8 +4,9 @@ the plan reads feed rows only under the Postgres authority and fails closed when
 a drain's page hands each corpus an even share of `knowledge_source_feed_changes_per_page`
 as its bound; the drain moves its row only past pages the writer acknowledged; a page whose
 own list reads outrun the drain's time is left unapplied, and when it was the drain's first
-the row keeps half the page size, which a later turn reads whatever this one wrote, a drain
-applying pages with none cut doubling it back and a cut after pages applied keeping it;
+the row keeps half the page size, down to one change for each corpus, which a later turn
+reads whatever this one wrote, a drain applying pages with none cut doubling it back and a
+cut after pages applied keeping it;
 Drive's change list as a feed, with inline permissions, the account's own corpus leaving out
 a named shared drive's files as the content sync's read does, a per-file list the store
 refuses failing closed for its file alone and noted, a per-file read with no answer leaving
@@ -917,7 +918,9 @@ async def test_the_files_the_store_gave_no_list_for_are_noted_on_the_turn(
     read_for_write = AsyncMock(return_value=writer.entry)
     monkeypatch.setattr(app.content_directory, "read_for_write", read_for_write)
 
-    async def drain(key: FeedKey, feed: Any, apply: app.Apply, *, out_of_time: Any) -> Any:
+    async def drain(
+        key: FeedKey, feed: Any, apply: app.Apply, *, out_of_time: Any, least: int
+    ) -> Any:
         assert await apply(PAGE, True)
         return app.Drained(pages=1)
 
@@ -1028,6 +1031,73 @@ async def test_a_page_of_one_change_cut_stays_at_one(
         KEY, _Feed({"c1": app.Page(("a",), "c2", NOW)}), _cut, out_of_time=_time(5)
     )
     assert found.page_size == stored.row.page_size == 1
+
+
+def _cut_drive(monkeypatch: pytest.MonkeyPatch, drives: int) -> tuple[Any, list[tuple[int, int]]]:
+    """A turn of a source reading its own corpus and `drives` shared drives, whose drain's
+    first page is cut, and the (limit, page_size) each change-list request asks for."""
+    monkeypatch.setattr(app.content_directory, "read_for_write", AsyncMock())
+    monkeypatch.setattr(app, "apply_drive", AsyncMock(side_effect=app.PageCut))
+    asked: list[tuple[int, int]] = []
+
+    async def changes(token: Any, page_token: str, *, limit: int, page_size: int, **kw: Any) -> Any:
+        asked.append((limit, page_size))
+        return gdrive.ChangePage([{"fileId": "a"}], page_token, True)
+
+    monkeypatch.setattr(gdrive, "changes", changes)
+    shared = [{"type": "shared_drive", "id": f"d{n}"} for n in range(drives)]
+    return app.TurnFeed(KEY, _drive({"type": "folder", "id": "f1"}, *shared), READS, NOW), asked
+
+
+@pytest.mark.parametrize(
+    ("kept", "each", "next_size"),
+    [
+        (120, 2, 60),
+        (60, 1, 50),
+        # One change for each corpus: a smaller size would ask each corpus for one still.
+        (50, 1, 50),
+        # Cut while the source read fewer corpora.
+        (7, 1, 50),
+    ],
+)
+async def test_a_cut_halves_the_page_size_down_to_one_change_for_each_corpus(
+    monkeypatch: pytest.MonkeyPatch, stored: _Store, kept: int, each: int, next_size: int
+) -> None:
+    """A page gives each corpus an even share of its size, at least 1 (`DriveFeed.page`), so
+    below one change for each corpus a smaller size asks for the same page: a cut halves the
+    size down to the source's 50 corpora, and a smaller size the row holds is read as 50."""
+    monkeypatch.setattr(settings, "knowledge_source_feed_changes_per_page", 1000)
+    turn, asked = _cut_drive(monkeypatch, 49)
+    cursor = json.dumps({"": "t1", **{f"d{n}": "u1" for n in range(49)}})
+    stored.row = _row(cursor=cursor, page_size=kept)
+    await app.drain_drive(turn, "tok", lambda: False)
+    assert asked == [(each, each + 1)] * 50
+    assert stored.row is not None and stored.row.page_size == next_size
+    note = (
+        "permission feed: a page's list reads did not fit the drain's time; "
+        f"the next page asks for {next_size} changes"
+    )
+    assert turn.notes == [note]
+
+
+async def test_a_source_with_more_corpora_than_the_setting_keeps_the_settings_page_size(
+    monkeypatch: pytest.MonkeyPatch, stored: _Store
+) -> None:
+    """With more corpora than `knowledge_source_feed_changes_per_page`, every page asks each
+    corpus for one change already: a cut leaves the row at the setting's, and the note
+    names the setting's size."""
+    monkeypatch.setattr(settings, "knowledge_source_feed_changes_per_page", 10)
+    turn, asked = _cut_drive(monkeypatch, 10)
+    resize = AsyncMock(side_effect=AssertionError("the size is unchanged"))
+    monkeypatch.setattr(app.store, "set_page_size", resize)
+    stored.row = _row(cursor=json.dumps({"": "t1", **{f"d{n}": "u1" for n in range(10)}}))
+    await app.drain_drive(turn, "tok", lambda: False)
+    assert asked == [(1, 2)] * 11
+    assert turn.notes == [
+        "permission feed: a page's list reads did not fit the drain's time; "
+        "the next page asks for 10 changes"
+    ]
+    resize.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

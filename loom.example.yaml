@@ -5607,9 +5607,9 @@ settings:
   # each corpus the source reads (each shared drive item's, and the account's own for
   # its other items) an even share of this many changes, at least 1. Each request asks
   # for one more than the share, at most 1,000, so a corpus gives at most twice its
-  # share. A drain whose first page's own list reads do not fit its time halves the
-  # feed's page size, and one that applies pages with none cut doubles it back toward
-  # this. [live]
+  # share and one more. A drain whose first page's own list reads do not fit its time
+  # halves the feed's page size, down to one change for each corpus, and one that
+  # applies pages with none cut doubles it back toward this. [live]
   # knowledge_source_feed_changes_per_page: 1000
 
   # Most seconds a source assigned to a worker with mirrored access may trust a copy's

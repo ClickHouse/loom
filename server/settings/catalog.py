@@ -4909,9 +4909,10 @@ class KnowledgeSettings(BaseModel):
     # A page of a mirrored Drive source's permission feed in a content namespace gives each
     # corpus the source reads (each shared drive item's, and the account's own for its other
     # items) an even share of this many changes, at least 1. Each request asks for one more
-    # than the share, at most 1,000, so a corpus gives at most twice its share. A drain whose
-    # first page's own list reads do not fit its time halves the feed's page size, and one
-    # that applies pages with none cut doubles it back toward this.
+    # than the share, at most 1,000, so a corpus gives at most twice its share and one more.
+    # A drain whose first page's own list reads do not fit its time halves the feed's page
+    # size, down to one change for each corpus, and one that applies pages with none cut
+    # doubles it back toward this.
     knowledge_source_feed_changes_per_page: Annotated[int, LIVE] = Field(default=1000, ge=10)
     # Most seconds a source assigned to a worker with mirrored access may trust a copy's
     # access list after the worker read it. A larger permission_lag_bound_s is refused,

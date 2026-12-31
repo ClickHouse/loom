@@ -12,9 +12,10 @@ page's cursor and upstream time only once the writer acknowledged every head row
 page. A batch whose outcome is unknown, or that a writer refused, leaves the row as it was,
 and the next drain reads the page again, so a revocation is never passed over. A page whose
 own list reads outrun the drain's time is left unapplied too (`PageCut`); when it was the
-drain's first, the row keeps half its size for the next drain (`FeedRow.page_size`). A
-cursor the upstream refuses records a gap, which admits nobody until a permissions listing
-that started after it completes.
+drain's first, the row keeps half its size for the next drain (`FeedRow.page_size`), but
+never less than one change for each corpus the page reads. A cursor the upstream refuses
+records a gap, which admits nobody until a permissions listing that started after it
+completes.
 
 The turn's list reads are the permissions listing. Every turn takes a fresh cursor of the
 feed before its list reads (`TurnFeed.before_listing`). A cycle of list reads can span
@@ -114,7 +115,12 @@ class Drained:
 
 
 async def drain(
-    key: FeedKey, feed: Feed, apply: Apply, *, out_of_time: Callable[[], bool]
+    key: FeedKey,
+    feed: Feed,
+    apply: Apply,
+    *,
+    out_of_time: Callable[[], bool],
+    least: int = 1,
 ) -> Drained:
     """Drain `key`'s feed a page at a time while `out_of_time` says there is time: each page
     applied (`apply`, told whether it may wait for a list read answered with a 5xx) and then
@@ -123,8 +129,9 @@ async def drain(
     at the first page that leaves the feed at its end (a drained time), at one not
     acknowledged (`Drained.held`), at one whose own list reads outran the time
     (`Drained.cut`), and at a gap, which it records. Each page asks for the row's page size,
-    or `knowledge_source_feed_changes_per_page` for none, and the row keeps the size the
-    drain leaves (`_next_size`)."""
+    or `knowledge_source_feed_changes_per_page` for none, but at least `least`, below which
+    a smaller size asks the feed for the same page, and the row keeps the size the drain
+    leaves (`_next_size`)."""
     row = await store.read(key)
     if row is None or not row.cursor or row.gap_at is not None:
         return Drained(unlisted=True)
@@ -134,9 +141,9 @@ async def drain(
     bound_s = int(settings.knowledge_source_acl_stale_seconds)
     may_wait = fresh(row.drained_to, datetime.now(UTC), bound_s // 2)
     setting = int(settings.knowledge_source_feed_changes_per_page)
-    size = min(setting, row.page_size or setting)
+    size = min(setting, max(least, row.page_size or setting))
     out = await _pages(key, feed, apply, row.cursor, size, may_wait, out_of_time)
-    out.page_size = _next_size(out, size, setting)
+    out.page_size = _next_size(out, size, setting, least)
     if out.page_size != row.page_size:
         await store.set_page_size(key, out.page_size)
     return out
@@ -180,13 +187,13 @@ async def _pages(
     return out
 
 
-def _next_size(out: Drained, size: int, setting: int) -> int:
+def _next_size(out: Drained, size: int, setting: int, least: int) -> int:
     """The page size the row keeps after a drain whose pages asked for `size`, 0 for
     `setting`: half when the drain's first page was cut, since that page did not fit a
-    drain; the same when a cut came after pages were applied, which only says the drain's
-    time ran out; double when pages were applied with none cut."""
+    drain, but not below `least`; the same when a cut came after pages were applied, which
+    only says the drain's time ran out; double when pages were applied with none cut."""
     if out.cut and not out.pages:
-        size = max(1, size // 2)
+        size = max(least, size // 2)
     elif out.pages and not out.cut:
         size *= 2
     return 0 if size >= setting else size
@@ -222,9 +229,9 @@ class DriveFeed:
         """Each corpus's changes from its token, with each file's permissions where Drive
         gives them: its even share of `limit`, at least 1, read until more than the share
         are in (`gdrive.changes`). Each request asks for one more than the share, at most
-        1,000, so a share below 1,000 takes one request and a corpus gives at most twice
-        its share. The account's own corpus leaves out the files of a shared drive an item
-        names, which that drive's own corpus reports."""
+        1,000, so a share below 1,000 takes one request when Drive fills it, and a corpus
+        gives at most twice its share and one more. The account's own corpus leaves out the
+        files of a shared drive an item names, which that drive's own corpus reports."""
         tokens = _tokens(cursor)
         if tokens is None or sorted(tokens) != sorted(self.corpora):
             raise FeedGap("the feed's cursor does not hold a token of each corpus")
@@ -538,7 +545,8 @@ async def drain_drive(
     """Drain the turn's Drive feed (`drain`) while the turn has time; the feed, for the
     listing's cursor. A failed read or write is noted and leaves the row as it was, and the
     turn's listing goes on; a first page cut by the drain's time, which halves the row's
-    page size, and the changed files read as having no list are noted too."""
+    page size down to one change for each corpus, and the changed files read as having no
+    list are noted too."""
     feed = DriveFeed(token, corpora(turn.src.items))
     listless: set[str] = set()
     try:
@@ -556,14 +564,16 @@ async def drain_drive(
                 out_of_time=out_of_time,
             )
 
-        found = await drain(turn.key, feed, apply, out_of_time=out_of_time)
+        # A page below one change for each corpus still asks each corpus for one.
+        found = await drain(turn.key, feed, apply, out_of_time=out_of_time, least=len(feed.corpora))
     except Exception as e:  # noqa: BLE001 — a failed drain must not hold back the listing
         turn.notes.append(f"permission feed: not drained ({type(e).__name__})")
         found = Drained()
     if found.cut and not found.pages:
+        size = found.page_size or int(settings.knowledge_source_feed_changes_per_page)
         turn.notes.append(
             "permission feed: a page's list reads did not fit the drain's time; "
-            f"the next page asks for {found.page_size} changes"
+            f"the next page asks for {size} changes"
         )
     if listless:
         turn.notes.append(
