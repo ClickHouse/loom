@@ -291,6 +291,10 @@ sized for the writes, not for the searches.
 single-service warehouse, such as a self-managed shard's one server, names its one endpoint
 in both roles, and that service takes every statement and runs the merges beside the
 searches. The registry row holds the writer service's endpoint, then the search service's.
+`register_warehouse` refuses an endpoint that is not `host:port`. A row edited by hand to
+hold one answers 503 to each statement routed to it, as a service that does not answer does,
+but a step that waits for a shard that does not answer (an org deletion's pooled-shard read,
+a set-back's source read) fails on it.
 
 The row also records the search service's least and most replicas (`search_replicas`, one
 and one by default), which `register_warehouse` refuses below one or with the most under the

@@ -56,7 +56,7 @@ from server.core import (
     pg_generations,
 )
 from server.core.errors import BackendUnavailableError, ErasureRunningError
-from server.core.listed_names import NAME_NOT_SHOWN, quoted_scope
+from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, quoted_scope
 from server.core.logging_config import log_value
 from server.core.read_envelope import LegCoverage
 from server.core.ttl_cache import TtlCache
@@ -376,11 +376,24 @@ def _endpoint(name: str) -> tuple[str, int] | None:
     return host, int(port)
 
 
-def _route(shard: Shard, endpoint: str) -> tuple[str, int, str]:
+def _host_port(endpoint: str) -> tuple[str, int]:
+    """`endpoint` as (host, port). BackendUnavailableError for one that is not `host:port`,
+    which only a registry row edited by hand holds (`check_warehouse`): a 503 as for a
+    service that does not answer, but its cause, a ShardRefused, tells a step that waits for
+    such a service (`ch_errors.shard_cause`) that this one will not answer later either."""
     found = _endpoint(endpoint)
     if found is None:
-        raise BackendUnavailableError("a content warehouse service has no host:port endpoint")
-    host, port = found
+        raise BackendUnavailableError(
+            "a content warehouse service has no host:port endpoint"
+        ) from ShardRefused(
+            f"the registry names service endpoint {quoted_name(endpoint)}, which "
+            "register_warehouse refuses: it is not host:port"
+        )
+    return found
+
+
+def _route(shard: Shard, endpoint: str) -> tuple[str, int, str]:
+    host, port = _host_port(endpoint)
     return host, port, shard.database
 
 
@@ -408,10 +421,7 @@ async def warehouse_client(name: str, database: str = "default") -> ch.ContentSh
     """The client of `database` on warehouse `name`'s writer service: a restore's reach to
     a service before it names a shard, to restore a database into it or drop one."""
     warehouse = await get_warehouse(name)
-    found = _endpoint(warehouse.writer)
-    if found is None:
-        raise BackendUnavailableError("a content warehouse service has no host:port endpoint")
-    return await ch.content_shard_client(*found, database)
+    return await ch.content_shard_client(*_host_port(warehouse.writer), database)
 
 
 async def service_clients(warehouse: Warehouse) -> list[ch.ContentShardClient]:
@@ -423,10 +433,7 @@ async def service_clients(warehouse: Warehouse) -> list[ch.ContentShardClient]:
 
 async def endpoint_client(endpoint: str) -> ch.ContentShardClient:
     """A client of the service at `endpoint` (`host:port`) on its `default` database."""
-    found = _endpoint(endpoint)
-    if found is None:
-        raise BackendUnavailableError("a content warehouse service has no host:port endpoint")
-    return await ch.content_shard_client(*found, "default")
+    return await ch.content_shard_client(*_host_port(endpoint), "default")
 
 
 async def search_client(shard_id: int) -> ch.ContentShardClient:

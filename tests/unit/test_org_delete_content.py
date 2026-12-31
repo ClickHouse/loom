@@ -577,12 +577,21 @@ async def test_a_keeper_that_does_not_answer_holds_the_shard_step_before_any_dro
     assert ("drop_database", "acme-wh", "acme_db") in world.calls
 
 
+def _not_host_port() -> BackendUnavailableError:
+    """What a shard's client raises for a registry row edited by hand to name a service
+    endpoint that is not host:port."""
+    with pytest.raises(BackendUnavailableError) as e:
+        content_directory.writer_route(POOLED, Warehouse("pool", "no-port", "no-port"))
+    return e.value
+
+
 @pytest.mark.parametrize(
     "failure",
     [
         server_error("Table c8.placement does not exist", code=60),
         _failed_connect(server_error("Authentication failed", code=516)),
         RuntimeError("a program error"),
+        _not_host_port(),
     ],
 )
 async def test_a_pooled_shard_that_answers_with_an_error_fails_the_shard_step(
