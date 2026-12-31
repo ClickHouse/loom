@@ -99,6 +99,31 @@ def test_a_per_item_document_s_scope_is_its_list_origin_else_its_own_address() -
     assert by_address.value == ITEM
 
 
+def test_a_key_under_a_list_origin_is_derived_for_any_text() -> None:
+    """Fails when a key under a list origin raises for an origin that holds half of a
+    surrogate pair, as a stored list can; gives it the key of another origin (the origin
+    without the half, with `?` or the replacement character in its place, or with the
+    other half); or changes the key of any other origin, which the decisions stored
+    under it keep."""
+    key = scope.decision_key("Hiring", "Contractors")
+    stored = to_json(AccessList(emails=("ann@example.com",), origin="linear://acme/team/a\ud800b"))
+    half = from_json(stored).origin
+    assert half == "linear://acme/team/a\ud800b"
+    item = scope.item_scope(COLLECTION, MIRROR, half, ITEM)
+    own = item.key("Hiring", "Contractors")
+    assert own == scope.under_origin(key, half) and is_decision_key(own)
+    others = [f"linear://acme/team/a{c}b" for c in ("", "?", "\ufffd", "\udc00")]
+    assert own not in {scope.under_origin(key, other) for other in others}
+    assert is_decision_key(scope.after_key(key, half))
+    assert is_decision_key(scope.disambiguated(key, item))
+    plain = scope.item_scope(COLLECTION, MIRROR, "C0456", ITEM)
+    assert (
+        plain.key("Hiring", "Contractors") == f"{key}~{hashlib.sha256(b'C0456').hexdigest()[:16]}"
+    )
+    named = hashlib.sha256(f"{COLLECTION}\nC0456".encode()).hexdigest()[:8]
+    assert scope.disambiguated(key, plain) == f"{key}~s{named}"
+
+
 def test_a_stored_record_names_its_scope() -> None:
     assert scope.scope_value({"scope": "C0456"}) == "C0456"
     assert scope.scope_value({"scope": None}) == scope.scope_value({}) == ""
