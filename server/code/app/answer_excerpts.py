@@ -6,6 +6,7 @@ import math
 import re
 
 from server.code.app.answers_entry import _EXCERPT_CHARS, _MAX_CONTEXT_UNITS
+from server.code.domain.definition_header import PYTHON_SUFFIXES, python_definition_header
 from server.code.domain.idents import spelled_names
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CHARS_PER_TOKEN, CodeUnit, kind_of_path, whole_for_card
@@ -49,6 +50,22 @@ def self_contained_call(question: str, units: list[CodeUnit]) -> bool:
 
 def _leaf(unit: CodeUnit) -> str:
     return unit.symbol.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+
+
+def _owner_name(unit: CodeUnit) -> str:
+    return unit.symbol.replace("::", ".").rpartition(".")[0].rpartition(".")[2]
+
+
+def declares_owner(units: list[CodeUnit]) -> bool:
+    """A single method can identify its owner in the declaration itself."""
+    if len(units) != 1:
+        return False
+    method = units[0]
+    owner = re.escape(_owner_name(method))
+    if not owner:
+        return False
+    name = re.escape(_leaf(method))
+    return bool(re.search(r"\b" + owner + r"\b[^\n]*\b" + name + r"\s*\(", method.body))
 
 
 def _companion(unit: CodeUnit, head: CodeUnit, words: set[str]) -> bool:
@@ -291,6 +308,126 @@ def named_bodies(
     return shown
 
 
+def _field_calls(method: CodeUnit, member: tuple[str, ...]) -> set[str] | None:
+    """Find visible calls only if the method accesses the requested field."""
+    lines = retained_source_lines(
+        dict(
+            kind=method.kind,
+            content=method.body,
+            start_line=method.start_line,
+            end_line=method.end_line,
+        )
+    )
+    if not lines:
+        return None
+    if method.path.endswith(PYTHON_SUFFIXES):
+        header = python_definition_header(lines)
+        if header and header.end > header.signature:
+            del lines[header.signature : header.end]
+    if len(member) == 1:
+        receiver = r"(?:self|this|cls)"
+    elif len(member) == 2 and method.path.endswith(".go"):
+        receiver = re.escape(member[0])
+        if not re.search(r"\bfunc\s*\(\s*" + receiver + r"\s+", "".join(lines)):
+            return None
+    else:
+        return None
+    access = re.compile(r"(?<![\w.])" + receiver + r"\." + re.escape(member[-1]) + r"\b(?!\s*\()")
+    if not any(
+        access.search(re.split(r"""[#'"`]|//|/\*""", line, maxsplit=1)[0])
+        for line in lines
+        if not line.lstrip().startswith("*")
+    ):
+        return None
+    # Remove only the declared name, leaving calls in default arguments and
+    # same-name delegation intact. A generic signature may lack "name(".
+    first, _, params = lines[0].strip().partition("(")
+    if first.split()[-1:] == [_leaf(method)] and ")" in params and params.endswith("{"):
+        lines[0] = params + "\n"
+    return _called_names("".join(lines))
+
+
+def _method_for_field(
+    question: str, seeds: list[CodeUnit], page: list[CodeUnit], pool: list[CodeUnit]
+) -> tuple[CodeUnit, str, set[str]] | None:
+    parts, pasted = spelled_names(question, 3)
+    if len(parts) != 2 or pasted or _RECEIVERLESS_CALL.search(question):
+        return None
+    for card, ranked in zip(seeds, pool, strict=False):
+        if not card.elided or card.kind != "function" or not card.symbol:
+            continue
+        if card is not seeds[0] and (ranked.lexical_rank, ranked.vector_rank) != (1, 1):
+            continue
+        path, member = parts if _leaf(card) == parts[0][-1] else parts[::-1]
+        if len(path) < 2 or _suffix_length(path, card.symbol) != len(path):
+            continue
+        # A callback can be passed as a value even when the question calls it.
+        if re.search(r"\b" + re.escape(member[-1]) + r"\s*\(", question) or any(
+            u.kind == "function" and _leaf(u) == member[-1] for u in page
+        ):
+            return None
+        if (
+            sum(u.kind == "function" and _suffix_length(path, u.symbol) == len(path) for u in page)
+            != 1
+        ):
+            return None
+        method = whole_for_card(card, ranked)
+        if not method or method.lexical_rank <= 0 or method.vector_rank <= 0:
+            return None
+        if len(method.body) > _EXCERPT_CHARS or _asks_for_callers(question, path[-1]):
+            return None
+        calls = _field_calls(method, member)
+        return (method, member[-1], calls) if calls is not None else None
+    return None
+
+
+def _called_names(text: str) -> set[str]:
+    # A method can delegate to a namesake. Skip only an explicit declaration.
+    return {
+        name
+        for declaration, name in re.findall(r"\b(?:(def)\s+)?(\w+)\s*\(", text)
+        if not declaration
+    }
+
+
+def member_bodies(
+    question: str, seeds: list[CodeUnit], extra: list[CodeUnit], pool: list[CodeUnit], limit: int
+) -> list[CodeUnit]:
+    """For a named method and field, keep the method and any visible helpers it calls."""
+    page = seeds + extra
+    if any(u.namespace for u in page) or re.search(
+        r"\b(?:list|enumerate|find|locate|locations?|files?|defined|declared|compare)\b",
+        question,
+        re.IGNORECASE,
+    ):
+        return []
+    target = _method_for_field(question, seeds, page, pool)
+    if target is None:
+        return []
+    from server.code.app.search.priors import asks_for_implementation, is_orientation_query
+
+    if not asks_for_implementation(question) or is_orientation_query(question):
+        return []
+    method, field, called = target
+    shown = [method]
+    for other in page:
+        if not other.body:
+            continue
+        if _leaf(other) in called:
+            if other.kind != "function":
+                return []
+            shown.append(other)
+            continue
+        # A constructor can initialize the same field without a receiver.
+        if other.path.endswith(".go") and re.search(r"\b" + re.escape(field) + r"\s*:", other.body):
+            return []
+        if (other.path == method.path or _owner_name(other) == _owner_name(method)) and re.search(
+            r"(?:\." + re.escape(field) + r"\b|\b" + re.escape(field) + r"\s*=)", other.body
+        ):
+            return []
+    return shown if rendered_code(shown)[1] <= limit else []
+
+
 def _related(head: CodeUnit, other: CodeUnit, written: set[str], question: str) -> bool:
     owner = head.symbol.replace("::", ".").rpartition(".")[0]
     sibling = other.symbol.replace("::", ".").rpartition(".")[0]
@@ -366,14 +503,7 @@ def related_pair(
         if len(matches) != 1:
             return []
     # Either function can delegate the requested behavior to a visible helper.
-    # A method can call a function with its own name. Skip only the declaration
-    # when the source uses an explicit "def".
-    called = {
-        name
-        for u in direct
-        for declaration, name in re.findall(r"\b(?:(def)\s+)?(\w+)\s*\(", u.body)
-        if not declaration
-    }
+    called = _called_names(head.body) | _called_names(other.body)
     if any(
         u.body and u.unit_id not in (head.unit_id, other.unit_id) and _leaf(u) in called
         for u in page

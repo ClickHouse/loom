@@ -539,7 +539,7 @@ module ClickHouse
         "org.retention" => OpSpec.new("org.retention", "org", "retention", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.scim.issue" => OpSpec.new("org.scim.issue", "org", "scim_issue", false, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze, false),
         "org.scim.revoke" => OpSpec.new("org.scim.revoke", "org", "scim_revoke", true, false, "org_admin", "experimental", %w[org token_id].freeze, %w[org].freeze),
-        "org.set_embedding_endpoint" => OpSpec.new("org.set_embedding_endpoint", "org", "set_embedding_endpoint", true, false, "org_admin", "experimental", %w[audience org role base_url api_key fallback_to_deployment concurrency include_per_item].freeze, %w[org].freeze),
+        "org.set_embedding_endpoint" => OpSpec.new("org.set_embedding_endpoint", "org", "set_embedding_endpoint", true, false, "org_admin", "experimental", %w[audience org role base_url api_key fallback_to_deployment concurrency expected_generation include_per_item].freeze, %w[org].freeze),
         "org.set_identity_source" => OpSpec.new("org.set_identity_source", "org", "set_identity_source", true, false, "org_admin", "experimental", %w[org namespace name clear].freeze, %w[org].freeze),
         "org.set_inherited_ontology" => OpSpec.new("org.set_inherited_ontology", "org", "set_inherited_ontology", true, false, "org_admin", "experimental", %w[audience org kind name action if_match_sha256 dry_run include_per_item].freeze, %w[org kind name action].freeze),
         "org.set_model_calls" => OpSpec.new("org.set_model_calls", "org", "set_model_calls", true, false, "org_admin", "experimental", %w[audience org enabled reason include_per_item].freeze, %w[org enabled].freeze),
@@ -604,7 +604,7 @@ module ClickHouse
         "skill.fork" => OpSpec.new("skill.fork", "skill", "fork", true, false, "writer", "experimental", %w[audience org namespace from_namespace name expected_revision note include_per_item].freeze, %w[org namespace from_namespace name].freeze),
         "skill.get" => OpSpec.new("skill.get", "skill", "get", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace name kind include_files path revision history include_reviews known_as_of include_evidence include_per_item].freeze, %w[org namespace name].freeze),
         "skill.list" => OpSpec.new("skill.list", "skill", "list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace namespace_scope kind state open_draft_only query limit cursor count_only include_per_item].freeze, %w[org namespace].freeze),
-        "skill.review" => OpSpec.new("skill.review", "skill", "review", true, false, "writer", "experimental", %w[org namespace name revision approved_sha256 action].freeze, %w[org namespace name revision approved_sha256 action].freeze, false),
+        "skill.review" => OpSpec.new("skill.review", "skill", "review", true, false, "writer", "experimental", %w[org namespace name revision approved_sha256 action note].freeze, %w[org namespace name revision approved_sha256 action].freeze, false),
         "skill.save" => OpSpec.new("skill.save", "skill", "save", true, false, "writer", "experimental", %w[audience org namespace files expected_revision note source source_class evidence include_per_item].freeze, %w[org namespace files].freeze),
         "skill.usage" => OpSpec.new("skill.usage", "skill", "usage", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace name days by_subject].freeze, %w[org namespace].freeze),
         "stewardship.assign" => OpSpec.new("stewardship.assign", "stewardship", "assign", true, false, "admin", "experimental", %w[audience org namespace target_kind target_key agent steward review_every_days dry_run include_per_item].freeze, %w[org namespace target_kind].freeze),
@@ -773,6 +773,7 @@ module ClickHouse
         "memory.set_from_messages" => { "source_class" => "", "per_item_outcome" => "", "audience" => "audience" }.freeze,
         "namespace.worklist" => { "upstream_key" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "ops.capabilities" => { "cursor" => "" }.freeze,
+        "org.set_embedding_endpoint" => { "expected_generation" => "generation", "audience" => "audience" }.freeze,
         "procedure.match" => { "page" => "", "audience" => "audience" }.freeze,
         "question.ask" => { "per_item_outcome" => "", "audience" => "audience" }.freeze,
         "question.answer" => { "per_item_outcome" => "", "dry_run" => "dry_run", "audience" => "audience" }.freeze,
@@ -1026,7 +1027,6 @@ module ClickHouse
         "org.plan_ontology" => { "audience" => "audience" }.freeze,
         "org.public_grants" => { "audience" => "audience" }.freeze,
         "org.register_ontology" => { "audience" => "audience" }.freeze,
-        "org.set_embedding_endpoint" => { "audience" => "audience" }.freeze,
         "org.set_inherited_ontology" => { "audience" => "audience" }.freeze,
         "org.set_model_calls" => { "audience" => "audience" }.freeze,
         "org.set_public_grants" => { "audience" => "audience" }.freeze,
@@ -5240,7 +5240,7 @@ module ClickHouse
         end
 
         # `skill.review` (writer, Idempotency-Key, no replay, experimental).
-        # Approve another person's draft or publish your draft after an administrator approved it.
+        # Approve another person's draft or earlier published revision, or publish it after
         # Required: org, namespace, name, revision, approved_sha256, action.
         def review(body = nil, request_options: nil, **fields)
           call_op("skill.review", body, fields, request_options)

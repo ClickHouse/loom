@@ -260,7 +260,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `recount` | `bool \| None` | `None` | Server-side recount of a COUNT answer. |
 | `token_budget` | `int \| None` | `None` | Input budget for the synthesis window, in estimated tokens (at the prose rate). |
 | `personalize` | `bool \| None` | `None` | A recommendation-shaped question ("can you suggest…", "what should I…") is answered from the user's recorded preferences, tools and constraints first, then tailored. |
-| `window_rel_floor` | `float \| None` | `None` | LLM-free window cut: keep the rows whose cosine is >= this fraction of the best one's (e.g. 0.75), never fewer than LOOM_MEMORY_ASK_RELEVANCE_GATE_MIN_KEEP; a governed definition and a row of the bound code index are not measured and stay. |
+| `window_rel_floor` | `float \| None` | `None` | LLM-free window cut: of the rows a search of the ask scored by cosine, keep those at >= this fraction of the best one's (e.g. 0.75), never fewer than LOOM_MEMORY_ASK_RELEVANCE_GATE_MIN_KEEP; a governed definition and every other row stay. |
 | `decompose` | `Literal['', 'off', 'auto', 'always']` | `''` | Question decomposition: "" or "off" = none; "always" splits this question into 2-4 sub-questions (the cheap tier) and retrieves each; "auto" does so only on multi-hop or date-of-event cues. |
 | `world_knowledge` | `Literal['', 'forbid', 'allow']` | `''` | General-knowledge bridging: "" = the server setting (LOOM_MEMORY_ASK_WORLD_KNOWLEDGE, default forbid); "allow" lets the synthesizer combine a memory fact with public knowledge, marking the sentences that did (output `grounding` = "mixed")… |
 | `consistency` | `Literal['', 'inline', 'deferred']` | `''` | When the answer-vs-citation judge runs. "" = the server setting (LOOM_MEMORY_ASK_CONSISTENCY_MODE, default inline); "inline" awaits it and rides the verdict on the wire; "deferred" answers first — the wire fields stay empty and the verdict… |
@@ -430,7 +430,7 @@ What points at one memory: its version chain, the digests whose lineage names it
 | `links_in` | `list[_BacklinkEdge]` | Live operator links pointing at this key: the source key and relation, less those that name a row you do not read, or a session (`summary:<session>`, a key no live row holds) whose latest digest is not proved from rows you read. |
 | `links_out` | `list[_BacklinkEdge]` | Live operator links from this key: the target key and relation, left out as `links_in` are. |
 | `dependents_total` | `int` | The `depends_on` and `derived_from` links into this key, a run's reflection links aside, whose source key holds a live memory the reader can see: one per resting key and relation, however many rows that key holds. |
-| `evidence_count` | `int` | Distinct live evidence items (belief sources) that support this key. |
+| `evidence_count` | `int` | Distinct live evidence items (belief sources) of the key's live memories you read; those of a deleted memory or of a row you do not read are not counted. |
 | `related` | `list[_BacklinkRelated]` | Other memories sharing an entity with this key, most shared first (up to four shared entities listed per memory). |
 | `resting_documents` | `list[RestingDocumentOut]` | For a decision key: the documents you can read that rest on it, at most `limit`. |
 | `resting_documents_total` | `int` | How many you can read of the first 1000 documents resting on it, in (namespace, source_uri) order. |

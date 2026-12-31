@@ -60,22 +60,24 @@ for the read of the document `knowledge.get` serves at an address (in `knowledge
 labels are judged after the read (in `stewardship.assign`, `stewardship.review`,
 `knowledge.schema_checks.run`, `knowledge.source.held`, `knowledge.dataset_get`,
 `knowledge.query`, `knowledge.source.inspect` or `knowledge.source.locate`, among others),
-under a label scope that can leave a row there out, for a list, a count, a search or a
-namespace snapshot that scans a namespace under a label scope that can leave a row out, and,
-in an org that may hold a labelled row, for every such read and scan, a write's read of a
-key's head or versions or of the documents it cites, a change request's settling, a
-dictionary facet's read of live versions and a links read's head read included, or a
-knowledge write by address: a namespace's rows share storage granules with the rows of the
-names sorted beside it, a labelled shadow's among them ([reading labelled
-rows](../architecture/labels.md#reading-labelled-rows)). So are they for a conversation
-read, whether or not it finds a turn, under a label scope that reads a label set and, in an
-org that may hold a labelled row, under any scope: `conversation.get`, `conversation.list`,
-`conversation.threads`, `conversation.compact`, `conversation.update` under ClickHouse, the
-saved-message reads, a session search (`conversation.search`, and a search or a context pack
-with a conversation leg), the checks of a thread or a turn that `memory.evidence`,
-`memory.provenance` and a proposal's sources make, and a write that looks a turn up by its
-msg_id (`conversation.append`, `conversation.import`, `conversation.save_message`,
-`conversation.unsave_message`) ([conversation
+under a label scope that can leave a row there out, for a list, a count, a search, a
+namespace snapshot, or a report or pass that scans a namespace (`memory.inspect`,
+`memory.outline`, `namespace.audit`, `namespace.validate`, `memory.sweep_expired` and
+`memory.reindex`) under a label scope that can leave a row out, and, in an org that may hold
+a labelled row, for every such read and scan, a write's read of a key's head or versions or
+of the documents it cites, a change request's settling, a dictionary facet's read of live
+versions, a links read's head read and a native withhold's check of an address included, a
+knowledge write by address or `governance.declassify`'s selection: a namespace's rows share
+storage granules with the rows of the names sorted beside it, a labelled shadow's among them
+([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). So are they for
+a conversation read, whether or not it finds a turn, under a label scope that reads a label
+set and, in an org that may hold a labelled row, under any scope: `conversation.get`,
+`conversation.list`, `conversation.threads`, `conversation.compact`, `conversation.update`
+under ClickHouse, the saved-message reads, a session search (`conversation.search`, and a
+search or a context pack with a conversation leg), the checks of a thread or a turn that
+`memory.evidence`, `memory.provenance` and a proposal's sources make, and a write that looks
+a turn up by its msg_id (`conversation.append`, `conversation.import`,
+`conversation.save_message`, `conversation.unsave_message`) ([conversation
 turns](../architecture/labels.md#a-conversation-turn-drawn-from-per-item-reads)). A missing
 run in a named namespace can still show counts.
 
