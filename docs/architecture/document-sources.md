@@ -5088,7 +5088,9 @@ emails its list names. Its `check_persons` keeps each answer per process for
 `LOOM_GRANT_CACHE_TTL_SECONDS` under the org's alias generation, which a link, an unlink
 or an alias change bumps; the write path's `refused_persons` reads uncached. A failed
 lookup admits nothing and is not cached, but is not taken for a person: `check_persons`
-answers it apart. `knowledge.source.inspect` lists the targets Loom knows as persons in
+answers it apart, and the read counts as the server's failure in the request's ledger row
+whatever [private work](live-broker.md#private-work) runs the plan's check.
+`knowledge.source.inspect` lists the targets Loom knows as persons in
 `reads_as_person` and those it could not look up in `reads_as_unchecked`, and the
 source's details in the dashboard mark both.
 

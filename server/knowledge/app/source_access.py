@@ -22,6 +22,7 @@ from server.auth.aliases import canonical_subject
 from server.auth.answer_tokens import is_answer_token
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth
+from server.auth.fail_closed import keeping_unverified
 from server.auth.jwt import AuthInfo
 from server.auth.reader_identity import (
     BotReader,
@@ -649,8 +650,10 @@ class ReadPlan:
                 return []
             try:
                 # Decision statements: a wrong read admits a row to a reader. The tag is
-                # the check's alone: the caller's later statements keep their own.
-                with (
+                # the check's alone: the caller's later statements keep their own. A
+                # check that could not verify marks the answer whatever private work the
+                # caller runs this in (`keeping_unverified`).
+                with keeping_unverified(
                     query_tag("knowledge.mirror.check"),
                     sequential_reads(),
                     private_work(),
@@ -696,7 +699,8 @@ class ReadPlan:
                 return frozenset()
             try:
                 # Decision statements: a wrong read admits a row or a count to a reader.
-                with (
+                # A check that could not verify marks the answer, as in `check`.
+                with keeping_unverified(
                     query_tag("knowledge.mirror.check"),
                     sequential_reads(),
                     private_work(),
@@ -802,8 +806,11 @@ class ReadPlan:
         async with self._checking:
             if self.failed or self.unread or not getattr(self, held) or not candidates:
                 return []
-            # Decision statements: a wrong read discloses a copy in a count.
-            with query_tag(tag), sequential_reads(), private_work(), decision_reads():
+            # Decision statements: a wrong read discloses a copy in a count. A check that
+            # could not verify marks the answer, as in `check`.
+            with keeping_unverified(
+                query_tag(tag), sequential_reads(), private_work(), decision_reads()
+            ):
                 await self._refresh_scope()
                 # Read by name: the refresh replaces the mapping.
                 return await self._items(candidates, getattr(self, held), chunks=chunks)
@@ -1261,8 +1268,9 @@ async def current_access_admits(
     if access.unread:
         return None
     try:
-        # Decision statements: a wrong read admits an item to a reader.
-        with sequential_reads(), private_work(), decision_reads():
+        # Decision statements: a wrong read admits an item to a reader. A check that could
+        # not verify marks the answer whatever private work the caller runs this in.
+        with keeping_unverified(sequential_reads(), private_work(), decision_reads()):
             identity = await resolve_reader(org, reader) if reader else None
             key = (copy_namespace, source_id)
             declared = {key: evidence} if evidence is not None and evidence.org else {}
@@ -1545,7 +1553,9 @@ async def prepare(
     # The request's query tag stays: a tag set here would outlive this step and take the
     # request id off every later read of the request.
     try:
-        with sequential_reads():
+        # A check that could not verify, the gate's or one the plan's sources take, marks
+        # the answer whatever private work the caller prepares the plan in.
+        with keeping_unverified(sequential_reads()):
             for namespace in sorted(set(namespaces)):
                 await check_authorized(auth, Role.VIEWER, org, namespace)
             # Only an `sa:` token on its own reads a bot row (`bot_name`), and the registry's

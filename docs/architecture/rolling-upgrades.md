@@ -30985,6 +30985,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
       check this rule.
 
+1179. **A check that could not verify inside a mirror read's private work marks the
+      answer the server's** (no migration, no setting, no stored form, no wire field;
+      `fail_closed.keeping_unverified`, `request_work.mark_answered_unverified`,
+      `source_access.prepare`, `ReadPlan.check`, `ReadPlan.admits`,
+      `source_access.current_access_admits`, `links_read.superseded`). On N, a check that
+      keeps its mark carries it to the request whatever private work surrounds it, and
+      source access's plan preparation, checks, counts and fresh list check and a search's
+      `current` prior keep theirs: a bot's mapped user whose person lookup failed, a
+      connected source whose index could not be verified for the caller, a gate check that
+      could not verify, and a failed read of a search's replacers. So a listing, a dry
+      run's sample of a mirrored source, a search and its render under a plan that binds a
+      mirror count such a request as the server's failure in its ledger row's
+      `status_class`, and a later check of the request that refuses on that mark refuses.
+      N-1 drops the mark inside that private work and counts the request as answered.
+      Both builds answer the same body and write the same rows, so while both serve, only
+      the ledger rows and the SLOs that read them differ by the replica. A rollback needs
+      no step. `tests/unit/test_fail_closed_private_work.py`,
+      `tests/unit/test_readplan_mapped.py` and `tests/unit/test_links_read_replaces.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
