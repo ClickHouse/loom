@@ -32050,7 +32050,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_labelled_row_rewrites.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1216. **A document write lands neither above nor beside a document its writer is not
+1219. **A document write lands neither above nor beside a document its writer is not
       served whose erasure is half done, under either name** (no migration, no setting,
       no wire field; `writes._remove_landed_over`, `writes._over_unserved`). After it
       removes such a document under its claim, N reads the address again under that
