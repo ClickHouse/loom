@@ -13,10 +13,11 @@ its parse record, its rests_on edges with its other edges, and in round two, onc
 edges are read, its decisions; a failed links read leaves the list out too. `served`
 turns what it read into the reader's view: it is the one place that leaves out a
 repository's code details (places, names, lines, commits, authors, check commits, lag,
-errors) for a caller who cannot read that repository, and a decision's key and text for
-a caller who cannot read that decision, and it runs no statement. `section_view` is what
-one search hit's section reads as, and `section_view_by_key` what a section named by its
-key reads as.
+errors) for a caller who cannot read that repository, a decision's key and text for a
+caller who cannot read that decision, and the writer of a `replaced` close for a caller
+the links read did not serve its replacer to as readable, and it runs no statement.
+`section_view` is what one search hit's section reads as, and `section_view_by_key` what
+a section named by its key reads as.
 """
 
 from __future__ import annotations
@@ -623,21 +624,36 @@ def _place(p: Place | None) -> ServedPlace | None:
 
 
 def _close_of(page: PageMarks, p: Part, readable: bool) -> ServedClose | None:
-    """How `p` closed; a `replaced` close with the document whose link closed it."""
+    """How `p` closed; a `replaced` close with the document whose link closed it, in its
+    writer's name only to a reader of that document (`_names_closer`)."""
     if p["closed_at"] is None:
         return None
+    replacer = page.links.replacer_of_edge.get(p["replaced_edge"])
+    named = _names_closer(p["how"], replacer)
     return ServedClose(
         at=parsed_at(p["closed_at"]),
         how=p["how"],
-        by=p["by"],
-        by_kind=p["by_kind"],
-        by_channel=p["by_channel"],
+        by=p["by"] if named else "",
+        by_kind=p["by_kind"] if named else "",
+        by_channel=p["by_channel"] if named else "",
         note=p["note"],
         revision=int(p["revision"]),
         commit=p["commit"] if readable else "",
         commit_author=p["commit_author"] if readable else "",
-        replaced_by=page.links.replacer_of_edge.get(p["replaced_edge"]),
+        replaced_by=replacer,
     )
+
+
+def _names_closer(how: str, replacer: ServedReplacer | None) -> bool:
+    """Whether a close names who made it (`by`, `by_kind`, `by_channel`): every close but a
+    `replaced` one, whose writer is the replacer's, and that one only when the links read
+    served its edge's replacer as one the reader reads (`links_read.serve`, which leaves
+    out a replacer a label hides and names one the reader cannot read as unreadable). A
+    close whose edge the read did not serve names no one: a read with no replacers
+    (`marks_for` without `replaced_by`), a failed one, an ended edge outside a history, an
+    edge past the reverse read's limit or one erasure removed, as nothing there tells
+    whether the reader reads the replacer."""
+    return how != "replaced" or (replacer is not None and replacer.readable)
 
 
 def hidden_key(mark_id: str, key: str) -> str:
@@ -738,19 +754,21 @@ def _served_mark(
 
 def _mark_close(m: Mark, parts: Sequence[ServedPart]) -> ServedClose | None:
     """How the closed `m` closed: as the last of its parts that closed with it (redacted
-    as that part), else as the mark's row records it; None while it is open."""
+    as that part), else as the mark's row records it, which names no edge, so a
+    `replaced` close names no one (`_names_closer`); None while it is open."""
     if m.open or m.closed_at is None:
         return None
     last = marks.iso(m.closed_at)
     for raw, served_part in zip(m.parts, parts, strict=True):
         if raw["closed_at"] == last and raw["how"] == m.closed_how and served_part.closed:
             return served_part.closed
+    named = _names_closer(m.closed_how, None)
     return ServedClose(
         at=m.closed_at,
         how=m.closed_how,
-        by=m.closed_by,
-        by_kind=marks.actor_kind(m.closed_by) if m.closed_by else "",
-        by_channel=m.closed_channel,
+        by=m.closed_by if named else "",
+        by_kind=marks.actor_kind(m.closed_by) if named and m.closed_by else "",
+        by_channel=m.closed_channel if named else "",
         note="",
         revision=0,
         commit="",

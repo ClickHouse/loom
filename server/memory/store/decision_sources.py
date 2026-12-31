@@ -25,7 +25,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Final, Literal
 
-from server.core import ch_params, governance_journal, label_scope
+from server.core import ch_params, governance_journal, label_scope, request_work
 from server.core.ch import own_write_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import to_naive_utc
@@ -282,7 +282,11 @@ async def edges_of_documents(
     ch: _CHClient | None = None,
 ) -> list[LineageEdge]:
     """The edges citing `uris` of `doc_namespace`, any state: of the extractor's decisions
-    in `namespace`, or in every namespace of the org with None."""
+    in `namespace`, or in every namespace of the org with None. The edges are read
+    whatever their decisions' rows the caller is served, and what a caller reads next is
+    keyed by them, so in an org that may hold a labelled row the request holds its store
+    figures back before the read, whatever it finds (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     scope = (
         f"{_PREFIX} AND doc_namespace = {{dns:String}}"
         if namespace is not None

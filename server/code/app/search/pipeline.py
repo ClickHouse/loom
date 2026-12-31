@@ -274,6 +274,7 @@ async def search(
             st,
             ranked,
             **order,
+            allow_forwarded=questions and bodies in ("auto", "none") and query == as_sent,
             focus_paths=focus_paths,
             delivered_ranges=(
                 delivered_ranges if delivered_ranges and delivery.eligible(asked, report) else None

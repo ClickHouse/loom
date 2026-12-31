@@ -1189,9 +1189,12 @@ send again for each spelling, and a platform admin's revocation of each spelling
 removal's answer lists in `subjects`: a release of the person's account unties their email
 from them, so a removal of their handle that still finds them, by a shared namespace they
 own, revokes the handle alone, and one of the email answers 404. A 404 alone does not call
-for the platform admin, whose revocation is outright: while the email still ties the person,
-the removal of their handle revokes the email too, and its release of their account can
-leave the email's own removal a 404.
+for the platform admin: while the email still ties the person, the removal of their handle
+revokes the email too, and its release of their account can make the email's own removal
+answer 404. The platform admin revokes up to the current time, as the removal does, with
+`/v1/admin/revoke_subject` and `issued_before`: the host command
+`loom revoke-token --subject` revokes outright without `--issued-before`, and with it ends
+neither the service accounts the person created nor their connected accounts.
 
 After the second revocation the person's grants are revoked again and their namespaces read
 again: a token they got after the first cutoff, by signing in before the release or from an
