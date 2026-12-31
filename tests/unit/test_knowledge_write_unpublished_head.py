@@ -416,16 +416,55 @@ def test_a_guarded_single_delete_of_an_older_live_row_over_an_unpublished_head_a
     store: _Kept, records: list[dict[str, Any]]
 ) -> None:
     """Fails when a delete that names the revision a read serves is refused with a 409,
-    or deletes, retires or records anything, where its tombstone's commit is refused."""
+    or deletes, retires or records anything, where its tombstone's commit is refused, or
+    when its `conflict`, which names that same revision, does not say in its note that
+    reading the document again and sending the delete again change nothing."""
     _leaves_out_a_head(store, older=True)
     served, commits, reads = store.documents[ONE], store.commits, store.head_reads
     out = asyncio.run(_delete(expected_revision=1))
     assert (out.outcome, out.deleted, out.written, out.conflict) == ("conflict", False, False, True)
     assert out.current == write_outcome.live_of(served).current() and out.revision == 1
-    assert store.commits == commits + 1 and store.head_reads == reads
+    assert out.note == mark_notes.refusal_text("conflict_unpublished", uri=ONE)
+    # The head's version before and after a read of the document, as an unguarded one's.
+    assert store.commits == commits + 1 and store.head_reads == reads + 2
     assert store.documents == {ONE: served}
     assert store.retired == set() and store.own_retirements == []
     assert records == []
+
+
+def test_a_guarded_single_delete_of_an_older_live_row_keeps_the_conflict_of_a_moved_head(
+    store: _Kept, monkeypatch: pytest.MonkeyPatch, records: list[dict[str, Any]]
+) -> None:
+    """Fails when a guarded single delete whose tombstone the commit refused over a head
+    another write replaced since says that reading again changes nothing: a read serves
+    that write once it lands, so its `conflict` carries no note, as the 409 of an
+    unguarded one carries no reason."""
+    _leaves_out_a_head(store, older=True)
+    _replaced_after_its_first_read(store, monkeypatch)
+    served, commits = store.documents[ONE], store.commits
+    out = asyncio.run(_delete(expected_revision=1))
+    assert (out.outcome, out.deleted, out.written, out.conflict) == ("conflict", False, False, True)
+    assert out.current == write_outcome.live_of(served).current() and out.note == ""
+    assert store.commits == commits + 1 and store.documents == {ONE: served}
+    assert store.retired == set() and records == []
+
+
+@pytest.mark.parametrize("expected", [0, 3])
+def test_a_guarded_delete_with_no_live_row_over_an_unpublished_head_answers_conflict_with_its_note(
+    store: _Kept, records: list[dict[str, Any]], expected: int
+) -> None:
+    """Fails when a guarded delete at an address with no live row, below a head the read
+    of the document leaves out, is refused with a 409, sends a commit, deletes, retires or
+    records anything, or answers a `conflict` that does not say reading again and sending
+    the delete again change nothing: a read answers no document until the head is
+    published, whatever revision the delete names."""
+    store.kept[ONE] = HEAD
+    out = asyncio.run(_delete(expected_revision=expected))
+    assert (out.outcome, out.deleted, out.written, out.conflict) == ("conflict", False, False, True)
+    assert out.current == write_outcome.NOTHING_LIVE.current() and out.revision == 0
+    assert out.note == mark_notes.refusal_text("conflict_unpublished", uri=ONE)
+    assert store.documents == {} and store.commits == 0
+    assert store.retired == set() and store.own_retirements == [] and records == []
 
 
 async def _list_add() -> Any:

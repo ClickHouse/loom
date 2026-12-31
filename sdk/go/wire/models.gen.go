@@ -13334,6 +13334,7 @@ type KnowledgeDeleteOutput struct {
 	MarksOpen        *[]MarkRef                `json:"marks_open,omitempty"`
 	Deleted          bool                      `json:"deleted"`
 	ChunksTombstoned int64                     `json:"chunks_tombstoned"`
+	Note             *string                   `json:"note,omitempty"`
 }
 
 // KnowledgeDocCluster is a model used by Loom operations.

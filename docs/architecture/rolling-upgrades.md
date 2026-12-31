@@ -30327,6 +30327,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_rows_private.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1159. **A guarded `knowledge.delete` below a head ClickHouse does not hold says so in its
+      `note`** (no migration, no setting, no stored form; the answer field `note`;
+      `writes._delete`, `writes._delete_found`, `writes._head_conflict`). Under the
+      Postgres authority, where the same delete without `expected_revision` would answer
+      409 `head_unpublished`, N answers its `conflict` with the `note` a guarded text
+      write's `conflict` carries over such a head: reading again and sending the call
+      again change nothing until the reconcile. N decides it by the reads that choose that
+      409's reason (`writes.head_refusal`), two or three statements more on that path, so
+      the ledger row's compute differs between the builds. N-1 answers the same `conflict`
+      without `note`, which a client reads as ''. Neither build deletes or records anything
+      there, and both read and write the same rows. A rollback needs no step.
+      `tests/unit/test_knowledge_write_unpublished_head.py` and
+      `tests/unit/test_hidden_rows_private.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
