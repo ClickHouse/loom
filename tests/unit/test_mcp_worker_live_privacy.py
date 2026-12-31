@@ -723,7 +723,9 @@ async def _delivered_live_read(monkeypatch):
     monkeypatch.setattr(type(protected.settings), "auth_actually_required", lambda _: True)
     monkeypatch.setattr(protected.settings, "knowledge_mirrored_sources_enabled", True)
     monkeypatch.setattr(protected.session_admission, "require", AsyncMock())
-    monkeypatch.setattr(protected.authz, "row_in_scope", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        protected.connected_accounts.authz, "row_in_scope", AsyncMock(return_value=True)
+    )
     monkeypatch.setattr(
         protected.connected_accounts, "own_subject", AsyncMock(return_value=("org", "alice"))
     )
@@ -856,7 +858,7 @@ async def test_a_reader_whose_grant_could_not_be_read_marks_the_request(monkeypa
     monkeypatch.setattr(protected.session_admission, "require", AsyncMock())
     # The gate's verdict when a read it needed failed; `row_in_scope` runs as it is.
     reach = AsyncMock(return_value=None)
-    monkeypatch.setattr(protected.authz, "row_reach", reach)
+    monkeypatch.setattr(protected.connected_accounts.authz, "row_reach", reach)
     # The reader is refused first: no directory read is reached.
     directory = protected.LiveSourceDirectory(*(AsyncMock() for _ in range(7)))
     bag = request_work.RequestWork()

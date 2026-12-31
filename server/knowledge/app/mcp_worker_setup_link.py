@@ -244,10 +244,13 @@ async def _unlinker(auth: AuthInfo, input: WorkerUnlinkInput) -> list[str]:
     if input.reader is None:
         return [subject]
     spellings = await aliases.verified_spellings(input.org, input.reader)
+    own = ascii_lower(subject) in {ascii_lower(s) for s in spellings}
     try:
-        await require_worker_setup_admin(auth, input.org, input.namespace)
+        # Naming themselves, a member refused here still unlinks their own sign-in subject:
+        # an answer with less, so a grant that could not be read marks nothing.
+        await require_worker_setup_admin(auth, input.org, input.namespace, hides_answer=not own)
     except WorkerSetupRefused:
-        if ascii_lower(subject) in {ascii_lower(s) for s in spellings}:
+        if own:
             return [subject]
         raise
     return sorted(spellings)

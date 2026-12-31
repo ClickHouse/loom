@@ -587,7 +587,9 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             patch.object(protected.settings, "knowledge_mirrored_sources_enabled", True),
             patch.object(protected, "_retain", mark_retention),
             patch.object(protected.session_admission, "require", check_session),
-            patch.object(protected.authz, "row_in_scope", AsyncMock(return_value=True)),
+            patch.object(
+                protected.connected_accounts.authz, "row_in_scope", AsyncMock(return_value=True)
+            ),
             patch.object(
                 protected.connected_accounts, "own_subject", AsyncMock(return_value=("org", "bob"))
             ),
@@ -743,7 +745,9 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             patch.object(type(protected.settings), "auth_actually_required", return_value=True),
             patch.object(protected.settings, "knowledge_mirrored_sources_enabled", True),
             patch.object(protected.session_admission, "require", AsyncMock()),
-            patch.object(protected.authz, "row_in_scope", AsyncMock(return_value=True)),
+            patch.object(
+                protected.connected_accounts.authz, "row_in_scope", AsyncMock(return_value=True)
+            ),
             patch.object(
                 protected.connected_accounts, "own_subject", AsyncMock(return_value=("org", "bob"))
             ),
@@ -767,7 +771,9 @@ async def test_a_caller_with_no_account_standing_answers_denied() -> None:
         with (
             patch.object(protected, "_require_context"),
             patch.object(protected.session_admission, "require", AsyncMock()),
-            patch.object(protected.authz, "row_in_scope", AsyncMock(return_value=True)),
+            patch.object(
+                protected.connected_accounts.authz, "row_in_scope", AsyncMock(return_value=True)
+            ),
             patch.object(
                 protected.connected_accounts, "own_subject", AsyncMock(side_effect=refusal)
             ),

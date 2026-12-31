@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING
 from server.auth import authz
 from server.auth.answer_tokens import is_answer_token
 from server.auth.context import current_auth
-from server.auth.fail_closed import keeping_unverified
 from server.auth.session_protection import protected_for
 from server.core.diagnostics import private_work
 from server.core.errors import (
@@ -69,9 +68,13 @@ def _can_approve(change: ApprovalChange, routes: WorkerRoutes) -> bool:
     )
 
 
-async def require_worker_setup_admin(auth: AuthInfo, org: str, namespace: str) -> str:
-    """The sign-in subject of a collection administrator whose token writes there."""
-    return await _require_caller(auth, org, namespace, Role.ADMIN)
+async def require_worker_setup_admin(
+    auth: AuthInfo, org: str, namespace: str, *, hides_answer: bool = True
+) -> str:
+    """The sign-in subject of a collection administrator whose token writes there.
+    `hides_answer=False` for a probe whose refusal leaves the caller an answer with less,
+    not a refusal: a grant that could not be read then marks nothing."""
+    return await _require_caller(auth, org, namespace, Role.ADMIN, hides_answer=hides_answer)
 
 
 async def require_worker_member(auth: AuthInfo, org: str, namespace: str) -> str:
@@ -87,7 +90,9 @@ async def require_worker_writer(auth: AuthInfo, org: str, namespace: str) -> str
     return await _require_caller(auth, org, namespace, Role.WRITER)
 
 
-async def _require_caller(auth: AuthInfo, org: str, namespace: str, role: Role) -> str:
+async def _require_caller(
+    auth: AuthInfo, org: str, namespace: str, role: Role, *, hides_answer: bool = True
+) -> str:
     """The caller's subject when they hold `role` in the collection, in a protected session
     under their own sign-in; anyone else is refused the same way, whatever the collection
     holds."""
@@ -107,10 +112,10 @@ async def _require_caller(auth: AuthInfo, org: str, namespace: str, role: Role) 
         raise WorkerSetupRefused()
     try:
         await session_admission.require(auth)
-        # Every handler runs this as private work: a refusal made because the grant could
-        # not be read still marks the request's answer the server's.
-        with keeping_unverified():
-            in_scope = await authz.row_in_scope(org, namespace, role)
+        if hides_answer:
+            in_scope = await connected_accounts.in_scope(org, namespace, role)
+        else:
+            in_scope = await authz.row_in_scope(org, namespace, role, hides_answer=False)
         if not in_scope:
             raise WorkerSetupRefused()
         owner_org, subject = await connected_accounts.own_subject(auth)

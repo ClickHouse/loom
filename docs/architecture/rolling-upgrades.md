@@ -33309,18 +33309,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1265. **A caller check run as private work marks the answer the server's when the grant
       could not be read** (no migration, no setting, no stored form, no wire field;
       `fail_closed.keeping_unverified`, `mcp_worker_approval._require_caller`,
-      `mcp_worker_protected._ProtectedRead.standing`, `connected_accounts._in_scope`). On
-      N, the caller's grant check keeps its mark past the private work around it in a
-      source worker's setup and approval operations, its live read
-      (`knowledge.source.live`), and a connected source's checkout, which adding, checking
-      and updating the source, a live search leg and a fresh re-read of a copy run. N-1
-      drops the mark there and counts such a refusal as the caller's. Both builds answer
+      `mcp_worker_protected._ProtectedRead.standing`, `connected_accounts.in_scope`). On N,
+      the caller's grant check keeps its mark past the private work around it in a source
+      worker's setup and approval operations, its live read (`knowledge.source.live`), and
+      a connected source's checkout, which adding, checking and updating the source, a live
+      search leg and a fresh re-read of a copy run. N-1 drops the mark there and counts
+      such a refusal as the caller's. A member's unlink of their own link, which the
+      administrator check only narrows, stays unmarked on both builds. Both builds answer
       the caller the same and write the same data rows; only the ledger row's
       `status_class` differs by the replica while both serve, in the deployment's event
       views and, for a request no mirror marked, such as a worker setup or approval
       operation's, in the SLOs. A rollback needs no step.
       `tests/unit/test_mcp_worker_approval.py`,
-      `tests/unit/test_mcp_worker_live_privacy.py` and
+      `tests/unit/test_mcp_worker_live_privacy.py`,
+      `tests/unit/test_mcp_worker_setup_link.py` and
       `tests/unit/test_connected_source_authority.py` check N's side; the mixed-version gate
       does not check this rule.
 
