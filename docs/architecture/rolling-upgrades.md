@@ -31989,7 +31989,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_snapshot.py` and `tests/unit/test_label_scope.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1209. **A shadow-stored decision's review projects and decides from the records its readers
+1217. **A shadow-stored decision's review projects and decides from the records its readers
       read** (no migration, no setting, no stored form, no wire field;
       `decision_review._head_set_records`, `decision_reviews.records_of` with `head_set`,
       `decision_review._stored`, `decision_review._write_reread`). For a decision stored in
