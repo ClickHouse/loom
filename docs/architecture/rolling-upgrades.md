@@ -31257,8 +31257,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_restore_reconcile.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-||||||| e93e28ff015
-
 1189. **A source's exclusion reads its copies under the caller's label scope** (no
       migration, no setting, no wire field; no stored row changes shape;
       `source_exclusions._copies`, `source_retirements.copies_whole`). Of a source whose
