@@ -907,6 +907,7 @@ delete the old one. A get of the old address then answers `found: false` with
 `replaced_by`, and `loom docs cat` of it names the new address. The link stays through
 the new document's later saves while they still declare it. A replacer you cannot read
 is named by `readable: false` alone, and one a label hides from you is not named at all.
+A labelled replacer whose labels you hold is named as any other, under its namespace.
 Deleting the replacer ends its links, and the replaced document reads as before.
 
 ## Repository documents are edited in their file

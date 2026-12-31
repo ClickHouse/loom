@@ -115,10 +115,53 @@ async def test_a_memorys_links_are_read_as_their_newest_versions_have_them() -> 
     ]
     states = await code_links.link_states("o", ["n"], ids, ch=ch)
     assert sorted(r["mid"] for r in states) == [ID["a"], ID["c"]]
+    ch.setup += [clickhouse_local.ddl("memory"), *(_head_row(f"k-{n}", ID[n]) for n in "abcd")]
     idents = [("n", "a", "-", "-", f"k-{n}") for n in "abc"] + [("other", "a", "-", "-", "k-d")]
     got = await code_links.live_links("o", idents, ch=ch)
     # k-d is another namespace's identity: its key is in the list, its link is not served
     assert sorted((r["memory_key"], r["version"]) for r in got) == [("k-a", 1), ("k-c", 2)]
+
+
+def _head_row(
+    key: str, mid: str, *, namespace: str = "n", gone: bool = False, version: int = 1
+) -> str:
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        f"memory_id, value, status, tombstoned_at, version) VALUES ('o', '{namespace}', 'a', "
+        f"'-', '-', '{key}', '{mid}', 'text', 'active', {'now()' if gone else 'NULL'}, "
+        f"{version})"
+    )
+
+
+def _link_of(namespace: str, key: str, mid: str) -> str:
+    return (
+        "INSERT INTO loom.memory_code_links (org, code_namespace, path, qualified_name, "
+        f"namespace, memory_id, memory_key, agent, state, version) VALUES ('o', 'c', 'src/z.py', "
+        f"'f', '{namespace}', '{mid}', '{key}', 'a', 'fresh', 1)"
+    )
+
+
+async def test_the_links_at_identities_are_those_of_the_memories_served_there() -> None:
+    """Asked for the identities of `k` and of a deleted memory in `n`, the read answers the
+    link of the memory served at `k` alone: not the link of the memory id a restore
+    replaced at that identity, whose older version stays in a part of its own, nor the link
+    of another namespace's memory under the same key, nor the deleted memory's."""
+    ch = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("memory"),
+        clickhouse_local.ddl("memory_code_links"),
+        "SYSTEM STOP MERGES",
+        _head_row("k", ID["d"]),
+        _head_row("k", ID["a"], version=2),  # a restore put ID a under the identity
+        _head_row("k", ID["b"], namespace="other"),
+        _head_row("gone", ID["c"], gone=True),
+        _link_of("n", "k", ID["a"]),
+        _link_of("n", "k", ID["d"]),
+        _link_of("other", "k", ID["b"]),
+        _link_of("n", "gone", ID["c"]),
+    )
+    idents = [("n", "a", "-", "-", "k"), ("n", "a", "-", "-", "gone")]
+    got = await code_links.live_links("o", idents, ch=ch)
+    assert [(r["namespace"], r["memory_key"], r["memory_id"]) for r in got] == [("n", "k", ID["a"])]
 
 
 async def test_the_reads_by_memory_take_their_keys_from_the_index_first() -> None:
@@ -130,22 +173,30 @@ async def test_the_reads_by_memory_take_their_keys_from_the_index_first() -> Non
     assert [sql.split(by_key)[1].strip() for sql in reads] == [
         "org = {org:String} AND memory_id IN {ids:Array(UUID)})",
         "org = {org:String} AND namespace IN {ns:Array(String)} AND memory_id IN {ids:Array(UUID)})",
-        "org = {org:String} AND memory_key IN {mks:Array(String)}) AND (namespace, agent, "
-        "user_id, session_id, memory_key) IN {ids:Array(Tuple(String, String, String, String, "
-        "String))}",
+        "org = {org:String} AND memory_id IN (SELECT memory_id FROM loom.memory FINAL WHERE "
+        "org = {org:String} AND (namespace = {ls_t0:String}) AND (namespace, agent, user_id, "
+        "session_id, memory_key) IN "
+        "{ids:Array(Tuple(String, String, String, String, String))} AND tombstoned_at IS NULL "
+        "AND status IN ('active', 'conflicted')))",
     ]
 
 
 async def test_the_links_of_a_long_identity_list_are_all_answered(tmp_path: Path) -> None:
-    """2,000 links whose keys are 100 characters long, read by identity: every link is
-    answered, from statements whose parameters each fit."""
-    ch = clickhouse_local.FieldBoundCH(tmp_path, clickhouse_local.ddl("memory_code_links"))
+    """2,000 links of served memories whose keys are 100 characters long, read by identity:
+    every link is answered, from statements whose parameters each fit."""
+    ch = clickhouse_local.FieldBoundCH(
+        tmp_path, clickhouse_local.ddl("memory"), clickhouse_local.ddl("memory_code_links")
+    )
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, value, status, version) SELECT 'o', 'n', 'a', '-', '-', "
+        "concat(leftPad(toString(number), 4, '0'), repeat('k', 96)), generateUUIDv4(), 'text', "
+        "'active', 1 FROM numbers(2000)"
+    )
     await ch.execute(
         "INSERT INTO loom.memory_code_links (org, code_namespace, path, qualified_name, "
-        "namespace, memory_id, memory_key, agent, state, version) SELECT 'o', 'c', "
-        "'src/z.py', 'f', 'n', generateUUIDv4(), "
-        "concat(leftPad(toString(number), 4, '0'), repeat('k', 96)), 'a', 'fresh', 1 "
-        "FROM numbers(2000)"
+        "namespace, memory_id, memory_key, agent, state, version) SELECT org, 'c', "
+        "'src/z.py', 'f', namespace, memory_id, memory_key, agent, 'fresh', 1 FROM loom.memory"
     )
     idents = [("n", "a", "-", "-", f"{n:04d}" + "k" * 96) for n in range(2000)]
     ch.statements = 0

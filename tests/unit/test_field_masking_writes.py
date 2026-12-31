@@ -586,14 +586,10 @@ async def test_a_profile_preview_is_refused_where_a_class_is_hidden(
     one whose access includes it."""
     previewed: list[Any] = []
 
-    async def registration(_: Any) -> dict[str, Any]:
-        return {}
-
     async def preview(src: Any, sent: Any) -> Any:
         previewed.append(src)
         raise LookupError("the preview ran")
 
-    monkeypatch.setattr(sources, "card_update_registration", registration)
     monkeypatch.setattr(sources, "records_receipts", lambda: lambda handler: handler)
     monkeypatch.setattr(source_profile, "preview", preview)
     src = SimpleNamespace(

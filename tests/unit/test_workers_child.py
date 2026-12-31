@@ -22,7 +22,7 @@ import pytest
 
 from server.auth import keyring
 from server.workers import child
-from tests._inner_run import run_inner
+from tests._inner_run import INNER_TIMEOUT_S, run_inner
 
 # The keyring's read as the module has it: `child_stubs` stands it in.
 _KEYRING_READ = keyring.refresh
@@ -346,16 +346,17 @@ def test_the_child_dies_with_its_parent(tmp_path) -> None:
         "from server.workers import child; import os, time; child.die_with_parent(); "
         f"open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
     )
+    # The parent sleeps for as long as the test waits for the grandchild's imports.
     parent = (
         "import subprocess, sys, time\n"
         f"subprocess.Popen([sys.executable, '-c', {grandchild!r}])\n"
-        "time.sleep(60)\n"
+        f"time.sleep({INNER_TIMEOUT_S})\n"
     )
     # Its own process group, so the cleanup below reaches a grandchild that never
     # got as far as setting its death signal.
     proc = subprocess.Popen([sys.executable, "-c", parent], start_new_session=True)
     try:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + INNER_TIMEOUT_S
         while not pid_file.exists() or not pid_file.read_text().strip():
             assert time.monotonic() < deadline, "the grandchild never set its death signal"
             time.sleep(0.05)
@@ -413,7 +414,8 @@ def test_the_child_runs_its_own_entry_point_not_the_serving_app() -> None:
         "import sys, server.worker_main\n"
         "assert 'server.main' not in sys.modules, 'the serving app was imported'\n"
     )
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+    done = run_inner([sys.executable, "-c", code])
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 class _Ch:

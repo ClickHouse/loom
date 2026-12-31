@@ -123,6 +123,91 @@ async def test_the_audit_estimate_depends_on_no_labelled_row(tmp_path: Path) -> 
     assert await audit_estimate("acme", "", {}, window, row_bytes=235, ch=ch) == plain
 
 
+def _cut_subjects(removed: int, source: str) -> dict[str, dict]:
+    """A subject of each event whose counts or source name a caller with a principal is
+    served without: an erasure that removed `removed` rows, one that failed on as many
+    left, and a copy rule run that matched as many memories of `source`."""
+    return {
+        "erasure.completed": {
+            "erasure_id": "e1",
+            "scope_type": "namespace",
+            "census": {"loom.memory": removed},
+            "steps": [{"step": "memory.delete", "rows_affected": removed}],
+            "residue_count": 0,
+        },
+        "erasure.failed": {
+            "erasure_id": "e2",
+            "error": f"verify.residue: ErasureResidueError: loom.memory={removed}",
+        },
+        "memory.copy_rule.run": {
+            "rule_id": "r1",
+            "from_namespace": source,
+            "applied": 1,
+            "matched": removed,
+            "reasons": {"duplicate": removed},
+        },
+    }
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
+async def test_the_audit_estimate_depends_on_no_subject_a_caller_is_served_cut(
+    tmp_path: Path,
+) -> None:
+    """A row whose subject `audit.list` may serve cut (an erasure's counts, a residue
+    failure's, a copy rule run's source name and counts) counts in the audit file's estimate
+    as a row and adds none of its stored length: two orgs whose rows a caller with a
+    principal is served alike estimate alike, however many rows an erasure removed and
+    however long a source's name. An estimate that summed the stored subjects would tell
+    the caller what its answers withhold."""
+    import json
+
+    from server.erasure.domain.failure_reason import caller_audit_subject
+    from server.insights.domain.compliance import Window
+    from server.insights.store.compliance import audit_estimate
+
+    ch = clickhouse_local.KeptCH(tmp_path, ddl("audit_log"))
+    day = datetime(2026, 3, 2)
+    window = Window(day.replace(tzinfo=UTC), (day + timedelta(days=1)).replace(tzinfo=UTC))
+    plain = json.dumps({"memory_key": "k1"}, sort_keys=True)
+    worlds = {
+        "acme": _cut_subjects(1, "src"),
+        "bolt": _cut_subjects(123_456_789_012, "a-source-namespace-the-caller-does-not-read"),
+    }
+
+    def served(org: str, event: str, subject: str) -> str:
+        return caller_audit_subject(event, subject, org=org, readable_names=frozenset({"team"}))
+
+    for org, subjects in worlds.items():
+        rows = [(m, "memory.set", plain) for m in (1, 5, 9)] + [
+            (m, event, json.dumps(s, sort_keys=True))
+            for m, (event, s) in zip((2, 3, 7), subjects.items(), strict=True)
+        ]
+        await ch.insert(
+            "loom.audit_log",
+            [
+                {
+                    "ts": (day + timedelta(minutes=m)).isoformat(sep=" "),
+                    "event_type": event,
+                    "org": org,
+                    "namespace": "team",
+                    "actor": "sa:writer",
+                    "subject": subject,
+                    "request_id": f"r{m}",
+                }
+                for m, event, subject in rows
+            ],
+        )
+    # The two orgs' rows answer the caller alike.
+    for event in worlds["acme"]:
+        acme, bolt = (json.dumps(worlds[o][event], sort_keys=True) for o in ("acme", "bolt"))
+        assert served("acme", event, acme) == served("bolt", event, bolt)
+
+    acme = await audit_estimate("acme", "", {}, window, row_bytes=235, ch=ch)
+    assert await audit_estimate("bolt", "", {}, window, row_bytes=235, ch=ch) == acme
+    # Every row counts, each at the mean of the subjects served as stored.
+    assert acme == 6 * (235 + len(plain))
+
+
 class _Reader:
     def __init__(self, size: int, fails: bool = False) -> None:
         self.size, self.fails = size, fails
