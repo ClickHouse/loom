@@ -1110,7 +1110,12 @@ revision that drops that frontmatter line ends the link, and a next write that l
 out `replaces` and drops the line names nothing live and publishes unreviewed. The dry
 run's three lists are the marks' parts the publish would clear (`clears`), the marks it
 would leave open (`keeps_open`) and the commits it would anchor at (`anchor_commits`).
-The same insert writes `outdated` on the stale open drafts it read. `knowledge.bulk_add`
+The same insert writes `outdated` on the stale open drafts it read. Over a document its
+writer is not served, the draft is decided as at an address that holds nothing: only the
+author's own drafts there are judged, and the dry run plans over no parse record and no
+open mark. A live such document is removed after the draft is decided and before it is
+written, as a write that stores its row removes it, and only under a draft the write
+answers stored ([labels](labels.md)). `knowledge.bulk_add`
 decides its entries the same way through one `drafts.DraftBatch`: one read of every held
 document's drafts, the limits counted across the batch (an entry past them reads nothing
 more), a dry run only for an entry that stores a draft, and one insert of every version
@@ -1143,7 +1148,28 @@ writes the decision's audit row (`audit.emit_strict`, before the store: a decisi
 without its record does not happen), commits the text through `writes.commit_text`, and
 stores the draft's `published` version. The revision carries `published_by` and the
 draft's `change_note`; both are per revision (`documents.PER_REVISION_COLUMNS`): a
-metadata edit keeps them and new text resets them.
+metadata edit keeps them and new text resets them. The publish reads no label scope: a
+draft whose author's write met a row its author is not served records it
+(`unserved_version`, the deleted row the write left under the draft's name, and
+`beside_version`, the live document under the other name), and its publish decides over
+the address from that record, as at an address that holds nothing, whoever publishes it
+([labels](labels.md)). Every publish reads the target's legal holds before its claim and
+again under it, whatever the address holds. The draft records the label its author's
+write computed before its claim in the head columns (`drafts.drafted_label`), and its
+publish stores that label on the row as the author's own write of the text over the row
+it builds on would (`drafts.publish_label`): in place of that row's label, with the
+removals of a live row joined and none of a deleted one's, so the document reaches the
+readers that write would reach and no others. The publish stores the label's removal
+entries before the row (`labels.record_write`); its audit row carries the row's label,
+and the audit row of a reject or of a publish of links alone the label a publish would
+store; a reject's of an outdated draft that records no label of its own leaves out the
+draft's hash, as the label of the revision it was written over is not known
+([labels](labels.md)). A write that computes no label (`knowledge.add`, an in-process
+writer) records none (`carried`), and its publish keeps the label of the row it builds
+on, as that writer's own write does. A draft that records no label is refused 409
+`draft_label_unknown` unless the live revision already holds it (`draft_live`); a reject
+still decides it, and its author's write of the same text stores a version that records
+the label.
 
 **A draft's links.** The publish's write carries the draft's `derived_from` and its
 `replaces` but the frontmatter entries a new address's draft stored, which the parse

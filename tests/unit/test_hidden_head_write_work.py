@@ -250,17 +250,24 @@ class _Seam(RecordingCH):
         ]
 
     def _drafts(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        """The open drafts of documents (`document_drafts.open_of_documents`) or drafts
-        by id (`full_rows`)."""
+        """The open drafts of documents (`document_drafts.open_of_documents`), drafts by
+        id (`full_rows`, or `get` of one document's `id`), or the drafts of `ns`'s `uris`
+        (`of_documents`) or of its `uri` (`of_document`) kept open or changed since
+        `since`."""
         docs = {tuple(d) for d in params.get("docs", ())}
+        docs |= {(params.get("ns"), u) for u in params.get("uris", [params.get("uri")])}
         keys = {(ns, uri, str(i)) for ns, uri, i in params.get("keys", ())}
+        if "id" in params:
+            keys, docs = {(params["ns"], params["uri"], str(params["id"]))}, set()
 
         def keep(r: dict[str, Any]) -> bool:
             at = (r["namespace"], r["source_uri"])
             return r["org"] == params["org"] and (at in docs or (*at, str(r["draft_id"])) in keys)
 
         rows = self.newest("document_drafts", keep)
-        if "state = 'open'" in sql:
+        if "since" in params:
+            rows = [r for r in rows if r["state"] == "open" or r["updated_at"] >= params["since"]]
+        elif "state = 'open'" in sql:
             rows = [r for r in rows if r["state"] == "open"]
         return [r | {"bytes": len(r["content"].encode())} for r in rows]
 

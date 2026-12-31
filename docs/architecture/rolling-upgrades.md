@@ -31278,6 +31278,103 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_scope_bounds.py` checks N's side; the mixed-version gate does
       not check this rule.
 
+1158. **A write held as a draft over a document its writer is not served is decided as at
+      an address that holds nothing and removes a live one before the draft is written**
+      (no migration, no setting, no stored form, no wire field;
+      `writes._draft_under_claim`, `writes._refuse_draft_held`,
+      `writes._store_bulk_under_claim`, `drafts.DraftBatch`, `drafts._dry_run`). Over such
+      a document, removed or deleted before, N judges only the author's own drafts there,
+      so it stores none of another author's outdated, and its dry run plans over no parse
+      record or open mark there. Under a draft it answers stored, N removes a live such
+      document under the address's name before it writes the draft, as a write that stores
+      its row removes it: as private work for a single write, in the batch's counted
+      removal for a `knowledge.bulk_add` entry. While an unfinished erasure holds back a
+      document write of the target, N refuses a draft over no head its writer is served,
+      whether the address holds a hidden document or nothing, under a label scope that may
+      leave out the target's documents; a draft over a served head reads no hold. N-1
+      stores the draft while the document stays live, so the draft, of a new address,
+      reads outdated on both builds and its publish is refused; it stores that document's
+      open drafts outdated, with the read of their text, as counted work; it keeps that
+      document's open marks in the draft's `keeps_open` and counts the read of its anchor
+      rows; and it stores such a draft during an unfinished erasure. Where N's removal is
+      refused (422 `row_key_held` for a hold placed since the claim, 409 for a head moved
+      since, 503 for an unfinished erasure) or an unfinished erasure holds the target, N
+      refuses, or answers a guarded write's `conflict`, where N-1 stores a draft;
+      otherwise both builds answer it alike. Each reads the rows the other writes. A
+      rollback needs no step. `tests/unit/test_hidden_head_draft_work.py` checks N's side;
+      the mixed-version gate does not check this rule.
+
+1159. **A draft records what its author's write decided about its address, and its publish
+      decides over the address from that record** (`541_document_draft_address.sql`;
+      `DraftRow.unserved_version`, `DraftRow.beside_version`; `drafts.DraftBatch.store`,
+      `writes._publish_under_claim`; no setting, no wire field). The migration adds
+      `unserved_version` and `beside_version` (both UInt64) to `loom.document_drafts`,
+      both defaulting to 0, with no sort-key change, so the `ALTER` changes metadata
+      alone. N stores both on every new draft version its author's write stores: the
+      version of the deleted row the write left under the draft's name when the row there
+      was one the author is not served, and the version of the live document under the
+      other name, one the author is not served, that the write would have removed with its
+      row. A retry of the author's open draft stores no version and keeps the record of
+      the one it repeats. N-1 reads drafts by named columns and never reads them, and a
+      draft version N-1 writes (a retry of the author's write, an outdating, a rejection,
+      a publish's `published` version) stores 0 in both. N publishes a draft that records
+      an address as at an address that holds nothing: a deleted row there no newer than
+      the recorded one is decided over as none, its lineage ended and its held rows
+      retired as private work, and the recorded version under the other name is removed
+      first, as private work, while it is still the live one there. N-1 publishes every
+      draft, and N a draft that records neither or over a row newer than the recorded one,
+      over the address as stored: the published row takes such a row's label and sticky
+      columns and builds on its parse record, and a document under the other name stays
+      live beside it. A draft that N-1 wrote again after N recorded its address keeps no
+      record, and N publishes it as N-1 does. N reads the target's legal holds for every
+      publish, before its claim and under it; N-1 reads them only when the publish drops
+      a source tag of a row there, so holds that cannot be read refuse a publish 503 on N
+      that N-1 lands. Where N's removal under the other name is refused (422
+      `row_key_held` under a hold, 409 for a head moved since), N refuses a publish that
+      N-1 lands; otherwise both builds answer it alike. A rollback keeps the columns, which
+      N-1 neither reads nor writes; no operator step is needed.
+      `tests/unit/test_hidden_head_draft_publish.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1160. **A draft records the label its author's write computed, and its publish stores it**
+      (`543_document_draft_label.sql`; `DraftRow.label_recorded`; `drafts.drafted_label`,
+      `drafts.publish_label`, `drafts._publishable`, `label_sets.CARRYING_TABLES`; no
+      setting, no wire field). The migration adds the head columns of `loom.documents`
+      (`input_namespaces`, `label_set_id`, `reach_removed`, `derived_from_run`, with their
+      types and defaults) and `label_recorded` (LowCardinality(String), default '') to
+      `loom.document_drafts`, with no sort-key change, so the `ALTER` changes metadata
+      alone. N stores on every new draft version the label its write computed before its
+      claim, joined with the removals of the author's draft version it builds on, and
+      `label_recorded` `computed` (`carried` for a write that computed none); a retry that
+      stores no version keeps the label of the one it repeats. N-1 reads drafts by named
+      columns and never reads them, and a draft version N-1 writes (a new version of the
+      author's draft, an outdating, a rejection, a publish's `published` version) stores
+      the defaults, `label_recorded` ''. N publishes a draft under the label it records,
+      as the author's write over the row it builds on would store it (the removals of a
+      live row joined, none of a deleted one's), stores the label's removal entries before
+      the row, and names the row's label on the decision's audit row and, on a reject's
+      and on a publish of links alone, the label a publish would store over the address's
+      row, without the draft's hash on the reject of an outdated draft that records no
+      label of its own; N-1 publishes every draft under the label of the row it lands
+      over, or none at a new address, so while both run a draft N wrote under a label that
+      drops a namespace's reach publishes wider on N-1 than on N. N's label upkeep counts
+      the removal entries drafts carry; N-1's counts none, so it may clear an entry only
+      an open draft carries, which N's publish stores again before its row. N refuses 409
+      `draft_label_unknown` the publish of a draft that records no label, every draft open
+      before the upgrade and every version N-1 wrote while both run, which N-1 publishes,
+      unless the live revision already holds it, which both builds answer `draft_live`. A
+      reject decides such a draft on both builds. N matches no such draft to a retry, so
+      the author's write of the same text on N stores a version that records the label,
+      where a retry on N-1 stores nothing; a retry on N of a write N-1 held as a draft,
+      sent without `expected_draft_sha256`, answers `conflict` (`own_draft`) where N-1
+      answers `draft`; and the version such a re-send stores records the re-sending run's
+      label, which carries the removals the original's reads added only when that run read
+      the same sources.
+      A rollback keeps the columns, which N-1 neither reads nor writes, and N-1 publishes
+      the drafts N wrote under its own rule; no operator step is needed.
+      `tests/unit/test_draft_author_label.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

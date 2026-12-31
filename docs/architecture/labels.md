@@ -3573,6 +3573,33 @@ The reply names the target: `namespace` is the target, and `input_namespaces` li
 namespaces the stored label names (empty for a write stored in its target, and for one that
 stored no row: a merge, a restatement or a dry run).
 
+A draft held in the target records the label its write computed before its claim, removals
+and cited run, in the head columns (`label_scope.HEAD_COLUMNS`), joined with the removals
+of the author's draft version it builds on, as a revision keeps those of the row it
+replaces; `label_recorded` says what the columns hold, and a retry that stores nothing
+keeps the label it records. Its publish (`knowledge.draft_decide`), which reads no label
+scope, stores that label on the row as its author's direct `knowledge.upsert` of the text
+over the row it builds on would (`drafts.publish_label`): in place of that row's label,
+with the removals of a live row joined and none of a deleted one's, so the document
+reaches the readers that write would reach and no others. It stores the label's removal
+entries before the row (`labels.record_write`), since a build whose upkeep counts no draft
+may clear one while the draft waits; the upkeep counts a draft's entries as it counts
+every carrying row's (`label_sets.CARRYING_TABLES`). The publish's audit row carries the
+row's label, and the audit row of a reject or of a publish of links alone the label a
+publish would store over the address's row. A write that computes no label
+(`knowledge.add`, an in-process writer) records none (`carried`), and its publish keeps
+the label of the row it builds on, as that writer's own write does. A draft that records
+no label, one a build that records none wrote, is refused 409 `draft_label_unknown`, since
+the label its author held is not known, unless the live revision already holds it, which
+answers `draft_live`. A reject still decides it, and its author's write of the same text
+stores a version that records the label. The audit row of a reject of a draft that records
+no label of its own, either kind, carries the address's row's label alone, and leaves out
+the draft's hash once the draft is outdated: the draft was written over a revision the
+address no longer holds, whose label may carry a removal the row there now lacks, and a
+merge of `loom.documents` keeps a document's newest version alone, so no read is sure to
+find that revision's row. The erasure of a label namespace leaves drafts
+([erasure](#erasure)).
+
 ### Reading a shadow
 
 `namespace_labels.request_scope` adds each target's shadow to a read that names its
@@ -5917,12 +5944,72 @@ tombstoned one included.
   rows through a placeholder its text keeps: each held row carries the label set and
   removals of the document version it describes, and the write reads only the rows the
   label scope it decides over the head with admits
-  ([held values](../features/knowledge.md#held-values)). Its revision still numbers the
-  write's, as the side tables of a document are keyed by revision. A live document under
-  the other name that the caller is not served, and that is no kept version, goes so too,
-  before the row, unless the write is kept: under the claim, which covers both names, a
-  write that is not kept reads the other name's address whatever either name holds
-  (`writes._claim_rows`). A write that cannot remove such a document
+  ([held values](../features/knowledge.md#held-values)). A write judged a draft decides its draft
+  first and writes it last (`writes._draft_under_claim`): only a draft it answers stored
+  removes such a live head, the same way, before the draft is written, since a draft of a
+  new address over a live document reads outdated to every reader and no publish could
+  land it. A draft refused (a drafts limit, a conflict with the author's own draft)
+  removes nothing, and a removal refused (a hold placed since the claim, a head moved, an
+  unfinished erasure) writes no draft. A draft insert that fails after the removal leaves
+  the document removed, and the retry stores the draft as over a deleted head. The
+  document under the other name stays, since a draft stores no row beside it. While an
+  unfinished erasure holds back a document write of the target, a draft over no head its
+  caller is served, under a label scope that may leave out the target's documents, is
+  refused before anything is decided, whether the address holds a hidden document or
+  nothing (`writes._refuse_draft_held`): the removal would be refused only where a hidden
+  document stands, and a draft at an address that holds nothing writes no document row
+  for the erasure check to meet. A draft over a head its caller is served reads no hold.
+  Over a head its caller is not served, removed or deleted before, the draft is decided as
+  at an address that holds nothing (`drafts.DraftBatch.store`'s `unserved`): only the
+  author's own drafts there are judged, so the write stores none of another author's
+  outdated (the removed document's delete outdates them, as private work), and its publish
+  dry run reads that document's parse record and open marks as any address's are read and
+  plans over neither, so it reads no anchor row for them and keeps none of its marks open.
+  The draft records what its author's write decided about the address: the version of the
+  deleted row the write left under the draft's name, the removal's tombstone or the row
+  deleted before (`DraftRow.unserved_version`), and the version of the live document under
+  the other name, one its author is not served, that the write would have removed with its
+  row (`DraftRow.beside_version`); 0 for none in both. A document there that the author is
+  served is not recorded, and the publish leaves it live beside its row: the write's read
+  before its claim refuses a draft over such a document 403, so only one stored there
+  since that read is left so. A retry of the author's open draft stores nothing and keeps
+  the record of the version it repeats, whatever the address holds now, so it sends the
+  same statements as a retry at an address that holds nothing. The publish
+  (`knowledge.draft_decide`) runs with no label scope and decides over the address from
+  that record, not from its publisher's reads, so whoever publishes it does alike
+  (`writes._publish_under_claim`). A deleted row there no newer than the recorded one,
+  that row or an older version an erasure of a later writer left as the newest, is decided
+  over as none: the published row takes none of its label or sticky columns, that
+  document's lineage ends first (`writes._hidden_lineage_ended`), and its held rows go as
+  private work once the row is in. A newer row there, such as a tombstone written since
+  the draft, or since the version a retry kept its record from, is decided over as stored:
+  the published row numbers past it and takes its sticky columns, and for a draft that
+  records a computed label none of the tombstone's label, as the author's direct write
+  over it stores none ([storing a labelled write](#storing-a-labelled-write)).
+  The recorded version under the other name, which stays while the draft waits, goes
+  before the row, unannounced, while it is still the live one there, and a hold covering
+  it refuses the publish 422 `row_key_held`; a version written there since the draft
+  stays. Every publish reads the target's holds before its claim and again under it,
+  whatever the address holds, as a labelled write does, so holds that cannot be read
+  refuse every publish 503 HOLDS_UNREADABLE alike. The read of the other name's row that a
+  record adds runs as private work, so the publish counts the statements of the same
+  publish at an address that holds nothing. A draft that records neither is published over
+  the address as stored. The published row's revision, like that of any write over such a
+  head, still numbers past the hidden head's, and its answer and every later read of the
+  document (`knowledge.get`, list rows, a guarded write's conflict) show that number:
+  the tables beside a document tell its revisions apart by number at its address, so a
+  document numbered from 1 again would share numbers with the one it replaced. A turn map
+  is stored and read by address and revision (`loom.discussion_turns`), so the new
+  document would read the old one's map at a revision it stored none for; a stored-open
+  draft an outdating missed reads outdated only while no revision there takes its base
+  again (`drafts.effective_state`); held rows are deleted by address, value and revision
+  when a write takes them back; and a stewardship review compares its `target_revision`
+  with the head's. Numbering from 1 again would need each of those keyed by the
+  document's identity too, or every revision a caller sends or is served translated. A live
+  document under the other name that the caller is not served, and that is no kept
+  version, goes so too, before the row, unless the write is kept: under the claim, which
+  covers both names, a write that is not kept reads the other name's address whatever
+  either name holds (`writes._claim_rows`). A write that cannot remove such a document
   stores no row: a row stored above a hidden document that stays would leave its open
   marks and live edges at the address, served to the new document's readers, and a row
   beside the other name's would leave the address two current documents. A removal is
@@ -6081,11 +6168,17 @@ tombstoned one included.
   is refused 422 `row_key_held` in its own outcome, worded as the single write's refusal,
   and stores nothing; the other entries go on. The hold check over the heads the caller is
   served counts every entry of the batch in its wording, so neither a refused entry nor a
-  hidden head changes a word of it. Under its claims, before it stores any draft, the
-  batch removes every other such live head it stores over at once, in one commit of their
-  tombstones; each row lands above what its address then holds, its revision numbered past
-  it, so the entry answers that revision and its call counts the removal's statements,
-  where a single write over such a head removes it as private work. A refusal of that
+  hidden head changes a word of it. Under its claims the batch decides the entries
+  judged drafts, each as at an address that holds nothing when its head is one it is not
+  served, as under a single write, and a call whose scope may leave out the target's
+  documents and that holds a draft over no head it is served is refused first while an
+  unfinished erasure holds a document write of the target back
+  (`writes._refuse_draft_held`). It then removes every
+  other such live head it stores over or holds a stored draft over at once, in one commit
+  of their tombstones, and writes the drafts after it, none over a head that stays; each
+  row lands above what its address then holds, its revision numbered past it, so the
+  entry answers that revision, and its call counts the removal's statements, where a
+  single write over such a head removes it as private work. A refusal of that
   commit that one head can cause, which wrote nothing, has each head removed alone, and an
   entry over one that stays stores nothing and answers as a single write whose removal is
   refused (`writes._head_stayed`): 422 `row_key_held` for a hold placed since, its own 409
@@ -7080,25 +7173,29 @@ are one step. The step `label_reached.erase`, right after `namespace_incarnation
 first deletes the admitted Postgres heads under its authority, each with every revision
 (`steps_pg.delete_pg_reached`), whose delete waits out every publisher that may still land
 a copy in ClickHouse. It then deletes the admitted rows from every table that carries the
-label columns (`steps_labels.REACH_TABLES`), and a key whose latest version is admitted
-goes whole, every version in its head, history and dependent tables
-(`steps_labels.FAMILIES`), as the Postgres head does: deleting the reached version alone
-would serve an older one again. A skill, whose reads fold every act and hide the skill
-while one act is hidden, goes whole once the plan admits one of its acts and leaves none
-of those the erasure reaches. A key whose latest version the plan leaves keeps it: its
-admitted older versions go from ClickHouse, while a Postgres head keeps every revision,
-which the journal holds until its horizon drops them. Each such version carries an entry
-of the erased name's earlier incarnation, which no reader holds. A thread keeps its row:
-the row carries removals for its title alone, the one text it derives from its turns,
-while its metadata and run are the thread's own. So a reached thread's title is blanked
-with its removals (`steps_labels._untitle_threads`): under the ClickHouse authority a
-newer version with no title is written first, a page of threads at a time, then the
-reached versions go; under the Postgres authority the head is blanked in place, in pages,
-whose publication carries that version, and once every publication that may still send a
-titled version read before the blanking has passed its lease, the reached versions of the
-projection go. The titler titles the thread again from the turns left if one of them falls
-within its window (`LOOM_CONVERSATION_TITLER_WINDOW_HOURS`) and enough of them are live
-(`LOOM_CONVERSATION_TITLER_MIN_TURNS`); an older thread stays untitled.
+label columns but the document drafts (`steps_labels.REACH_TABLES`), and a key whose
+latest version is admitted goes whole, every version in its head, history and dependent
+tables (`steps_labels.FAMILIES`), as the Postgres head does: deleting the reached version
+alone would serve an older one again. A draft held in another namespace whose label
+carries a removal of the erased name stays with its text, which that namespace's draft
+reads serve by the row of its document; its publish stores the removal of the erased
+incarnation, which no reader holds, so the published row is served to no reader, and a
+later erasure of the name reaches it. A skill, whose reads fold every act and hide the
+skill while one act is hidden, goes whole once the plan admits one of its acts and leaves
+none of those the erasure reaches. A key whose latest version the plan leaves keeps it:
+its admitted older versions go from ClickHouse, while a Postgres head keeps every
+revision, which the journal holds until its horizon drops them. Each such version carries
+an entry of the erased name's earlier incarnation, which no reader holds. A thread keeps
+its row: the row carries removals for its title alone, the one text it derives from its
+turns, while its metadata and run are the thread's own. So a reached thread's title is
+blanked with its removals (`steps_labels._untitle_threads`): under the ClickHouse
+authority a newer version with no title is written first, a page of threads at a time,
+then the reached versions go; under the Postgres authority the head is blanked in place,
+in pages, whose publication carries that version, and once every publication that may
+still send a titled version read before the blanking has passed its lease, the reached
+versions of the projection go. The titler titles the thread again from the turns left if
+one of them falls within its window (`LOOM_CONVERSATION_TITLER_WINDOW_HOURS`) and enough
+of them are live (`LOOM_CONVERSATION_TITLER_MIN_TURNS`); an older thread stays untitled.
 
 Documents go last. A document whose latest version the plan admits goes through the
 document steps as a released hold's do (`hold_waits.run_page`), a page at a time, which
