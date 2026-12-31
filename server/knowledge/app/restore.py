@@ -20,11 +20,11 @@ the ordering and what it cannot take back in docs/architecture/failure-and-recov
 
 A restore removes the delete's retirement rows, so its audit row is what says the document
 was deleted in between: it holds the delete's time and the version the restore wrote. The
-row is filed under the name the document is stored under, as those retirement rows were,
-and a read at a record time between the two reads none of the passages stored under that
-name at the address (`server.knowledge.app.past_time`). The row is written and waited for
-before the first write, so no point at which the process stops leaves a restored document
-without it.
+row is filed under the target and names the name the document is stored under in its label,
+a document in the derived shadow by the shadow, and a read at a record time between the two
+reads none of the passages stored under that name at the address
+(`server.knowledge.app.past_time`). The row is written and waited for before the first
+write, so no point at which the process stops leaves a restored document without it.
 """
 
 from __future__ import annotations
@@ -141,17 +141,20 @@ async def handle_knowledge_restore(input: KnowledgeRestoreInput) -> KnowledgeRes
 
 async def _record(doc: DocumentRow, at: datetime, restored_version: int) -> None:
     """Write the restore's record: the delete's time, to the second, and the version the
-    restore writes the document back at. A record that cannot be written refuses the
-    restore, which has written nothing yet."""
+    restore writes the document back at. Filed under the target, as every knowledge write
+    is: a document stored in the derived shadow is named by its label alone
+    (`audit_label.subject_field`), which lists the row only to the label's readers. A
+    record that cannot be written refuses the restore, which has written nothing yet."""
+    target = naming.target_of(doc.namespace)
     try:
         await audit.emit_strict(
             RESTORE_EVENT,
             org=doc.org,
-            namespace=doc.namespace,
+            namespace=target,
             actor=writer_actor() or "-",
             subject={
                 "org": doc.org,
-                "namespace": doc.namespace,
+                "namespace": target,
                 "source_uri": doc.source_uri,
                 "revision": doc.revision,
                 "deleted_at": at.replace(tzinfo=UTC, microsecond=0).isoformat(),
@@ -238,7 +241,11 @@ async def _served_row(
     judged row that carries a removal entry its caller does not hold, a label set it does
     not read, or, while the removals are unread, any entry whose holder it does not hold,
     answers as an empty address does: no answer takes its doc_id or revision from it, and
-    nothing is restored. The shadow's read runs uncounted in the request (`documents._newest`)."""
+    nothing is restored. A person's kept version (`label_scope.holds_kept` over the row's
+    entries) that `scope` does not admit decides nothing: the shared version under the
+    other name is restored beside it, the pair a kept write leaves, and the answer is the
+    one the address gives with no kept version. The shadow's read runs uncounted in the
+    request (`documents._newest`)."""
     found = await asyncio.gather(
         *(
             documents_repo.get_one(org, name, uri, include_superseded=True, own_write=True)
@@ -249,6 +256,7 @@ async def _served_row(
         {"superseded_at": r.superseded_at, "version": r.version, "row": r}
         for r in found
         if r is not None
+        and (label_scope.admits(r, scope) or not label_scope.holds_kept(r.input_namespaces))
     ]
     judged = label_scope.judged_rows(heads, deleted_column="superseded_at")
     admitted: list[DocumentRow] = [j["row"] for j in judged if label_scope.admits(j["row"], scope)]

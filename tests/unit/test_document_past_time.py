@@ -410,13 +410,13 @@ def _restored(
     deleted_at: datetime | None,
     labels: Any = None,
     *,
-    namespace: str = NS,
     restored_version: int = 2000,
 ) -> str:
-    """The record `knowledge.restore` writes of a delete made at `deleted_at` of the
-    document stored under `namespace`, filed under that name, undone by the version
-    `restored_version`, with `labels` when the document is stored with one; with no
-    `deleted_at`, the record that names no delete time."""
+    """The record `knowledge.restore` writes of a delete made at `deleted_at`, filed under
+    the namespace and undone by the version `restored_version`, with `labels` when the
+    document is stored with one, which name the shadow for a document stored there; with
+    no `deleted_at`, the record that names no delete time."""
+    namespace = NS
     subject = {
         "org": ORG,
         "namespace": namespace,
@@ -437,7 +437,7 @@ def _restored(
 @pytest.mark.parametrize(
     ("scope", "in_second"),
     [
-        (_READS_SET, {"a.md", "b.md", "c.md", "f.md"}),
+        (_READS_SET, {"a.md", "b.md", "c.md"}),
         (_NO_SHADOW, {"a.md", "c.md"}),
         (_HIDES_REMOVAL, {"a.md"}),
         (_UNREAD, {"a.md"}),
@@ -452,11 +452,12 @@ async def test_a_restore_counts_below_precision_only_for_a_reader_served_its_rec
     stored with a label counts in `in_second`, the restores a search's `below_precision`
     counts across the namespace, for a reader whose label scope does not admit the
     label, when it does not count for one whose scope does, or when a record whose labels
-    cannot be read counts for anyone. Every record of the namespace still says its
-    document was deleted at the time asked (`absent`), whoever reads it: a hit of it is
-    left out. The record of a document stored in the derived shadow is filed under the
-    shadow's name, as `f.md`'s is: fails when it is read for a reader who may not read
-    the shadow, or when it is not read, under that name, for one who may."""
+    cannot be read counts for anyone. Every record of a document stored in the namespace
+    still says its document was deleted at the time asked (`absent`), whoever reads it: a
+    hit of it is left out. The record of a document stored in the derived shadow is filed
+    under the namespace and names the shadow in its label, as `b.md`'s does: fails when it
+    is read for a reader who may not read the shadow, or when it is not read, as the
+    shadow's, for one who may."""
     _scoped(monkeypatch, scope)
     k_s = utc_now().replace(microsecond=0, tzinfo=None) - timedelta(hours=1)
     ch = LocalCH(
@@ -466,15 +467,11 @@ async def test_a_restore_counts_below_precision_only_for_a_reader_served_its_rec
         _restored("c.md", k_s, [_REMOVED]),
         _restored("d.md", k_s, _SHADOW),
         _restored("e.md", k_s, [{"label_set_id": _READ_SET}]),
-        _restored("f.md", k_s, [_LABEL], namespace=_SHADOW),
     )
     restores = past_time._Restores(await past_store.restores_after(ORG, NS, 1000, k_s, ch=ch))
     assert restores.in_second == in_second
-    shadowed = {(_SHADOW, "f.md")} if scope is _READS_SET else set()
-    assert (
-        restores.absent
-        == {(NS, uri) for uri in ("a.md", "b.md", "c.md", "d.md", "e.md")} | shadowed
-    )
+    shadowed = {(_SHADOW, "b.md")} if scope is _READS_SET else set()
+    assert restores.absent == {(NS, uri) for uri in ("a.md", "c.md", "d.md", "e.md")} | shadowed
     assert not restores.cut and not restores.unrecorded
 
 
@@ -1338,7 +1335,7 @@ _RESTORES_AFTER = past_store.restores_after
 
 @needs_clickhouse
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
-async def test_a_restore_leaves_out_the_ingestions_stored_under_the_name_it_is_filed_under(
+async def test_a_restore_leaves_out_the_ingestions_stored_under_the_name_its_label_names(
     now: datetime, monkeypatch: pytest.MonkeyPatch, authority: str
 ) -> None:
     """The statements on the real tables, at three addresses that each hold an ingestion
@@ -1346,9 +1343,10 @@ async def test_a_restore_leaves_out_the_ingestions_stored_under_the_name_it_is_f
     asked by their chunks, under today's head stored under the namespace. At `URI` the
     namespace's document was deleted an hour before that time and restored since, at
     `_SHADOWED` the shadow's, and at `_IN_SECOND` the namespace's in the second asked: a
-    restore removes the delete's retirement rows, so only its record, filed under the name
-    the document is stored under, says that document was deleted then. At `URI` and
-    `_SHADOWED` a restore that recorded no delete time is filed under the namespace too.
+    restore removes the delete's retirement rows, so only its record, filed under the
+    namespace with the name the document is stored under in its label, says that document
+    was deleted then. At `URI` and `_SHADOWED` a restore that recorded no delete time, and
+    so names no label, is a record of the namespace's document too.
     Fails when, for a reader of the shadow, `knowledge.get` or the search's judging of its
     hits serves the ingestion of the document deleted then or leaves out the one under the
     other name, live then; when an answer that serves the shadow's passages carries the
@@ -1369,7 +1367,7 @@ async def test_a_restore_leaves_out_the_ingestions_stored_under_the_name_it_is_f
         _restored(URI, None, restored_version=k + 100),
         _chunk(_SHADOWED, k - 10, TODAYS, content="kept"),
         _in_shadow(_SHADOWED, k - 5, content="deleted then"),
-        _restored(_SHADOWED, deleted, [_LABEL], namespace=_SHADOW, restored_version=k + 100),
+        _restored(_SHADOWED, deleted, [_LABEL], restored_version=k + 100),
         _restored(_SHADOWED, None, restored_version=k + 100),
         _chunk(_IN_SECOND, k - 10, TODAYS, content="deleted in the second"),
         _in_shadow(_IN_SECOND, k - 5, content="shadowed too"),

@@ -5068,27 +5068,33 @@ tombstoned one included.
   caller is not served as none. `knowledge.restore` reads the newest row at the address
   under the target and under its shadow, whatever label columns each carries, and judges the
   address as `documents.label_split` does, before any answer names a row and again under the
-  claim: by the live rows under either name, a person's kept version among them, else by the
-  newest deleted one. It answers by the newest of those the request's label scope of the
-  target admits, and restores a deleted one under the name it is stored under, with its
-  label, its record filed there, the target's required suites holding it, the target's
-  erasures fencing it, and, for a copy the sync stored there, the target's registration of
-  its source deciding whether the copy now lives in the mirror. A deleted row is never
-  written back while a live document stands under the other name, such as the unlabelled
-  tombstone a labelled write left under the target beside its document in the shadow: a
-  caller the scope admits to that document is answered `live` with it. A judged row the
-  scope leaves out (a label set it does not read, a removal entry its caller does not hold,
-  or, while the removals are unread, any entry whose holder it does not hold) answers as an
-  empty address and takes nothing from the hidden row: `not_found`, or `purged` with the
-  cause, time and `doc_id` of the address's newest privacy record, which holds no label.
-  Nothing is restored, and a newer tombstone there over an older one the caller reads
-  answers so too. The audit row of a call that names a labelled row carries its label. The
-  target's read's bytes, and under the Postgres authority the statements its head takes,
-  would tell such a row from none, so the request holds its store figures back where the org
-  may hold a labelled row (`request_work.withhold_store_parts_in`), decided before the read;
-  the shadow's read runs uncounted. A head that a writer taking no claim stored at the
-  address since the call read it is answered as none, as a deleted one is, when the caller
-  is not served it: in the conflict of a guarded
+  claim: by the live rows under either name, else by the newest deleted one, leaving out
+  first a person's kept version the scope does not admit (`label_scope.holds_kept` over the
+  row's entries), as `Pair.others` leaves it out. It answers by the newest judged row the
+  request's label scope of the target admits, and restores a deleted one under the name it
+  is stored under, with its label, its record filed under the target with the label, which
+  names the shadow for a document stored there (`audit_label.subject_field`), so only the
+  label's readers list it, the target's required suites holding it, the target's erasures
+  fencing it, and, for a copy the sync stored there, the target's registration of its source
+  deciding whether the copy now lives in the mirror. A kept version so left out decides
+  nothing for a caller not on its kept side: the shared version under the other name is
+  restored beside it, the pair a kept write leaves, and the answer is the one the address
+  gives with no kept version. Past such a kept version, a deleted row is never written back
+  while a live document stands under the other name, such as the unlabelled tombstone a
+  labelled write left under the target beside its document in the shadow: a caller the scope
+  admits to that document is answered `live` with it. A judged row the scope leaves out (a
+  label set it does not read, a removal entry its caller does not hold, or, while the
+  removals are unread, any entry whose holder it does not hold) answers as an empty address
+  and takes nothing from the hidden row: `not_found`, or `purged` with the cause, time and
+  `doc_id` of the address's newest privacy record, which holds no label. Nothing is
+  restored, and a newer tombstone there over an older one the caller reads answers so too.
+  The audit row of a call that names a labelled row carries its label. The target's read's
+  bytes, and under the Postgres authority the statements its head takes, would tell such a
+  row from none, so the request holds its store figures back where the org may hold a
+  labelled row (`request_work.withhold_store_parts_in`), decided before the read; the
+  shadow's read runs uncounted. A head that a writer taking no claim stored at the address
+  since the call read it is answered as none, as a deleted one is, when the caller is not
+  served it: in the conflict of a guarded
   `knowledge.delete` or `knowledge.bulk_add` entry refused at commit, in a re-delete's
   answer when the address was written again meanwhile, and when a delete's read of the head
   under the claim finds it, where the delete, guarded or not, leaves that head and runs as
@@ -5353,6 +5359,12 @@ test fails any function under `server/` that calls `pair_of` without either.
   the key's procedure run ledger, its record and the summaries built from it rest on the
   shared version and stay as they are. Served the shared version, or none, they leave the
   kept version live.
+- **Restore.** `knowledge.restore` leaves out a kept version its caller is not served
+  (`label_scope.holds_kept` over the row's entries) before it judges the address, so a
+  person's live kept version does not keep any other reader from undoing a delete of the
+  shared document: the shared one is restored under the other name beside it, and the
+  answer is the one the address gives with no kept version. A caller served the kept
+  version is answered `live` with it, and nothing is restored.
 - **Cite.** A proposal or a correction item for the whole namespace may cite a shared
   document a person keeps a version of. `citations.first_unshared` reads the live row
   under both names whatever the request's scope admits, and refuses with 422

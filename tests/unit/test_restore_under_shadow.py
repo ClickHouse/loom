@@ -1,18 +1,22 @@
 """knowledge.restore judges an address under the target and its derived shadow, as a read
 of a document's address does (`documents.label_split`): the live rows under either name,
 else the newest deleted one, then the request's label scope of the target. A document a
-labelled write stored in the shadow is restored there when the caller may read it. A
-deleted row is never written back while a live document stands under the other name, and
-a judged row the caller may not read answers as an empty address does."""
+labelled write stored in the shadow is restored there when the caller may read it, and its
+record is filed under the target with the label. A deleted row is never written back while
+a live document stands under the other name, except beside a person's kept version the
+caller is not served, and a judged row the caller may not read answers as an empty address
+does."""
 
 from __future__ import annotations
 
+import asyncio
+import json
 from datetime import timedelta
 from typing import Any
 
 import pytest
 
-from server.core import label_scope
+from server.core import audit_label, label_scope
 from server.core.errors import PreconditionFailedError
 from server.core.label_scope import LabelScope
 from server.knowledge.app import restore
@@ -37,6 +41,8 @@ SET = 5
 # reads none of it.
 READS_SET = LabelScope(targets=("team",), shadows={SHADOW: (SET,)})
 LEAVES_SET_OUT = LabelScope(targets=("team",))
+# A person's kept entry: a row whose label holds it is that person's own version.
+KEPT = "user:pat@acme.example#kept"
 # A privacy record of an earlier document at the address: an empty address answers
 # `purged` with its doc_id.
 EARLIER_PURGE = Removal(
@@ -86,6 +92,19 @@ def _scope(monkeypatch: pytest.MonkeyPatch, scope: LabelScope) -> list[tuple[str
     return asked
 
 
+def _filed_under(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The namespace each restore record is filed under."""
+    names: list[str] = []
+    emit = restore.audit.emit_strict
+
+    async def emit_strict(event_type: str, *a: Any, namespace: str, **k: Any) -> None:
+        names.append(namespace)
+        await emit(event_type, *a, namespace=namespace, **k)
+
+    monkeypatch.setattr(restore.audit, "emit_strict", emit_strict)
+    return names
+
+
 def _watch_writes(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], list[bool]]:
     """The namespaces the erasure ledger is read for, and whether the admission each live
     insert takes names its row (`DocumentAdmission.admits`), as the store requires."""
@@ -112,12 +131,14 @@ def test_a_document_deleted_under_its_shadow_comes_back_there(
     """Fails when restore reads the target alone: a document deleted in the shadow answers
     `not_found`, or the older tombstone the labelled write left under the target is
     restored in its place. Restored, the row goes back under the shadow with its label,
-    the record is filed there with the label, the target's required suites admit it, and
-    the erasure ledger is read for the target, whose erasure reaches the shadow too."""
+    the record is filed under the target and names the shadow in its label alone, the
+    target's required suites admit it, and the erasure ledger is read for the target,
+    whose erasure reaches the shadow too."""
     w = _World(monkeypatch, None if target == "nothing" else _left_behind())
     w.shadow_reads = [_labelled()]
     asked = _scope(monkeypatch, READS_SET)
     ledger, admitted = _watch_writes(monkeypatch)
+    filed = _filed_under(monkeypatch)
     out = _restore()
     assert asked == [("team",)]
     assert (out.restored, out.doc_id, out.revision) == (True, "d9", 4)
@@ -127,9 +148,97 @@ def test_a_document_deleted_under_its_shadow_comes_back_there(
     assert admitted == [True]
     assert ledger and set(ledger) == {"team"}
     (record,) = w.records
-    assert (record["namespace"], record["revision"]) == (SHADOW, 4)
+    assert (filed, record["namespace"], record["revision"]) == (["team"], "team", 4)
     assert [(e["namespace"], e["label_set_id"]) for e in record["row_labels"]] == [(SHADOW, SET)]
+    assert SHADOW not in {v for k, v in record.items() if k != "row_labels"}
     assert w.unretired == [([41], _AT)] and w.notes == []
+
+
+def test_a_shadow_restore_record_is_listed_to_the_readers_of_its_label_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the record of a document restored in the shadow is filed under the
+    shadow, where no reader of the namespace's audit rows lists it, or under the target
+    without the document's label, which would list it to every reader of the namespace:
+    stored as the audit log stores it, a reader of the label is served it and a reader
+    whose scope leaves the label out is not."""
+    w = _World(monkeypatch, None)
+    w.shadow_reads = [_labelled()]
+    _scope(monkeypatch, READS_SET)
+    filed = _filed_under(monkeypatch)
+    assert _restore().restored
+    (record,) = w.records
+    stored = json.dumps(audit_label.stored_subject("acme", filed[0], record))
+    shown = {}
+    for name, reader in (("reads", READS_SET), ("leaves out", LEAVES_SET_OUT)):
+        _scope(monkeypatch, reader)
+        (shown[name],) = asyncio.run(audit_label.served("acme", [stored]))
+    assert (filed, shown) == (["team"], {"reads": True, "leaves out": False})
+
+
+@pytest.mark.parametrize("kept", ["none", "live beside it"])
+def test_a_shared_document_is_restored_beside_a_kept_version_its_caller_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, kept: str
+) -> None:
+    """Fails when another person's kept version, live in the shadow, keeps a caller who is
+    not on its kept side from undoing a delete of the shared document under the target, or
+    changes what that caller is answered: the shared document comes back under the target,
+    beside the kept version, as it does at an address with no kept version."""
+    _scope(monkeypatch, LEAVES_SET_OUT)
+    w = _World(monkeypatch, _doc())
+    if kept != "none":
+        w.shadow_reads = [_labelled(superseded_at=None, input_namespaces=[KEPT])]
+    filed = _filed_under(monkeypatch)
+    out = _restore()
+    assert (out.restored, out.reason, out.doc_id, out.revision) == (True, "", "d1", 3)
+    (row,) = w.inserted
+    assert (row["namespace"], row["doc_id"], row["superseded_at"], w.over) == (
+        "team",
+        "d1",
+        None,
+        [7],
+    )
+    (record,) = w.records
+    assert (filed, record["namespace"], record["row_labels"]) == (["team"], "team", [])
+    assert w.unretired == [([41], _AT)] and w.notes == []
+
+
+def test_the_kept_side_is_answered_live_with_its_kept_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a caller served the kept version, live in the shadow, has the shared
+    document restored beside it: that caller is answered `live` with the version it reads,
+    and nothing is written."""
+    _scope(monkeypatch, READS_SET)
+    w = _World(monkeypatch, _doc())
+    w.shadow_reads = [_labelled(superseded_at=None, input_namespaces=[KEPT])]
+    out = _restore()
+    assert (out.restored, out.reason, out.doc_id, out.revision) == (False, "live", "d9", 4)
+    assert (w.inserted, w.unretired, w.records) == ([], [], [])
+
+
+@pytest.mark.parametrize("scope", [READS_SET, LEAVES_SET_OUT], ids=["reads", "hidden"])
+def test_after_a_rollback_one_delete_of_both_names_restores_only_the_newer_document(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope
+) -> None:
+    """Fails when, after a rollback left a live document under each name and one delete
+    removed both, restore judges the address by the rows its caller reads: the shadow's
+    tombstone is the newer row, so a reader of its label has the shadow's document
+    restored there, and a caller whose scope leaves the label out is answered as an empty
+    address, the target's older document not brought back."""
+    _scope(monkeypatch, scope)
+    empty = _World(monkeypatch, None)
+    nothing = _restore()
+    w = _World(monkeypatch, _doc(version=8))
+    w.shadow_reads = [_labelled()]
+    out = _restore()
+    if scope is READS_SET:
+        assert (out.restored, out.doc_id, out.revision) == (True, "d9", 4)
+        (row,) = w.inserted
+        assert (row["namespace"], row["doc_id"], w.over) == (SHADOW, "d9", [9])
+    else:
+        assert (out, w.notes, out.reason) == (nothing, empty.notes, "not_found")
+        assert (w.inserted, w.unretired, w.records) == ([], [], [])
 
 
 @pytest.mark.parametrize("records", ["no record", "another document's record"])

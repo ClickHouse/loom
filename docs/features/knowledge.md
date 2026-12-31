@@ -12816,13 +12816,18 @@ deferred answers nothing: the document restores as any deleted one
 ([decision lineage](../architecture/decision-lineage.md#purge)).
 
 A document a labelled write stored is restored with its label, for a caller the label
-admits. A document whose label leaves the caller out answers as an empty address and
-takes nothing from its row: `not_found`, or `purged` with the cause, time and `doc_id` of
-the address's newest privacy record. The address holds one document whatever its label:
-a deleted version is not restored while another version is live there, which answers
-`live`, or as an empty address when its label leaves the caller out, and a version
-deleted after it, whose label leaves the caller out, keeps an earlier deleted one from
-coming back ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
+admits, and its audit row carries the label, so only the label's readers list it. A
+document whose label leaves the caller out answers as an empty address and takes nothing
+from its row: `not_found`, or `purged` with the cause, time and `doc_id` of the address's
+newest privacy record. The address holds one document whatever its label: a deleted
+version is not restored while another version is live there, which answers `live`, or as
+an empty address when its label leaves the caller out, and a version deleted after it,
+whose label leaves the caller out, keeps an earlier deleted one from coming back
+([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). Another
+person's kept version of the document is no such version: the shared document is restored
+beside it and answered as at an address with no kept version, and the person who keeps it
+is answered `live` with it ([kept
+versions](../architecture/labels.md#kept-versions-and-sharing)).
 
 Under the Postgres authority a delete that a restore of ClickHouse older than the restore
 horizon brought back has no text left in either store, so it answers `not_restorable`

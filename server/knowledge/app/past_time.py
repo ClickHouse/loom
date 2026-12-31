@@ -10,7 +10,7 @@ since answers the passages of then with today's title, description, tags and met
 
 What such a read never returns: a chunk an erasure stamped, a document an unfinished
 erasure may cover (the ledger fence), an ingestion of a document a restore's record says
-was deleted at the time asked, stored under the name the record is filed under, a
+was deleted at the time asked, stored under the name the record's label names, a
 mirrored or companion copy, a copy of an assigned source nobody verified within the bound
 or a document of a native source withheld past its deletion bound (`copy_freshness`: it
 is withheld now, whatever it served then), or the original file. It stores, caches and
@@ -226,13 +226,13 @@ async def _fenced(org: str, namespace: str, user_id: str, oldest: datetime) -> b
 
 
 class _Restores:
-    """The restores recorded after a time under the names a read at a past time takes
-    chunks from (`store.restores_after`)."""
+    """The restores recorded after a time of documents stored under the names a read at a
+    past time takes chunks from (`store.restores_after`)."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         # Each document, as (namespace, source_uri), a restore's record says was deleted at
-        # the time asked. A record is filed under the name its document is stored under,
-        # so the ingestions of the address under another name stay live.
+        # the time asked, by the name its label says the document is stored under, so the
+        # ingestions of the address under another name stay live.
         self.absent = frozenset(
             (str(r["namespace"]), str(r["source_uri"])) for r in rows if int(r["absent"])
         )
