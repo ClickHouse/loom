@@ -1508,8 +1508,9 @@ The other labelled tables follow the same placement:
   caller reads tombstones every author's live row of the old edge, not only the caller's
   (`upstream_settle._repoint`), under a label state read whole too; `memory.move` makes the
   opposite choice and keeps an edge while a row at the old key rests on it, one its caller
-  cannot read included (`move._old_key_held`). Each name's line of a row is ended under its
-  own name alone (`upstream.standing_lines`): a version there that no read serves, a delete
+  cannot read included (`move._old_key_held`).
+- Each name's line of a row is ended under its own name alone
+  (`upstream.standing_lines`): a version there that no read serves, a delete
   or a status such as a same-key supersession's or a move's, is judged where it lands in
   the row's versions. One that lands while the row's newest version under the other name is
   alive at its stamp is replaced by a copy of that alive version. The copy keeps the ending
@@ -5142,10 +5143,11 @@ tombstoned one included.
   records every set its label scopes admit. A head the request is not served there answers
   as an address that holds nothing and costs, as in `knowledge.get`, the statements such an
   address costs under the ClickHouse authority, and under the Postgres authority the
-  confirm and purge reads sent for a head in its state. A document write's prior and
-  compare read the head under the name the write lands in, under the claim: that head also
-  carries the document's sticky columns, original, marks and reusable chunks, which a write
-  under the other name does not inherit. A head there the caller is not served is written
+  confirm and purge reads sent for a head in its state.
+- **Document writes.** A document write's prior and compare read the head under the name
+  the write lands in, under the claim. That head also carries the document's sticky
+  columns, original, marks and reusable chunks, which a write under the other name does
+  not inherit. A head there the caller is not served is written
   over as none: the write settles, is judged, inherits and answers as over no document, and
   under the claim the head is removed unserved before the row is stored. Its revision still
   numbers the write's, as the side tables of a document are keyed by revision. A live
