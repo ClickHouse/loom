@@ -554,12 +554,8 @@ async def count_sections(
         found["unpin"] = unpin
     # No write is offered: neither the write targets of an id nor a hash is read.
     shown = sorted({f.memory_id for s in found.values() for f in s.listed})
-    revisions = (
-        await revisions_for(
-            org, ns, [{"memory_id": i} for i in shown], scope=request_scope(), hashes=False
-        )
-        if shown
-        else {}
+    revisions = await revisions_for(
+        org, ns, [{"memory_id": i} for i in shown], scope=request_scope(), hashes=False
     )
     for name, section in found.items():
         out[name] = (len(_shown(ns, section, revisions)), section.unavailable)
@@ -794,9 +790,9 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
     in them, that are served facts now and not pinned: a proposal, a rejected or a
     deleted fact is no candidate. Most days first, then most readers, then by id. The
     days come from the served-read log and the readers from the read record, which
-    names a key: a key one live row holds counts for that row, and a key several rows
-    hold counts for none. With the read record not counted, the section lists the facts
-    of the day rule alone and says so in `partial`."""
+    names a key: a key one fact holds counts for that fact, and a key several facts hold
+    counts for none. With the read record not counted, the section lists the facts of
+    the day rule alone and says so in `partial`."""
     cap = store.SCAN_CAP
     served, broad = await asyncio.gather(
         store.served_days(

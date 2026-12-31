@@ -30547,7 +30547,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       at a key a failed run names once for each identity that holds it; N-1 listed a fact
       and its kept version twice. N's `pin` section counts the readers of a key that a
       shared row and its kept version hold for that fact, and lists it when they reach the
-      breadth rule; N-1 counted them for no row and gave the fact null `readers`. N's
+      breadth rule; N-1 counted them for no row, so a fact that qualified by its readers
+      alone was neither listed nor counted by its pass. N's
       pass reads the revisions of the facts a step's sections list, one read for a step
       whose sections list any, and counts the findings the answer shows. N-1 counted the
       facts the sections found, those the answer leaves out included, so its pass row can

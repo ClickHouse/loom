@@ -3637,19 +3637,23 @@ async def test_the_pass_counts_the_findings_the_status_lists(
     assert counted == {section: (len(keys), "")}
 
 
-async def test_a_step_whose_sections_list_nothing_reads_no_revision(
+async def test_a_step_whose_sections_list_nothing_sends_no_revision_statement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the pass reads revisions for a step whose sections list no fact: the
-    read names no row, and a pass over an empty namespace sends no statement for it."""
+    """Fails when the pass sends a statement to read revisions for a step whose sections
+    list no fact, or more than the one statement for a step that lists one: the pass
+    reads neither a hash nor the write targets of an id."""
+    from tests.unit.ch_fake import RecordingCH
+
+    ch = RecordingCH(strict=False)
+
+    def real_reads() -> None:
+        # `_store` answers the revision read from its lists; this test sends it.
+        monkeypatch.setattr(curator_status, "revisions_for", finding_evidence.revisions_for)
+        monkeypatch.setattr(reads, "_default_client", lambda: ch)
+
     _store(monkeypatch, pinned=[(1, 40)], used={1: 1}, labelled=True)
-    asked: list[list[str]] = []
-
-    async def revisions_for(org: str, ns: str, samples: Any, **_: Any) -> dict[str, Any]:
-        asked.append([s["memory_id"] for s in samples])
-        return {}
-
-    monkeypatch.setattr(curator_status, "revisions_for", revisions_for)
+    real_reads()
     counted: dict[str, tuple[int, str]] = {}
     for sections in codes.PASS_STEPS:
         counted |= await curator_status.count_sections(ORG, NS, sections, 20)
@@ -3659,7 +3663,14 @@ async def test_a_step_whose_sections_list_nothing_reads_no_revision(
         "pin": (0, ""),
         "unpin": (0, ""),
     }
-    assert asked == []
+    assert ch.calls == []
+
+    _store(monkeypatch, rows=[_row(1, "harmful")], harmed=[(1, 2)])
+    real_reads()
+    # The recording client holds no row, so the harm report is no longer live.
+    assert await curator_status.count_sections(ORG, NS, ("flagged",), 20) == {"flagged": (0, "")}
+    (sent,) = ch.calls
+    assert "FROM loom.memory FINAL" in sent.sql and sent.params["ids"] == [_id(1)]
 
 
 async def test_a_copy_the_report_does_not_read_neither_hides_nor_counts_a_fact(
