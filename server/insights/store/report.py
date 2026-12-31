@@ -5,8 +5,10 @@ values."""
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Final
+from typing import Any, Final
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.insights.domain import doc_sets
 from server.insights.domain.report import Field, Filter, Report, Value
 from server.memory.domain.decision_schema import TAGS_WITHOUT_VALUE_SQL
@@ -18,14 +20,14 @@ from server.memory.domain.decision_schema import TAGS_WITHOUT_VALUE_SQL
 _READ_AS: Final[Mapping[str, Mapping[str, str]]] = {"memory": {"tags": TAGS_WITHOUT_VALUE_SQL}}
 
 
-def _bind(params: dict[str, Value], value: Value) -> str:
+def _bind(params: dict[str, Any], value: Value) -> str:
     name = f"p{len(params)}"
     params[name] = value
     kind = "String" if isinstance(value, str) else "Int64" if isinstance(value, int) else "Float64"
     return f"{{{name}:{kind}}}"
 
 
-def _filter(params: dict[str, Value], read_as: Mapping[str, str], condition: Filter) -> str:
+def _filter(params: dict[str, Any], read_as: Mapping[str, str], condition: Filter) -> str:
     test = f"{read_as.get(condition.column, condition.column)} {condition.op}"
     if not condition.values:
         return test
@@ -34,7 +36,7 @@ def _filter(params: dict[str, Value], read_as: Mapping[str, str], condition: Fil
 
 
 def _field(
-    params: dict[str, Value], slots: dict[str, str], read_as: Mapping[str, str], field: Field
+    params: dict[str, Any], slots: dict[str, str], read_as: Mapping[str, str], field: Field
 ) -> str:
     if field.cases:
         # A set has six columns: its subquery selects the one a member is matched by.
@@ -50,10 +52,16 @@ def _field(
     return expression
 
 
-def statement(report: Report, db: str, org: str, namespace: str) -> tuple[str, dict[str, Value]]:
+def statement(
+    report: Report, db: str, org: str, namespace: str, label: LabelScope | None = None
+) -> tuple[str, dict[str, Any]]:
     """Each catalog read carries its own tenant and liveness filters. Only
-    document sets resolved for this request can be read without those filters."""
-    params: dict[str, Value] = {}
+    document sets resolved for this request can be read without those filters. A
+    table whose own rows carry the label columns is read only under `label`, the
+    caller's scope over the namespace's own rows, as its whole namespace condition
+    (`label_scope.namespaces_sql`), which the forced `FINAL` applies to each key's
+    newest version."""
+    params: dict[str, Any] = {}
     slots = doc_sets.slots(report.sets)
     if report.compare:
         counts = [
@@ -65,8 +73,15 @@ def statement(report: Report, db: str, org: str, namespace: str) -> tuple[str, d
     read_as = _READ_AS.get(report.table.name, {}) if report.table else {}
     if table := report.table:
         source = f"{db}.{table.name}"
-        where.extend(["org = {tenant:String}", "namespace = {scope:String}"])
-        params.update(tenant=org, scope=namespace)
+        where.append("org = {tenant:String}")
+        params["tenant"] = org
+        if table.labels == "head":
+            if label is None:
+                raise ValueError(f"{table.name} is read only under the caller's label scope")
+            where.append(label_scope.namespaces_sql(label, params))
+        else:
+            where.append("namespace = {scope:String}")
+            params["scope"] = namespace
         if table.removed_at:
             source += " FINAL"
             where.append(table.live)

@@ -122,6 +122,8 @@ _BASES = (
     "deep_evidence",
     "source_bodies",
     "evidence_support",
+    # the namespace's event refs, read beside the heads that hide them
+    "event_refs.reads",
 )
 
 
@@ -193,7 +195,7 @@ async def _duplicate_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.canonical_rows_by_ids(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch)
     await M.superseded_successors(ORG, rows[:1], scope=WHOLE_NAMESPACE, ch=ch)
     await M.successor_ids(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch)
-    await M.live_ids_in_scope(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch)
+    await M.read_ids_in_scope(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch)
 
 
 def _under_forms(drive: Drive) -> Drive:

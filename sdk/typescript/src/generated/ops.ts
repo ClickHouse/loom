@@ -28584,6 +28584,7 @@ export interface OrgEmbeddingEndpointOutput {
   admitted_host?: string;
   admitted_private?: boolean;
   note?: string;
+  generation?: number;
   updated_by?: string;
   updated_at?: string | null;
 }
@@ -29140,6 +29141,7 @@ export interface OrgSetEmbeddingEndpointInput {
   api_key?: string | null;
   fallback_to_deployment?: boolean;
   concurrency?: number;
+  expected_generation?: number | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -29382,7 +29384,7 @@ export interface PersonRemoveOutput {
   grants_revoked: number;
   /** The person's own namespaces released: owner, contact email and password cleared and the row deactivated, so the name stays taken. */
   released: string[];
-  /** The person's own namespaces the first erasure covers: the account namespace named after them, the namespace Loom provisioned for them (`personal-…`) and the… */
+  /** The person's own namespaces erased: the account namespace named after them, the namespace Loom provisioned for them (`personal-…`), the one single sign-on gave… */
   erased_namespaces: string[];
   /** The shared namespaces the person owns, which stay the org's under their name as owner until an org admin gives each another (namespace.register owner_email). */
   shared_owned: string[];
@@ -35488,7 +35490,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.retention", group: "org", method: "retention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.scim.issue", group: "org", method: "scimIssue", idempotent: false, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
   { name: "org.scim.revoke", group: "org", method: "scimRevoke", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
-  { name: "org.set_embedding_endpoint", group: "org", method: "setEmbeddingEndpoint", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "org.set_embedding_endpoint", group: "org", method: "setEmbeddingEndpoint", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false, appliedFields: {"expected_generation": "generation", "audience": "audience"} },
   { name: "org.set_identity_source", group: "org", method: "setIdentitySource", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "org.set_inherited_ontology", group: "org", method: "setInheritedOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.set_model_calls", group: "org", method: "setModelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },

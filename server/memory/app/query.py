@@ -17,7 +17,7 @@ from typing import Any, Final, Literal, NamedTuple, TypedDict
 
 from fastapi import HTTPException
 
-from server.auth.context import current_auth
+from server.auth.context import caller_in, current_auth
 from server.core import (
     audit_label,
     label_scope,
@@ -36,7 +36,6 @@ from server.core.errors import ValidationError
 from server.core.logging_config import log_value
 from server.core.past_time import Instants
 from server.core.per_item_scope import OwnKept
-from server.core.principals import subject_in
 from server.core.read_envelope import Applied, Coverage, continues
 from server.core.secrets_at_rest import open_sealed, seal_handle
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
@@ -1310,11 +1309,8 @@ def _mirror_scope(input: MemoryListInput) -> tuple[str, str, str]:
     tell how many rows they matched, refused ones included. A field at its default
     chooses as an unsent one does, so a build that adds a field with a default reads the
     cursors of the build before it, and they read its own."""
-    auth = current_auth()
     chosen = input.model_dump(mode="json", exclude=set(_UNBOUND_FIELDS), exclude_defaults=True)
-    # The caller as the org spells it: in another org an operator is `platform:<subject>`.
-    caller = subject_in(auth, input.org) if auth else ""
-    return ("memory.list mirror", caller, filters_digest(chosen))
+    return ("memory.list mirror", caller_in(input.org), filters_digest(chosen))
 
 
 def _mirror_cursor(input: MemoryListInput, position: int) -> str:
@@ -2088,7 +2084,8 @@ async def _bulk_get(input: MemoryBulkGetInput) -> MemoryBulkGetOutput:
 async def handle_memory_statuses(input: MemoryStatusesInput) -> MemoryStatusesOutput:
     """memory.statuses: each id's current status in the namespace, inside the request's
     read scope. An id that is not a UUID, or that the namespace does not hold, is left
-    out, as one the caller may not read is."""
+    out, as one the caller may not read is. A superseded row names its successor's id only
+    while the caller reads that row (`shown_successors`), as memory.get does."""
     import server.memory.store as memory_repo
 
     ids: list[str] = []
@@ -2100,10 +2097,16 @@ async def handle_memory_statuses(input: MemoryStatusesInput) -> MemoryStatusesOu
     ids = list(dict.fromkeys(ids))  # an id asked twice is read once
     if not ids:
         return MemoryStatusesOutput()
-    rows = await memory_repo.statuses_by_ids(
-        input.org, input.namespace, ids, scope=request_scope(), ch=get_client()
-    )
-    return MemoryStatusesOutput(rows=[MemoryStatus(**r) for r in rows])
+    rows = [
+        MemoryStatus(**r)
+        for r in await memory_repo.statuses_by_ids(
+            input.org, input.namespace, ids, scope=request_scope(), ch=get_client()
+        )
+    ]
+    shown = await shown_successors(input.org, input.namespace, rows)
+    for r in rows:
+        r.superseded_by = shown[r.memory_id]
+    return MemoryStatusesOutput(rows=rows)
 
 
 async def handle_memory_keys(input: MemoryKeysInput) -> MemoryKeysOutput:

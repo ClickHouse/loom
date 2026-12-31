@@ -514,7 +514,9 @@ async def _replaced_effects(
     if not links.effects:
         return
     try:
-        r = await link_effects.write_effects(org, links.effects, actor=marks.WORKER_ACTOR)
+        r = await link_effects.write_effects(
+            org, links.effects, actor=marks.WORKER_ACTOR, judged=False
+        )
     except Exception as e:  # noqa: BLE001 — the links leg closes them later
         result.failed(f"reconcile {org} replaced: {caller_text(e)}", e, f"{org}:reconcile")
         return

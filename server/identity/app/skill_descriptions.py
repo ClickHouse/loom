@@ -32,6 +32,7 @@ from server.identity.domain.skill_drafts import by_skill
 from server.identity.domain.skill_format import Note, listing_description
 from server.identity.domain.skill_state import NEVER_DECIDE, VOIDING, fold
 from server.identity.store import skills as repo
+from server.llm import embedding_route
 from server.memory.app.embedder_calibration import resolve_calibration
 from server.observability import degradations
 from server.observability.otel import traced
@@ -64,13 +65,15 @@ async def _served_peers(org: str, namespace: str, self_name: str) -> list[Listed
 
 
 async def _similarities(
-    draft_shown: str, peers: Sequence[ListedSkill]
+    org: str, namespace: str, draft_shown: str, peers: Sequence[ListedSkill]
 ) -> dict[ListedSkill, float] | None:
     """Cosine similarity of `draft_shown` against each peer's listing description, or None
-    if the embedder fails or times out."""
+    if the embedder fails or times out. The call carries `namespace`'s skill descriptions,
+    the draft and the public built-in ones, so the org's embedding route judges it as text
+    stored in `namespace`."""
     texts = [draft_shown, *(listing_description(p.description) for p in peers)]
     try:
-        with traced("skills.description_embed"):
+        with traced("skills.description_embed"), embedding_route.storing(org, namespace):
             embedder = get_embedder()
             vectors = await asyncio.wait_for(
                 embedder.embed_many(await fit_inputs(embedder, texts, path="memory")),
@@ -114,7 +117,7 @@ async def close_description_findings(
         calibration = await resolve_calibration(org, target_of(namespace))
         if calibration is not None and calibration.instruction_close_threshold > 0:
             threshold = calibration.instruction_close_threshold
-            close_scores = await _similarities(draft_shown, unmatched)
+            close_scores = await _similarities(org, namespace, draft_shown, unmatched)
     return description_findings(
         namespace,
         name,

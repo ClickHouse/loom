@@ -679,7 +679,9 @@ def test_the_journal_files() -> None:
         "543_derived_facts_content_sha256.sql",
         "544_ledger_call_tag.sql",
         "545_sso_links_by_org.sql",
-        "546_sql_views_high_row_tags.sql",
+        "546_content_batch_logs_org.sql",
+        "547_worker_status_next_wait.sql",
+        "548_sql_views_high_row_tags.sql",
     ]
 
 

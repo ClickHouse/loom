@@ -924,15 +924,18 @@ release decides.
 
 ### Removal records
 
-`loom.document_removals` holds one record per address and removal: the address and the
-sha256 of it, the document's `doc_id`, the kind (`privacy` or `restorable`), the cause,
-the state, the source's name, the item's type and time, the numbers of the holds that
-deferred it, the change, rule and pass that wrote it, how the removal was decided
-(below), and on a privacy record written `removed` the version of the head its removal
-read (`removed_version`; 0 when it read none, and on every other record). A record a
-hold's release marks `removed` over a deleted head holds that head's version when the
-head carries the document the record names; with no head, or a head of another document,
-it keeps what it held. No title and no text. After a restore, `loom reconcile` compares a
+`loom.document_removals` holds one record per address and removal, filed under the name
+its document is stored under: a namespace, or for a labelled document its derived shadow,
+where the removal's tombstone, the purge and a Postgres head of the document are, so the
+purge, a delivery's and a reconcile's check and the deleted list read it there. It holds
+the address and the sha256 of it, the document's `doc_id`, the kind (`privacy` or
+`restorable`), the cause, the state, the source's name, the item's type and time, the
+numbers of the holds that deferred it, the change, rule and pass that wrote it, how the
+removal was decided (below), and on a privacy record written `removed` the version of the
+head its removal read (`removed_version`; 0 when it read none, and on every other
+record). A record a hold's release marks `removed` over a deleted head holds that head's
+version when the head carries the document the record names; with no head, or a head of
+another document, it keeps what it held. No title and no text. After a restore, `loom reconcile` compares a
 document head with that version
 ([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)). A record
 moves `candidate` to `removed` to `purged`, `candidate` to `cancelled`, and from an open
@@ -1348,6 +1351,18 @@ the key, or a row the caller's labels leave out, changes neither the departure n
 successor, nor whether the successor's key is read. A scope that does not resolve, or a
 namespace without the grant, reads no state.
 
+A caller narrowed to a user or a session holds its request's store figures back
+(`request_work.withhold_store_parts`) before a namespace's decision reads, decided by the
+scope alone, whatever the reads find. Its `Server-Timing` and ledger row carry no `ch` or
+`pg` figures, and `cost.summary` counts its compute only for an org admin. A write judges
+liveness over every user's rows at the keys, so the rows and bytes of the ladder, its
+state statement and the moves read grow with another user's rows there. That read decides
+the answer and the state a linked key's edge stores, so it is counted work, not private
+work. A view or a state of a decision (`reader_view`, `reader_states`) reads the key's
+records whoever wrote them, so their rows and bytes grow with another user's record at
+the key. A caller that reads the whole namespace, in an org that holds no labelled row,
+keeps its figures.
+
 Two reads find what changed in a namespace at the cost of its change rate, whatever number
 of its keys a caller follows:
 
@@ -1406,21 +1421,26 @@ authority bounds what retires.
 
 When a call changes a decision (a key it superseded, its own key when the claims digest
 moved, or the outcome digest on `decision.outcome`), the answer names the documents that
-rest on it (`server/knowledge/app/resting_documents.py`): one prefix read of
-`loom.document_link_targets` for the keys, up to 1,000 documents in (namespace,
-source_uri) order; of those, the ones `link_targets.readable_rows` lets the caller know
-of; then their heads (`link_targets.document_heads`, no title or text, following the
-Postgres document authority), which decide the live ones and the count; then the titles
-of the ones listed, at most 20, and, where a field class is hidden from the request, the
-item values those titles are masked by. The checks of `readable_rows` and their
-withheld-copies reads count in no part of the request (`item_links_read.uncounted`) and
-keep what a check notes only for a namespace with a document kept, so a document the
-caller may not read changes none of those checks' figures, no audit row and no recorded
-check. The prefix read (`document_links.resting_pages`) is counted work over the edges of
-every document, one the caller may not read too. A listed document the titles read no
-longer finds is named by its source_uri, so the list and the count agree. A readable
-document past the first 1,000 is neither listed nor counted. `memory.backlinks` answers
-the same list for a decision key, up to its `limit`.
+rest on it (`server/knowledge/app/resting_documents.py`). Reads of
+`loom.document_link_targets` for the keys take the documents in (namespace, source_uri)
+order, 1,000 rows, then twice as many each time up to 10,000, each from the last document
+the one before took, until they hold 1,000 documents that `link_targets.readable_rows`
+lets the caller know of, or the rows end. A document the caller may not read takes no
+place among those 1,000. Each read compares its cursor column by column and reads the
+rows of the keys past it, in whole granules of each part, every version and ended edge
+included; for R documents resting on the keys, the reads number at most
+5 + ⌊(R − 15,000)/10,000⌋. Their rows include documents the caller may not read, so
+these reads, and the checks and withheld-copies reads of what they found, count in no part
+of the request (`item_links_read.uncounted`). A check keeps what it notes only for a
+namespace with a document kept. The heads of the documents kept
+(`link_targets.document_heads`, no title or text, following the Postgres document
+authority) decide the live ones and the count. Then the titles of the ones listed are
+read, at most 20, and, where a field class is hidden from the request, the item values
+those titles are masked by. The heads, titles and masking count as the caller's own work,
+so a document the caller may not read changes no figure of the request. A listed document
+the titles read no longer finds is named by its source_uri, so the list and the count
+agree. A readable document past the first 1,000 is neither listed nor counted.
+`memory.backlinks` answers the same list for a decision key, up to its `limit`.
 
 A call that revises its own key's claims stores them with the record, so the same call
 sent again after a later step failed finds them stored and names none of the documents
@@ -1567,15 +1587,21 @@ out where the version's record is composed, before a tag is built from it
 (`decisions.restated`): a value of the record an outcome or a correction replaces, of the
 proposal an accept writes, of the record a narrowing copies (`copy_version`) and of the
 current record a version a source states takes its scope from, as the current version, a
-history one or a proposal. The version stores that field `absent` and the record it
-supersedes keeps the value, so the write answers no refusal for a field its caller did not
-send, and a row whose write builds a success, failure or category tag (`decision.record`,
-`decision.outcome`, a version a source states) carries none of a value its record leaves
-out; a correction, an accept and a narrowing's copy keep those tags of the row they read.
-A value the write sets itself is judged as a record write's, before the row is written
-(`decisions.check_values`), so one a field refuses stores neither row nor record. A
-history version's record is checked before the version said before it is closed, so a
-refused one closes none.
+history one or a proposal. A kept value is told from a sent one by its field's name, never by
+comparing it with the stored one: each write names the fields its caller set, so a value it
+keeps in another form than the stored one (a text stripped, a person read back, the
+alternatives cleaned) is left out all the same, and a sent value equal to the stored one is
+judged. The version stores that field `absent` and the record it supersedes keeps the value,
+so the write answers no refusal for a field its caller did not send, and a row whose write
+builds a success, failure or category tag (`decision.record`, `decision.outcome`, a version a
+source states) carries none of a value its record leaves out; a correction, an accept and a
+narrowing's copy keep those tags of the row they read. A value the write sets itself is judged
+as a record write's, before the row is written (`decisions.check_values`), so one a field
+refuses stores neither row nor record. `decision.record` judges the values its people step
+does not set before that step, which can call a model, so a call refused for one of them pays
+for no model call. A success or failure tag is built only for a `success` that is a boolean,
+as every read of a decision takes its verdict. A history version's record is checked before
+the version said before it is closed, so a refused one closes none.
 
 The extractor calls `handle_decision_record` with an internal `people` keyword, never a
 wire field: it stores the people its quotes passed as given, with no evidence check or
