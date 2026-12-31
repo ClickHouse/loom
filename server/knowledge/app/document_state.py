@@ -142,19 +142,47 @@ class RemovalEvent(NamedTuple):
 
 
 async def removal_events(
-    org: str, namespace: str, deleted_at: Mapping[tuple[str, str], datetime]
+    org: str,
+    namespace: str,
+    deleted_at: Mapping[tuple[str, str], datetime],
+    *,
+    until: Mapping[tuple[str, str], datetime] | None = None,
 ) -> dict[tuple[str, str], RemovalEvent]:
     """The move, else the newest delete or bulk delete, that counts for each deleted row's
     tombstone at `deleted_at[(name, address)]`, `name` being `namespace` or its derived
     shadow (`deletions.removal_events`): the delete rows of `namespace`, which tell of the
-    address under both names, and each move's own row, written where the documents went,
-    that names `name` as where they came from. A row with none is absent."""
+    address under both names, each before the key's time in `until` when it has one, and
+    each move's own row, written where the documents went, that names `name` as where they
+    came from. Only an audit row whose labels the current request is served counts
+    (`audit_label.served_labels`); a row with none is absent, and so is one whose
+    candidates carry more than `deletions.LABEL_SETS_MAX` label sets, for every caller."""
+    from server.core import audit_label
     from server.knowledge.store import deletions
 
-    rows = await deletions.removal_events(org, namespace, deleted_at)
-    return {
-        (str(r["doc_namespace"]), str(r["source_uri"])): RemovalEvent(
+    found = await deletions.removal_events(org, namespace, deleted_at, until=until)
+    sets: dict[tuple[str, str], int] = {}
+    for r in found:
+        key = (str(r["doc_namespace"]), str(r["source_uri"]))
+        sets[key] = sets.get(key, 0) + 1
+    rows = [
+        r
+        for r in found
+        if sets[(str(r["doc_namespace"]), str(r["source_uri"]))] <= deletions.LABEL_SETS_MAX
+    ]
+    shown = await audit_label.served_labels(org, (str(r["labels"]) for r in rows))
+    out: dict[tuple[str, str], RemovalEvent] = {}
+    for r in rows:
+        if str(r["labels"]) not in shown:
+            continue  # as for no such row
+        key = (str(r["doc_namespace"]), str(r["source_uri"]))
+        event = RemovalEvent(
             str(r["event_type"]), str(r["actor"]), as_aware_utc(r["ts"]), str(r["moved_to"])
         )
-        for r in rows
-    }
+        if (held := out.get(key)) is None or _rank(event) > _rank(held):
+            out[key] = event
+    return out
+
+
+def _rank(event: RemovalEvent) -> tuple[bool, datetime]:
+    """A move first, then the newest, as the statement ranks the rows of one label set."""
+    return event.event_type == "knowledge.move", event.ts

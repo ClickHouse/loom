@@ -152,8 +152,13 @@ def _events(deleted_at: dict[str, datetime]) -> dict[str, tuple[str, str, str]]:
 
 def _row_events(
     deleted_at: dict[tuple[str, str], datetime],
+    until: dict[tuple[str, str], datetime] | None = None,
 ) -> dict[tuple[str, str], tuple[str, str, str]]:
-    rows = asyncio.run(deletions.removal_events("acme", "team", deleted_at, ch=LocalCH(*_ROWS)))
+    """Each key's event, of the rows here, which carry no label: one label set a key."""
+    rows = asyncio.run(
+        deletions.removal_events("acme", "team", deleted_at, until=until, ch=LocalCH(*_ROWS))
+    )
+    assert all(r["labels"] == "" for r in rows)
     return {
         (r["doc_namespace"], r["source_uri"]): (r["event_type"], r["actor"], r["moved_to"])
         for r in rows
@@ -278,3 +283,75 @@ def test_each_row_at_an_address_reads_its_own_tombstones_event_and_only_its_own_
     assert _events({"x.md": _T + timedelta(hours=2)}) == {
         "x.md": ("knowledge.delete", "human:ana", "")
     }
+
+
+def test_a_delete_row_counts_for_a_key_only_before_its_bound() -> None:
+    """Fails when `until` does not bound a key's delete rows, or bounds its move: a delete
+    row at a key's bound counts for none and one a millisecond before it counts, a move
+    past its key's bound still counts, and a key with no bound reads as before."""
+    shadow = "team~derived"
+    at = {
+        ("team", "x.md"): _T + timedelta(hours=2, minutes=10),
+        ("team", "y.md"): _T + timedelta(hours=2, minutes=20),
+    }
+    bound = {
+        ("team", "x.md"): _T + timedelta(hours=2, minutes=10),
+        ("team", "y.md"): _T + timedelta(hours=2, minutes=30),
+    }
+    assert _row_events(at, bound) == {("team", "y.md"): _MOVED}
+    # A row before the bound still counts.
+    later = {("team", "x.md"): _T + timedelta(hours=2, minutes=10, milliseconds=1)}
+    assert _row_events({("team", "x.md"): at["team", "x.md"]}, later) == {
+        ("team", "x.md"): ("knowledge.delete", "human:ana", "")
+    }
+    assert _row_events({(shadow, "x.md"): _T + timedelta(hours=2)}, {}) == {
+        (shadow, "x.md"): ("knowledge.move", "human:cy", "team")
+    }
+
+
+def test_each_label_set_of_a_keys_rows_is_answered_apart() -> None:
+    """Fails when the rows of a key are ranked across the labels they carry: the newest
+    then hides an older row of another label set, which a caller not served the newest's
+    label must still read. Unlabelled rows answer under ''."""
+    labelled = json.dumps(
+        [{"namespace": "team~derived", "label_set_id": 21, "input_namespaces": ["hr"]}]
+    )
+    rows = [
+        *_ROWS,
+        _row(
+            "2030-01-01 03:00:00", "knowledge.delete", "team", {"source_uri": "z.md"}, "human:ana"
+        ),
+        _row(
+            "2030-01-01 03:10:00",
+            "knowledge.delete",
+            "team",
+            {"source_uri": "z.md", "row_labels": json.loads(labelled)},
+            "human:bo",
+        ),
+    ]
+    got = asyncio.run(
+        deletions.removal_events(
+            "acme", "team", {("team", "z.md"): _T + timedelta(hours=3)}, ch=LocalCH(*rows)
+        )
+    )
+    answered = {(r["labels"], r["actor"]) for r in got}
+    assert len(got) == 2 and ("", "human:ana") in answered
+    (label,) = {r["labels"] for r in got} - {""}
+    assert json.loads(label) == json.loads(labelled)
+
+
+def test_a_key_is_found_under_a_name_of_any_bytes() -> None:
+    """Fails when a key's id is built from its name's length in characters while the
+    statement counts bytes: a name with a character of two bytes then finds no row."""
+    rows = [
+        ddl("audit_log"),
+        _row(
+            "2030-01-01 04:00:00", "knowledge.delete", "équipe", {"source_uri": "a.md"}, "human:ana"
+        ),
+    ]
+    got = asyncio.run(
+        deletions.removal_events(
+            "acme", "équipe", {("équipe", "a.md"): _T + timedelta(hours=4)}, ch=LocalCH(*rows)
+        )
+    )
+    assert [(r["doc_namespace"], r["actor"]) for r in got] == [("équipe", "human:ana")]

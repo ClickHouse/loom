@@ -12905,9 +12905,15 @@ which no decision is mined; and `deleted_reason`, the first that holds:
 | `""`             | Nothing read says why.                                   | `knowledge.restore`.                                                                             |
 
 A document deleted in the namespace and one deleted at the same address in its derived
-shadow are two rows, and each reads the delete or move of its own deletion: the move of
-one never reads as the other's. The shadow's row of a document a declassification moved
-into the namespace reads `moved`, with `moved_to` the namespace itself.
+shadow are two rows, and each reads the delete or move of its own deletion. A row reads
+its own move only, and a delete of the address only up to the other row's later
+deletion, when that came more than a minute after its own: one delete that removes both
+counts for both. The shadow's row of a document a declassification moved into the
+namespace reads `moved`, with `moved_to` the namespace itself. A delete whose audit row
+`audit.list` would withhold from the caller, for the label of a document it removed,
+says nothing of any row: the row reads as if that delete had not happened. A row whose
+deletes and moves carry more than eight different labels reads as if none had happened,
+for every caller.
 
 `loom docs deleted [PREFIX]` prints the list, one line per document with why it was
 deleted and what a restore brings back, then the `loom call knowledge.restore` command

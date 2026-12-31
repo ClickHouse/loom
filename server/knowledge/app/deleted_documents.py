@@ -5,9 +5,10 @@ document").
 
 A document removed for privacy is left out: its privacy record of that very `doc_id` says
 it is deleted for good. The reason comes from what the page reads (`deleted_reasons`):
-the row's move row, else the newest delete row of its address, each read for the row's
-own tombstone, and for a page with source copies the active sources, their exclusion
-lists as they stand and the source retirement rows."""
+the row's move row, else the newest delete row of its address from the row's own
+tombstone until the other name's later one, of the audit rows the caller is served, and
+for a page with source copies the active sources, their exclusion lists as they stand
+and the source retirement rows."""
 
 from __future__ import annotations
 
@@ -121,7 +122,7 @@ async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
         for r in kept
     ]
     for entry in entries:
-        if days := past.get(entry.source_uri, 0):
+        if days := past.get((entry.namespace, entry.source_uri), 0):
             entry.past_retention, entry.retention_days = True, days
     output = KnowledgeListOutput(
         rows=document_reads.projected(entries, input.fields),
@@ -138,6 +139,16 @@ def _key(row: Mapping[str, Any]) -> tuple[str, str]:
     return row["namespace"], row["source_uri"]
 
 
+def _until(row: Mapping[str, Any]) -> datetime | None:
+    """The time from which no delete row counts for `row`: the tombstone of its address's
+    row under the other name, among the rows the page's read keeps, when it came more than
+    RETIREMENT_MATCH after `row`'s, as that row's own delete row is written after it.
+    None when the other row is older, missing, or deleted within RETIREMENT_MATCH of
+    `row`: one `knowledge.delete` removes both rows a moment apart and writes one row."""
+    last = as_aware_utc(row["address_deleted_at"])
+    return last if last > as_aware_utc(row["deleted_at"]) + RETIREMENT_MATCH else None
+
+
 def _sources(row: Mapping[str, Any]) -> list[str]:
     """The row's source names, sorted, so the first is stable."""
     return sorted(t.removeprefix(_SOURCE) for t in source_tags(list(row["tags"])))
@@ -146,12 +157,17 @@ def _sources(row: Mapping[str, Any]) -> list[str]:
 async def _why(org: str, ns: str, rows: Sequence[dict[str, Any]]) -> _Why:
     """The reads behind each row's reason: one events read, keyed by each row's namespace
     and address, so the namespace's row and its derived shadow's at one address each read
-    the event of their own tombstone and only their own move; for a page with source
-    copies one sources read and one exclusion-lists read, and one retirement read when a
-    copy has no event of its own."""
+    the event of their own tombstone and only their own move (`_until`); for a page with
+    source copies one sources read and one exclusion-lists read, and one retirement read
+    when a copy has no event of its own."""
     if not rows:
         return _Why({}, frozenset(), {}, (), {})
-    events = await document_state.removal_events(org, ns, {_key(r): r["deleted_at"] for r in rows})
+    events = await document_state.removal_events(
+        org,
+        ns,
+        {_key(r): r["deleted_at"] for r in rows},
+        until={_key(r): at for r in rows if (at := _until(r)) is not None},
+    )
     copies = [r for r in rows if _sources(r)]
     if not copies:
         return _Why(events, frozenset(), {}, (), {})
@@ -190,13 +206,15 @@ async def _why(org: str, ns: str, rows: Sequence[dict[str, Any]]) -> _Why:
 
 async def _past_retention(
     org: str, ns: str, rows: Sequence[Mapping[str, Any]], active: Mapping[str, KnowledgeSource]
-) -> dict[str, int]:
-    """address -> the retention in days its source's next pass would delete a restored
-    copy under (the test governance applies to a head, here on the metadata keys the row
-    selects that date and type it); absent when none would. The row's source is its first
-    source name, when active. One controls read for the page's sources; an unreadable row
-    or a failed read answers none."""
-    first = {r["source_uri"]: names[0] for r in rows if (names := _sources(r))}
+) -> dict[tuple[str, str], int]:
+    """(namespace, address) of a row -> the retention in days its source's next pass would
+    delete a restored copy under (the test governance applies to a head, here on the
+    metadata keys the row selects that date and type it); absent when none would. Keyed by
+    the row, as the rows under the namespace and its derived shadow at one address may
+    carry different sources. The row's source is its first source name, when active. One
+    controls read for the page's sources; an unreadable row or a failed read answers
+    none."""
+    first = {_key(r): names[0] for r in rows if (names := _sources(r))}
     names = sorted({n for n in first.values() if n in active})
     if not names:
         return {}
@@ -216,9 +234,9 @@ async def _past_retention(
         except ControlsUnreadable:
             continue  # governance deletes nothing for it
     now = utc_now()
-    out: dict[str, int] = {}
+    out: dict[tuple[str, str], int] = {}
     for r in rows:
-        name = first.get(r["source_uri"], "")
+        name = first.get(_key(r), "")
         if (c := controls.get(name)) is None or (cutoff := c.cutoff(now)) is None:
             continue
         meta = {
@@ -234,7 +252,7 @@ async def _past_retention(
             and at < cutoff
             and c.in_scope(active[name].kind, lineage.item_type_of(meta))
         ):
-            out[r["source_uri"]] = c.retention_days
+            out[_key(r)] = c.retention_days
     return out
 
 
