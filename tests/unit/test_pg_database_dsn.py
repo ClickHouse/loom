@@ -78,6 +78,5 @@ def test_the_integration_suite_stops_at_start(
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     result = pytester.runpytest("-p", "no:randomly")
     # A hook that stops this run leaves no summary line for the outcomes.
-    stopped = (pytest.ExitCode.USAGE_ERROR, pytest.ExitCode.INTERNAL_ERROR)
-    assert result.ret not in stopped, result.stdout.str() + result.stderr.str()
+    assert result.ret == pytest.ExitCode.OK, result.stdout.str() + result.stderr.str()
     result.assert_outcomes(passed=1)

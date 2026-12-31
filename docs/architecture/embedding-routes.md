@@ -3,9 +3,11 @@
 An org admin can point the org's embedding calls at the org's own OpenAI-compatible
 endpoint: a GPU host the org runs, or the deployment's hosted model on the org's own key.
 The endpoint serves the deployment's embedding model, so the vectors it returns sit in the
-same space as every other row and the stored rows keep the deployment's model label. This
-page explains which calls a route carries, how Loom verifies an endpoint, what happens
-when it fails, and how the route is stored.
+same space as every other row and the stored rows keep the deployment's model label. An org
+has up to two routes (`role`): `served` stands in for the deployment's embedder, and
+`content`, under the Postgres authority, for the content embedder of the org's content
+namespaces. This page explains which calls a route carries, how Loom verifies an endpoint,
+what happens when it fails, and how the route is stored.
 
 ## What moves and what does not
 
@@ -34,21 +36,23 @@ The key appears in `credentials.list` as kind `embedding_route`.
 ## Which calls a route carries
 
 The route's scope is what an org admin's org-wide view shows with no grant or label of its
-own (`embedding_route.in_scope`). It never carries a reserved name (a mirror, a code
-store, a derived shadow, the org layer), a collection, a restricted namespace, a
-repository or a namespace with a default label. A namespace whose classification cannot be
-read counts as unclassified. Each process reads the repositories of every routed org it
-embedded for in one registry statement every `LOOM_EMBEDDING_ROUTE_SCOPE_REFRESH_S`, and
-the process that registers a repository drops its org's copy at once.
+own (`embedding_route.in_scope`). It never carries a reserved name (a mirror, a code store,
+a derived shadow, the org layer). It carries a collection, a restricted namespace, a
+repository or a namespace with a default label only once the namespace's own admin opted it
+in for the route's host ([opting in](#opting-in)). A namespace whose classification cannot
+be read counts as unclassified. Each process reads the repositories and opt-ins of every
+routed org it embedded for in one statement each every
+`LOOM_EMBEDDING_ROUTE_SCOPE_REFRESH_S`; the process that registers a repository or writes an
+opt-in drops its org's copy at once.
 
 A call's own scope is the namespaces of the text it carries:
 
-| Call                                                                             | Its scope                                                                                                                                                 |
-| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A write's embedding (`memory.set`, `memory.bulk_set`, a copy, a knowledge write) | The namespace the row is stored in and the namespaces its label names (`embedding_route.storing`). A row stored in a derived shadow is the shadow's text. |
-| A background job's call (`customer.for_org`)                                     | The namespace of the row's attribution.                                                                                                                   |
-| A call that names carried text (`endpoint_posture.carrying`)                     | Those namespaces.                                                                                                                                         |
-| A search's query (a request's `embed` that names no stored scope)                | None: it always goes to the deployment's embedder and is never held. Its text is the caller's query, which the deployment's language model reads anyway.  |
+| Call                                                                             | Its scope                                                                                                                                                                |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A write's embedding (`memory.set`, `memory.bulk_set`, a copy, a knowledge write) | The namespace the row is stored in and the namespaces its label names (`embedding_route.storing`). A row stored in a derived shadow is the shadow's text.                |
+| A background job's call (`customer.for_org`)                                     | The namespace of the row's attribution.                                                                                                                                  |
+| A call that names carried text (`endpoint_posture.carrying`)                     | Those namespaces.                                                                                                                                                        |
+| A search's query (`embedding_route.reading`)                                     | The namespaces the search reads; unnamed when it fans out or reads a reach it does not list (a task's taken-up namespaces, a person's private notes, a marked audience). |
 
 A call is routed when every namespace of its scope is in the route's scope and the route
 serves the embedder's space. It goes to the deployment's embedder when none is. A call of
@@ -64,28 +68,80 @@ The document helpers of `server/embedding/documents.py` (`document_vectors`,
 (`embedding_route.Stored`) as a required argument, so every write path that embeds through
 them names its namespace; a request's call that names none is held with fallback off.
 
+A search's query is never held. It goes to the route only when every namespace the search
+reads is in the route's scope, and to the deployment's embedder otherwise, while the copy of
+the routes is unread, and when the route does not answer within half of
+`LOOM_MEMORY_SEARCH_EMBED_BOUND_S`, so the deployment still answers inside the search's
+bound. A query that runs out of that short wait counts neither toward the route's breaker
+nor as its last error: the route may still answer the longer calls of stored text in time.
+After `LOOM_EMBEDDING_ROUTE_BREAKER_FAILURES` such queries in a row, that process's searches
+go to the deployment's embedder for `LOOM_EMBEDDING_ROUTE_BREAKER_OPEN_S`, and again after
+each late query past that until one is answered, so a route that stops answering does not
+slow each search until a recheck fails it. A query's text is the caller's, which the
+deployment's language model reads anyway. A search of code, of the tracker or of the
+namespace catalog names no reads, so its query goes to the deployment's embedder.
+
+### Opting in
+
+A namespace the route does not carry by default (a collection, a restricted namespace, a
+repository, a namespace with a default label) joins the route's scope when its own admin
+sets `embedding_route_host` to the route's host (`namespace.register`, or
+`collection.settings_set` for a collection). The write passes the namespace's gate at admin
+without an org admin's org-wide reach (`embedding_route_opt_in.admit`), so the org admin who
+sets the route cannot opt in a namespace it does not administer itself. A route moved to
+another host stops carrying the namespace until its admin opts in again; `''` opts out. A
+reserved name, and a namespace the route carries anyway, take no opt-in (422); a
+`namespace.register` that restricts a namespace or gives it a default label may carry its
+opt-in too. The process that writes it reads the org's scope again at once; the others
+within `LOOM_EMBEDDING_ROUTE_SCOPE_REFRESH_S`, which bounds how long an opt-out still routes
+there. The column is written once every live process runs its migration, since an older
+build's `namespace.register` drops it (rule 1153 of
+[rolling upgrades](rolling-upgrades.md)).
+
 ## Verification
 
 A save verifies the endpoint against the deployment's own vectors before it stores the
 route (`server/identity/app/embedding_route_verify.py`). Loom sends a short and a long
-canary on the query path and on the document path, then a batch of `route_inputs(dim)`
-long canaries, which goes out in the requests a routed call cuts it into. Every vector
-must reach `LOOM_EMBEDDING_ROUTE_MIN_COSINE` against the deployment embedder's vector of
-the same text. The long canaries are cut to the deployment's input limit, so a deployment
-model with no stated limit cannot be verified and the save is refused. The canaries are
-sent with the org's key, uncached and with no fallback.
+canary on the query path and on the document path, then, once those pass, a batch of
+`route_inputs(dim)` long canaries, which goes out in the requests a routed call cuts it
+into. Every vector must reach `LOOM_EMBEDDING_ROUTE_MIN_COSINE` against the deployment
+embedder's vector of the same text. The long canaries are cut to the deployment's input
+limit, so a deployment model with no stated limit cannot be verified and the save is
+refused. The canaries are sent with the org's key, uncached and with no fallback.
 
 A route records the embedding spaces it passed for (`Route.spaces`). The deployment's
 current space must pass. A queued provider change's target space is verified too and kept
 when it passes, since one URL serves both only when the endpoint answers both model names.
 An endpoint that serves one model per server passes for the current space alone: once the
-change lands, its route serves nothing until the org admin saves the route again, and with
-fallback off the org's rebuild group waits for that save, or for a platform admin to clear
-the route.
+change lands, its route serves nothing until the org admin saves the route again or the
+recheck passes it, and with fallback off the org's rebuild group waits for that, or for a
+platform admin to clear the route. Health names those orgs
+(`embedding_route_rebuild_waiting`) to a platform admin.
 
-A save is refused while the deployment requires its inference gateway, for a Bedrock or
-Gemini embedder, and under the Postgres authority when content embeds through
-`LOOM_CONTENT_EMBEDDING_PROVIDER=compatible`, which no route stands in for.
+A content route is verified per model (`embedding_route_verify.spaces_to_verify`): the
+content model must pass on both paths, and during a content model switch the previous model
+is verified on the query path alone, since its chunks are only searched; a route that fails
+it keeps serving the new model, and the previous model's queries go to the deployment.
+
+A save is refused while the deployment requires its inference gateway and for a Bedrock or
+Gemini embedder; a content route also needs the Postgres authority, content embedding
+through `LOOM_CONTENT_EMBEDDING_PROVIDER=compatible` and a stated
+`LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS`.
+
+### Rechecks
+
+The `embedding_route_recheck` worker verifies every route again, as a save does, with its
+stored key: every `LOOM_EMBEDDING_ROUTE_RECHECK_INTERVAL_S`, and within a minute of a change
+to the spaces its role serves (a queued provider change, a content model switch). A route
+whose last check failed is checked again a minute later, then twice as long after each
+failure in a row, up to the interval. A recheck sends the full batch of long canaries only
+for a space the route does not serve yet, and every check sends it only once the short and
+long canaries passed, so a failing route costs its org a few canaries a check. A check that
+finds the same spaces moves nothing, so the org's cached vectors stay. A failure stores the
+spaces the route still passes and the failure as its last error, and moves the route's
+generation; the route then serves nothing in a space it failed, and Health lists it
+(`embedding_route_failing`), naming the org to a platform admin alone, since `/v1/health`
+answers anyone.
 
 ## Requests to the endpoint
 
@@ -107,8 +163,10 @@ An org admin's URL is tenant input (`server/clients/embedding_route.py`):
   ranges overlap. Loopback is admitted only under
   `LOOM_EMBEDDING_ROUTE_ALLOW_LOOPBACK_HTTP`, for development and tests, and plain http
   only to a loopback address of such a host.
-- The vetted address is pinned for 60 seconds, then kept while the host still resolves to
-  it; the request names the host for TLS.
+- Each route pins the address vetted against its own admission for 60 seconds, then keeps
+  it while the host still resolves to it; the request names the host for TLS. A changed
+  admission is vetted again at the route's next call, so a revoked or narrowed one holds
+  once the routes' copy reads it.
 - No redirect, no compressed answer, an answer of at most the bytes its vectors need, and
   no header but the org's own key: never the deployment's key, the gateway's bearer or the
   identity headers.
@@ -118,8 +176,19 @@ An org admin's URL is tenant input (`server/clients/embedding_route.py`):
   request of a long send waits behind a call that came before it. A change applies from its
   next call, on the same connections; until the calls that started before it end, the two
   together run at most the larger number at once. The bound is per process: the endpoint
-  sees up to that many calls from each web and worker process. A verification's requests use
-  a client of their own and wait for no route call.
+  sees up to that many calls from each process sending its calls. The bulk of a route's
+  calls comes from the embedding worker and the drain, which run in one or a few processes,
+  so a fleet-wide split would leave each of them a small share of the endpoint; an endpoint
+  that takes fewer calls answers 429, or 503 with `Retry-After`, which Loom treats as
+  back-pressure. A verification's requests use a client of their own and wait for no route
+  call.
+- A process holds at most `LOOM_EMBEDDING_ROUTE_REPLY_BUFFER_MB` of route replies at once,
+  each up to about 3.2 MB. A call that finds no room within its timeout, or that spent most
+  of its timeout waiting for it, is held as back-pressure, never counted against the route.
+  A verification the endpoint asks to wait, or that finds no room, decides nothing: a save
+  answers 503 `OVERLOADED` (reason `embedding_route_busy`) with nothing stored, and a
+  recheck leaves the route as it is and checks it again a pass later, then twice as long
+  after each busy check in a row, up to the interval.
 
 The process cache keys a routed vector by the route's own model (`Route.cache_model`: the
 org, the URL, the space and the route's generation), so a vector an earlier URL or key
@@ -149,9 +218,34 @@ same call. With fallback off (the default), nothing is sent there:
 | A knowledge ingest job              | Goes back to pending until the route's wait ends, its attempt given back. No other org's jobs wait.                                                    |
 | A source sync turn                  | Stops with the source held for the route's wait, no item charged. The process's shared embedder hold, which every org's passes read, stays off.        |
 | The embedding worker                | Leaves the rows for a later pass, as for any held model call.                                                                                          |
+| The embedding drain                 | Leaves the chunks queued for a later pass.                                                                                                             |
 
 A knowledge write's answer from a routed org ends no hold of the deployment's embedder:
 only the deployment's own answer says it is back (`embedding_route.noting`).
+
+### Route lanes
+
+A slow or dead route must not stall the deployment's own work, so the two background jobs
+give routed calls a lane of their own beside the deployment's calls:
+
+- The embedding worker asks for each group's route before it dispatches
+  (`embedding_route.lane_of`) and sends a routed group in parts of one route request, each
+  route up to its concurrency at once, the routes taking turns for the process's reply
+  buffers. Both lanes stop starting calls at half the pass's deadline and are cut at three
+  quarters.
+- The content drain hands a routed group to the turn's lane as it picks it and keeps
+  picking; an org whose route has no call free is passed over until one frees, so a routed
+  org drains at its route's pace. A route call still running when the turn ends is cut, its
+  chunks left queued; what the part's calls brought back before it still lands.
+
+Inside a lane (`embedding_route.isolating`), a route that does not answer raises
+`ProviderUnavailableError` instead of a hold. The worker then probes the route with its own
+`Outage`: an answered probe isolates the texts the route failed, each held with no attempt
+spent; an unanswered one stops that route's calls for the pass and opens its breaker
+(`embedding_route.went_down`). A probe the deployment's embedder leaves unanswered, for
+calls the route did not take with its fallback on, stops the route's calls for the pass and
+blames the route for nothing. A route's failure leaves its own rows or chunks for a later
+pass and never ends the pass for the deployment's calls.
 
 ## Copies, staleness and modes
 
@@ -187,9 +281,11 @@ tokens like any other: it bounds how much content is embedded, wherever the call
 | ------------------------------------------ | ----------------------------------------------------------------------------------------- |
 | `LOOM_EMBEDDING_ROUTE_MIN_COSINE`          | The least cosine a verification canary must reach.                                        |
 | `LOOM_EMBEDDING_ROUTE_MAX_CONCURRENCY`     | The most calls at once a process sends one route; an org admin picks up to it.            |
-| `LOOM_EMBEDDING_ROUTE_SCOPE_REFRESH_S`     | How long a process keeps an org's repositories for the route's scope.                     |
+| `LOOM_EMBEDDING_ROUTE_SCOPE_REFRESH_S`     | How long a process keeps an org's repositories and opt-ins for the route's scope.         |
+| `LOOM_EMBEDDING_ROUTE_REPLY_BUFFER_MB`     | The route replies a process holds at once, about 3.2 MB each.                             |
+| `LOOM_EMBEDDING_ROUTE_RECHECK_INTERVAL_S`  | How often the recheck worker verifies a route that passed.                                |
 | `LOOM_EMBEDDING_ROUTE_ALLOW_LOOPBACK_HTTP` | Lets a platform admin admit a loopback host reached over http, for development and tests. |
-| `LOOM_EMBEDDING_ROUTE_BREAKER_FAILURES`    | Failed calls in a row that open a route's breaker.                                        |
+| `LOOM_EMBEDDING_ROUTE_BREAKER_FAILURES`    | Failed calls, or late search queries, in a row that open a route's breaker or skip it.    |
 | `LOOM_EMBEDDING_ROUTE_BREAKER_OPEN_S`      | How long a breaker stays open.                                                            |
 | `LOOM_EMBEDDING_ROUTE_CONNECT_TIMEOUT_S`   | How long a connection has to open.                                                        |
 | `LOOM_EMBEDDING_ROUTE_REQUEST_TIMEOUT_S`   | How long a request's call may take.                                                       |
@@ -201,19 +297,27 @@ bounds.
 ## Source entry points
 
 - `server/llm/embedding_route.py`: the copy (`routes`, `route_of`), the scope (`in_scope`,
-  `storing`), the choice (`choose`, `held`, `holds_writes`) and the breaker.
+  `storing`, `reading`), the choice (`choose`, `held`, `holds_writes`), the lanes
+  (`lane_of`, `isolating`) and the breaker.
 - `server/embedding/routed.py`: the send point (`call`, `send`, `cached_many`).
 - `server/clients/embedding_route.py`: the vetted, pinned transport (`post`).
 - `server/identity/app/embedding_endpoint.py`: the ops and the platform admin's change
   (`handle_org_set_embedding_endpoint`, `admin_set`).
-- `server/identity/app/embedding_route_verify.py`: verification (`verify`).
+- `server/identity/app/embedding_route_verify.py`: verification (`verify`, `verify_spaces`).
+- `server/identity/workers/embedding_route_recheck.py`: the recheck worker.
+- `server/identity/app/embedding_route_opt_in.py`: a namespace's opt-in.
+- `server/memory/workers/embedding.py` (`_route_lane`),
+  `server/knowledge/app/embed_drain.py` (`_Lane`): the route lanes.
 - `server/core/embedding_routes.py`, `server/core/pg_embedding_routes.py`: the store.
 
 ## Invariants
 
 - With fallback off, an org's text of the route's scope never reaches the deployment's
   embedding provider: a call the route does not serve refuses instead.
-- A search's query is never held by a route.
+- A search's query is never held by a route, and reaches it only when every namespace the
+  search reads is in the route's scope.
+- A namespace outside the route's default scope reaches it only with its own admin's opt-in
+  for the route's host.
 - A route never changes what a stored vector means: every space it serves passed
   verification against the deployment's vectors, and rows keep the deployment's label.
 - One org's route holds no other org's work: holds are per call, job or source, never the

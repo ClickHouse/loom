@@ -19,7 +19,7 @@ from server.auth.client_metadata import ClientMetadataRefused
 from server.core import hosts, ttl_cache
 from server.settings import settings
 from tests.unit import _hosts
-from tests.unit.clock_fake import ManualClock, idle_time
+from tests.unit.clock_fake import ManualClock, idle_time, needs_function_loop
 from tests.unit.no_egress import no_sockets
 
 URL = "https://app.example.com/oauth/client.json"
@@ -266,9 +266,10 @@ async def test_a_host_that_does_not_answer_in_time_is_refused(host: Host) -> Non
 
 
 @pytest_asyncio.fixture(loop_scope="function")
-async def idle_clock() -> AsyncIterator[ManualClock]:
+async def idle_clock(request: pytest.FixtureRequest) -> AsyncIterator[ManualClock]:
     """Loop time moves only while every task waits, so the fetch's deadline passes at the
     setting exactly, whatever the host's load, and no test waits for it."""
+    needs_function_loop(request)
     loop = asyncio.get_running_loop()
     with idle_time(loop, ManualClock(t=loop.time())) as clock:
         yield clock

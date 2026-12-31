@@ -634,9 +634,9 @@ settings:
   # embedding_route_max_concurrency: 32
 
   # Seconds a process keeps its copy of which namespaces of a routed org the route may
-  # carry (repositories, restricted and labelled namespaces are left out); a namespace
-  # newly made one of those leaves the route's scope in another process within it.
-  # [live]
+  # carry: its repositories, and the namespaces whose own admin opted them in. A new
+  # repository leaves the route's scope in another process within it, and an opt-out
+  # stops routing there within it. [live]
   # embedding_route_scope_refresh_s: 30.0
 
   # True lets a platform admin admit a loopback host (a range inside 127.0.0.0/8) for
@@ -645,7 +645,9 @@ settings:
   # embedding_route_allow_loopback_http: false
 
   # Failed calls in a row that open an embedding route's breaker in a process: nothing
-  # is sent to the route while it is open. [restart]
+  # is sent to the route while it is open. As many searches' queries in a row the route
+  # does not answer in their short wait send that process's searches to the deployment's
+  # embedder for embedding_route_breaker_open_s. [restart]
   # embedding_route_breaker_failures: 3
 
   # Seconds an embedding route's breaker stays open before one call tries the route
@@ -661,6 +663,16 @@ settings:
   # Seconds a background job's call to an embedding route may take, with no retry.
   # [live]
   # embedding_route_job_timeout_s: 30.0
+
+  # Megabytes of reply buffers one process gives the calls to every org's embedding
+  # route at once, each up to about 3.2 MB: 256 runs at most 83 route calls at once.
+  # [live]
+  # embedding_route_reply_buffer_mb: 256
+
+  # Seconds between the re-verifications of every embedding route against the
+  # deployment's vectors; a queued model change, or a content model switch, re-verifies
+  # at once. A route that fails serves nothing until one passes. [live]
+  # embedding_route_recheck_interval_s: 3600.0
 
   # OpenAI's API root, for the Responses API (<root>/responses) and embeddings: point it
   # at an OpenAI-compatible inference gateway in front of OpenAI (its /v1 root).

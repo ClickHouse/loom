@@ -736,6 +736,8 @@
  "embedding_route_job_timeout_s": 30.0,
  "embedding_route_max_concurrency": 32,
  "embedding_route_min_cosine": 0.99,
+ "embedding_route_recheck_interval_s": 3600.0,
+ "embedding_route_reply_buffer_mb": 256,
  "embedding_route_request_timeout_s": 10.0,
  "embedding_route_scope_refresh_s": 30.0,
  "embedding_send_dimensions": false,
