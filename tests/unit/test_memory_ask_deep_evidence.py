@@ -783,7 +783,7 @@ async def test_fetch_keeps_the_links_of_the_hits_rows_not_of_every_row_of_their_
     outer, rest = links.split("FROM (", 1)
     picked, kept = rest.split("LIMIT 1 BY namespace, memory_key, evidence_id")
     assert "AND memory_key IN (" in picked and "has(" not in picked
-    assert "created_at DESC,\n                     tombstoned_at IS NOT NULL DESC" in picked
+    assert "created_at DESC, tombstoned_at IS NOT NULL DESC" in " ".join(picked.split())
     assert "has(own_memories, (memory_key, link_memory)) AS own_key" in outer
     assert " ".join(kept.split()) == (
         ") WHERE tombstoned_at IS NULL AND (own_key OR has(cited_memories, (memory_key, link_memory)))"

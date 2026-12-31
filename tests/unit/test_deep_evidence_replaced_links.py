@@ -188,7 +188,8 @@ async def test_a_link_replaced_by_a_row_the_caller_is_not_served_stays_closed(
 
 class _OneThread(LocalCH):
     """A `LocalCH` that reads on one thread and sorts what it read rather than reading in
-    the key's order, which meets a table's parts in the order they were written."""
+    the key's order: on this statement, a plan that meets a table's parts in the order they
+    were written."""
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
         return run(
