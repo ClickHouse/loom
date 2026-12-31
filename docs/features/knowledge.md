@@ -8518,7 +8518,8 @@ benchmarks](../benchmarks/running.md#document-search)).
   read, `degraded` names `knowledge: links_unread`. When the replacing documents
   cannot be read, the answer looks as usual and has no `degraded` entry, since
   a replacer no read judged may be one a label hides; only the request's ledger
-  row counts it as a server failure. Either way no document counts as replaced.
+  row counts it as a server failure, a search whose plan binds a mirror included.
+  Either way no document counts as replaced.
 - `authoritative` adds a prior by the grade of the hit's source: all of it for `primary`,
   three quarters for `authoritative`, a quarter for `corroborating`, none unrated.
 

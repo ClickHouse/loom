@@ -3244,15 +3244,15 @@ row explains why and names the **Backup owner** when one is available. **No revi
 means the item has no assigned owner. **Review owner unavailable** means Loom could
 not check the assignment. A review, a report or another entry about a memory or a
 document carries the same line. Two lines of numbers follow. The first holds the window's
-numbers, which are the key's: "Served N× to A agents, of the namespace's M reads in the
-last D days", then the runs the key was served to, "R runs: P passed, F failed, U ungraded
-of K readable here", with "(newest E examined)" when the key has more runs than were
-examined and "K of E examined runs are stored in this namespace" when some are stored
-elsewhere. "runs: not recorded" means the deployment records no read receipts, and "runs:
-not available" that the read failed; neither is a count of 0, which reads "no run". The
-second line holds the row's own all-time used and harm totals, when it was last written
-and, under Stale verifications, who verified it and when. Under Evidence changed it
-starts with what happened to the document the fact cites, "Source changed" or "Source
+numbers, which are the key's: "Served N× to A agents, of the M reads of rows you can
+read in the last D days", then the runs the key was served to, "R runs: P passed, F
+failed, U ungraded of K readable here", with "(newest E examined)" when the key has more
+runs than were examined and "K of E examined runs are stored in this namespace" when some
+are stored elsewhere. "runs: not recorded" means the deployment records no read receipts,
+and "runs: not available" that the read failed; neither is a count of 0, which reads "no
+run". The second line holds the row's own all-time used and harm totals, when it was last
+written and, under Stale verifications, who verified it and when. Under Evidence changed
+it starts with what happened to the document the fact cites, "Source changed" or "Source
 gone"; the card names no document. A row whose key was served to a
 run has a **Runs** link, which opens the memory drawer on its Served revisions section. A
 legend under the sections says what served, runs, used and harm count, with the server's
@@ -3336,11 +3336,11 @@ list is a line with no count that names the kind and the role it needs ("not sho
 your role (needs admin)."), and a kind whose read failed is a line such as "Reviews:
 could not be read."; the other kinds are
 listed, and with nothing in them the card says "Nothing waits in the kinds you can list."
-instead of "Nothing waits for a decision in this namespace.". Where the namespace
-recorded no served read in the window the card says so once, above the sections, and its
-rows carry no recall count. The card settles nothing: a namespace admin gets **Open in
-Review queue**, and any other role reads that a namespace admin resolves conflicts and
-decides proposals there. A token limited to one
+instead of "Nothing waits for a decision in this namespace.". Where no served read of a
+row the reader can read is recorded in the window the card says so once, above the
+sections, and its rows carry no recall count. The card settles nothing: a namespace
+admin gets **Open in Review queue**, and any other role reads that a namespace admin
+resolves conflicts and decides proposals there. A token limited to one
 user or session is
 told that the worklist needs a token for the whole namespace, and nothing is read. In
 front of a server that does not serve the operation yet the card says that the worklist is
