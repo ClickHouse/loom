@@ -427,6 +427,28 @@ async def test_a_names_one_handle_is_one_python_reads_as_the_name_in_another_cas
 
 
 @pytest.mark.asyncio
+async def test_under_postgres_a_handle_python_lowers_to_the_name_is_read_in_either_sigma(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the head's read of the name U+0295 `ς` leaves out the stored handle U+0295
+    `Σ`, which `str.lower` of Python 3.12 lowers to the name, or keeps U+0295 `σ`, the name
+    with its other sigma where both are settled. `lowerUTF8` reads U+0295 as no cased
+    letter and lowers that capital to U+0295 `σ`, so the ClickHouse statement reaches the
+    name alone (`test_revocation_handle_fold.py`): the two authorities answer this name
+    apart, and its one handle too, the first in sort order whose `str.lower()` is the
+    name's."""
+    letter = "\u0295"
+    assert unicodedata.category(letter) == "Ll", (
+        "this Python reads U+0295 as no cased letter, as `lowerUTF8` does: drop it from"
+        " `ascii_case._RECASED` and pick a letter the two still read apart"
+    )
+    capital, final, within = (letter + sigma for sigma in "\u03a3\u03c2\u03c3")
+    _handles_of(monkeypatch, "postgres", [within, final, capital])
+    assert await al.account_handles("acme", final) == ([capital, final], False)
+    assert await al.account_handle("acme", final) == capital
+
+
+@pytest.mark.asyncio
 async def test_under_postgres_a_handle_whose_sigma_python_may_pick_otherwise_is_kept(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

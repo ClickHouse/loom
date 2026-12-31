@@ -109,16 +109,22 @@ def _assert_sigmas_apart() -> None:
         (CAPITAL, [CAPITAL, FINAL, WITHIN]),
         # One fold of the subject, which `lowerUTF8` lowers the stored capital to.
         (WITHIN, [WITHIN, CAPITAL]),
+        # One fold of the subject, which Python lowers the stored capital to and `lowerUTF8`
+        # does not: ClickHouse reads that handle as `WITHIN` and leaves it out, where the
+        # Postgres read keeps it (`test_auth_aliases.py`).
+        (FINAL, [FINAL]),
     ],
 )
 async def test_a_revocation_reaches_each_handle_either_fold_reads_where_the_sigmas_differ(
     monkeypatch: pytest.MonkeyPatch, subject: str, reached: list[str]
 ) -> None:
-    """Fails when a subject revocation leaves out a stored handle that `str.lower` or
-    `lowerUTF8` lowers to the subject's own fold, where the two pick different sigmas for
-    a capital sigma after a letter that Python reads as cased and `lowerUTF8` does not.
-    The statement binds both folds of the subject, so it reaches every handle a read that
-    lowers the subject in Python reaches, and fails closed. The name's one handle
+    """Fails when a subject revocation leaves out a stored handle that `lowerUTF8` lowers
+    to the subject's `lowerUTF8` or to its `str.lower()`, where the two pick different
+    sigmas for a capital sigma after a letter that Python reads as cased and `lowerUTF8`
+    does not. The statement binds both, so it reaches every handle a statement that bound
+    the subject's `str.lower()` alone reached, and fails closed. It reads a handle's own
+    sigma as `lowerUTF8` lowers it, so for the subject `FINAL` it leaves out the stored
+    `CAPITAL`, which Python lowers to the subject. The name's one handle
     (`aliases.account_handle`) is the first whose `str.lower()` is the name's."""
     from server.auth import aliases
 

@@ -3103,9 +3103,12 @@ few capitals `lowerUTF8` lowers, such as U+A7DC, so a handle that is the subject
 case only by such a capital or the letter it lowers to (U+019B) is reached too. Where a
 subject or handle holds a capital sigma and a character Python's Unicode data reads
 otherwise than `lowerUTF8` does (`ascii_case.sigma_settled`), the two may lower that sigma
-to different forms, so the read also reaches each handle the subject's Python fold
-reaches: the ClickHouse statement binds that fold too, and the Postgres read keeps a
-handle in either sigma form. The read of the spellings takes 1,000 pairs, and a subject
+to different forms. The ClickHouse statement then also reaches each handle `lowerUTF8`
+lowers to the subject's `str.lower()`, and reads a handle's own sigma as `lowerUTF8`
+lowers it; the Postgres read keeps a handle in the subject's other sigma form where the
+subject or the handle is not settled. So for the subject `ʕς` (U+0295), the stored handle
+`ʕΣ`, which Python lowers to the subject and `lowerUTF8` to `ʕσ`, is reached under the
+Postgres authority alone. The read of the spellings takes 1,000 pairs, and a subject
 that more pairs name raises
 (`aliases.TooManySpellings`). A subject revocation then records the subject as written, an
 email under its lower case too, those handles, and each spelling, as stored, of the
