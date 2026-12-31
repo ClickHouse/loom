@@ -33362,7 +33362,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_worklist.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1263. **A decision's kept version takes its people only from the record of the shared row
+1267. **A decision's kept version takes its people only from the record of the shared row
       it is served** (no migration, no setting, no wire field, no stored form;
       `decision_trust._records_round`, `decision_trust._shared_served`). On every read of
       a decision's trust fields, N gives a row that waits for its shared row the active
