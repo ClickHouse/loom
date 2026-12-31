@@ -1096,7 +1096,9 @@ watermark is the later of, since it names the later one alone, and on no version
 the caller is not served, so no such write moves their key: whether a list counts again,
 and the statements and timings its answer reports, follow no write to a row the caller is
 not served, beyond the order in which the bounded cache of counts drops its entries, which
-other callers' keys move.
+other callers' keys move. A request whose read scope is narrowed to a user or a session
+reports none of the store figures of these reads: the granules they read hold other users'
+rows beside its own (`reads._hold_narrowed`).
 
 The watermark names a newest version, so a `known_version` poll can be answered `unchanged`
 after a change that leaves that version where it was; a list sent without `known_version` is
@@ -1355,7 +1357,23 @@ the search). Each holds the figures back where the org may hold a labelled row
 (`request_work.withhold_store_parts_in`). A scan under the plain filter of its target holds
 them back there too, as a read at keys does: the granule that holds the target's last rows
 holds its shadow's first rows once their parts merge. In an org that holds no labelled row
-it keeps its figures.
+it keeps its figures, except a scan the next paragraph names.
+
+A scan of a namespace's rows that keeps to a read scope narrowed to a user or a session
+holds the figures back too, whatever the org holds: `reads.list_by_namespace` with its
+preview, `count_by_namespace` and `namespace_version` (`reads._hold_narrowed`), so
+`memory.list`'s page by recency, its counts and its change watermark, the listings of
+`context.pack` and the tiers of a search. The table sorts by agent before user and
+session, so the granules that hold the caller's rows hold other users' and sessions' rows
+beside them, and the user and session condition prunes no row inside a granule: the rows
+and bytes read grow with rows outside the read scope. The scope decides before the
+statement, whatever it finds.
+`readable_shadow_version` runs only for a scope that reads a set of the shadow, which holds
+the figures back by itself. A request narrowed below the whole namespace carries no `ch` or
+`pg` part in `Server-Timing` in any case; after such a read its ledger row carries no
+statement count, rows or bytes read either, and `cost.summary` counts its compute for an
+org admin alone. A scope that reads the whole namespace keeps its figures where labels
+allow.
 
 The reports and passes that scan a namespace decide the same way, before their first
 statement, whatever their reads find. `memory.inspect`'s views, `memory.outline`'s rows by

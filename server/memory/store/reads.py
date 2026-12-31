@@ -3566,6 +3566,20 @@ def memory_id_where(
         params["kept_sets"] = list(kept_sets)
 
 
+def _hold_narrowed(scope: ReadFilters) -> None:
+    """Hold the request's store figures back (`request_work.withhold_store_parts`) before a
+    scan of a namespace's rows under `scope` when it is narrowed to a user or a session.
+    The table sorts by agent before user and session, so the granules that hold the
+    caller's rows hold other users' and sessions' rows beside them, and the scan reads
+    those too: no condition prunes inside a granule. Its rows and bytes read would grow
+    with rows outside the scope, in the ledger row and `cost.summary` alike. Decided by the
+    scope alone, before the statement, whatever it finds; a scope that reads the whole
+    namespace keeps its figures where labels allow
+    (`request_work.withhold_store_parts_under`)."""
+    if scope.narrowed:
+        request_work.withhold_store_parts()
+
+
 def _identity_where(
     identity: Identity,
     where: list[str],
@@ -3795,8 +3809,9 @@ async def list_by_namespace(
 
     Bounded by `limit` (default 200) — not unbounded. Every order ends in
     (memory_key, agent, user_id, session_id), so OFFSET pages neither skip
-    nor repeat a row. The scan holds the request's store figures back under its label
-    scope (`request_work.scope_and_withhold`).
+    nor repeat a row. The scan holds the request's store figures back under a read scope
+    narrowed to a user or a session (`_hold_narrowed`) and under its label scope
+    (`request_work.scope_and_withhold`).
     """
     ch = ch or _default_client()
     # Wildcard `"*"` on any identity-tuple axis drops that axis from WHERE
@@ -3808,6 +3823,7 @@ async def list_by_namespace(
         "limit": int(limit),
         "offset": int(offset),
     }
+    _hold_narrowed(scope)
     label = await request_work.scope_and_withhold(identity.org, [identity.namespace])
     where = [
         "org = {org:String}",
@@ -4181,9 +4197,11 @@ async def namespace_version(
     user's or session's) moves it for no reader the row is hidden from. No FINAL: the
     maximum over every version row IS the newest, and each version is judged by its own
     columns, so a version the request may not read never raises the answer. A label scope
-    that leaves out no row of the namespace adds no label column. 0 when the request reads
-    no row."""
+    that leaves out no row of the namespace adds no label column. Under a read scope
+    narrowed to a user or a session the request holds its store figures back first
+    (`_hold_narrowed`). 0 when the request reads no row."""
     ch = ch or _default_client()
+    _hold_narrowed(scope)
     params: dict[str, Any] = {"org": org, "ns": namespace}
     where = ["org = {org:String}", "namespace = {ns:String}", *scope_where(scope, params)]
     hidden = label_scope.removals_and(label, namespace, params) if label is not None else ""
@@ -4264,14 +4282,15 @@ async def count_by_namespace(
     count behind a (possibly truncated) list page, so the UI can show
     "N of TOTAL" rather than "N of <page cap>". WHERE mirrors
     `list_by_namespace` exactly; keep the two in sync, the store figures it holds back
-    under a scope that can leave a row out among them
-    (`request_work.withhold_store_parts_under`).
+    under a narrowed read scope (`_hold_narrowed`) or a label scope that can leave a row out
+    among them (`request_work.withhold_store_parts_under`).
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": identity.org,
         "ns": identity.namespace,
     }
+    _hold_narrowed(scope)
     label = await request_work.scope_and_withhold(identity.org, [identity.namespace])
     where = [
         "org = {org:String}",

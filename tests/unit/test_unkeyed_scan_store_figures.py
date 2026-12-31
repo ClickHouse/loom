@@ -8,7 +8,11 @@ request whose label scope can leave such a row out holds its store figures back
 (`request_work.withhold_store_parts_under`), decided by the scope and the org before the
 read. The plain filter holds them back too where the org may hold a labelled row: a
 namespace's merged granule holds its shadow's first rows beside its own last. In an org
-that holds none, a scan under the plain filter keeps them.
+that holds none, a scan under the plain filter keeps them, unless its read scope is narrowed
+to a user or a session: the table sorts by agent before user and session, so the granules
+that hold the caller's rows hold other users' rows beside them, and a scan that keeps to its
+read scope (`memory.list`'s page by recency, its counts and its change watermark) holds its
+figures back, decided by that scope before the read.
 
 A defect these fail on: a scan under a scope that reads a label set of the shadow, or that
 leaves rows of the namespace out by their removals, whose figures differ between a world
@@ -16,7 +20,8 @@ with a hidden row and one without; a scan under the plain filter that holds its 
 back in an org with no labelled row, or keeps them in one that may hold one; and the
 overlay's gap read under the Postgres authority or the read of an entity type's sets, each
 of which takes the search's namespaces by name with no label condition, that keeps its
-figures in an org that may hold a labelled row.
+figures in an org that may hold a labelled row; and a scan narrowed to a user or a session
+whose figures differ between a world with another user's row and one without.
 """
 
 from __future__ import annotations
@@ -39,7 +44,7 @@ from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.core.past_time import Instants
 from server.core.ttl_cache import clear_all
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, read_filters_bound
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryListInput
 from server.memory.api.models_search import MemorySearchInput
@@ -591,5 +596,154 @@ async def test_a_hidden_row_grows_the_rows_a_scan_reads(
             setup = [ddl("memory"), *rows]
             read[case] = rows_read(sql, params, path=Path(path), setup=setup)
     (alone, n_alone), (beside, n_beside) = read["alone"], read["beside a hidden row"]
+    assert alone == beside != []
+    assert n_beside > n_alone, read
+
+
+# A read scope narrowed to one user, and to one session of that user.
+NARROWED = {
+    "own user": ReadFilters(scope="own_user", user_id="u1", session_id=None),
+    "own session": ReadFilters(scope="own_session", user_id="u1", session_id="s1"),
+}
+# Another user's row of NS, which a read narrowed to `u1` leaves out. `WorldCH` reads it, as
+# the scan reads the granule that holds it beside `u1`'s rows
+# (`test_another_users_row_grows_the_rows_a_narrowed_scan_reads`).
+OTHER_USERS: Row = (NS, 0, ())
+# Every identity axis open, so the read scope alone narrows the read.
+EVERY_WRITER = memory_repo.Identity(org=ORG, namespace=NS, agent="*", user_id="*", session_id="*")
+
+# A read that keeps to a read scope, given the client it reads through and that scope.
+ScopedRead = Callable[[Any, ReadFilters], Awaitable[Any]]
+
+
+async def _namespace_version(ch: Any, scope: ReadFilters) -> int:
+    label = await label_scope.scope(ORG, [NS])
+    return await memory_repo.namespace_version(ORG, NS, scope=scope, label=label, ch=ch)
+
+
+# The store's reads of NS that keep to the request's read scope, called with it. The read of
+# the shadow's version (`readable_shadow_version`) runs only under a scope that reads a set
+# of the shadow, which holds the figures back by itself
+# (`test_a_hidden_row_changes_no_figure_of_a_scan`).
+SCOPED_STORE_READS: dict[str, ScopedRead] = {
+    "list_by_namespace": lambda ch, scope: memory_repo.list_by_namespace(
+        EVERY_WRITER, scope=scope, ch=ch
+    ),
+    "list_by_namespace, preview": lambda ch, scope: memory_repo.list_by_namespace(
+        EVERY_WRITER, scope=scope, preview=True, ch=ch
+    ),
+    "count_by_namespace": lambda ch, scope: memory_repo.count_by_namespace(
+        EVERY_WRITER, scope=scope, ch=ch
+    ),
+    "namespace_version": _namespace_version,
+}
+# Those reads, and the `memory.list` answers they make, under the request's read scope.
+SCOPED_READERS: dict[str, ScopedRead] = {
+    **SCOPED_STORE_READS,
+    "memory.list": lambda ch, scope: query.handle_memory_list_op(_list_input()),
+    "memory.list, count_only": lambda ch, scope: query.handle_memory_list_op(
+        _list_input(count_only=True)
+    ),
+    "memory.list, a poll nothing moved for": lambda ch, scope: _poll(ch),
+}
+
+
+def _under(scope: ReadFilters, read: ScopedRead) -> Read:
+    """`read` with `scope` bound as the request's read scope, as the transports bind it."""
+
+    async def run(ch: Any) -> Any:
+        with read_filters_bound(None, scope):
+            return await read(ch, scope)
+
+    return run
+
+
+@pytest.mark.parametrize("name", sorted(SCOPED_READERS))
+@pytest.mark.parametrize("narrowed", sorted(NARROWED))
+async def test_a_narrowed_scan_holds_its_figures_whatever_rows_of_other_users_it_reads(
+    name: str,
+    narrowed: str,
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In an org that holds no labelled row, under the plain filter: a scan narrowed to a
+    user or a session reads the granules of the namespace that hold its rows, and another
+    user's rows in them, so the request's figures are the same with another user's row and
+    without it, and hold nothing back of either."""
+    scope_of(PLAIN)
+    _labels(monkeypatch, False)
+    read = _under(NARROWED[narrowed], SCOPED_READERS[name])
+    (alone_header, alone), (header, columns) = [
+        await _figures(read, rows, monkeypatch) for rows in (SERVED, [*SERVED, OTHER_USERS])
+    ]
+    assert alone == columns, "the ledger row's figures"
+    assert alone_header == header
+    assert "ch;dur=" not in header, header
+    assert "out_ch_statements" not in columns and columns["store_parts_withheld"] == "true"
+
+
+class _FailingCH(WorldCH):
+    """A client whose statements read `rows`, counted as `WorldCH` counts them, and fail."""
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        self._read(params)
+        raise RuntimeError("the statement failed after it read")
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        self._read(params)
+        raise RuntimeError("the statement failed after it read")
+
+
+@pytest.mark.parametrize("name", sorted(SCOPED_STORE_READS))
+async def test_a_narrowed_scan_holds_its_figures_before_its_first_statement(
+    name: str, scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scope decides the hold before the read: a statement that read other users' rows
+    and then failed leaves the request's figures held back."""
+    scope_of(PLAIN)
+    _labels(monkeypatch, False)
+    clear_all()
+    failing = _FailingCH([*SERVED, OTHER_USERS])
+    monkeypatch.setattr(ch_mod, "_ch", failing)
+    with _request() as work, pytest.raises(RuntimeError, match="failed after it read"):
+        await SCOPED_STORE_READS[name](failing, NARROWED["own user"])
+    assert work.ch_read_rows > 0 and work.store_parts_withheld
+
+
+def _insert_by(*rows: tuple[str, str, int]) -> str:
+    """Rows of NS of `(user, key, version)`, by one agent, in one part, so in one granule."""
+    values = [
+        f"('{ORG}', '{NS}', 'a', '{user}', '-', '{key}', "
+        f"toUUID('00000000-0000-0000-0000-00000000000{version}'), 'v', {version}, 'active', "
+        "'2025-01-01 00:00:00', '2025-01-01 00:00:00')"
+        for user, key, version in rows
+    ]
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        f"memory_id, value, version, status, created_at, updated_at) VALUES {', '.join(values)}"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("name", ["list_by_namespace", "count_by_namespace", "namespace_version"])
+async def test_another_users_row_grows_the_rows_a_narrowed_scan_reads(
+    name: str, scope_of: Callable[[LabelScope], None]
+) -> None:
+    """Why a narrowed scan holds its figures back: its statement, run on clickhouse-local
+    over the production table, answers alike with and without another user's row in the
+    granule of the caller's row, and reads one more row with it there. The user condition
+    prunes no row inside a granule."""
+    scope_of(PLAIN)
+    recorded = _Statements()
+    await SCOPED_STORE_READS[name](recorded, NARROWED["own user"])
+    (sql, params), *_ = recorded.calls
+    mine, theirs = ("u1", "mine", 1), ("u2", "theirs", 2)
+    worlds = {"alone": [_insert_by(mine)], "beside another user's row": [_insert_by(mine, theirs)]}
+    read = {}
+    for case, rows in worlds.items():
+        with tempfile.TemporaryDirectory() as path:
+            setup = [ddl("memory"), *rows]
+            read[case] = rows_read(sql, params, path=Path(path), setup=setup)
+    (alone, n_alone), (beside, n_beside) = read["alone"], read["beside another user's row"]
     assert alone == beside != []
     assert n_beside > n_alone, read
