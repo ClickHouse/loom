@@ -1,5 +1,5 @@
 import { parseSwitch, promptText } from "./session-switches.mjs";
-import { fileSize, parseLines, readRange } from "./transcript.mjs";
+import { fileSize, readRange } from "./transcript.mjs";
 
 const AMBIGUOUS_QUERY = Symbol("ambiguous query");
 const OPEN = "<user_query>";
@@ -56,14 +56,22 @@ export function cursorWindow(file, from = 0) {
   if (!size || size > MAX_BYTES) return { objs: [], next: from };
   const start = Number.isInteger(from) && from >= 0 && from <= size ? from : 0;
   const bytes = readRange(file, start, size - start);
-  // Cursor can finish a transcript without a newline. Retry a partial row on the next read.
-  const end = bytes.lastIndexOf(10) + 1;
-  const rows = parseLines(bytes.toString("utf8", 0, end));
-  const [last] = parseLines(bytes.toString("utf8", end));
-  if (last) rows.push(last);
-  const next = start + (last ? bytes.length : end);
+  const lines = bytes.toString("utf8").split("\n");
+  let next = start + bytes.length;
   const objs = [];
-  for (const row of rows) {
+  for (const [index, raw] of lines.entries()) {
+    const line = raw.trim();
+    if (!line) continue;
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      // A malformed complete row could hide an off-record switch. Only an
+      // unfinished final row can be retried on its own.
+      if (index !== lines.length - 1) return { objs: [], next: from };
+      next = start + bytes.lastIndexOf(10) + 1;
+      break;
+    }
     const obj = cursorRow(row);
     // Dropping only this row could save the reply to an off-record prompt.
     if (obj === AMBIGUOUS_QUERY) return { objs: [], next: from };

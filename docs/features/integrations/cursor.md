@@ -42,8 +42,10 @@ At `sessionEnd`, Loom sends events for a [branch brief](../plans-and-handoffs.md
 under the same recording and minimum activity rules as Claude Code and Codex.
 Saving a brief can make a model call on the server.
 The hooks skip missing transcripts and those over 8 MiB so they never skip a
-middle section that might contain an off-record request. If the hooks cannot tell
-which `<user_query>` is the prompt, they save neither the note nor the brief.
+middle section that might contain an off-record request. If a complete, nonblank
+line contains invalid JSON or the hooks cannot tell which `<user_query>` is the
+prompt, they save neither the note nor the brief. They retry a partial last line
+on the next read.
 Set `LOOM_WORKING_MEMORY=off`
 and `LOOM_SESSION_BRIEF=off` to disable the two writes. Keeping full conversations
 with `--record-sessions` is a separate choice.

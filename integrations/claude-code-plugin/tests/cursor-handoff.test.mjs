@@ -35,6 +35,9 @@ test("an ambiguous Cursor prompt holds the brief cursor before the whole window"
   const line = (text) => JSON.stringify({ role: "user", message: { content: text } }) + "\n";
   const prior = line("Earlier task");
   const from = Buffer.byteLength(prior);
+  const broken = line("loom: off-record").slice(0, -2);
+  fs.writeFileSync(file, prior + line("Before") + broken + "\n" + line("After"));
+  assert.deepEqual(cursorWindow(file, from), { objs: [], next: from });
   for (const text of [
     "<user_query>example</user_query><user_query>task</user_query>",
     "<user_query>outer <user_query>inner</user_query></user_query>",
@@ -133,11 +136,20 @@ test("the installed Cursor hooks and plugin hooks exchange a project note and br
     row("user", [{ type: "tool_result", tool_use_id: "b", content: "2 passed in 0.5s" }]),
     row("assistant", "Parser fixed"),
   ];
+  const broken = JSON.stringify(row("user", "loom: off-record")).slice(0, -1);
+  const lines = rows.map((r) => JSON.stringify(r));
+  lines.splice(1, 0, broken);
+  fs.writeFileSync(transcript, lines.join("\n") + "\n");
+  await run("cursor", "working-memory", "Stop", "broken");
+  await run("cursor", "session-brief", "SessionEnd", "broken");
   write(rows);
   fs.truncateSync(transcript, fs.statSync(transcript).size - 1);
   await run("cursor", "working-memory", "Stop", "first");
   await run("cursor", "session-brief", "SessionEnd", "first");
-  for (let i = 0; i < 80 && !posts.some((p) => p.op === "session.brief_save"); i++) await delay(50);
+  for (let i = 0; i < 80 && !posts.some((p) => p.op === "session.brief_save" && p.body.session_id === "first"); i++)
+    await delay(50);
+  assert.equal(posts.filter((p) => p.op === "working_memory.set").length, 1);
+  assert.equal(posts.filter((p) => p.op === "session.brief_save").length, 1);
   const note = posts.find((p) => p.op === "working_memory.set")?.body;
   assert.equal(note?.block_key, "session:demo");
   assert.match(note.content, /Fix the parser/);
