@@ -32584,7 +32584,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       both. A rollback needs no step. `tests/unit/test_worklist_scan_store_figures.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1146. **`knowledge.bulk_delete` answers an address whose deleted head, or whose head
+1239. **`knowledge.bulk_delete` answers an address whose deleted head, or whose head
       ClickHouse does not hold, its caller is not served as it does without that head,
       holding no chunk, and holds its store figures back where the org may hold a labelled
       row** (no migration, no setting, no stored form, no wire field;
