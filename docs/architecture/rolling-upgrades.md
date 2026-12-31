@@ -31021,30 +31021,36 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1180. **A request's answer run as private work keeps the marks of its checks** (no
       migration, no setting, no stored form, no wire field; `fail_closed.private_answer`,
       `mcp_worker_approval._require_caller`, `connected_sources.add`, `check` and
-      `update`, `decision_mirror.collection_of_id`). On N, a check that could not verify
-      inside the private work a request whose read plan binds a mirror runs its answer in
-      marks the answer the server's, as it does on a request that reads no mirror: a
-      listing's, a search's, a synthesis's or a parked page's marks read whose check of a
-      decision's namespace could not read the caller's grant, and a `context.pack`,
-      `memory.stack` or `search.query` section whose check could not verify, such as the
-      profile's read of the items of a clamped label set. So do a connected source's add,
-      check and update and the MCP source worker's setup, approval and authorization
-      handlers when the caller's grant could not be read, and a read by id through a
-      per-item decision's collection whose directory of soft-deleted namespaces could not
-      be read. N counts such a request as the server's failure in its ledger
-      row's `status_class` (the deployment's event views), where N-1 drops the mark inside
-      that private work and counts it as answered, or as the caller's refusal. A request
-      marked as a mirror's, such as a connected source's add, check or update, stays out of
-      the SLOs on both builds; on N, a request nothing marks so, such as a worker setup
-      call, counts in them as a failure. Every reader of the mark inside such a block reads
-      none on both builds, so both answer the same and write the same data rows; only the
+      `update`, `decision_mirror.collection_of_id`, `consolidate._mirror_reads`). On N, a
+      check that could not verify inside the private work a request whose read plan binds
+      a mirror runs its answer in marks the answer the server's, as it does on a request
+      that reads no mirror: a listing's, a search's, a synthesis's or a parked page's
+      marks read whose check of a decision's namespace could not read the caller's grant,
+      and a `context.pack`, `memory.stack` or `search.query` section whose check could not
+      verify, such as the profile's read of the items of a clamped label set. So do a
+      connected source's add, check and update and the MCP source worker's setup, approval
+      and authorization handlers when the caller's grant could not be read, and a read by
+      id through a per-item decision's collection whose directory of soft-deleted
+      namespaces could not be read. So do a consolidation's reads of mirrored copies, a
+      decision evidence check's read of a mirrored copy's turns, an assigned source's
+      switch preview over its mirror and the read of a per-item decision's row or key by
+      id, when a label condition among them rests on a grant that could not be read. N
+      counts such a request as the server's failure in its ledger row's `status_class`
+      (the deployment's event views), where N-1 drops the mark inside that private work
+      and counts it as answered, or as the caller's refusal. A request marked as a
+      mirror's, such as a connected source's add, check or update, stays out of the SLOs
+      on both builds; on N, a request nothing marks so, such as a worker setup call,
+      counts in them as a failure. Every reader of the mark inside such a block reads none
+      on both builds, so both answer the same and write the same data rows; only the
       ledger row's `status_class` differs by the replica while both serve. A rollback
       needs no step. `tests/unit/test_private_answer_marks.py`,
-      `tests/unit/test_fail_closed_private_work.py`, `tests/unit/test_source_list_result.py`,
-      `tests/unit/test_source_checked_stack.py`, `tests/unit/test_mcp_worker_approval.py`,
-      `tests/unit/test_connected_source_operations.py` and
-      `tests/unit/test_per_item_decision_reads.py` check N's side; the mixed-version gate
-      does not check this rule.
+      `tests/unit/test_fail_closed_private_work.py`,
+      `tests/unit/test_source_list_result.py`, `tests/unit/test_source_checked_stack.py`,
+      `tests/unit/test_mcp_worker_approval.py`,
+      `tests/unit/test_connected_source_operations.py`,
+      `tests/unit/test_per_item_decision_reads.py`, `tests/unit/test_consolidate.py` and
+      `tests/unit/test_decision_evidence.py` check N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

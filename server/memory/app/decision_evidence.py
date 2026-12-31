@@ -45,7 +45,6 @@ from server.auth.gateway import personal_namespace
 from server.core import naming, request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import to_naive_utc_second
-from server.core.diagnostics import private_work
 from server.knowledge.app import (
     copy_freshness,
     discussion_reads,
@@ -304,9 +303,11 @@ async def _namespace_turns(
 
 @contextmanager
 def _copy_reads() -> Iterator[None]:
-    """A mirrored copy's reads: private work, and sequentially consistent, so a lagging
-    replica cannot answer the copy at another revision than its admission read."""
-    with private_work(), sequential_reads():
+    """A mirrored copy's reads: private work whose label condition, should it rest on a
+    grant that could not be read, still marks the answer the server's
+    (`fail_closed.private_answer`), and sequentially consistent, so a lagging replica
+    cannot answer the copy at another revision than its admission read."""
+    with fail_closed.private_answer(), sequential_reads():
         yield
 
 

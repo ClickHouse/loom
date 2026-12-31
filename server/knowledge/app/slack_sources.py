@@ -48,10 +48,10 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.auth.directory import ClassificationUnavailable
+from server.auth.fail_closed import private_answer
 from server.clients import slack
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
-from server.core.diagnostics import private_work
 from server.core.errors import (
     BackendUnavailableError,
     BadConfigError,
@@ -1033,7 +1033,7 @@ async def listed(
         return {}
     if domain.slack_mirrored(src):
         try:
-            with private_work():
+            with private_answer():
                 state = await state_of(src)
         except Exception:  # noqa: BLE001 — a mirror state read must not fail the source answer
             # No error text: it may name the mirror.

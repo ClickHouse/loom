@@ -6,6 +6,7 @@ still marks the answer the server's, as it does on a request that reads no mirro
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -24,33 +25,39 @@ from server.memory.app import context_pack, decision_targets
 
 ROOT = Path(__file__).resolve().parents[2]
 _DECISIONS = "decisions"
-# The functions that choose plain private work by a condition, each for its reason: none
-# runs a check whose mark a request's ledger row reads.
-_PLAIN_PRIVATE = {
-    ("server/assistant/app/runtime.py", "_admitted"): "the native assistant's answer: its "
-    "ledger row is its own (`assistant.app.routes`) and reads no mark",
-    ("server/assistant/app/runtime.py", "stream"): "the native assistant's answer, as above",
-    ("server/knowledge/app/assigned_sources.py", "_switch_preview"): "counts a mirror's "
-    "copies for the source's administrator: store reads, no check",
-    ("server/knowledge/app/facet_reads.py", "counts"): "one statement over a mirror's rows",
-    ("server/knowledge/app/facet_reads.py", "count_documents"): "one statement over a "
-    "mirror's rows",
-    ("server/knowledge/app/facet_reads.py", "query"): "one statement over a mirror's rows",
-    ("server/knowledge/app/source_locate.py", "_heads"): "store reads of a mirror namespace",
-    ("server/knowledge/app/source_locate.py", "_read_shown"): "store reads of a mirror namespace",
-    ("server/memory/app/decision_review.py", "_reviewed_row"): "a per-item decision read by "
-    "id stays private until its item's list admits the caller, so a refused one answers as "
-    "an id no namespace holds: one statement, no check",
-    ("server/memory/app/handlers.py", "_memory_get_by_id_at"): "a per-item decision read by "
-    "id, as above",
-    ("server/memory/app/handlers.py", "handle_memory_get_by_id"): "a per-item decision read "
-    "by id, as above",
-    ("server/memory/app/read_receipts.py", "holding.release"): "files a private answer's "
-    "receipts in the private store: a write, no check",
-    ("server/memory/app/read_receipts.py", "keep_part"): "files a private answer's receipts, "
-    "as above",
-    ("server/memory/app/read_receipts.py", "flush_deferred"): "files a private answer's "
-    "receipts, as above",
+# The functions that choose plain private work by a condition, with how many such blocks
+# each holds and why plain private work loses no mark there: none runs a check or builds a
+# label condition inside, or the request's ledger row reads no mark.
+_PLAIN_PRIVATE: dict[tuple[str, str], tuple[int, str]] = {
+    ("server/assistant/app/runtime.py", "_admitted"): (
+        1,
+        "the native assistant's answer, whose own ledger row (`assistant.app.routes`) "
+        "takes no server fault: no mark is read",
+    ),
+    ("server/assistant/app/runtime.py", "stream"): (2, "the native assistant's answer, as above"),
+    ("server/knowledge/app/facet_reads.py", "counts"): (
+        1,
+        "one statement over a mirror's rows, under the label condition `count_set` built "
+        "before the block",
+    ),
+    ("server/knowledge/app/facet_reads.py", "count_documents"): (1, "one statement, as above"),
+    ("server/knowledge/app/facet_reads.py", "query"): (1, "two statements, as above"),
+    ("server/knowledge/app/source_locate.py", "_heads"): (
+        1,
+        "store reads of a mirror namespace's heads (`document_state.head_facts`), with no "
+        "label condition",
+    ),
+    ("server/knowledge/app/source_locate.py", "_read_shown"): (
+        1,
+        "store reads of a mirror namespace's removal records (`_causes`), with no label condition",
+    ),
+    ("server/memory/app/read_receipts.py", "holding.release"): (
+        1,
+        "files the receipts of an answer made under private work: rows built in memory "
+        "and written, with no check",
+    ),
+    ("server/memory/app/read_receipts.py", "keep_part"): (1, "files receipts, as above"),
+    ("server/memory/app/read_receipts.py", "flush_deferred"): (1, "files receipts, as above"),
 }
 
 
@@ -84,16 +91,18 @@ def _is_private_work(node: ast.expr) -> bool:
     return name == "private_work"
 
 
-def _conditional_private_work(tree: ast.Module) -> Iterator[str]:
+def _chosen_private_work(tree: ast.Module) -> Iterator[str]:
     """The enclosing function of each conditional expression with a `private_work()` arm,
-    either way round and over any number of lines."""
+    either way round and over any number of lines, and of each `return private_work()`,
+    a helper that hands a caller the block."""
 
     def walk(node: ast.AST, scope: tuple[str, ...]) -> Iterator[str]:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             scope = (*scope, node.name)
-        if isinstance(node, ast.IfExp) and (
-            _is_private_work(node.body) or _is_private_work(node.orelse)
-        ):
+        if (
+            isinstance(node, ast.IfExp)
+            and (_is_private_work(node.body) or _is_private_work(node.orelse))
+        ) or (isinstance(node, ast.Return) and node.value and _is_private_work(node.value)):
             yield ".".join(scope)
         for child in ast.iter_child_nodes(node):
             yield from walk(child, scope)
@@ -101,18 +110,20 @@ def _conditional_private_work(tree: ast.Module) -> Iterator[str]:
     return walk(tree, ())
 
 
-def test_no_answer_runs_conditional_private_work_that_drops_its_marks() -> None:
-    """Fails when a function chooses plain private work by a condition, such as whether the
-    request's plan binds a mirror, which hides the request's bag from every check inside:
-    such a block goes through `fail_closed.private_answer`, or is named in `_PLAIN_PRIVATE`
-    with the reason it runs no check whose mark the request reads."""
-    found = {
-        (path.relative_to(ROOT).as_posix(), function)
-        for path in sorted((ROOT / "server").rglob("*.py"))
-        if "private_work" in (source := path.read_text())
-        for function in _conditional_private_work(ast.parse(source))
-    }
-    assert found == set(_PLAIN_PRIVATE)
+def test_no_answer_runs_chosen_private_work_that_drops_its_marks() -> None:
+    """Fails when a function chooses plain private work by a conditional expression, such
+    as one on whether the request's plan binds a mirror, or hands it out with `return
+    private_work()`, either of which hides the request's bag from every check inside: such
+    a block goes through `fail_closed.private_answer`, or is counted in `_PLAIN_PRIVATE`
+    with the reason it loses no mark. The census sees only those two forms: a block chosen
+    by an `if` statement, or entered in a helper of its own, is its author's to route
+    through `private_answer`."""
+    found: Counter[tuple[str, str]] = Counter()
+    for path in (ROOT / "server").rglob("*.py"):
+        if "private_work" in (source := path.read_text()):
+            relative = path.relative_to(ROOT).as_posix()
+            found.update((relative, f) for f in _chosen_private_work(ast.parse(source)))
+    assert found == Counter({key: count for key, (count, _why) in _PLAIN_PRIVATE.items()})
 
 
 async def test_a_check_that_could_not_verify_marks_a_pack_whose_plan_binds_a_mirror(

@@ -718,8 +718,13 @@ read the caller's grant (`decision_targets.reader_view`, `reader_states`), and a
 `context.pack`, `memory.stack` or `search.query` section whose check could not verify, such
 as the profile's read of the items of the label sets a collection limit clamps
 (`profile._refused_sets`), count as the server's failure. A connected source's add, check
-and update and a read by id through a per-item decision's collection
-(`decision_mirror.collection_of_id`) run in the same block, and the MCP source worker's
+and update, a read by id through a per-item decision's collection
+(`decision_mirror.collection_of_id`) and the read of that decision's row or key behind it
+(`memory.get_by_id`, a point read in the past, a review), a consolidation's reads of
+mirrored copies (`consolidate._mirror_reads`), a decision evidence check's read of a
+mirrored copy's turns and an assigned source's switch preview over its mirror run in the
+same block, so a label condition among them that rests on a grant that could not be read
+(`namespace_labels._scope`) marks the request too. The MCP source worker's
 setup, approval and authorization handlers keep the mark of their caller check
 (`mcp_worker_approval._require_caller`): a caller whose grant could not be read is refused
 as the server's failure. The owner and administrator checks of `knowledge.source.list` and
