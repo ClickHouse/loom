@@ -267,6 +267,61 @@ def _judged_by_name(
 _SH = shadow_of(NS)
 
 
+async def test_a_target_keeps_every_row_while_only_another_targets_grant_went_unverified(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a scope over two targets, whose check of one target's lapsed entry could
+    not be verified, keeps every row of that target, or keeps no row of the other: the
+    entry the gate could not verify is one the caller does not hold, so it hides that
+    target's rows that carry it, while the scope's `removals_unverified`, which covers
+    every target, leaves the other target, whose entries the gate answered, whole. A
+    legal hold's counts per namespace read it so (`keeps_every_row`)."""
+    from server.auth import namespace_labels
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.core import grant_cache
+    from server.core.label_scope import Primitives, Removal
+    from server.operations.base import Role
+
+    held = Removal("t", "s", 0, "default_label")  # `t`'s default label left `s`
+    unverified = Removal("u", "w", 0, "default_label")  # `u`'s default label left `w`
+
+    async def primitives(org: str, names: Any) -> Primitives:
+        return Primitives(default_label={"t": ("q",), "u": ("q",)})
+
+    async def no_shadow_sets(org: str, shadows: Any) -> dict[str, Any]:
+        return {}
+
+    async def removals(org: str) -> tuple[Removal, ...]:
+        return (held, unverified)
+
+    async def gate_reads(auth: Any, org: str, namespace: str) -> bool | None:
+        return {"s": True, "w": None}.get(namespace, False)
+
+    monkeypatch.setattr(namespace_labels, "primitives", primitives)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", no_shadow_sets)
+    monkeypatch.setattr(namespace_labels, "_load_removals", removals)
+    monkeypatch.setattr(namespace_labels, "_gate_reads", gate_reads)
+    grant_cache.clear()
+    set_current_auth(
+        AuthInfo(
+            subject="ana",
+            org=ORG,
+            namespaces=("t", "u", "s", "w"),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    try:
+        scope = await namespace_labels.request_scope(ORG, ("t", "u"))
+    finally:
+        set_current_auth(None)
+        grant_cache.clear()
+    assert scope.removals_unverified and scope.unheld == {"u": (unverified.entry,)}
+    assert label_scope.keeps_every_row(scope, "t")
+    assert not label_scope.keeps_every_row(scope, "u")
+
+
 @pytest.mark.parametrize(
     ("scope", "open_"),
     [
@@ -277,11 +332,10 @@ _SH = shadow_of(NS)
         (LabelScope(targets=(NS,), shadows={_SH: (7, 9)}, loaded={_SH: frozenset({7, 9})}), True),
         # A set of the shadow it does not read.
         (LabelScope(targets=(NS,), shadows={_SH: (7,)}, loaded={_SH: frozenset({7, 9})}), False),
-        # A removal it does not hold, or removals it could not read or verify: the loader
-        # holds no entry whose grant it could not verify (`namespace_labels._scope`).
+        # A removal it does not hold, or removals it could not read; one it could not
+        # verify is one it does not hold (the loader's two-target case above).
         (LabelScope(targets=(NS,), unheld={NS: ("ns:x",)}), False),
         (LabelScope(targets=(NS,), summary_unread=True), False),
-        (LabelScope(targets=(NS,), unheld={NS: ("ns:x",)}, removals_unverified=True), False),
         # The shadow's sets unread, or read short.
         (LabelScope(targets=(NS,), shadows_unread=True), False),
         (LabelScope(targets=(NS,), capped=frozenset({_SH})), False),

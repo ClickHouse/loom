@@ -1193,10 +1193,9 @@ now, as `memory.search_trace_log` lists them ([labels](../architecture/labels.md
 the log names no row for (a chunk, a digest, a summary, a computed figure, a hit whose row
 the search did not find, a key in the run's row, one an older build logged) is served only
 when your labels hide no row of the namespace, and is left out whatever rows are stored at
-it when they may hide one. A memory key, chunk or summary no row holds any
-more is left out too. A run whose stored
-`recalled_keys` are all hidden from you answers with no `recalled_keys` in its `metadata`,
-as one that stored none does.
+it when they may hide one. A memory key, chunk or summary no row holds any more is left out
+too. A run whose stored `recalled_keys` are all hidden from you answers with no
+`recalled_keys` in its `metadata`, as one that stored none does.
 `run.list` leaves `recalled_keys` out of each run's `metadata`: judging them would read the
 namespace's rows at every key a page of runs stores.
 `run.complete` counts its recalled keys before it writes anything, and what the run wrote

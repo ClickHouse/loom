@@ -956,17 +956,17 @@ score is above its own.
 
 With `LOOM_SEARCH_TRACE_LOG_ENABLED=true`, every search appends a row to
 `loom.search_trace_log` (keys and scores returned, the row each key came from, abstain,
-risk, latency, run id, calling op), kept 180 days and read with `memory.search_trace_log`. The query text is
-stored only when the namespace consents to text capture, and a query Loom composed from
-records only when its composer knows that none of them is a rolling source's copy
-([rolling sources](../../architecture/source-governance.md#rolling-sources)). A non-admin
-sees only its own rows, and an empty answer names its reason in `empty_reason`
-(`log_off`: the deployment does not record searches; `own_rows_only`: only the caller's
-own searches are listed). Each row lists only the keys whose row the reader's labels read
-now, each with the score that row took; a key it names no row for (a chunk, a digest, a
-summary, a computed figure, a hit whose row the search did not find, a row an older build
-logged) only when the reader's labels hide no row of the namespace, and then, for a key,
-a chunk or a summary, while it is still stored. Its `result_count` counts those alone
+risk, latency, run id, calling op), kept 180 days and read with `memory.search_trace_log`.
+The query text is stored only when the namespace consents to text capture, and a query Loom
+composed from records only when its composer knows that none of them is a rolling source's
+copy ([rolling sources](../../architecture/source-governance.md#rolling-sources)). A
+non-admin sees only its own rows, and an empty answer names its reason in `empty_reason`
+(`log_off`: the deployment does not record searches; `own_rows_only`: only the caller's own
+searches are listed). Each row lists only the keys whose row the reader's labels read now,
+each with the score that row took; a key it names no row for (a chunk, a digest, a summary,
+a computed figure, a hit whose row the search did not find, a row an older build logged)
+only when the reader's labels hide no row of the namespace, and then, for a key, a chunk or
+a summary, while it is still stored. Its `result_count` counts those alone
 ([labels](../../architecture/labels.md)).
 `run.get` uses this log to report which keys a run was served.
 

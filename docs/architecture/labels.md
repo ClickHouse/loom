@@ -5141,10 +5141,10 @@ of that row's live head, read by the row's identity and the one key the hit quot
 (`derived_from`) in one statement for all such hits of the search, after the answer and
 before the trace row is stored (`telemetry._name_current_state`), so the read adds nothing
 to the answer's latency. A memory or current-state hit whose head neither read found, or
-whose read failed, names no row. Nor do the other kinds, only the namespace the leg read each in: a chunk's row is told
-apart by its content hash and import user, and an entity summary's by its writer and user,
-which `returned_rows` does not hold; a digest is served by the rows it repeats; and a
-computed hit is figured from several rows.
+whose read failed, names no row. Nor do the other kinds, only the namespace the leg read
+each in: a chunk's row is told apart by its content hash and import user, and an entity
+summary's by its writer and user, which `returned_rows` does not hold; a digest is served
+by the rows it repeats; and a computed hit is figured from several rows.
 
 It fails closed: a hit no row holds now, such as one whose row retention or an erasure
 removed, is not served, since nothing tells whether that row was labelled, and a read that
