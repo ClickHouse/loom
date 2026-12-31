@@ -1,8 +1,8 @@
 """A read by id over a namespace and its derived shadow answers the namespace's own row
 where both hold the id at one version, on clickhouse-local against the production tables:
 the key of an id in the history and a declared list's heads. A newer row under either name
-answers before an older one. `test_memory_live_versions_sql.py` holds the case of the
-newest live versions."""
+answers before an older one. `test_corrections.py` holds the case of the newest live
+versions."""
 
 from __future__ import annotations
 

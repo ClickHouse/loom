@@ -1285,7 +1285,7 @@ def _newest_by_id(rows: Iterable[MemoryRow]) -> dict[str, MemoryRow]:
     for row in rows:
         mid = str(row.memory_id)
         held = heads.get(mid)
-        if held is None or (row.version, held.namespace) > (held.version, row.namespace):
+        if held is None or (-row.version, row.namespace) < (-held.version, held.namespace):
             heads[mid] = row
     return heads
 
@@ -4478,9 +4478,11 @@ def _revision_order(label: LabelScope) -> str:
 
 
 def _one_revision_per_id(sql: str, *, by_copy: bool) -> str:
-    """Choose a served key per id before restored copies can fill the batch: the id's
-    newest, at one version the namespace's own before its derived shadow's, whose name
-    sorts first, as the read by id answers that tie (`_row_by_id`)."""
+    """Choose a served key per id before restored copies can fill the batch: the newest
+    of the id's keys, at one version the row of the namespace's own name before its
+    derived shadow's, whose name sorts first, as the read by id answers that tie
+    (`_row_by_id`). The two names' rows of one key are one row by then, the one a read
+    by key serves (`_revision_order`), whose order names no namespace."""
     if by_copy:
         # The inner statement selected the served copy of each key. Its id can differ.
         sql = f"SELECT * FROM ({sql}) WHERE toUUID(id) IN {{ids:Array(UUID)}}"
