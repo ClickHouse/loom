@@ -30340,23 +30340,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1160. **A page of `knowledge.list` with `deleted_only` that ends between a document
       deleted in the namespace and one deleted in the same second at the same address in
-      its derived shadow leaves the second to the next page** (no migration, no setting,
-      no stored form, no wire field; a cursor form; `documents.list_deleted`,
-      `deleted_documents._cursor` and `_position`). N orders the list by deletion time,
-      address and name, each descending, so the shadow's row comes just before the
-      namespace's, and its cursor holds the last row's deletion time, its address, and 1
-      for a row of the shadow, else 0, under a scope of its own. The flag tells the two
-      rows apart without naming the shadow, whose row a reply names by its target. N reads
-      N-1's cursor, which holds the time and address alone, as one that ended on the
-      namespace's row: it leaves out both rows at that time and address, as N-1 does. N-1
-      refuses N's cursor with 422 `VALIDATION_FAILED` as one it did not issue, and does not
-      take it for an ordinary list's cursor. While both serve, a client that pages the list
-      across builds starts again without a cursor when a page is refused: the dashboard's
-      Recently deleted view shows the refusal, and its retry reads the list from the top.
-      A page N-1 serves from its own cursor can still skip the second row of a pair. A
-      rollback needs no step: N-1 refuses the cursors N issued, and the client starts
-      again. `tests/unit/test_knowledge_list_deleted.py` checks N's side and that N-1's
-      scope refuses N's cursor; the mixed-version gate does not check this rule.
+      its derived shadow leaves the second to the next page, and its cursor is sealed**
+      (no migration, no setting, no stored form, no wire field; a cursor form;
+      `documents.list_deleted`, `deleted_documents._cursor` and `_position`). N orders the
+      list by deletion time, address and name, each descending, so the shadow's row comes
+      just before the namespace's. Its cursor holds the last row read's deletion time, its
+      address, and 1 for a row of the shadow, else 0, sealed with `cursors.seal_bound`:
+      that row can be one the list leaves out, removed for privacy, and N-1's readable
+      cursor spells its address and time. N reads N-1's cursor, which holds the time and
+      address alone, as one that ended on the namespace's row: it leaves out both rows at
+      that time and address, as N-1 does. This is an exception to rule 4: N writes its form
+      at once, since N-1 refuses it with 422 `VALIDATION_FAILED` as a cursor it did not
+      issue, and does not take it for an ordinary list's, and the client starts again.
+      While both serve, a client that pages the list across builds starts again without a
+      cursor when a page is refused: the dashboard's Recently deleted view shows the
+      refusal, and its retry reads the list from the top. A page N-1 serves from its own
+      cursor can still skip the second row of a pair. A rollback needs no step: N-1 refuses
+      the cursors N issued, and the client starts again.
+      `tests/unit/test_knowledge_list_deleted.py` checks N's side and that N-1's reading
+      of a cursor refuses N's; the mixed-version gate does not check this rule.
 
 ## What checks them
 

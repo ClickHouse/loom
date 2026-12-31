@@ -12882,7 +12882,11 @@ purge (`decisions_unfrozen`) and those it would keep because a person stood behi
 
 `knowledge.list` with `deleted_only: true` lists the namespace's deleted documents a
 restore can still bring back, newest deletion first, with `uri_prefix` and `cursor`; a
-document removed for privacy is not listed. It combines with no filter, order or
+document removed for privacy is not listed. One delete removes the documents at an
+address in the namespace and in its derived shadow, usually in the same second: of two
+such rows the shadow's is listed first, and a page that ends between them leaves the
+other to the next page. The `cursor` is sealed: it tells nothing of the row it
+continues after, which the list can leave out. It combines with no filter, order or
 delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason `filter_combination`). Each row
 carries `deleted_at`; `deleted_by`, the person whose delete, move, exclusion or source
 removal deleted it, answered to the namespace's writers ('' for other callers and for a
@@ -12905,11 +12909,8 @@ which no decision is mined; and `deleted_reason`, the first that holds:
 | `""`             | Nothing read says why.                                   | `knowledge.restore`.                                                                             |
 
 A document deleted in the namespace and one deleted at the same address in its derived
-shadow are two rows, and each reads the delete or move of its own deletion. One delete
-removes both, as a rule in the same second: of two rows deleted in one second at one
-address the shadow's is listed first, and a page that ends between them leaves the other
-to the next page. The `cursor` tells the two apart without naming the shadow. A row
-reads its own move only, and a delete of the address only up to the other row's later
+shadow are two rows, and each reads the delete or move of its own deletion. A row reads
+its own move only, and a delete of the address only up to the other row's later
 deletion, when that came more than a minute after its own: one delete that removes both
 counts for both. The shadow's row of a document a declassification moved into the
 namespace reads `moved`, with `moved_to` the namespace itself. A delete whose audit row
