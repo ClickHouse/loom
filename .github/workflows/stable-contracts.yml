@@ -34,6 +34,8 @@ permissions:
 
 jobs:
   changelog:
+    # A body edit can arrive after the close listener has retired the checks.
+    if: github.event.pull_request.state == 'open'
     name: changelog, released deprecation rows and base requests
     runs-on: ubuntu-latest
     timeout-minutes: 15

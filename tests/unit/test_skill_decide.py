@@ -225,7 +225,11 @@ async def test_a_missing_skill_or_revision_is_one_answer(store: Skills) -> None:
 FIELDS: list[tuple[str, dict[str, Any], str]] = [
     ("publish", {"approved_sha256": WRONG}, "needs `revision`"),
     ("publish", {"revision": 1}, "needs `approved_sha256`"),
-    ("publish", {"revision": 1, "approved_sha256": WRONG, "note": "x"}, "takes no `note`"),
+    (
+        "publish",
+        {"revision": 1, "approved_sha256": WRONG, "note": "n" * 501},
+        "note is over 500 characters",
+    ),
     ("reject", {"note": "No."}, "needs `revision`"),
     ("reject", {"revision": 1}, "needs `note`"),
     ("reject", {"revision": 1, "note": "   "}, "needs `note`"),
@@ -969,3 +973,277 @@ async def test_reviews_wait_for_every_replica_to_erase_them(
         )
     assert store.fleet_asked[-1] == skill_decide.SKILL_REVIEWS_MIGRATION
     assert _written(store) == before
+
+
+async def test_restore_earlier_published_revision_in_one_step(store: Skills) -> None:
+    """Restoring a superseded or earlier withdrawn revision serves revision N directly,
+    requires a reason note, records the restore in audit and skill history, and keeps
+    normal draft publishes rejecting unexpected notes."""
+    sha1 = await _save(ADA, "Good deploy steps.")
+    # Normal draft publish still refuses a note.
+    with pytest.raises(ValidationError, match="takes no `note`"):
+        await _decide(BOB, "publish", 1, approved_sha256=sha1, note="Unexpected.")
+    await _decide(BOB, "publish", 1, approved_sha256=sha1)
+    sha2 = await _save(ADA, "Broken deploy step.", 1)
+    await _decide(BOB, "publish", 2, approved_sha256=sha2)
+
+    # Restoring superseded revision 1 requires a non-empty note and exact content_sha256.
+    before = _written(store)
+    with pytest.raises(ValidationError, match="restoring an earlier revision needs `note`"):
+        await _decide(BOB, "publish", 1, approved_sha256=sha1)
+    with pytest.raises(ValidationError, match="restoring an earlier revision needs `note`"):
+        await _decide(BOB, "publish", 1, approved_sha256=sha1, note="   ")
+    with pytest.raises(PreconditionFailedError, match="approved_sha256"):
+        await _decide(BOB, "publish", 1, approved_sha256=WRONG, note="Rolling back rev 2.")
+    assert _written(store) == before
+
+    reason = "Revision 2 has a bad deploy step."
+    restored = await _decide(BOB, "publish", 1, approved_sha256=sha1, note=reason)
+    assert _answer(restored) == (1, "published", "published", 1)
+    assert restored.restored is True
+
+    # Audit row marks the restore and replaced revision without leaking raw note text.
+    audited = store.audit[-1]
+    assert audited["actor"] == "human:bob@example.com"
+    assert audited["subject"]["restored"] is True
+    assert audited["subject"]["replaced_revision"] == 2
+    assert audited["subject"]["revision"] == 1
+    assert audited["subject"]["note_chars"] == len(reason)
+    assert reason not in json.dumps(audited)
+
+    # An agent session (viewer) started after the restore loads revision 1 directly.
+    viewer = principal("viewer", subject="agent-session", service_account=True)
+    with acting_as(viewer):
+        loaded = await handle_skill_get(SkillGetInput(org=ORG, namespace=NAMESPACE, name=NAME))
+    assert loaded.found and loaded.revision == 1 and loaded.revision_state == "published"
+    assert "Good deploy steps." in loaded.content
+
+    # Writer history shows who restored which revision, what it replaced, and why.
+    with acting_as(ADA):
+        with_history = await handle_skill_get(
+            SkillGetInput(org=ORG, namespace=NAMESPACE, name=NAME, history=True)
+        )
+        rev2 = await handle_skill_get(
+            SkillGetInput(org=ORG, namespace=NAMESPACE, name=NAME, revision=2)
+        )
+    assert rev2.revision_state == "superseded"
+    last = with_history.history[-1]
+    assert (last.act, last.revision, last.restored, last.replaced_revision) == (
+        "publish",
+        1,
+        True,
+        2,
+    )
+    assert (last.actor, last.note) == ("human:bob@example.com", reason)
+
+    # Repeating the restore call is idempotent and writes nothing.
+    after_restore = _written(store)
+    again = await _decide(BOB, "publish", 1, approved_sha256=sha1, note=reason)
+    assert _answer(again) == (1, "published", "published", 1)
+    assert _written(store) == after_restore
+
+    # Restoring revision 2 (now superseded even though it is the latest revision) also works.
+    back = await _decide(BOB, "publish", 2, approved_sha256=sha2, note="Fix verified.")
+    assert _answer(back) == (2, "published", "published", 2) and back.restored is True
+    assert store.audit[-1]["subject"]["replaced_revision"] == 1
+
+    # From archived, restoring an earlier withdrawn revision (rev 1) requires a reason too.
+    await _decide(ROBOT, "archive", note="Pause.")
+    with pytest.raises(ValidationError, match="restoring an earlier revision needs `note`"):
+        await _decide(BOB, "publish", 1, approved_sha256=sha1)
+    unarchived = await _decide(BOB, "publish", 1, approved_sha256=sha1, note="Re-enabling v1.")
+    assert _answer(unarchived) == (1, "published", "published", 1) and unarchived.restored is True
+    assert "replaced_revision" not in store.audit[-1]["subject"]
+
+
+async def test_restore_earlier_revision_through_skill_review(
+    store: Skills, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer who contributed to an earlier published revision can restore it via
+    `skill.review` once an administrator approves that revision and a reason is given."""
+    sha1 = await _save(ADA, "Good v1.")
+    await _decide(BOB, "publish", 1, approved_sha256=sha1)
+    sha2 = await _save(ADA, "Bad v2.", 1)
+    await _decide(BOB, "publish", 2, approved_sha256=sha2)
+
+    rows: list[dict[str, Any]] = []
+
+    async def approvals(
+        org: str, namespace: str, name: str, revision: int, sha: str
+    ) -> list[dict[str, Any]]:
+        return [
+            r
+            for r in rows
+            if (r["org"], r["namespace"], r["name"], r["revision"], r["content_sha256"])
+            == (org, namespace, name, revision, sha)
+        ]
+
+    async def insert(row: dict[str, Any]) -> None:
+        rows.append(row)
+
+    monkeypatch.setattr(skill_decide.repo, "approvals", approvals)
+    monkeypatch.setattr(skill_decide.repo, "insert_approval", insert)
+
+    with acting_as(BOB), over_http():
+        read_bob = await handle_skill_get(
+            SkillGetInput(org=ORG, namespace=NAMESPACE, name=NAME, revision=1, include_reviews=True)
+        )
+        assert read_bob.can_approve is True
+        approved = await skill_decide.handle_skill_review(
+            SkillReviewInput(
+                org=ORG,
+                namespace=NAMESPACE,
+                name=NAME,
+                revision=1,
+                approved_sha256=sha1,
+                action="approve",
+            )
+        )
+        assert approved.admin_approved is True and approved.published is False
+
+    with acting_as(ADA), over_http():
+        read_ada = await handle_skill_get(
+            SkillGetInput(org=ORG, namespace=NAMESPACE, name=NAME, revision=1, include_reviews=True)
+        )
+        assert read_ada.can_publish_approved is True
+        with pytest.raises(ValidationError, match="restoring an earlier revision needs `note`"):
+            await skill_decide.handle_skill_review(
+                SkillReviewInput(
+                    org=ORG,
+                    namespace=NAMESPACE,
+                    name=NAME,
+                    revision=1,
+                    approved_sha256=sha1,
+                    action="publish",
+                )
+            )
+        done = await skill_decide.handle_skill_review(
+            SkillReviewInput(
+                org=ORG,
+                namespace=NAMESPACE,
+                name=NAME,
+                revision=1,
+                approved_sha256=sha1,
+                action="publish",
+                note="Rollback after incident.",
+            )
+        )
+    assert done.published is True and done.restored is True
+    assert store.rows[-1]["revision"] == 1 and store.rows[-1]["note"] == "Rollback after incident."
+    assert store.audit[-1]["subject"]["restored"] is True
+    assert store.audit[-1]["subject"]["replaced_revision"] == 2
+
+    # Retrying the identical review restore is a no-op with no extra decision or audit row.
+    before_retry = _written(store)
+    with acting_as(ADA), over_http():
+        retried = await skill_decide.handle_skill_review(
+            SkillReviewInput(
+                org=ORG,
+                namespace=NAMESPACE,
+                name=NAME,
+                revision=1,
+                approved_sha256=sha1,
+                action="publish",
+                note="Rollback after incident.",
+            )
+        )
+    assert retried.published is True and retried.restored is True
+    assert _written(store) == before_retry
+
+
+async def test_restore_retry_idempotent_across_roll_forward_archived_draft_and_delete(
+    store: Skills,
+) -> None:
+    """Covers three handler-level restore invariants:
+    1. Rolling forward to the latest revision accepts a repeated restore call with `note`.
+    2. Deleting a replaced revision preserves `(restored=True, replaced_revision=2)` in
+       history both before and after row removal, and keeps restore retries idempotent.
+    3. Publish 1 -> save 2 draft -> archive -> restore 1 accepts a repeated restore call
+       without writing a second decision or audit row, while normal publishes still refuse notes.
+    """
+    # 1. Roll-forward restore retry + normal publish retry refusal.
+    sha1 = await _save(ADA, "Good v1.")
+    await _decide(BOB, "publish", 1, approved_sha256=sha1)
+    with pytest.raises(ValidationError, match="takes no `note`"):
+        await _decide(BOB, "publish", 1, approved_sha256=sha1, note="Not a restore.")
+    sha2 = await _save(ADA, "Good v2.", 1)
+    await _decide(BOB, "publish", 2, approved_sha256=sha2)
+    await _decide(BOB, "publish", 1, approved_sha256=sha1, note="Rollback v2.")
+    rf_note = "Roll forward after fix."
+    rf = await _decide(BOB, "publish", 2, approved_sha256=sha2, note=rf_note)
+    assert _answer(rf) == (2, "published", "published", 2) and rf.restored is True
+    after_rf = _written(store)
+    rf_retry = await _decide(BOB, "publish", 2, approved_sha256=sha2, note=rf_note)
+    assert _answer(rf_retry) == (2, "published", "published", 2)
+    assert _written(store) == after_rf
+
+    # 2. Restore 1 over 2, then delete 2: history keeps (restored=True, replaced_revision=2)
+    # both before and after ClickHouse finishes removing revision 2's rows.
+    rb_note = "Revert broken v2 permanently."
+    await _decide(BOB, "publish", 1, approved_sha256=sha1, note=rb_note)
+    with acting_as(BOB):
+        deleted = await handle_skill_delete(
+            SkillDeleteInput(org=ORG, namespace=NAMESPACE, name=NAME, revision=2)
+        )
+    assert deleted.deleted_revisions == 1
+
+    for phase in ("before_removal", "after_removal"):
+        if phase == "after_removal":
+            store.finish()
+        with acting_as(ADA):
+            got = await handle_skill_get(
+                SkillGetInput(org=ORG, namespace=NAMESPACE, name=NAME, history=True)
+            )
+        restore_entries = [
+            h for h in got.history if h.act == "publish" and h.revision == 1 and h.note == rb_note
+        ]
+        assert len(restore_entries) == 1, phase
+        assert (restore_entries[0].restored, restore_entries[0].replaced_revision) == (
+            True,
+            2,
+        ), phase
+        before_retry = _written(store)
+        again = await _decide(BOB, "publish", 1, approved_sha256=sha1, note=rb_note)
+        assert _answer(again) == (1, "published", "published", 1), phase
+        assert _written(store) == before_retry, phase
+
+    # 3. Publish 1 -> save 2 as draft -> archive -> restore 1 -> identical retry is a no-op.
+    draft_skill = "archived-draft-restore"
+    d_sha1 = await _save(ADA, "Stable v1.", name=draft_skill)
+    await _decide(BOB, "publish", 1, name=draft_skill, approved_sha256=d_sha1)
+    await _save(ADA, "Unpublished draft v2.", 1, name=draft_skill)
+    await _decide(ROBOT, "archive", name=draft_skill, note="Pause skill.")
+    reason = "Serve v1 while v2 draft is still under review."
+    restored = await _decide(
+        BOB, "publish", 1, name=draft_skill, approved_sha256=d_sha1, note=reason
+    )
+    assert _answer(restored) == (1, "published", "published", 1) and restored.restored is True
+    after_restore = _written(store)
+    retried = await _decide(
+        BOB, "publish", 1, name=draft_skill, approved_sha256=d_sha1, note=reason
+    )
+    assert _answer(retried) == (1, "published", "published", 1)
+    assert _written(store) == after_restore
+
+
+async def test_restore_allows_replacing_evidence_of_the_latest_revision(store: Skills) -> None:
+    """A rollback can leave the latest revision superseded and its evidence gone."""
+    first = await _save(ADA, "First.")
+    await _decide(BOB, "publish", 1, approved_sha256=first)
+    store.runs.add((JOURNAL, CITED_RUN))
+    evidence = [SkillEvidence(kind="run", namespace=JOURNAL, id=CITED_RUN)]
+    files = folder(NAME, "Second.")
+    with acting_as(CITING):
+        second = await handle_skill_save(save_input(files, 1, evidence=evidence))
+    await _decide(BOB, "publish", 2, approved_sha256=second.content_sha256)
+    await _decide(BOB, "publish", 1, approved_sha256=first, note="Check the second revision.")
+    store.runs.clear()
+    with pytest.raises(PreconditionFailedError, match="evidence"):
+        await _decide(BOB, "publish", 2, approved_sha256=second.content_sha256, note="Retry.")
+
+    with acting_as(CITING):
+        revised = await handle_skill_save(save_input(files, 2))
+    assert revised.written and revised.revision == 3
+    assert revised.content_sha256 == second.content_sha256
+    published = await _decide(BOB, "publish", 3, approved_sha256=revised.content_sha256)
+    assert published.published_revision == 3

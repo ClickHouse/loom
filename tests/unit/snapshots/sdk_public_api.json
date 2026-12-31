@@ -3670,6 +3670,7 @@
           "token_budget",
           "top_k",
           "snippet_chars",
+          "overflow_pointers",
           "mode",
           "startup_pins_only",
           "include_knowledge",

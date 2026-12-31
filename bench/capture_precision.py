@@ -1801,6 +1801,7 @@ def seed_body(
                 "memory_key": seed["key"],
                 "value": seed["value"],
                 "memory_type": seed["memory_type"],
+                "labels": [],  # The fixture supplied the text, independent of earlier reads.
                 "tags": [*extra_tags, *seed_role_tags(seed["roles"])],
             }
             for seed in case.seeds
@@ -1873,10 +1874,14 @@ class LiveRun:
             description=f"capture-precision case {case.id}",
             keep=self.keep,
         )
-        if case.seeds:
-            await self.post("/v1/memory.bulk_set", seed_body(case, scope, bodies[0]))
         # Every session is served the seeds as a plugin that had served them sends them.
         seeds = [str(seed["key"]) for seed in case.seeds]
+        if seeds:
+            seeded = await self.post("/v1/memory.bulk_set", seed_body(case, scope, bodies[0]))
+            # A successful request can still refuse individual entries (version zero).
+            rows = seeded.get("written") or []
+            if [r.get("memory_key") for r in rows if r.get("version", 0) > 0] != seeds:
+                raise CaptureError("memory.bulk_set did not write every seed")
         captures = replays = 0
         for session, body in zip(case.sessions, bodies, strict=True):
             served = seeds
@@ -2041,9 +2046,14 @@ def require_priced(
 
 def job_models(settings: Mapping[str, Any]) -> list[tuple[str, str]]:
     """Each model the run's writes may call besides the server's own, with its setting: the
-    extraction verifiers, LOOM_LLM_FALLBACK_MODEL, the conflict resolver's model and, while
-    link suggestions are on, their model."""
-    keys = ["memory_extract_verify_models", "llm_fallback_model", "conflict_resolver_model"]
+    extractor and its verifiers, LOOM_LLM_FALLBACK_MODEL, the conflict resolver's model
+    and, while link suggestions are on, their model."""
+    keys = [
+        "memory_extract_model",
+        "memory_extract_verify_models",
+        "llm_fallback_model",
+        "conflict_resolver_model",
+    ]
     if settings.get("memory_link_suggestions_enabled"):
         keys.append("memory_link_suggestions_model")
     named = []

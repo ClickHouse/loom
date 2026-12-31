@@ -22,7 +22,6 @@ _EFFECTS = frozenset({"after_publish", "after_publish_many", "after_delete", "af
 # "<path>:<function>" -> the function of the same module that runs its effects.
 EFFECTS_IN_CALLER = {
     "server/knowledge/app/writes.py:_store_text": "_after_text_commit",
-    "server/knowledge/app/writes.py:_carry_and_edit": "_edit_under_claim",
     "server/knowledge/app/writes.py:_store_edit": "_edit_under_claim",
     "server/knowledge/app/writes.py:_commit_bulk_rows": "_committed_effects",
     "server/knowledge/app/ingest_run.py:_insert_document": "_row_effects",
