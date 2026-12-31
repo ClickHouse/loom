@@ -29909,7 +29909,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       leaves `instance_transfers.drop` out of `conversation.delete`'s `rows_affected` and
       `total`. N cuts a receipt as it reads the ledger row, so a session erasure either
       build ran answers no count from N. While both builds serve, N-1 still answers those
-      counts, and the audit rows it writes keep them. A rollback needs no step.
+      counts, the audit rows it writes keep them, and a dashboard N-1 served reads a failed
+      session erasure N answered as having left nothing. A rollback needs no step.
       `tests/unit/test_session_erasure_counts.py` and
       `tests/unit/test_conversation_delete.py` check N's side; the mixed-version gate does
       not check this rule.
