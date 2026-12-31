@@ -80,18 +80,29 @@ destination namespace). `memory.copy_to`, `memory.cross_promote` and a copy rule
 a labelled row: they compute a label of their own for the copy ([lapsed
 removals](#lapsed-removals)).
 
-A copy rule's candidates are the source's own rows, read in the call's label scope: a row
-whose removal lapsed for the caller is no candidate, as for a missing row, so a preview
-never names it. A row of the source's shadow is never one, since a rule never copies it, so
-an owner's run and the worker's scheduled run, which has no caller and reads no shadow,
-count the same rows toward the bound of 1,000 candidates. A run's write reads its source
-again: a read that finds another row under the key than the one evaluated, such as a newer
-row of the shadow at the same identity, is `refused`, reason `changed`.
-`memory.move_to_team` refuses a note stored in the home's derived shadow that the caller is
-served, where its read of the home alone would answer it as missing; one the caller is not
-served answers as missing. A row whose only label column is `derived_from_run` is copied
-with that column cleared, since no read checks it, so the destination's snapshot takes the
-copy.
+A copy rule's candidates are the source's own rows, read in the run's label scope. A
+preview and an owner's run read in the caller's: a row whose removal lapsed for the caller
+is no candidate, as for a missing row, so a preview never names it. A run with nobody
+present reads in its owner's (`copy_rule_standing.owner_scope`, through
+`namespace_labels.principal_scope`): a row whose removal lapsed is a candidate only where
+`_gate_reads` admits one of the owner's kept claims to the removed namespace now, and
+while the org's removals are past their bound no row that carries one is, so the run
+copies no row its owner does not read. A scope whose removals went unread or whose gate
+check could not be verified (`removals_unverified`) ends the run `failed`,
+`standing_unverified`, before a row is read. A run a service account requests reads in the
+requester's label scope too. Under the Postgres memory authority a newer head the scope
+does not admit is no candidate either. A row of the source's shadow is never one, since a
+rule never copies it. The `memory.copy_rule.run` row of every call counts the candidates
+without naming them, so its counts over the source are answered only to a reader of the
+source who holds every removal entry of it ([copy
+rules](copy-rules.md#who-reads-a-runs-record)). A run's write reads its source again in
+the run's label scope: a read that finds no row there, or another row under the key than
+the one evaluated, such as a newer row of the shadow at the same identity, is `refused`,
+reason `changed`. `memory.move_to_team` refuses a note stored in the home's derived shadow
+that the caller is served, where its read of the home alone would answer it as missing;
+one the caller is not served answers as missing. A row whose only label column is
+`derived_from_run` is copied with that column cleared, since no read checks it, so the
+destination's snapshot takes the copy.
 
 `knowledge.move` copies a document's row, chunks and tables with every column
 (`build_document_row`, `chunks.copy_revision`), so it moves no labelled document either. A
@@ -596,18 +607,21 @@ forked or moved out of a namespace with a default label into another one
 `knowledge.move` refuse such a source with 422 `VALIDATION_FAILED`, reason
 `source_labelled`. A copy computes its own label, which carries the source's default label
 ([lapsed removals](#lapsed-removals)): `memory.copy_to`, `memory.cross_promote` and a copy
-rule copy out of such a namespace, and a copy rule from one stands as any other
-([copy rules](copy-rules.md#the-owners-standing)). One that stays in the namespace stays
-behind its label and is made. With auth off nothing is refused.
+rule copy out of such a namespace, and a copy rule from or into one stands only while its
+owner holds viewer on each namespace the label names, as the gate's label step asks of any
+caller at any role ([copy rules](copy-rules.md#the-owners-standing)). One that stays in
+the namespace stays behind its label and is made. With auth off nothing is refused.
 
-`authz.claims_reach` does not take the label step. The step asks it of the request's
-caller for each namespace a label names; `namespace_labels._gate_reads` asks it of a
-lapsed removal entry's namespace and then applies the label step itself; a copy rule asks
-it of its owner's kept claims ([copy rules](copy-rules.md#the-owners-standing)). An org
-admin's erasure takes the label step: its org-wide view admits a namespace only where
-`namespace_labels.admits` does (`handlers._refuse_hidden_namespace`), and a speaker
-erasure's own check refuses one whose default label the admin does not hold
-([security](security.md)).
+`authz.claims_reach` does not take the label step. The step asks it of the request's caller
+for each namespace a label names; `namespace_labels._gate_reads` asks it of a lapsed
+removal entry's namespace and then applies the label step itself; a copy rule's standing
+asks it of its owner's kept claims for the source, the destination and each namespace the
+default label of either names, and a run with nobody present reads its source through
+`_gate_reads` of those claims (`namespace_labels.principal_scope`) ([copy
+rules](copy-rules.md#the-owners-standing)). An org admin's erasure takes the label step:
+its org-wide view admits a namespace only where `namespace_labels.admits` does
+(`handlers._refuse_hidden_namespace`), and a speaker erasure's own check refuses one whose
+default label the admin does not hold ([security](security.md)).
 
 A namespace taken out of the label leaves the removal entries its rows carry in place.
 They lapse at read (`label_scope.lapsed`), so a reader who does not read the removed
@@ -1246,7 +1260,13 @@ the links can be stored in: `memory.search`'s evidence support count and source 
 (`evidence_support._evidence_support_count`, `payload._source_passages`) and `memory.ask`'s
 deep pass (`deep_evidence.fetch_raw_evidence`). A write that passes one of them the plain
 filter of the names it decides on has the figures held back where labels may be, as a read
-does. The change read of `memory.changes`, and of the counts of a period that
+does. The reads of a namespace's event refs decide the same way
+(`event_refs.cued_in_namespace`, `code_namespaces_of`, `has_cued_refs`, through
+`event_refs._shown`): a ref holds no label column, so where the scope leaves out rows of the
+namespace each leaves out, before its limit, the refs of a memory whose head the condition
+leaves out, read by the refs' identities
+([memories made stale by an event](memory-architecture.md#memories-made-stale-by-an-event)).
+The change read of `memory.changes`, and of the counts of a period that
 `namespace.history_coverage` answers (`past_time.changed_keys`, `change_counts`), scans the
 namespace's version range and tests the condition on the rows its granules hold, so the rows
 and bytes it reads grow with another person's kept versions, the rows of a shadow's set its
@@ -1355,6 +1375,25 @@ and their older versions included, since `reach_removed` is in no sort key, so a
 close to that cap can be refused with a hidden row and answered without it. A report over
 the request ledger's views loads no scope: the ledger keeps no payload of a request that
 touched a labelled row ([the request ledger](#the-request-ledger-of-labelled-rows)).
+
+A `memory.for_file` reads the keys that name the file from `files` by the names alone and
+judges each key's newest version after the merge, so its reads of `loom.memory` decide the
+same way, each by the scope it reads under and before its first statement, under either
+memory authority (`for_file._held_terms`): the request's namespace and each extra one
+(`for_file._rows_for`, through which `for_file.listing_rows` also reads the rows a code
+answer lists for its files), the caller's other namespaces (`_read_own`), and the taken-up
+namespaces and the caller's private notes (`_read_taken_up`). So in an org that may hold a
+labelled row, and under a scope whose condition reads a label column, a `memory.for_file`
+of a file only a hidden row names carries no `ch` or `pg` part in `Server-Timing` and no
+statement figures in its ledger row, as one of a file no row names does; in an org with no
+labelled row both keep them. The read of the file's links to code beside them
+(`for_file._linked`) holds the figures back in an org that may hold a labelled row. The
+link table carries no label column and sorts by code path before memory namespace, so
+`code_links.for_paths` reads the links of every memory namespace linked to the file, a
+shadow's and those of namespaces the caller cannot reach among them: its namespace term
+prunes nothing inside the path's granules. As with the neighbouring namespace above, in an
+org with no labelled row nothing holds those figures back, and the statement's rows and
+bytes grow with the links other namespaces' rows hold to the file.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
@@ -1784,7 +1823,10 @@ The other labelled tables follow the same placement:
   older one answers `changed`, superseded at the newer one's write, whichever name's head a
   later write makes the one served today. Where the head check does not serve that head's
   name, the key answers as that name does, `pending`, `not_retained` or as a key that never
-  existed, and the history lists none of its names. The check drops only a head deleted or
+  existed, and the history lists none of its names. Where it serves that name but another
+  name's head is above that name's history and its life began by the bound, within the
+  settle window, the answer adds `pending` to whichever version it serves: the row the
+  history lacks may be the one a read then served. The check drops only a head deleted or
   past its own expiry, so a key drops whole only when none of its heads is live, as a key
   held under one name drops with its head: a `high` key whose head is past its own expiry
   serves no version under either name. So a row the caller cannot read under one name, such
@@ -1943,10 +1985,18 @@ The other labelled tables follow the same placement:
   reads the heads the history holds no row of (`past_time.heads_behind`) counts only the
   history rows the condition admits under the head's name, so a key whose versions there
   are all hidden, with a readable head today the history lacks, adds a `pending` gap as it
-  does in a namespace without those versions. Both statements still read every version in
+  does in a namespace without those versions. It leaves out the keys the page judged, so a
+  key the page named from its other name's history counts once, as a read of it by its
+  key answers, and a key a hidden head under that other name kept unnamed counts once,
+  by the head the history lacks, as `heads_behind` alone judges it. Both
+  statements still read every version in
   the scope's range, hidden ones included, with their label columns, and the naming
   statement with `as_of` their start columns too, so the rows and bytes they add to
-  `Server-Timing` still grow with hidden versions. Some keys whose deciding version is
+  `Server-Timing` still grow with hidden versions. A hidden head that keeps such a key
+  unnamed also adds a statement: the erasure ledger read after the heads statement, which
+  a page skips when it judged every head that statement returned. The page's store
+  figures are held back under such a scope, so only its time shows the statement. Some
+  keys whose deciding version is
   hidden are still named, read and then dropped: with `as_of`, a key whose head starts
   after the world time and whose readable live version does not decide, which also answers
   with a `cut` gap and counts toward the 1,000 keys a page judges without listing when its
@@ -2741,14 +2791,15 @@ it, so the write stores only what such a record can carry:
   stored in the namespace too, since a redaction pairs a record with the namespace's
   versions of its key alone. A write of one whose label, joined with that of the version
   of the key it is served, is stored apart (`memory.set`, `memory.pin`, a labelled
-  `memory.bulk_set` entry, the kind and decision ops, an accepted user correction, a
-  curated document's import, `memory.move`, a correction plan's item, a kept row's
-  disclosure copy, each setting `MemorySetInput._kind_row`, judged by the type a classify
-  hook gives) is refused 422 `label_too_wide` with `cause: record` and `limit: 0`, naming
-  the label's namespaces (`write._set_fetch_existing`). So is one a held restatement makes a
-  kind's row by keeping the held head's type (`_as_held`), judged again by its final type
-  and tags, and a revision, a `memory.amend` or a restore of one stored in the shadow,
-  naming none (`labels.refuse_kind_row_in_shadow`); nothing is stored. A copy keeps its
+  `memory.bulk_set`, `memory.import` or `memory.set_from_messages` entry written alone, the
+  kind and decision ops, an accepted user correction, a curated document's import,
+  `memory.move`, a correction plan's item, a kept row's disclosure copy, each setting
+  `MemorySetInput._kind_row`, judged by the type a classify hook gives) is refused 422
+  `label_too_wide` with `cause: record` and `limit: 0`, naming the label's namespaces
+  (`write._set_fetch_existing`). So is one a held restatement makes a kind's row by keeping
+  the held head's type (`_as_held`), a move's included, judged again by its final type and
+  tags, and a revision, a `memory.amend` or a restore of one stored in the shadow, naming
+  none (`labels.refuse_kind_row_in_shadow`); nothing is stored. A copy keeps its
   source's type and tags, so a copy of such a row (`memory.copy_to`, `memory.cross_promote`,
   a copy rule's run) whose own label names a namespace or a person is refused too, naming
   them (`labels.label_for_copy`). It is judged by the source row the caller is served and
@@ -2771,7 +2822,8 @@ it, so the write stores only what such a record can carry:
   kind's row. `memory.consolidate` stores a summary under its last member's type and its
   members' tags, in the shadow when a member is labelled, and `namespace.restore` writes a
   snapshot's rows under the names they were stored under: neither judges a kind's row, so
-  each can still store one there. Such a row pairs with no record, and the key's records
+  each can store one there, as a previous build's `memory.move` did, under the source's
+  type or the one the call named. Such a row pairs with no record, and the key's records
   stay paired with its versions under the target, so a redaction of the target version a
   record was written with purges the record even while the row in the shadow states its
   text.
@@ -4184,32 +4236,33 @@ stored in the derived shadow, takes no credit.
 ### Audit rows of labelled rows
 
 An audit row is filed under the namespace its op names, the target for a shadow row, and
-every reader of that namespace lists it. So the audit row of a write, a removal or a read of
-a row stored in a shadow, or of one that carries a removal, holds the row's label in its
-subject under `row_labels`: the name the row is stored under and its `input_namespaces`,
-`label_set_id` and `reach_removed`, one entry for each such row it names
-(`server/core/audit_label.py`). A row with a label set is named by its shadow, whatever name
-a read presented it under. A receipt that names its rows sets the entries itself:
-`memory.set`'s, `memory.set.verdict`'s (the row and each peer it names), the
+every reader of that namespace lists it. So the audit row of a write, a removal or a read
+of a row stored in a shadow, or of one that carries a removal, holds the row's label in
+its subject under `row_labels`: the name the row is stored under and its
+`input_namespaces`, `label_set_id` and `reach_removed`, one entry for each such row it
+names (`server/core/audit_label.py`). A row with a label set is named by its shadow,
+whatever name a read presented it under. A receipt that names its rows sets the entries
+itself: `memory.set`'s, `memory.set.verdict`'s (the row and each peer it names), the
 `knowledge.upsert` row, `memory.bulk_set`'s, a revision's (`memory.update`,
 `memory.update_by_id`, and the `memory.revision` row of a Postgres commit),
 `memory.unsupersede`'s, `knowledge.restore`'s, the `memory.proposal_accept`,
 `memory.proposal_reject` and `memory.proposal_reopen` rows of every decision on a proposal
 (`memory.proposal_decide`, capture review, the curator's publication and the owner's rules
 under `run.grade`), a document's protection and hidden-text rows, and the
-`memory.sensitive_read` row of a key, version, history, evidence or chunk read or of
-an export. The `memory.copy_rule.run` row of a preview or run carries the entry of each
+`memory.sensitive_read` row of a key, version, history, evidence or chunk read or of an
+export. The `memory.copy_rule.run` row of a preview or run carries the entry of each
 labelled copy whose state it counts, beside those the request noted of the proposals it
-wrote. The row of a preview, the owner's run or a requested run counts what its caller was
-answered. A scheduled run's row, which has no caller, counts what each copy at a
-candidate's key decided, a copy no request reads included. Its count of stopped copies
-covers those under the destination's own name. Either row's `pending` counts only the
-undecided proposals every reader of the destination reads, which carry no label
-([copy rules](copy-rules.md#answer)).
-`erasure.export` reads no shadow (every export read leaves the reserved names out), but it
-reads the label columns of the memory rows it exports, so its row carries the entry of each
-`high` row there that carries a removal. A subject whose rows carry no label stores no
-`row_labels`.
+wrote. It carries no candidate's entry: its counts over the source are answered only to a
+reader of the source who holds every removal entry of it ([copy
+rules](copy-rules.md#who-reads-a-runs-record)). The row of a preview, the owner's run or a
+requested run counts what its caller was answered. A scheduled run's row, which has no
+caller, counts what each copy at a candidate's key decided, a copy no request reads
+included. Its count of stopped copies covers those under the destination's own name.
+Either row's `pending` counts only the undecided proposals every reader of the destination
+reads, which carry no label ([copy rules](copy-rules.md#answer)). `erasure.export` reads
+no shadow (every export read leaves the reserved names out), but it reads the label
+columns of the memory rows it exports, so its row carries the entry of each `high` row
+there that carries a removal. A subject whose rows carry no label stores no `row_labels`.
 
 A per-item decision is stored in its collection's mirror with no label, and only a reader
 the current list of the item it governs from admits reads it
@@ -5956,18 +6009,18 @@ tombstoned one included.
   record read judges it (`record_query.hidden_records`). A redaction of a shadow version
   names its text: a record that states it and no text of a target version goes, and one
   whose text a target version holds, a declassified copy's for one, is paired with that
-  version. A request to change the memory
-  is filed under the name of the head it was refused on or under the target a caller
-  names, so the key's requests are purged under both names. A definition's drafts and
-  plans are filed under the target and scrubbed there, unless the key's live head stored
-  under the target still serves the text. A head in the shadow spares none, whoever
-  calls: drafts kept for it would stay listed to every reader of the target while the
-  only live version of their text is one those readers are not served, and what the
-  redaction leaves does not depend on the caller's labels. A reader of the label who
-  redacts an older copy of the shadow head's text therefore loses that text's drafts and
-  plan item, where a key with no shadow keeps them. A head stored under the target spares
-  them even when a removal the caller lacks hides it, as for a key with no shadow, so the
-  drafts kept then show that a version the caller is not served holds the text.
+  version. A request to change the memory is filed under the name of the head it was
+  refused on or under the target a caller names, so the key's requests are purged under
+  both names. A definition's drafts and plans are filed under the target and scrubbed
+  there, unless the key's live head stored under the target still serves the text. A head
+  in the shadow spares none, whoever calls: drafts kept for it would stay listed to every
+  reader of the target while the only live version of their text is one those readers are
+  not served, and what the redaction leaves does not depend on the caller's labels. A
+  reader of the label who redacts an older copy of the shadow head's text therefore loses
+  that text's drafts and plan item, where a key with no shadow keeps them. A head stored
+  under the target spares them even when a removal the caller lacks hides it, as for a key
+  with no shadow, so the drafts kept then show that a version the caller is not served
+  holds the text.
 - **Names.** The key lock, the record lock and the document source claim hash the
   target's name, so a write to a target and one to its shadow serialize on one name, and
   a build that never writes a shadow takes the same name. A build that stores labelled
