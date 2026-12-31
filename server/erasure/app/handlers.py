@@ -453,12 +453,13 @@ class _CountsTold:
         """The counts of the receipt whose ledger row is `row` and recorded state `state`
         that the caller is not told; None when it is told none. `steps` and `stores` are
         the receipt's steps and its census keys and stores reached, none for a list row,
-        which holds only counts of the erased namespaces."""
+        which holds only counts of the erased namespaces. Each caller answers a
+        mirror-marked row with codes alone before it asks."""
         scope_type = str(row.get("scope_type") or "")
         if self.auth is None or scope_type not in count_readers.SCOPES or state is None:
             return None
         stamp = reached_stamp(completed_at) if completed_at is not None else ""
-        if row.get("mirror_marked") or not state.vouches(stamp):
+        if not state.vouches(stamp):
             return None
         if (reader := self._readers.get(state.hidden)) is None:
             reader = await count_state.reader(self.org, self.auth, state)

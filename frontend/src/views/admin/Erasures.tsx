@@ -1211,7 +1211,7 @@ function AddedCounts({ status, onAgain }: { status: ErasureStatus; onAgain?: () 
 
 /** The badge of an erasure whose documents wait on legal holds: admins of their
  *  namespaces only, since only they are answered the waits; without a count where the
- *  receipt's counts are withheld. */
+ *  receipt withholds its hold counts (`holdCountsWithheld`). */
 function HoldBadge({ waiting, withheld }: { waiting: WaitingOnHold[] | undefined; withheld: boolean }) {
   const badge = holdBadge(waiting, withheld);
   if (!badge) return null;
@@ -1223,7 +1223,7 @@ function HoldBadge({ waiting, withheld }: { waiting: WaitingOnHold[] | undefined
 }
 
 /** Nothing left behind, less the documents legal holds keep: each hold a link to it,
- *  without a count where the receipt's counts are withheld. */
+ *  without a count where the receipt withholds its hold counts (`holdCountsWithheld`). */
 function HeldLeft({
   nothing,
   waiting,

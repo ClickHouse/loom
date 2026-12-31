@@ -31,6 +31,7 @@ from server.erasure.domain.count_readers import (
 )
 from server.erasure.store import census
 from server.erasure.store.steps_pg import pg_census
+from server.identity.app.directory import IdentityDirectory
 from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH
 
@@ -310,22 +311,65 @@ async def test_a_process_with_no_label_loader_records_the_labelled_rows_the_stor
     assert await count_state.with_recorded("", ORG, "namespace", "plain") == ""
 
 
-async def test_the_hidden_names_read_the_repository_registry_once(world: Any) -> None:
-    """Fails when the state asks the repository registry about each erased name with a
-    statement of its own: a namespace_gc batch names hundreds, read before the steps and
-    again at completion."""
-    asked: list[bool] = []
+class _Registry(IdentityDirectory):
+    """The wired directory with no restricted namespace, reading the repository registry
+    through its own statements."""
 
-    class Counting(_Directory):
-        async def is_repository(self, org: str, namespace: str, **_: Any) -> bool:
-            asked.append(directory_mod.repositories_read() is not None)
-            return namespace == "repo"
+    async def restricted_set(self, org: str) -> frozenset[str]:
+        return frozenset()
 
-    directory_mod.use_directory(Counting())  # type: ignore[arg-type]
+    def restricted_code_namespaces(self, org: str) -> set[str]:
+        return set()
+
+    async def is_restricted(self, org: str, namespace: str) -> bool:
+        return False
+
+
+def _registry(monkeypatch: pytest.MonkeyPatch, repositories: set[str]) -> RecordingCH:
+    """`loom.code_repos` holding `repositories` of the org, answering an org read and a
+    name's key read alike, behind the wired directory."""
+
+    def rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "LIMIT 1" in sql:  # one name's key read
+            return [{"active": True, "row_kind": "page"}] if params["ns"] in repositories else []
+        return [{"namespace": ns} for ns in sorted(repositories)]
+
+    directory_mod.use_directory(_Registry())  # type: ignore[arg-type]
+    return RecordingCH().on("FROM loom.code_repos", rows).install(monkeypatch)
+
+
+@pytest.mark.registry_rows
+async def test_the_hidden_names_read_the_repository_registry_in_one_statement(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when recording the state asks the repository registry about each erased name
+    with a statement of its own: a namespace_gc batch names hundreds, read before the steps
+    and again at completion."""
+    ch = _registry(monkeypatch, {"repo"})
     names = json.dumps(["plain", "repo", "other"])
     detail = await count_state.with_recorded("", ORG, "namespace_list", names)
     assert state_of(detail) == CountState(labels=False, hidden=("repo",))
-    assert asked == [True, True, True]
+    assert len(ch.statements("FROM loom.code_repos")) == 1
+
+
+@pytest.mark.registry_rows
+async def test_the_reader_check_reads_the_repository_registry_in_one_statement(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when checking that an org admin reads each hidden repository asks the
+    registry about each name again, past the read that classified them: the org-wide read
+    of a repository asks whether it is one."""
+    from server.auth import context as auth_context
+    from server.auth.directory import directory
+
+    async def shows(gate: Any, ns: str) -> bool:
+        return await directory().is_repository(gate.org, ns, self_service_off_too=True)
+
+    monkeypatch.setattr(auth_context, "org_wide_read_shows", shows)
+    ch = _registry(monkeypatch, {"repo", "repo-2"})
+    state = replace(CLEAR, hidden=("repo", "repo-2"))
+    assert (await count_state.reader(ORG, ORG_ADMIN, state)).reads_hidden is True
+    assert len(ch.statements("FROM loom.code_repos")) == 1
 
 
 async def test_the_completed_row_holds_the_state_stamped_with_its_completion(

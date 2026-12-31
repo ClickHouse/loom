@@ -29969,11 +29969,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       of N-1 completed holds none stamped with its completion time, since N-1 keeps the
       `detail` it read: N answers both without counts, as rule 1146 says, for as long as
       their rows are kept, and does the same for a state it could not record. While both
-      builds serve, N-1 answers every caller the counts, as rule 1146 says, and ignores the
-      key. N's dashboard and `loom` CLI show each count N tells, a hold's waiting documents
-      included, and each store left out as withheld; a dashboard N-1 served shows such a
-      store as not counted. A rollback needs no step: N-1 ignores the key, and a saga it
-      completes tells N's org admin no count.
+      builds serve, N-1 ignores the key and answers such a receipt by its own rules: a
+      build without rule 1146 tells every caller the counts, and a build with rule 1146
+      tells a caller with a principal none. N's dashboard and `loom` CLI show each count N
+      tells, a hold's waiting documents included, and each store left out as withheld. A
+      dashboard N-1 served shows such a store as not counted without rule 1146 and as
+      withheld with it, where it also names a hold N counts beside withheld counts without
+      its documents. A rollback needs no step: N-1 ignores the key, and a saga it completes
+      tells N's org admin no count.
       `tests/unit/test_erasure_admin_counts.py` and
       `tests/unit/test_erasure_count_readers.py` check N's side; the mixed-version gate
       does not check this rule.

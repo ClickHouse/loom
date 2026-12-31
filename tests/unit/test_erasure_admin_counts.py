@@ -285,14 +285,14 @@ CONVERSATION_STORES = (
 )
 
 
-async def test_an_org_admin_is_told_no_count_of_the_turns_another_writer_wrote(
+async def test_the_conversation_step_s_stores_tell_an_org_admin_no_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when an org admin is told how many turns, threads or turn embeddings the
-    erasure removed. The erased namespace holds turns `writer@example.com` wrote, and a
-    caller reads another writer's turns only within its session reach, which an org
-    admin's role does not widen: those rows move counts the admin is not served, while the
-    memories' rows are told."""
+    """Fails when the tables class the conversation step's stores (turns, threads, turn
+    embeddings) as the scope's, so an org admin reading the receipt is told their rows
+    beside the memories'. A caller reads another writer's turns only within its session
+    reach, which an org admin's role does not widen, so their counts may follow turns the
+    admin is not served."""
     set_current_auth(ORG_ADMIN)
     row = _row("namespace", "team", hidden=True)
     detail = json.loads(row["detail"])
