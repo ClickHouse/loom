@@ -1410,10 +1410,12 @@ async def _linked(
 ) -> dict[str, list[LinkRow]] | None:
     """memory_id -> the links of the `nss` memories to code in `path`, read from the
     trunk links of the repository the call is about (`_request_trunks`). None named: no
-    links. None when the read failed. The links of memories the caller is not served are
-    read too, and whether the heads read after them runs follows them (`current_links`),
-    so the request holds its store figures back by the scope of `nss` and the org before
-    the links are read (`request_work.withhold_store_parts_under`)."""
+    links. None when the read failed. The link table carries no label column and sorts by
+    code path before memory namespace, so `code_links.for_paths` reads the links of every
+    memory namespace linked to the file, a shadow's among them: `nss` prunes nothing inside
+    the path's granules. Whether the heads read after it runs follows those links too
+    (`current_links`), so the request holds its store figures back by the scope of `nss`
+    and the org before the links are read (`request_work.withhold_store_parts_under`)."""
     from server.memory.app.code_link_reads import current_links, readable_namespaces
     from server.memory.store import code_links
 
