@@ -411,7 +411,7 @@ def _build_record_query_at(
     namespace: a record whose row at the bound it leaves out is not served. While its
     condition reads a label column (`LabelScope.reads_labels`: it leaves out a removal, or
     reads label sets of a derived shadow), a record is served only when it is one the
-    request reads now (`_read_records`), as the query with no time field and the head
+    request reads now (`_read_now`), as the query with no time field and the head
     check after it judge a record, before the LIMIT, so the page is that of a namespace
     that never held a record the request may not read; while it judges records by their
     writers' rows the statement runs with `_WRITER_SETTINGS`, and a caller sends it as a
@@ -443,8 +443,7 @@ def _build_record_query_at(
         held = " AND ".join(_json_terms(terms, "r.record_json"))
         fields = f" AND if(cityHash64(r.record_json) = r.latest_hash, {rows}, {held})"
     if label.reads_labels:
-        read = _read_records(label, input.namespace, params, schema_name=input.schema_name)
-        fields += f" AND r.record_id IN ({read})"
+        fields += _read_now(label, input.namespace, params, of="r.", schema_name=input.schema_name)
     sql = (
         "SELECT toString(r.record_id) AS rid, r.memory_key AS memory_key, "
         "ifNull(toString(r.memory_id), '') AS mid, r.record_json AS record_json, "
@@ -499,11 +498,11 @@ _HIDDEN_BY_WRITER = f"""
 # lower. The setting caps each set of the statement alike: the writer keys of the judged
 # records, one a record (50 agents with 20 keys each make 1,000), the writers' rows among
 # them that carry a removal, the ids of the records those rows wrote and, in the record
-# conflicts and a record query at a past time, the ids of the records the request reads.
-# Under FINAL each writer key's rows in `loom.memory` (granularity 128) are a range of
-# their own, and over 10,000,000 rows of a namespace, 1,000 keys pruned read faster than
-# all the rows, 2,000 took more CPU and 5,000 five times the CPU. A set past the cap still
-# filters, over the rows unpruned.
+# conflicts, a record query at a past time and where its record history starts, the ids of
+# the records the request reads. Under FINAL each writer key's rows in `loom.memory`
+# (granularity 128) are a range of their own, and over 10,000,000 rows of a namespace,
+# 1,000 keys pruned read faster than all the rows, 2,000 took more CPU and 5,000 five times
+# the CPU. A set past the cap still filters, over the rows unpruned.
 # not a setting: follows the cost of ClickHouse's ranges under FINAL, not a deployment's load
 _WRITER_INDEX_MAX_KEYS = 1_000
 # The settings of a statement that judges the writers' rows, a record query's, a history
@@ -579,16 +578,46 @@ def _read_records(
     record whose own current row the condition admits after FINAL, less, while it leaves
     out a removal of the namespace, each active record whose writer's memory row at the key
     the request may not read (`_hidden_by_writer`), as memory.record.history leaves them
-    out (`hidden_records`). A conflict row quotes only these (`record_conflicts`), a
-    record query at a past time serves only these (`_build_record_query_at`), and where
-    its record history starts counts only their versions (`record_history_start`). Its
-    `/*label*/` places are left for `label_scope.fill`."""
+    out (`hidden_records`). A conflict row quotes only these (`record_conflicts`); under a
+    scope that leaves out rows of the namespace, a record query at a past time serves only
+    these, and where its record history starts counts only their versions (`_read_now`).
+    Its `/*label*/` places are left for `label_scope.fill`."""
     read = _READ_RECORDS + _record_keys(params, schema_name, memory_key)
     if judges_writers(label, namespace):
         read += _hidden_by_writer(
             label, namespace, params, schema_name=schema_name, memory_key=memory_key
         )
     return read
+
+
+def _read_now(
+    label: label_scope.LabelScope,
+    namespace: str,
+    params: dict[str, Any],
+    *,
+    of: str = "",
+    schema_name: str = "",
+) -> str:
+    """The `AND …` term that keeps of a read's rows (`of`, '' or their alias with its dot)
+    those of the records the request reads now under `label`, of `schema_name` where it is
+    given, its values bound in `params`. A scope that leaves out rows of the namespace
+    (`LabelScope.narrows`) tests each row's record id against those records'
+    (`_read_records`). Any other scope admits every row of the namespace itself and leaves
+    out only rows of its derived shadow, so a row of the namespace passes by its name and a
+    row of the shadow by the ids of the shadow's records whose current row the scope admits
+    (`namespaces_sql` over the shadow alone): that set is bound by the shadow's records, not
+    the namespace's. Its `/*label*/` places are left for `label_scope.fill`."""
+    if label.narrows:
+        read = _read_records(label, namespace, params, schema_name=schema_name)
+        return f" AND {of}record_id IN ({read})"
+    params["rn_ns"] = namespace
+    shadow = label_scope.namespaces_sql(label, params, prefix="rn", shadows_only=True)
+    keys = _record_keys(params, schema_name)
+    return (
+        f" AND ({of}namespace = {{rn_ns:String}} OR {of}record_id IN ("
+        f"SELECT record_id FROM loom.memory_records FINAL WHERE org = {{org:String}} "
+        f"AND {shadow}{keys}))"
+    )
 
 
 def judges_writers(label: label_scope.LabelScope, namespace: str) -> bool:
@@ -611,19 +640,19 @@ async def record_history_start(
     served under `label`, its label scope of the namespace; 0 when there is none. A
     condition that reads a label column applies to each version after `FINAL`, as the
     history reads take it, and counts only the versions of records the request reads now
-    (`_read_records`), as a record query at a past time serves no other: a record whose
-    current row the scope leaves out, and, while the scope leaves out a removal, an active
-    record whose writer's memory row carries one (`_HIDDEN_BY_WRITER`). The plain filter
-    names the namespace alone, which every copy of a version shares, and merges nothing.
-    Where it judges the writers' rows, the statement judges them as `hidden_records` does,
-    as a decision statement at sequential consistency, by the copy of them ClickHouse
-    holds. Under the Postgres authority that copy trails the rows' commits, so a caller
-    first waits until ClickHouse holds every memory row the namespace committed
-    (`judges_writers` says when). Then no version the request may not read says where the
-    history it is served starts. It reads the namespace's whole range of the history, so a
-    caller reads it only when its answer is needed. `fenced_users` are the users an
-    erasure's fence holds, lowercased: their records are left out, as the read drops
-    them."""
+    (`_read_now`), as a record query at a past time serves no other, leaving out a record
+    whose current row the scope leaves out and, while the scope leaves out a removal, an
+    active record whose writer's memory row carries one (`_HIDDEN_BY_WRITER`). The plain
+    filter names the namespace alone, which every copy of a version shares, and merges
+    nothing. Where it judges the writers' rows, the statement judges them as
+    `hidden_records` does, as a decision statement at sequential consistency, by the copy
+    of them ClickHouse holds. Under the Postgres authority that copy trails the rows'
+    commits, so a caller first waits until ClickHouse holds every memory row the namespace
+    committed (`judges_writers` says when). Then no version the request may not read says
+    where the history it is served starts. It reads the namespace's whole range of the
+    history, so a caller reads it only when its answer is needed. `fenced_users` are the
+    users an erasure's fence holds, lowercased: their records are left out, as the read
+    drops them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     terms = ""
@@ -632,7 +661,7 @@ async def record_history_start(
         params["users"] = list(fenced_users)
     judged = judges_writers(label, namespace)
     if label.reads_labels:
-        terms += f" AND record_id IN ({_read_records(label, namespace, params)})"
+        terms += _read_now(label, namespace, params)
     final = " FINAL" if label.reads_labels else ""
     sql = (
         f"SELECT min(version) AS oldest FROM loom.memory_record_versions{final} "

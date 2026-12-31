@@ -2289,16 +2289,9 @@ async def handle_memory_record_conflicts(
     input: MemoryRecordConflictsInput,
 ) -> MemoryRecordConflictsOutput:
     """The namespace's record conflicts the request reads both records of
-    (`record_query.record_conflicts`). Under a label scope that leaves out rows of the
-    namespace the read judges the conflict rows' records in its statement, reading records
-    and writers' rows the request is not served, so the scope holds the request's store
-    figures back before the first statement. Any other read takes the namespace's conflict
-    rows alone, and keeps them: a conflict row carries no label and none is stored in a
-    derived shadow, since a record write that carries a label, or folds over a record that
-    does, records none, so every viewer of the namespace reads every row the read takes. A
-    scope that judges records by their writers' rows reads ClickHouse's copy of those rows,
-    which under the Postgres authority trails their commits: the request first waits at
-    the namespace's delivery barrier, as where a record history starts is read."""
+    (`record_query.record_conflicts`), the read admitted under the request's label scope
+    before its statement (`admit_conflicts_read`: whether the store figures are held back,
+    and under the Postgres authority the wait at the namespace's delivery barrier)."""
     label = await label_scope.scope(input.org, [input.namespace])
     await admit_conflicts_read(input.org, input.namespace, label)
     rows = await record_query.record_conflicts(input, label, ch=get_client())

@@ -1476,18 +1476,19 @@ The other labelled tables follow the same placement:
   record that applied is chosen in each writer's line and judged there, and each line's is
   served: a hidden one drops that writer's line alone, and so does a record its writer's
   row hides, which the statement judges before its `LIMIT`. Where the record history
-  starts, which a query at a past time reports, is the oldest version the condition admits,
-  after `FINAL` when it reads a label column, and then only of a record the request reads
-  now (`record_query._read_records`): one whose current row the condition admits and,
-  while the condition leaves out a removal, not an active record whose writer's row
-  carries one, as the read serves no other. The decision reads serve a record's writer's row beside it
-  (`kind_records.writer_heads`) only when the condition admits the row, so a record whose
-  writer's row is hidden reads as headless, as one whose row is gone. A record write reads
-  that row whatever its label (`held_writer_heads`). A finding's record read takes the
-  condition over the namespaces' own rows alone, never their shadows': a finding links
-  only from the version its namespace holds. The record write's own read of that version
-  takes the plain filter (`scoped_record_rows` with `for_write`), so a version hidden from
-  its writer still moves the finding's link and retracts the stale confirmations.
+  starts, which a query at a past time reports, is the oldest version the condition
+  admits, after `FINAL` when it reads a label column, and then only of a record the
+  request reads now (`record_query._read_now`): one whose current row the condition admits
+  and, while the condition leaves out a removal, not an active record whose writer's row
+  carries one, as the read serves no other. The decision reads serve a record's writer's
+  row beside it (`kind_records.writer_heads`) only when the condition admits the row, so a
+  record whose writer's row is hidden reads as headless, as one whose row is gone. A
+  record write reads that row whatever its label (`held_writer_heads`). A finding's record
+  read takes the condition over the namespaces' own rows alone, never their shadows': a
+  finding links only from the version its namespace holds. The record write's own read of
+  that version takes the plain filter (`scoped_record_rows` with `for_write`), so a
+  version hidden from its writer still moves the finding's link and retracts the stale
+  confirmations.
 - A Postgres record head is judged by its writer's memory row at the key, whose typed copy
   its record is, never by the label it stores, which its close publishes
   ([columns](#every-rewrite-carries-them)). So the head reads that serve
@@ -1503,9 +1504,10 @@ The other labelled tables follow the same placement:
   delivery barrier until ClickHouse holds every memory row the namespace committed, and
   answers 503 `PROJECTION_BEHIND` past the wait or while a delivery owing one is parked,
   as a proposal list does (`record_admission.admit_record_read`,
-  `pg_validation.admit_review_rows`), once the query is checked: a writer's row that took a removal is published
-  before the statement is sent, so its record is neither served nor counted. A record
-  query at present then hydrates its page from the heads (`heads_by_ids`).
+  `pg_validation.admit_review_rows`), once the query is checked: a writer's row that took
+  a removal is published before the statement is sent, so its record is neither served
+  nor counted. A record query at present then hydrates its page from the heads
+  (`heads_by_ids`).
 - A ClickHouse record that is its key's active record is judged by its writer's memory row
   at the key beside its own label: a record query, at present and at a past time, and a
   record history serve nothing of one whose writer's newest `loom.memory` row there,
@@ -1518,16 +1520,20 @@ The other labelled tables follow the same placement:
   (`LabelScope.reads_labels`: it leaves out a removal, or reads label sets of the derived
   shadow), at a past time it serves a record only when the request reads it now, its
   current row admitted after `FINAL` and, under a removal, its writer's row too
-  (`record_query._read_records`, as the record conflicts judge a record), so a record
-  whose current row was sent again above the bound with a removal or under a label set
-  the request does not read takes no place either. So the page and its `truncated` are
-  those of a namespace that never held the record. The request's store figures are held
-  back by the scope before the statement, as the reads at keys hold them
-  (`record_admission.admit_record_read`, `request_work.withhold_store_parts_under`).
-  Under a removal, beside its own read the statement reads the schema's records under
-  `FINAL` twice at present and three times at a past time, and the namespace's writers'
-  memory rows once; under a scope that reads label sets alone, a past-time statement reads
-  the schema's records under `FINAL` once more.
+  (`record_query._read_now`; `_read_records`, as the record conflicts judge a record), so
+  a record whose current row was sent again above the bound with a removal or under a
+  label set the request does not read takes no place either. A scope that reads shadow
+  sets and leaves out no removal admits every row of the namespace itself, so the
+  statement tests a row of the namespace by its name and a row of the shadow by the
+  shadow's records the scope reads, a set bound by the shadow's records. So the page and
+  its `truncated` are those of a namespace that never held the record. The request's store
+  figures are held back by the scope before the statement, as the reads at keys hold them
+  (`record_admission.admit_record_read`, `request_work.withhold_store_parts_under`). Under
+  a removal, beside its own read the statement reads the schema's records under `FINAL`
+  twice at present and three times at a past time, and the namespace's writers' memory
+  rows once; under a scope that reads shadow sets and leaves out no removal, a past-time
+  statement and its history start each read the shadow's records of the schema under
+  `FINAL` once more.
 - A record conflict row carries no label columns and quotes the values of the two
   records its fold compared. While the condition leaves out rows of the namespace,
   `memory.record.conflicts` takes a row only when both of its records are records of the

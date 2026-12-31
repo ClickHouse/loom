@@ -303,9 +303,9 @@ async def test_a_reader_who_may_read_the_record_is_served_it_first(
 ) -> None:
     """A reader who holds the removal, or reads both of the shadow's sets, is served
     agent-a's record at the head of each page, beside the shown ones, with `truncated` set
-    while more follow. A reader of the namespace's rows alone sends the statement it sends
-    with no label in the namespace, which reads no memory row, and keeps the request's
-    store figures; a reader of the shadow's sets holds them back."""
+    while more follow, and its read sends no statement that reads a writer's memory row.
+    A reader of the namespace's rows alone keeps the request's store figures in an org
+    that holds no labelled row; a reader of the shadow's sets holds them back."""
     store, reader = await world("holder", hidden=how)
     reader[0] = holder
     held = holder.reads_labels
@@ -315,6 +315,28 @@ async def test_a_reader_who_may_read_the_record_is_served_it_first(
         ([HIDDEN, "b:3", "b:2", "b:1"], False, held),
     ]
     assert not any("loom.memory FINAL" in sql for sql, _ in store.sent)
+
+
+@pytest.mark.parametrize("read", READS)
+async def test_a_plain_reader_in_an_org_that_may_hold_labelled_rows_holds_its_figures_back(
+    world: Build, read: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader whose condition is the plain namespace filter reads by the namespace's
+    name, and once the table's parts merge, a granule at the edge of the namespace's rows
+    can hold rows of a derived shadow sorted beside it. So in an org that may hold a
+    labelled row (`label_scope.may_hold_labelled_rows`) the request holds its store
+    figures back, whatever the page holds, and in one that holds none it keeps them. Fails
+    when the record query decides the figures by `LabelScope.narrows` alone."""
+    await world("plain-figures", hidden="")
+    possible: list[bool] = [True]
+
+    async def labels_possible(org: str) -> bool:
+        return possible[0]
+
+    monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
+    assert await _query(read, 2) == (["b:3", "b:2"], True, True)
+    possible[0] = False
+    assert await _query(read, 2) == (["b:3", "b:2"], True, False)
 
 
 async def _first_version(store: _Sent, keys: tuple[str, ...]) -> int:

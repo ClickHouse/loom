@@ -19,7 +19,9 @@ what an audience withheld for their label read those rows alone (`label.withheld
 shadow's rows under the scope (`label.list_watermark`). The reads of memory at a past time
 run again under a scope that reads one of a shadow's two kept sets ("kept"), so their
 version, bounds and reduction statements leave out the other's rows
-(`label.kept.memory_repo.past_time`).
+(`label.kept.memory_repo.past_time`), and so does memory.record.query, whose statement at
+a past time, and where its record history starts, take only the namespace's rows and the
+shadow's records of the set read (`label.kept.record_query`).
 """
 
 from __future__ import annotations
