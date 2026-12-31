@@ -215,8 +215,9 @@ class SelfSignupOutput(BaseModel):
     # When the access token ends (UTC); the refresh token outlives it.
     expires_at: datetime | None = None
     ignored_args: list[str] = []
-    # With `invite`: whether the account took the invitation's role. False when the grant
-    # failed after the account was made: the link is open again, for the account to accept.
+    # With `invite`: whether the account holds at least the invitation's role. False when
+    # the grant failed and did not land: the link opens again for the account to accept
+    # signed in, unless that reopen fails too and leaves it used.
     invite_accepted: bool = False
 
 

@@ -297,7 +297,8 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
         return;
       }
       // The new account holds the invitation's role: no link is left to accept. A grant
-      // that failed opened the link again, so it stays in the address for the account.
+      // that failed opened the link again, unless that reopen failed too; either way the
+      // link stays in the address for the account.
       if (r.invite_accepted) history.replaceState(history.state, "", window.location.pathname + window.location.search);
       if (!(await setSession(r.token, r.refresh_token))) return reloadPage();
       onLogin();

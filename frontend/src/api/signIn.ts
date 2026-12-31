@@ -15,8 +15,9 @@ export interface SelfSignupResponse {
   org: string;
   subject: string;
   expires_at: string | null;
-  // With an invitation link: whether the account took its role. False when the grant failed
-  // after the account was made, and the link is open again for the account to accept.
+  // With an invitation link: whether the account holds at least its role. False when the
+  // grant failed and did not land: the link opens again for the account to accept signed
+  // in, unless that reopen fails too and leaves it used.
   invite_accepted: boolean;
 }
 

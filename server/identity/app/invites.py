@@ -740,9 +740,9 @@ async def _spend_for_signup(
 async def _grant_signed_up(invite: domain.Invite, role: GrantRoleStr, subject: str) -> bool:
     """Give `subject`, the account a sign-up through `invite`'s link made, the invitation's
     role, stamped as granted by its maker, with the audit row `grants.accept_invite`
-    leaves, which this request, sent with no token, does not. False when the grant fails
+    leaves, which this request, sent with no token, does not. False when the grant failed
     and did not land: the link opens again as after a failed accept, for the account to
-    accept signed in."""
+    accept signed in, unless `_reopen_after_failure` fails too and leaves it used."""
     try:
         held = await _grant(invite, role, subject)
     except Exception as e:  # noqa: BLE001 — the account stands; its sign-in session is the answer

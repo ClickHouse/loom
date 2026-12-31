@@ -1156,9 +1156,10 @@ first, alone, so one link makes one account; then it makes the account under the
 claims, and then grants the role as `grants.accept_invite` does and writes that op's audit
 row. A refused account (a name or an email in use) opens the link again. A failed grant
 whose role stands anyway (a lost reply) answers `invite_accepted: true` and leaves the link
-used; any other failed grant opens the link again, and the account, made already, is
-answered with its token and `invite_accepted: false`: the dashboard keeps the link in the
-address, for the account to accept. Without `invite`, sign-up keeps its settings.
+used; any other failed grant opens the link again, unless that reopen fails too and leaves
+it used, and the account, made already, is answered with its token and
+`invite_accepted: false`: the dashboard keeps the link in the address, for the account to
+accept. Without `invite`, sign-up keeps its settings.
 
 A password account's email is never verified, which is why an email reaches one only
 through an invitation: the link went to that address, and opening it proves the reader
