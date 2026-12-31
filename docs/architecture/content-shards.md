@@ -690,8 +690,10 @@ The `content_recount` worker runs under the Postgres authority, every
 of an org that takes work, a pass running up to `knowledge_content_recount_pass_seconds`
 (`server/knowledge/app/content_recount.py`), on each shard's writer service
 ([warehouse services](content-directory.md#warehouse-services)), since it writes the
-corrections its reads decide. It reads the marks of `active` namespaces whose org takes work
-and recounts each in steps, but leaves the mark of a namespace a
+corrections its reads decide. The start check reads every serving shard side by side, each
+for at most half the check's 30 s bound, so a shard that does not answer hides no other
+shard's mark. A pass reads the marks of `active` namespaces whose org takes work and
+recounts each in steps, but leaves the mark of a namespace a
 [split](#a-namespace-larger-than-a-shard) moved buckets off the shard until its drop, since
 the split took those buckets out of the counts at its flip and their rows wait there for the
 drop. What `term_df` should hold of a term is counted from the postings of the namespace's

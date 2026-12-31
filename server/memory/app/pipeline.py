@@ -25,10 +25,10 @@ from server.core.hashing import hash_text
 from server.core.logging_config import request_id_var
 from server.core.naming import SENTINEL, shadow_of, target_of
 from server.core.shielded import shielded
-from server.embedding.documents import fit_inputs
+from server.embedding.documents import document_vectors
 from server.identity.domain import ontology_notes
 from server.identity.domain.ontology_notes import SnapshotView
-from server.llm import embedding_route
+from server.llm.embedding_route import Stored
 from server.memory.api.models_bulk import (
     FORGOTTEN,
     REJECTED_BEFORE,
@@ -1106,15 +1106,16 @@ def _repository_tags(state: WorkflowState) -> list[str]:
 async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) -> list[list[Any]]:
     """For each fact, the served rows with no end nearest it among this agent's and
     user's in any session, of the capture's repository when its tags name one: what an
-    earlier session may already have stored of this capture's claims. One `embed_many`
-    call for the capture, and the reads bounded like the conflict checks of the write
-    that follows. None for a fact that carries `valid_to`, `foresight` or a `valid_at`
-    other than the time of the latest timestamped turn it cites (`cited_turn_iso`): the
-    verifier compares text and sees no validity. A start equal to that turn's time says
-    when the fact was said, and the call's own `valid_at` default is not read: a fact
-    with either is still compared. None under
-    `append_only`, where every write is its own event, or under a policy that could not
-    be read. Fail-open: with none, no fact is dropped as already stored."""
+    earlier session may already have stored of this capture's claims. One embedding call
+    for the capture, its answer checked as the write's own (`document_vectors`), and the
+    reads bounded like the conflict checks of the write that follows. None for a fact
+    that carries `valid_to`, `foresight` or a `valid_at` other than the time of the latest
+    timestamped turn it cites (`cited_turn_iso`): the verifier compares text and sees no
+    validity. A start equal to that turn's time says when the fact was said, and the
+    call's own `valid_at` default is not read: a fact with either is still compared. None
+    under `append_only`, where every write is its own event, or under a policy that could
+    not be read. Fail-open: with none, or an answer the check refuses, no fact is dropped
+    as already stored."""
     import server.memory.store as memory_repo
     from server.embedding import get_embedder
     from server.memory.app.extract import _message_stamp
@@ -1158,10 +1159,9 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
         # Document vectors, the space the stored rows are in, of the capture's facts, which
         # an org's embedding route judges as it judges their write: text of the namespace,
         # or of its derived shadow when per-item reads attribute the capture.
-        embedder = get_embedder()
         stored_in = shadow_of(state.namespace) if state.attributed else state.namespace
-        with embedding_route.storing(state.org, stored_in):
-            vectors = await embedder.embed_many(await fit_inputs(embedder, wanted, path="memory"))
+        where = Stored(state.org, stored_in)
+        vectors = await document_vectors(get_embedder(), wanted, path="memory", stored=where)
         found = dict(zip(wanted, await asyncio.gather(*map(_near, wanted, vectors)), strict=True))
     except Exception as e:  # noqa: BLE001 — a failed read must not fail the extraction
         degradations.partial("memory.set_from_messages", "durable_check_skipped", e)

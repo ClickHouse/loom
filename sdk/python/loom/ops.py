@@ -29323,7 +29323,7 @@ class KnowledgeRestoreOutput(TypedDict, total=False):
 
 
 class DecisionsNotRestored(TypedDict, total=False):
-    "The retired decisions a document restore did not bring back, by why."
+    "The retired decisions whose row the caller is served that a restore left, by why."
 
     replaced: NotRequired[int]
     expired: NotRequired[int]
