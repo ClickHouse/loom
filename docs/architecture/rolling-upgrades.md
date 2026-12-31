@@ -30442,9 +30442,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       which also says where the two builds' answers differ. So while both builds serve, the
       figures N-1 reports for such a request still grow with the open rows a document of a
       set the caller does not read left in the shadow, at the shadow's address or at a
-      target's beside it. N's `knowledge.inspect` reads the open marks of a listed document
-      whose edge read found no edge, a statement N-1 does not send. Both builds write the
-      same rows. A rollback needs no step.
+      target's beside it. N's `knowledge.inspect` reads the open marks of the listed
+      documents for a report none of whose listed documents has an edge, a statement N-1
+      does not send. Both builds write the same rows. A rollback needs no step.
       `tests/unit/test_shadow_mark_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 

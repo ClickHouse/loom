@@ -219,12 +219,15 @@ async def test_a_hidden_documents_marks_in_a_shadow_tell_nothing_by_the_figures(
     the hidden document's episodes and open row in the shadow add to the rows and bytes
     read: `Server-Timing` and the ledger row would tell a shadow address that held a
     document of a set the caller does not read from one that never did, at that address
-    or at the target's beside it. The scope decides first (one whose condition reads a
-    set of the shadow reads a label column), then the org (the plain filter, in an org
-    that may hold a labelled row), before the statement and whatever it finds. The answer
-    is the same either way."""
+    or at the target's beside it. The scope decides first: at a shadow's address one
+    whose condition reads a set of the shadow reads a label column and holds whatever
+    this replica knows yet of the org's labels, so the org check answers no there. Then
+    the org: the plain filter, and any read at a target's address, which takes the plain
+    filter or the target's own condition, hold in an org that may hold a labelled row.
+    Both decide before the statement, whatever it finds. The answer is the same either
+    way."""
     scope = world["scope"] = PLAIN if plain else READS_SET
-    _org_labels(monkeypatch, True)
+    _org_labels(monkeypatch, plain or at == NS)
     read = _reader(world, reader, at)
     missing = await _figures(read)
     _leave_hidden_marks(world)

@@ -1388,9 +1388,10 @@ sorted beside it, which the target's read takes too. The shadow's own read runs 
 The reads of a document's marks at its address decide by the same rule, before their
 statement, whatever it finds: a page's open marks (`document_marks.open_reads`, which
 `knowledge.get`, `knowledge.outline`, a `knowledge.search` or `knowledge.list` page,
-`knowledge.covering`, `knowledge.synthesize`, `memory.for_file`, `knowledge.inspect`'s
-listed documents and its report's sources, and a confirm read) and a history's episodes
-(`document_marks.history_reads`, which `knowledge.inspect` reads). At a derived shadow's
+`knowledge.covering`, `knowledge.synthesize`, `memory.for_file`, `context.pack`,
+`knowledge.inspect`'s listed documents and its report's sources, and a confirm read, among
+them) and a history's episodes (`document_marks.history_reads`, which `knowledge.inspect`
+reads). At a derived shadow's
 address the read takes the request's label condition: one shadow address holds in turn
 the documents of label sets a caller may not read, and each statement prunes by the
 address alone and judges an episode after the merge, so the rows and bytes it reads grow
@@ -3486,9 +3487,10 @@ read only where the row's episode is one the caller's condition admits on its ne
 version and not withheld, in each statement that reads them
 (`document_marks.served_open_rows`): a page's, the report's sources' and a confirm's
 (`open_reads`), and a stale list's page, with each document's `since` and count, and its
-`stale` filter (`stale_page`, `open_documents_term`). A page's read and a history's hold
-the request's store figures back ([reading labelled rows](#reading-labelled-rows)). A write plans over every open mark
-at its document's address, and its answer names only those the condition admits: the read
+`stale` filter (`stale_page`, `open_documents_term`). A page's read and a history read
+hold the request's store figures back ([reading labelled rows](#reading-labelled-rows)). A
+write plans over every open mark at its document's address, and its answer names only
+those the condition admits: the read
 its plans take selects the same condition as a column, in its one statement
 (`document_marks.held_marks`), and the answer's `marks_cleared` and `marks_open`, and the
 decision mark its `decisions` warnings are worded from, leave out the others
