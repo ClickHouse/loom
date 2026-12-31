@@ -31466,6 +31466,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_report_reads_work.py` checks N's side; the mixed-version gate does
       not check this rule.
 
+1197. **A decision write tells a value it keeps from one its caller set by the field's
+      name alone, `decision.record` judges the values its people step does not set before
+      that step, and a success or failure tag is built only for a `success` that is a
+      boolean** (no migration, setting or wire field; the answer to such a write and the
+      tags of a decision row differ by build). A `decision.review` correction or accept,
+      or a version a source states, over a stored record that holds a value its field
+      refuses in another form than the write builds when it keeps it (a category, a
+      person's name or a due text with a blank either side, alternatives that are not in
+      their cleaned form) stores the version on N with that field `absent`, where N-1
+      answers the field's 400 (`BAD_FIELD_VALUE`) for a field its caller did not send. A
+      correction that changes one field and gives another as the stored record holds it
+      answers that 400 on N when the field refuses the value, where N-1 stores the version
+      with the field `absent`. A `decision.record` that sends a value its field refuses
+      answers the 400 on N before it checks its evidence or looks up the people it names,
+      where N-1 does both first: a call the people step refuses too answers the value's
+      400 on N and that step's refusal on N-1 (503 `rollout_incomplete`, or the 422 of the
+      blacklist check before the evidence is read), and a call that holds a refused person
+      field and another refused field names the other field on N and the person field on
+      N-1; both builds store nothing. A `decision.outcome` that sends no verdict over a
+      stored `success` that is not a boolean but a value the field takes (`yes`, `no`, 0,
+      1) writes a row with neither `decision:success` nor `decision:failure` on N, where
+      N-1 tags it a failure for 0 and a success for the others; a row either build writes
+      is an ordinary row to the other. N-1 here holds rule 1181; a build without it
+      answers these writes as that rule says of its N-1.
+      `tests/unit/test_decision_restated_values.py`,
+      `tests/unit/test_decision_review_revisions.py`,
+      `tests/unit/test_decision_revision.py` and `tests/unit/test_decision_narrowing.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
