@@ -81,7 +81,7 @@ def configure_repositories(monkeypatch: Any, *entries: RepoConfig) -> None:
     monkeypatch.setattr(trackers, "configured_namespaces", list)
     restricted = AsyncMock(return_value=frozenset())
     monkeypatch.setattr(namespace_classification, "restricted_set", restricted)
-    closed = {e.org: frozenset() for e in entries}
+    closed: dict[str, frozenset[str]] = {e.org: frozenset() for e in entries}
     monkeypatch.setattr(namespace_classification, "_closed", closed)
     monkeypatch.setattr(registration, "namespace_row", AsyncMock(return_value=None))
 
@@ -261,8 +261,7 @@ def grows_linearly(run: Callable[[int], object], small: int, big: int) -> None:
 def ample_disk_space(monkeypatch: Any) -> None:
     """Report far more free space than the code-index disk reserve to every
     `shutil.disk_usage` call, so a full index reaches its harness on any host."""
+    import shutil
     from types import SimpleNamespace
 
-    from server.code.app.index import disk_reserve
-
-    monkeypatch.setattr(disk_reserve.shutil, "disk_usage", lambda path: SimpleNamespace(free=2**60))
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: SimpleNamespace(free=2**60))
