@@ -12,7 +12,9 @@ from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import label_scope, pg
+from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.store import pg_memory
 from tests.integration._pg_database import own_database
@@ -103,3 +105,48 @@ async def test_each_version_is_the_one_a_read_by_id_serves(conn: Any) -> None:
     assert whole == {live: 7, kept: 5, expired: 10, theirs: 4, str(back): 8}
     own = await pg_memory.live_versions_by_ids("o", "n", ids, scope=OWN_USER)
     assert own == {live: 7, kept: 5, expired: 10, str(back): 8}
+
+
+async def test_a_version_tie_between_the_two_names_goes_to_the_namespaces_own_head(
+    conn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read by id orders the heads of an id under the namespace and its
+    derived shadow by version alone: at one version Postgres may answer either. The
+    namespace's own answers, whose name sorts first (`COLLATE "C"`): the read of one id,
+    the version a correction compares, where a lapsed head of the namespace leaves the id
+    absent whatever its shadow holds, and both picks of a conflict's target and peers. A
+    newer head under either name answers before an older one."""
+    shadow = shadow_of("n")
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow: (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    tied, ahead, lapsed = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    # The shadow's heads are stored first, so a scan in stored order meets them first.
+    in_shadow = {"ns": shadow, "label_set_id": 7, "status": "active"}
+    await _head(conn, "tied", 3, memory_id=tied, **in_shadow)
+    await _head(conn, "ahead", 5, memory_id=ahead, **in_shadow)
+    await _head(conn, "lapsed", 3, memory_id=lapsed, **in_shadow)
+    await _head(conn, "tied", 3, memory_id=tied, status="conflicted")
+    await _head(conn, "ahead", 4, memory_id=ahead, status="conflicted")
+    await _head(conn, "lapsed", 3, memory_id=lapsed, sensitivity="high", expires_at=PAST)
+    await seal_as_boot(conn)
+
+    ids = [str(tied), str(ahead), str(lapsed)]
+    heads = {
+        mid: await pg_memory.head_by_id(mid, scope=WHOLE_NAMESPACE, org="o", namespace="n")
+        for mid in ids
+    }
+    assert {mid: (h["namespace"], int(h["version"])) for mid, h in heads.items() if h} == {
+        str(tied): ("n", 3),
+        str(ahead): (shadow, 5),
+        str(lapsed): ("n", 3),
+    }
+    found = await pg_memory.live_versions_by_ids("o", "n", ids, scope=WHOLE_NAMESPACE)
+    assert found == {str(tied): 3, str(ahead): 5}
+    for mid, namespace in ((tied, "n"), (ahead, shadow)):
+        rows = await pg_memory.revision_heads(
+            "o", "n", str(mid), peer_id=None, scope=WHOLE_NAMESPACE
+        )
+        assert [(str(r["memory_id"]), r["namespace"]) for r in rows] == [(str(mid), namespace)]

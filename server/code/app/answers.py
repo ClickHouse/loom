@@ -26,7 +26,9 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from server.code.app.answer_excerpts import (
+    declares_owner,
     fit_excerpts,
+    member_bodies,
     named_bodies,
     primary_covers_names,
     related_pair,
@@ -744,13 +746,13 @@ async def _answer_context(
     cost = _evidence_cost(units, history, memory)
     sparse = fill_cards and sum(u.elided for u in seeds) * 2 > len(seeds)
     can_restore = sparse and not history and not memory.items and bool(retrieval.pool)
+    complete_page = can_restore and not retrieval.partial and retrieval.epistemic != "partial"
+    if complete_page:
+        member = member_bodies(ctx.question, seeds, extra, retrieval.pool, limit)
+        if member:
+            return _Evidence(member, history, memory, cost > limit and declares_owner(member))
     if cost <= limit:
-        if (
-            can_restore
-            and not retrieval.partial
-            and retrieval.epistemic != "partial"
-            and _asks_about_behavior(ctx.question)
-        ):
+        if complete_page and _asks_about_behavior(ctx.question):
             pair = related_pair(ctx.question, seeds, extra, retrieval.pool, limit)
             if pair:
                 return _Evidence(pair, history, memory)
