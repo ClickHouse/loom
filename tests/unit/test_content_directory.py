@@ -1311,7 +1311,7 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_move.py", "_open"): "writer",
     # The source writer service's endpoint, which the target reads it at.
     ("server/knowledge/app/content_move.py", "_reach"): "writer",
-    ("server/knowledge/app/content_recount.py", "marked_anywhere"): "writer",
+    ("server/knowledge/app/content_recount.py", "_shard_marked"): "writer",
     ("server/knowledge/app/content_recount.py", "recount"): "writer",
     ("server/knowledge/app/content_recount.py", "_unembedded_marks"): "writer",
     ("server/knowledge/app/content_metering.py", "meter_shard"): "writer",

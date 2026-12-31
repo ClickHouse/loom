@@ -32394,6 +32394,112 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_reads_at_keys_store_figures.py` check N's side; the mixed-version
       gate does not check this rule.
 
+1232. **A decision count names no decision whose row its caller is not served, a restore
+      restores none, and both hold the request's store figures back** (no migration, no
+      setting, no stored form, no wire field; `decision_lineage._admitted_heads` and
+      `_hold_figures`). N counts, in `knowledge.restore`'s `decisions_restored` and
+      `decisions_not_restored`, in the `decisions_retired`, `decisions_restorable`,
+      `decisions_restorable_until` and `decisions_restorable_ids` of `knowledge.list` with
+      `deleted_only`, and in the removal previews (`knowledge.inspect` with `decisions_of`;
+      `knowledge.source.set_retention`'s and `knowledge.source.set_rules`' `would_delete`;
+      `knowledge.legal_hold.update`'s and `knowledge.legal_hold.release`'s `would_run`, in
+      a dry run, a write's answer and their `CONFIRM_REQUIRED` and `preview_stale`
+      refusals), only the decisions in a namespace the caller may read whose row its label
+      scope admits. A restore on N restores only those, the first 200 of them in key order,
+      and leaves the others retired for the cascade (R3), with no `decision.cascade` row
+      for them; with a caller, N holds back the `ch` and `pg` parts of `Server-Timing` and
+      the ledger row's store figures before it reads the edges at the document's address.
+      N answers no decision for a document deleted in the derived shadow on that list, and
+      there reads its own removal event and retention warning for each of a target's row
+      and a shadow's row at one address, naming no one for the older, both on one page,
+      where the event found for it came at or after the newer's deletion and more than a
+      minute after its own; N-1 gives both rows the one event read for the address, and
+      either row the other's warning. N-1 counts a decision whose row its caller's label
+      scope leaves out, and an edge whose row is gone, `replaced` in a restore (N counts
+      them in no outcome), counts the target's decisions at a shadow document's address,
+      restores the decisions of a namespace the caller may not read, takes its 200 before
+      it leaves any out, and keeps the figures in an org that holds no labelled row. While
+      both serve, a request's counts and figures follow the build that served it, and a
+      decision of a namespace its caller may not read comes back with the document on N-1.
+      On N the cascade's next pass revives it only if an own edge was retired within the
+      last 14 days when the pass runs, so a restore in the window's last pass interval, or
+      one made while `decision_cascade_enabled` is off, can leave it retired; it is not
+      deleted, and a writer of its namespace whose label scope admits its row can restore
+      it with `memory.restore` within 14 days of its retirement. A rollback needs no step.
+      `tests/unit/test_decision_counts_served_rows.py` and
+      `tests/unit/test_knowledge_list_deleted.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1233. **An erasure's rewrite keeps a record at the version it was first written at, and a
+      redaction takes a record an erasure scrubbed only by naming its version** (no
+      migration, setting or wire field; the rows the rewrite leaves in
+      `loom.memory_record_versions`, the redactions that delete a scrubbed record and the
+      leases a person erasure's writes to a kept decision take differ by build). The
+      erasure form of `records.restamp_records` (a person erasure's scrub and people clear
+      of a kept decision's records, the decision cascade's strip and people clear) writes
+      each rewritten record's new row again at the version the record was first written
+      at, into `loom.memory_records`, whose view copies it into the record-time history,
+      and its delete of the lower rows spares that copy there
+      (`record_rewrites.delete_below`). So on N a record an erasure emptied keeps its
+      first stamp, and `memory.redact` deletes it only in a call that redacts the version
+      it was written with (`redaction_lineage.records_of_versions`), never for a version
+      an earlier redaction scrubbed, the erasure's own included. N-1 deletes every lower
+      row, so the record's first stamp becomes the rewrite's, and N-1 pairs a scrubbed
+      record with the versions earlier redactions scrubbed too: once the head moves on,
+      any redaction of the key N-1 serves deletes a scrubbed record whose version the
+      erasure redacted. Both builds read the stamp from the stored rows
+      (`redaction.kind_records`), so each pairs a record by the rows the other left. N's
+      census of a kept decision (`decision_purge.scrub_left`, and the records
+      `records_holding` selects again) settles a row at a scrubbed record's first version
+      that holds its newest row's text; N-1's counts it as left. So a `verify.residue` N-1
+      runs after N's rewrite fails on N's copy: the saga records `failed`, and the attempt
+      counts toward the recovery worker's `max_attempts` (5 by default). The next attempt
+      reopens `speaker.decisions` from the census key; run on N-1, it rewrites the record
+      in N-1's form, which deletes the copy and stamps the record at that rewrite, and run
+      on N it finds the record settled, so the saga completes on either build within one
+      more attempt. N's writes to a kept decision, and a purged one's people clear, run
+      under the review leases of every writer's row at the memory key
+      (`speaker_decisions.rewrite_lease`), the extractor's of which the cascade holds for
+      its rewrites of the key; N-1's take none, so an erasure step N-1 runs can still
+      overlap the cascade or another erasure on one key, which can delete a copy and leave
+      that record stamped at the later rewrite, as N-1 leaves every record it rewrites. A
+      record N-1 rewrote keeps that rewrite's stamp after the upgrade. A read of the
+      records as they stood at an earlier time finds the record from its first version on,
+      holding the rewrite's values, on both builds, where N-1's rewrite leaves none below
+      its own version. After a rollback the copies N wrote stay, and N-1's census counts
+      one only in an erasure that scrubs that record again, whose rewrite deletes it; no
+      operator step is needed. `tests/unit/test_redact_kind_records.py`,
+      `tests/unit/test_redaction_record_lineage.py`,
+      `tests/unit/test_speaker_decisions_scrub.py` and
+      `tests/unit/test_speaker_decisions_kept.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1234. **Twelve reads that can take a row their caller is not served hold the request's store
+      figures back before they read, whatever they find** (no migration, no setting, no
+      stored form, no wire field; `request_work.withhold_store_parts_in` and
+      `withhold_store_parts_under`). N decides by the org check
+      (`decision_sources.edges_of_documents`, `decision_moves.source_keys`,
+      `speaker_preview.speaker_preview`, `projection_failures._retry_belief_sources`,
+      `lifecycle.bulk_tombstone_scope`) or by the scope the caller judges by
+      (`summary_pages.verified_summary_page`, `stewardship.attention`,
+      `reads.live_revisions`, `session_lexical.session_writers`,
+      `conflict_candidates.peer_candidates`, `conflicts._foreign_pinned_rows`,
+      `bulk_set._bulk_identity_dupes`): `knowledge.inspect`, `knowledge.restore`,
+      `knowledge.list`, `knowledge.source.worker_assign_preview`, `erasure.speaker_preview`,
+      `ops.projection_failures.retry`, `memory.clear`, `memory.digests`, `memory.outline`,
+      `memory.backlinks`, `stewardship.list`, `curator.status`, `namespace.worklist`,
+      `conversation.delete`, `conversation.get`, `conversation.search`, and the conflict
+      checks of `memory.set`, `memory.update_by_id` and `memory.bulk_set` among them. Such a
+      request carries no `ch` or `pg` part in `Server-Timing` and no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms` in its ledger row, in an
+      org that may hold a labelled row or, for the reads decided by a scope, under a scope
+      whose condition reads a label column. N-1 counts them, so while both builds serve,
+      the figures N-1 reports for such a request still grow with a row the caller is not
+      served, and whether it holds them back can still follow such a row. Both builds
+      answer the same body and write the same rows. A rollback needs no step.
+      `tests/unit/test_judged_after_reads_store_figures.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 1232. **`memory.ask`'s deep pass opens a link only while its latest row names the memory a
       hit names** (no migration, no setting, no wire field; no stored row changes shape;
       `deep_evidence._links_sql`). The link table keeps one row per key and turn. N picks
