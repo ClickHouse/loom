@@ -1433,6 +1433,29 @@ The reads of `link_audit_labels` read every replica's writes, so a call sees the
 and labels an earlier one wrote, and so does the liveness check of the found links, as the
 write path reads them; the draw's arms and its reads of the items do not wait on them.
 
+A call's walk, from its read of the version's samples to the draw's last round, reads
+samples and links whose owner or end the caller may not read before its checks drop them,
+and where those fall decides how many batches and rounds it reads. So the walk runs as
+private work (`link_audits._picked`, through `item_links_read.uncounted`), as a links
+read's pages do ([the end read](#the-end-read)), and so do `label`'s read and check of
+the sample it names and every call's read of the label counts, which reads every stored
+sample of the version. Their statements, the samples the walk stores included, count in no
+`ch` or `pg` part of `Server-Timing` and in none of the ledger row's statement figures, and
+carry no request id in `log_comment`, so `cost.summary`'s compute CPU leaves them out. The
+request's time, and with it the `app` and `handler` durations of `Server-Timing`, still
+includes them. Reads that no sample decides stay counted, such as those of the source, its
+profile, the caller's link scope and the field classes where the answered ends are stored,
+so no `ch` or `pg` part of a call's `Server-Timing` and none of its ledger row's statement
+figures move whether or not a sample or link the caller may not read lies on its walk.
+`label` takes the caller's link scope whether or not the sample is stored, so a stored
+sample the caller may not read leaves those figures as a missing one does. A check inside that could not verify still marks the answer the
+server's, and what the checks note, a platform grant's `namespace.platform_access` audit
+row, a check a repeat of the call must pass or the audience's cut, reaches the request only
+for a row they keep (`link_targets.readable_rows`), and nothing for the decisions and
+records they resolve (`item_links_read._unnoted`). The counts an answer carries are the
+version's, whoever reads them: `correct`, `incorrect`, `labels` and `unlabelled` count
+every sample of the version, those the caller may not read included.
+
 **Worklist and counts.** The `extractor_audit_due` worklist kind lists, for a namespace
 admin, each current version of the namespace's sources that serves leads, with the labels
 it still needs (`state`: `too_few_labels`, `undecided` or `below_floor`).
@@ -2113,17 +2136,30 @@ keeps no document.
   links `not_linked` counts do not depend on it.
 - `not_linked` reads all its candidates first, in two reads, each a page of 1,000 at a
   time in key order (`witness_candidates`). The first reads the live documents of the
-  namespaces searched, under the label scope, the withhold bound of unverified copies
-  (`copy_freshness.withheld`) and the filters a document row answers as its chunks do. A
-  copy whose stamps could not be read stays a candidate, since a leg that reads them
-  later may serve it. The source filter's homes (`documents.source_homes_term`, the legs'
+  namespaces searched, under the label scope, the withhold (`copy_freshness.withheld`,
+  as `Withheld.ahead_of_legs` keeps it) and the filters a document row answers as its
+  chunks do. The withhold leaves out the copies of a source past the bound or withheld
+  for an acknowledgement, and what a native withhold leaves out: the documents of a
+  native source withheld, past its deletion clock or an acknowledgement deadline, and,
+  where the withhold cards could not be read, every document with a `source:` tag. So no
+  bound counts a document no leg serves, and no check reads it; while a native withhold
+  applies, the statement carries its held addresses' term and runs with the decision
+  settings. A withhold that lifts between this read and a leg's lets that leg serve a
+  document the filter did not check, one the reader may read by then. A copy whose
+  stamps could not be read stays a candidate, since a leg that reads them later may
+  serve it, and a counted search names such a copy as unverified. Its rows, and how many
+  pages they take, thus follow copies the reader cannot read now, so the read's
+  statements count in no part of the request's work (`item_links_read.uncounted`), as a
+  links read's do. The source filter's homes (`documents.source_homes_term`, the legs'
   term), the tag filter and the URI prefixes are exact; a date bound passes a document
   dated by its write time, and one of the kinds an unset `date` compares by creation
   whose creation time passes, and a creation bound passes one that records no creation
-  time, so the candidates are never fewer than the legs read. A candidate past twenty
-  pages, read by a page of one, refuses before any mirror or link is read. The second
-  reads the mirrors holding copies of sources registered there, under the same scope,
-  bound and filters and the two terms a mirror's discovery statements take: the
+  time, so, but for that window, the candidates are never fewer than the legs read. A
+  candidate past twenty pages, read by a page of one, refuses before any mirror or link
+  is read. The second reads the mirrors holding copies of sources registered there,
+  under the same label scope and filters, the withhold of the mirrors, which a reserved
+  name answers with no statement and nothing left out, and the two terms a mirror's
+  discovery statements take: the
   `source-id:` tags of the sources the reader's plan binds and the source filter keeps,
   and, outside the Postgres authority, the stored keys that may admit the reader
   (`ReadPlan.discovery_keys`). Each page of it is checked as it is read
@@ -2134,12 +2170,16 @@ keeps no document.
   else the read class timeout); a page that would start past it refuses with the same
   reason. No mirror is read where the plan binds no such source, failed or could not be
   read, and a plan that fails while a mirror is read leaves every mirrored copy out. Then
-  each page's candidates the reader may read seed one `node_links` call with `want` 0,
-  which stops a candidate at its first whole link, each keyed as a links read keys an
-  item (`with_keys`), the copies the second read kept with no second check; seeds that
-  share an address key (two copies of one address) are read in separate calls
-  (`disjoint`), since a call gives a key's rows to one seed. More holders than
-  `knowledge_links_traverse_max_nodes` refuses.
+  each page of the first read is checked as a links read checks the rows it found
+  (`item_links_read.visible`), uncounted too, since whether a check asks the reach of a
+  namespace and reads its withheld copies follows the rows it is given. The candidates
+  the checks kept, then the copies the second read kept, with no second check, seed one
+  `node_links` call with `want` 0 for each 1,000 of them, so where a page of links ends
+  follows no candidate a check dropped. A call stops a candidate at its first whole link,
+  each keyed as a links read keys an item (`with_keys`, whose alias read of the
+  candidates kept counts as the request's); seeds that share an address key (two copies
+  of one address) are read in separate calls (`disjoint`), since a call gives a key's
+  rows to one seed. More holders than `knowledge_links_traverse_max_nodes` refuses.
 
 A labelled document is a candidate where the label scope reads it, and a link counts for
 either filter only as a links read serves it: a link that a document of a set the reader
@@ -2182,7 +2222,8 @@ the call's arguments, so it compiles them again for the parked refs of the names
 own documents it reads, and compiles nothing when it holds none: `linked_to` as the
 search compiles it, and `not_linked` over the documents of those refs alone, in their
 namespaces whatever the source filter selects now, with no candidate read and no bound,
-since the page's first answer kept those documents under the bounds. A labelled
+since the page's first answer kept those documents under the bounds; their check counts
+in no part of the request's work, as the first page's does. A labelled
 document's ref names the derived shadow that stores it, and its links are judged under the
 reader's label scope of its target, as the search judged them: once the reader lost its
 set, it holds no link and its links count for nothing, and the page leaves out and reads
