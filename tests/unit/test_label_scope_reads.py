@@ -1063,11 +1063,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "against the caller's items, so it lets in no set that check refuses"
     ),
     "server.memory.store.reads:namespace_version": (
-        "the newest version among a namespace's rows, less those the request's removal "
-        "entries leave out (`removals_and`) when its caller passes the label scope, as the "
-        "change watermark a list serves does; with none, of every row, for a key of what "
-        "every row holds (the private notes' cache, a list's remembered counts), which no "
-        "reply serves"
+        "the newest version among a namespace's rows inside the request's read scope, less "
+        "those its removal entries leave out (`removals_and`) when its caller passes the "
+        "label scope, as the change watermark a list serves does; with neither, of every "
+        "row, for the private notes' cache key, which no reply serves"
     ),
     "server.memory.store.reads:shadow_set_rows": (
         "counts a shadow's rows per label set, less those the request's removal entries "
