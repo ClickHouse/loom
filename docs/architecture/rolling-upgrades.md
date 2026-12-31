@@ -29709,7 +29709,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_copy_rule_run.py` check N's side, and the mixed-version gate
       does not check this rule.
 
-1131. **A read of memory at keys or ids that can take a row its caller is not served holds
+1140. **A read of memory at keys or ids that can take a row its caller is not served holds
       the request's store figures back** (no migration, no setting, no stored form, no wire
       field; `reads._hold_figures_under`, `request_work.withhold_store_parts_in`). N holds
       back the statement count, rows and bytes read of a request whose `reads.get_by_key`,
