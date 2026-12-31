@@ -8,7 +8,6 @@
 00165aab34fa	SELECT agent, user_id, session_id, memory_key FROM loom.memory_versions WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND memory_id = {mid:UUID} ORDER BY version DESC, namespace LIMIT
 0026e6df170f	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.namespace AS namespace
 002a57c60a10	SELECT concat(?, c.session_id, ?, toString(c.chunk_index)) AS memory_key, c.namespace AS namespace, c.parent_memory_key AS parent_memory_key, c.label_set_id AS label_set_id, c.reach_removed AS reach_r
-0032e8273634	ALTER TABLE loom.memory UPDATE value = ?, value_json = ?, evidence = ?, rejection_reason = ?, entities = [], concepts = [], tags = arrayFilter(t -> NOT startsWith(t, ?), tags), redacted_at = {ts:DateT
 003330cebb14	SELECT entry_id, toString(erasure_id) AS erasure_id, reference, counts, retitle_later, created_at, length(uid_sha256) AS upstream_ids, added_sha256, limited FROM loom.speaker_suppressions FINAL WHERE
 004d43c01f5b	SELECT toString(memory_id) AS id, argMax(status, version) AS status, argMax(superseded_by, version) AS superseded_by, argMax(tombstoned_at IS NOT NULL, version) AS deleted, argMax(ifNull(expires_at <=
 004d98eec226	INSERT INTO loom.conversation_embeddings SELECT e.* EXCEPT (embedded, known) REPLACE (if(p.matched = ? AND e.known = ?, p.holder.?, e.agent) AS agent, if(p.matched = ? AND e.known = ?, p.holder.?, e.r
@@ -4478,7 +4477,6 @@
 7d51111669ae	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.namespace AS namespace
 7d5349b2f85c	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, swapped, d_subject, d_object, total, latest, rn, bound, more)) FROM ( SELECT subject, relation, o
 7d5addfa6536	SELECT path, scope, symbol_ids, kind, start_line, end_line, content, embedding_model, toString(indexed_commit) AS indexed_commit FROM ( SELECT path, scope, symbol_ids, kind, start_line, end_line, cont
-7d6327a9b738	ALTER TABLE loom.memory_versions UPDATE value = ?, value_json = ?, evidence = ?, rejection_reason = ?, entities = [], concepts = [], tags = arrayFilter(t -> NOT startsWith(t, ?), tags), redacted_at =
 7d67d226b68a	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 7d6d34d968eb	INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, detail, actor, written_at) SELECT {org:String}, ns, ?, {value:String}, {detail:String}, {actor:String}, now64(?) FROM (SELECT arrayJoi
 7d6d7af83737	SELECT agent AS key, sum(upstream_cost_usd) AS total_cost_usd, count() AS total_calls, uniqExact(operation) AS ops_distinct , uniqExact(namespace) AS namespaces_distinct FROM (SELECT raw.ts AS ts, raw
@@ -7363,6 +7361,7 @@ cf0cc9e2222f	SELECT count() AS n FROM loom.derived_facts WHERE org = {org:String
 cf104f8e96d5	SELECT ? FROM loom.memory_extraction_queue FINAL WHERE org={org:String} AND namespace={namespace:String} AND agent={agent:String} AND user_id={user_id:String} AND session_id={session_id:String} AND qu
 cf13470d33b2	SELECT c.category_id AS category_id, count() AS rows FROM (SELECT memory_key, category_id FROM loom.memory_categories FINAL WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND tombstone
 cf16fa24f55f	SELECT neighbor, if(min(side) = max(side), min(side), ?) AS role, sum(weight) AS co_occur FROM ( SELECT object AS neighbor, if(relation IN {inv:Array(String)}, ?, ?) AS side, sum(co_occur) AS weight F
+cf1aa9634878	ALTER TABLE loom.memory_versions UPDATE value = ?, value_json = ?, evidence = ?, rejection_reason = ?, entities = [], concepts = [], tags = arrayFilter(t -> NOT startsWith(t, ?), tags), redacted_at =
 cf2689f636ca	SELECT chunk_id, path, scope, kind, start_line, end_line, symbol_ids, toFloat64({idf0:Float32}) * hasAnyTokens(lexemes, [{tok0:String}]) AS lex_score FROM loom.code_chunks FINAL WHERE org = {org:Strin
 cf272859d31e	SELECT ts, org, namespace, agent, operation, latency_ms, success, error_code, request_id, trace_id, if(match(args[?], ?), toUInt64OrNull(args[?]), NULL) AS pack_tokens, mapApply((k, v) -> (k, toUInt64
 cf32d90a1ca6	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, open_rows, ended_rows, swapped, d_subject, d_object, total, latest, rn, bound, more)) FROM ( SELE
@@ -8823,6 +8822,7 @@ f749b37e03cc	SELECT org, qa_namespace AS namespace FROM loom.qa_test_daily WHERE
 f74af6c9a0dd	SELECT count() AS n FROM loom.memory_ask_precedents WHERE org = {org:String} AND hasAny(arrayConcat(window_keys, cited_keys), arrayFlatten(arrayMap(k -> [k, concat(?, k)], arrayConcat((SELECT groupUni
 f7538f15d8ea	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, ? - cosineDistance(e.embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(e.temporal_
 f75f7f38dfbc	DELETE FROM loom.chunk_ivf WHERE org = {org:String} AND namespace = {ns:String} AND (source_uri, doc_version) IN {rows:Array(Tuple(String, UInt64))} SETTINGS lightweight_deletes_sync = ?
+f7691e1d1692	ALTER TABLE loom.memory UPDATE value = ?, value_json = ?, evidence = ?, rejection_reason = ?, entities = [], concepts = [], tags = arrayFilter(t -> NOT startsWith(t, ?), tags), redacted_at = {ts:DateT
 f7766b250a80	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr
 f784d8ba2f7a	SELECT memory_key, value, memory_type, version, promoted_from FROM loom.shared FINAL WHERE org = {org:String} AND namespace = {ns:String} AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NU
 f79780f9480b	SELECT subject, relation, object, valid_from, valid_to, invalid_at, seen_at FROM loom.entity_triples WHERE org = {org:String} AND namespace = {ns:String} AND (subject, relation) IN {relations:Array(Tu
