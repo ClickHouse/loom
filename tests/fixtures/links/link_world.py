@@ -29,7 +29,7 @@ from typing import Any
 import pytest
 
 from server.auth.fanout import Split
-from server.core import naming
+from server.core import naming, per_item_scope, request_work
 from server.core.label_scope import LabelScope
 from server.identity.domain import relations
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
@@ -155,6 +155,9 @@ class LinkWorld:
     live_reads: list[list[str]] = field(default_factory=list)
     # decision address -> the namespace that stores it and its title; any other names none
     decisions: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # stored address of a per-item decision -> its end, as the resolver answers one the list
+    # of the item it governs from admits the reader to (`decision_ends.DecisionEnd.item`)
+    per_item: dict[str, DecisionEnd] = field(default_factory=dict)
 
     # --- what the world holds ---------------------------------------------------------
 
@@ -346,8 +349,8 @@ class LinkWorld:
         }
 
     async def readable(self, org: str, targets: Iterable[tuple[str, str]], **_: Any) -> set:
-        """`link_targets.readable`: the gate refuses a reserved name, a shadow's among them,
-        whatever the reader reads."""
+        """`link_targets.readable` and `readable_rows`: the gate refuses a reserved name, a
+        shadow's among them, whatever the reader reads."""
         return {
             t
             for t in targets
@@ -385,6 +388,10 @@ class LinkWorld:
             self.confirmed += [stored(item) for item in items]
             return items
 
+        if self.mirror_sources and not per_item_scope.current().checks_rows:
+            # A plan that binds sources marks the request before any of its reads runs,
+            # outside a check of rows' items alone (`source_access.prepare`).
+            request_work.mark_mirrored()
         return SimpleNamespace(
             sources=dict(self.mirror_sources),
             check=check,
@@ -436,11 +443,15 @@ class LinkWorld:
             *,
             mirrors: Mapping[str, str] | None = None,
         ) -> dict[str, DecisionEnd | None]:
-            # The world's decisions live in their namespaces; none is a per-item decision.
+            # The world's decisions live in their namespaces; a per-item one, in its mirror,
+            # resolves as its list admits the reader.
             return {
-                a: DecisionEnd(*self.decisions[a], "derived")
-                if a in self.decisions and self.decisions[a][0] in namespaces
-                else None
+                a: self.per_item.get(a)
+                or (
+                    DecisionEnd(*self.decisions[a], "derived")
+                    if a in self.decisions and self.decisions[a][0] in namespaces
+                    else None
+                )
                 for a in addresses
                 if parse_decision_address(a) is not None
             }
@@ -460,6 +471,7 @@ class LinkWorld:
         monkeypatch.setattr(read.label_scope, "scope", scope)
         monkeypatch.setattr(read.source_access, "prepare", self.prepare)
         monkeypatch.setattr(read.link_targets, "readable", self.readable)
+        monkeypatch.setattr(read.link_targets, "readable_rows", self.readable)
         monkeypatch.setattr(read.documents, "head_columns", self.head_columns)
         monkeypatch.setattr(read.sources_store, "source_kinds", self.source_kinds)
         monkeypatch.setattr(read.store, "end_rows", self.end_rows)

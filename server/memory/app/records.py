@@ -6,8 +6,10 @@ import asyncio
 import functools
 import json
 import logging
+import math
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
@@ -73,7 +75,12 @@ from server.memory.domain.record_kinds import (
     ends_at_valid_to,
     writer_assessment,
 )
-from server.memory.domain.record_values import FIELD_RE, _check_record_fields, coerce_record_value
+from server.memory.domain.record_values import (
+    FIELD_RE,
+    _check_record_fields,
+    coerce_record_value,
+    same_value,
+)
 from server.memory.domain.temporal_sql import past_end
 from server.memory.store import (
     ActiveRecord,
@@ -650,10 +657,13 @@ def _record_field_rows(
     version: int,
     now: datetime,
     record: Mapping[str, Any] | None = None,
+    kept: Mapping[str, record_rewrites.StoredField] | None = None,
 ) -> list[dict[str, Any]]:
     """One typed memory_record_fields row per incoming field, with the label set and
     removals of `record`, the stored record row they are written again for (none for a new
-    record: the defaults)."""
+    record: the defaults). A field of `kept` is written from its stored row, the type and
+    the three values as stored, as a fold carries a superseded record's row
+    (`_with_carried`)."""
     label = label_scope.carried(record, label_scope.DEPENDENT_COLUMNS) if record else {}
     rows: list[dict[str, Any]] = []
     for field_name, field in input.fields.items():
@@ -661,14 +671,22 @@ def _record_field_rows(
         field_type = str(field_def.get("field_type") or "string")
         if field_type not in _FIELD_TYPES:
             field_type = "string"
-        value_string, value_number, value_bool = coerce_record_value(
-            field.value,
-            field_type,
-            field_name=field_name,
-            enum_values=list(field_def.get("enum_values") or []),
-            state=field.state,
-            constraints=record_constraints.loads(field_def.get("constraints")),
-        )
+        if held := (kept or {}).get(field_name):
+            field_type = held.field_type
+            value_string, value_number, value_bool = (
+                held.value_string,
+                held.value_number,
+                held.value_bool,
+            )
+        else:
+            value_string, value_number, value_bool = coerce_record_value(
+                field.value,
+                field_type,
+                field_name=field_name,
+                enum_values=list(field_def.get("enum_values") or []),
+                state=field.state,
+                constraints=record_constraints.loads(field_def.get("constraints")),
+            )
         rows.append(
             {
                 "org": input.org,
@@ -865,6 +883,7 @@ async def write_record(
     raise_pending: bool = True,
     removals: Sequence[str] | None = None,
     label_removals: Sequence[str] = (),
+    decision_locked: bool = False,
 ) -> MemoryRecordWriteOutput:
     """Write a record of an active schema over the key's active record (its writer's own,
     for a requirement, hypothesis or experiment), any field the schema holds. A hypothesis
@@ -896,7 +915,9 @@ async def write_record(
     write answers its record and the publish loop sends the job. On ClickHouse a write
     that sends `if_record_version` holds the key's record lock from its read of the active
     record to its insert, so two writers that sent the same version cannot both pass the
-    check."""
+    check. A direct write of a decision takes the reviewer's record lock on either
+    store. A decision writer already holds it across both writes (`decision_locked`).
+    """
     schema_id, field_defs, field_map, link_json = await _active_schema(
         input.org, input.namespace, input.schema_name
     )
@@ -910,8 +931,11 @@ async def write_record(
 
         # Every check of the link runs before the write: a refusal stores nothing.
         finding = await findings.prepare(input, link_json, memory_key)
-    if pg.enabled():
-        out = await _write_in_postgres(
+    postgres = pg.enabled()
+    write: Callable[[], Awaitable[MemoryRecordWriteOutput]]
+    if postgres:
+        write = functools.partial(
+            _write_in_postgres,
             input,
             schema_id=schema_id,
             field_map=field_map,
@@ -922,23 +946,27 @@ async def write_record(
             removals=removals or (),
             label_removals=label_removals,
         )
-        return await _linked(out, finding)
-    write = functools.partial(
-        _write_in_clickhouse,
-        input,
-        schema_id=schema_id,
-        field_map=field_map,
-        memory_key=memory_key,
-        key_source=key_source,
-        removals=removals,
-        label_removals=label_removals,
-    )
-    if input.if_record_version is None or not memory_key:
-        return await _linked(await write(), finding)
-    name = key_write_lock.record_lock_name(
-        input.org, input.namespace, input.schema_name, memory_key
-    )
-    async with key_write_lock.key_write_locks.hold_name(name):
+    else:
+        write = functools.partial(
+            _write_in_clickhouse,
+            input,
+            schema_id=schema_id,
+            field_map=field_map,
+            memory_key=memory_key,
+            key_source=key_source,
+            removals=removals,
+            label_removals=label_removals,
+        )
+    guard: AbstractAsyncContextManager[None] = nullcontext()
+    if memory_key and input.schema_name == decision_schema.SCHEMA_NAME:
+        if not decision_locked:
+            guard = record_store.decision_record_lock(input.org, input.namespace, memory_key)
+    elif not postgres and input.if_record_version is not None and memory_key:
+        name = key_write_lock.record_lock_name(
+            input.org, input.namespace, input.schema_name, memory_key
+        )
+        guard = key_write_lock.key_write_locks.hold_name(name)
+    async with guard:
         out = await write()
     return await _linked(out, finding)
 
@@ -1001,6 +1029,12 @@ async def _write_in_clickhouse(
     if prior is not None and fold.kept_prior:
         removals = _joined(removals, prior.reach_removed)
     record_json = fold.record_json
+    # Read before the first statement that changes a row, as the field rows are built: a
+    # read that fails writes nothing. The supersede writes no field row, so the rows of
+    # the record it closes read the same on either side of it.
+    rows = await _carry_folded_fields(
+        input, rows, fold, record_id=record_id, version=version, now=now
+    )
     # Supersede prior active state for this logical key before inserting: every
     # write mints a fresh record_id, so without this two writes for the same
     # memory_key both stay 'active'. Close the prior validity interval
@@ -1054,9 +1088,6 @@ async def _write_in_clickhouse(
             ],
         )
     request_work.note_accepted()
-    rows = await _carry_folded_fields(
-        input, rows, fold, record_id=record_id, version=version, now=now
-    )
     with traced("records.fields"):
         await get_client().insert("loom.memory_record_fields", [r | removed for r in rows])
     if fold.conflict_rows:
@@ -1198,7 +1229,11 @@ async def _write_in_postgres(
     Then the writer sends what the commit owes ClickHouse (`record_publish.send_held`). Once
     that send is in, the next memory.record.query sees the record; a write with
     `raise_pending` False also answers when the send failed, and the query finds the record
-    once the publish loop has sent the job."""
+    once the publish loop has sent the job. A keyed write's statements follow the head it
+    reads whatever the caller reads (with a head, the transaction reads its fields and
+    deletes it), so in an org that may hold one its caller is not served the request holds
+    its store figures back (`request_work.withhold_store_parts_in`), as `labels.record_pair`
+    does on ClickHouse."""
     pg.refuse_unstorable(
         {
             "org": input.org,
@@ -1259,6 +1294,7 @@ async def _write_in_postgres(
     retired = False
     with traced("records.commit"):
         if memory_key:
+            await request_work.withhold_store_parts_in(input.org)
             job, written, retired = await pg_records.write(
                 build,
                 org=input.org,
@@ -1399,12 +1435,19 @@ def _record_row(
     }
 
 
-async def write_closed_record(input: MemoryRecordWriteInput, removals: Sequence[str] = ()) -> str:
+async def write_closed_record(
+    input: MemoryRecordWriteInput,
+    removals: Sequence[str] = (),
+    *,
+    before: Callable[[], Awaitable[None]] | None = None,
+) -> str:
     """Insert a `superseded` record version beside the key's active one, with the input's
     validity and its field rows, at `next_version()`; it supersedes nothing. Its fields are
     checked as `write_record` checks them, and the record and its field rows carry
-    `removals`, as `write_record`'s do. A closed version lives in ClickHouse under either
-    memory authority. Answers the record id."""
+    `removals`, as `write_record`'s do. `before` runs once the fields are checked, right
+    before the insert, so a caller's write that the version depends on is not made for a
+    version a field refuses. A closed version lives in ClickHouse under either memory
+    authority. Answers the record id."""
     schema_id, field_defs, field_map, _link = await _active_schema(
         input.org, input.namespace, input.schema_name
     )
@@ -1428,6 +1471,8 @@ async def write_closed_record(input: MemoryRecordWriteInput, removals: Sequence[
     # Built before the record's insert: a value its field refuses raises here, so a
     # refused version stores nothing.
     rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
+    if before is not None:
+        await before()
     removed = {"reach_removed": list(removals)} if removals else {}
     await get_client().insert("loom.memory_records", [row | removed])
     await get_client().insert("loom.memory_record_fields", [r | removed for r in rows])
@@ -1484,26 +1529,63 @@ def _empty(value: Any) -> bool:
     return value is None or (isinstance(value, str) and not value.strip())
 
 
+class _Rewritten(NamedTuple):
+    """A record as a rewrite writes it: its JSON, its field inputs, and the stored field
+    rows it writes again as stored (`_restamped_fields`)."""
+
+    record_json: dict[str, Any]
+    fields: dict[str, RecordFieldInput]
+    kept: dict[str, record_rewrites.StoredField]
+
+
 def _restamped_fields(
     record_json: Mapping[str, Any],
     stored: Mapping[str, record_rewrites.StoredField],
     field_map: Mapping[str, dict[str, Any]],
     *,
     scrub: bool,
-) -> dict[str, RecordFieldInput]:
-    """A rewritten record's field inputs: one for each schema field the new JSON or the
-    stored rows hold. An empty value is `absent`, or `unknown` or `rejected` as stored; a
-    value whose stored row holds it keeps its evidence id; a value that is not a scalar, as
-    no record stores one, is refused. Without `scrub`, emptying a required field the record
-    holds a value of is refused."""
-    out: dict[str, RecordFieldInput] = {}
+    was: Mapping[str, Any],
+) -> _Rewritten:
+    """A rewritten record: its JSON and one field input for each schema field the new JSON
+    or the stored rows hold. An empty value is `absent`, or `unknown` or `rejected` as
+    stored; a value whose stored row holds it keeps its evidence id; a value that is not a
+    scalar, as no record stores one, is refused. Without `scrub`, emptying a required field
+    the record holds a value of is refused. A value its field refuses is refused as a
+    write's when the change brings it. One the stored record's JSON `was` holds is not the
+    change's to refuse: the field's stored `value` row is written again as stored (`kept`),
+    and with no such row, which a stored write leaves for every value it takes, the value
+    is written `absent` and null in the JSON."""
+    written = dict(record_json)
+    fields: dict[str, RecordFieldInput] = {}
+    kept: dict[str, record_rewrites.StoredField] = {}
     for name in sorted((set(record_json) | set(stored)) & set(field_map)):
         value, held, spec = record_json.get(name), stored.get(name), field_map[name]
+        valued = held if held is not None and held.value_state == "value" else None
+        stored_as = ""
+        if not _empty(value):
+            if not isinstance(value, (str, int, float)):
+                raise TypeError(f"field {name!r} of a rewritten record is a {type(value).__name__}")
+            try:
+                stored_as, _n, _b = coerce_record_value(
+                    value,
+                    str(spec.get("field_type") or "string"),
+                    field_name=name,
+                    enum_values=list(spec.get("enum_values") or []),
+                    constraints=record_constraints.loads(spec.get("constraints")),
+                )
+            except HTTPException:
+                if name not in was or not same_value(value, was[name]):
+                    raise
+                if valued is not None:
+                    kept[name] = valued
+                    fields[name] = RecordFieldInput(value=value, evidence_id=valued.evidence_id)
+                    continue
+                written[name] = value = None
         if _empty(value):
             state: Literal["absent", "unknown", "rejected"] = "absent"
             if held is not None and held.value_state in ("unknown", "rejected"):
                 state = "unknown" if held.value_state == "unknown" else "rejected"
-            elif not scrub and spec.get("required") and held and held.value_state == "value":
+            elif not scrub and spec.get("required") and valued is not None:
                 raise HTTPException(
                     status_code=400,
                     detail={
@@ -1512,35 +1594,27 @@ def _restamped_fields(
                         "fields": [name],
                     },
                 )
-            out[name] = RecordFieldInput(state=state)
+            fields[name] = RecordFieldInput(state=state)
             continue
-        if not isinstance(value, (str, int, float)):
-            raise TypeError(f"field {name!r} of a rewritten record is a {type(value).__name__}")
-        stored_as, _n, _b = coerce_record_value(
-            value,
-            str(spec.get("field_type") or "string"),
-            field_name=name,
-            enum_values=list(spec.get("enum_values") or []),
-        )
-        kept = (
-            held
-            if held and held.value_state == "value" and held.value_string == stored_as
-            else None
-        )
-        out[name] = RecordFieldInput(value=value, evidence_id=kept.evidence_id if kept else None)
-    return out
+        evidence = valued.evidence_id if valued and valued.value_string == stored_as else None
+        fields[name] = RecordFieldInput(value=value, evidence_id=evidence)
+    return _Rewritten(written, fields, kept)
 
 
 def _restamped(
-    held: record_rewrites.StoredRecord, change: RecordChange, now: datetime
+    held: record_rewrites.StoredRecord,
+    change: RecordChange,
+    record_json: Mapping[str, Any],
+    now: datetime,
 ) -> record_rewrites.Restamp:
-    """The values a rewrite of `held` writes."""
+    """The values a rewrite of `held` writes: the rewritten `record_json`
+    (`_restamped_fields`), and the status and times of `change`, or those stored."""
     status, tombstoned_at = held.status, held.row["tombstoned_at"]
     if change.status is not UNSET:
         status = change.status
         tombstoned_at = now if change.status == "tombstoned" else None
     return record_rewrites.Restamp(
-        record_json=stored_record_json(change.record_json),
+        record_json=stored_record_json(record_json),
         status=status,
         valid_to=held.row["valid_to"] if change.valid_to is UNSET else change.valid_to,
         tombstoned_at=tombstoned_at,
@@ -1568,7 +1642,11 @@ async def restamp_records(
     whose side naming one holds one of the keys: the only ones that hold what the changes
     remove) are then deleted, one statement per table for the call, and an emptied
     required field is written `absent`; without it, the write is checked as
-    `write_record`'s. A change that makes a record active while another record of the key
+    `write_record`'s. In either form a value a change brings is judged as a write's, and
+    one the stored record already holds that its field refuses is carried, not refused: a
+    field row that holds it is written again as stored, and with no field row the value is
+    written `absent` and null in the JSON (`_restamped_fields`), so one such value never
+    leaves a key unwritten. A change that makes a record active while another record of the key
     stays active is refused (`SecondActiveRecordError`). Under the Postgres authority the
     key's held head and the pending `record.publish` rows of the records are rewritten
     first, under the key's record lock, and a record the authority holds at another
@@ -1580,10 +1658,10 @@ async def restamp_records(
     caller reads again. A call any of whose changes sets a status leaves every record when
     it leaves one: its insert lands only while every record still stands at the version
     read, judged in the one statement, so a swap of the active record never lands half
-    over a write that landed before that statement. ClickHouse holds no lock of the key,
-    so a writer that takes none, such as `decision.record`, can still land inside the
-    statement, as it can between two writes of its own; a caller that sets a status
-    serialises its writes of the key. `conflict_keys` matches the decision schema's ref
+    over a write that landed before that statement. The restamp itself takes no key lock.
+    A caller that changes a status serialises its writes of the key. Another writer
+    that takes no lock can still write during the statement.
+    `conflict_keys` matches the decision schema's ref
     fields, so a call of another schema with it is refused (ValueError)."""
     if conflict_keys is not None and schema != decision_schema.SCHEMA_NAME:
         raise ValueError(f"conflict_keys rewrites decision records, not {schema!r} ones")
@@ -1602,7 +1680,19 @@ async def restamp_records(
     if swaps and len(todo) < len(changes):
         todo = {}  # a status change lands with the rest of its call or not at all
     now = naive_utc_now()
-    values = {rid: _restamped(stored[rid], c, now) for rid, c in todo.items()}
+    rewrites = {
+        rid: _restamped_fields(
+            c.record_json,
+            fields.get(rid, {}),
+            field_map,
+            scrub=scrub,
+            was=parse_record_json(stored[rid].row["record_json"]),
+        )
+        for rid, c in todo.items()
+    }
+    values = {
+        rid: _restamped(stored[rid], c, rewrites[rid].record_json, now) for rid, c in todo.items()
+    }
     live = (active - set(values)) | {
         rid for rid, v in values.items() if v.status == "active" and v.tombstoned_at is None
     }
@@ -1614,9 +1704,9 @@ async def restamp_records(
             namespace=namespace,
             schema_name=schema,
             memory_key=memory_key,
-            fields=_restamped_fields(c.record_json, fields.get(rid, {}), field_map, scrub=scrub),
+            fields=rewrite.fields,
         )
-        for rid, c in todo.items()
+        for rid, rewrite in rewrites.items()
     }
     if not scrub:
         for rid, put in inputs.items():
@@ -1626,7 +1716,13 @@ async def restamp_records(
     version = max([next_version(), *(v + 1 for v in read_versions.values())])
     field_rows = {
         rid: _record_field_rows(
-            put, field_map, record_id=rid, version=version, now=now, record=stored[rid].row
+            put,
+            field_map,
+            record_id=rid,
+            version=version,
+            now=now,
+            record=stored[rid].row,
+            kept=rewrites[rid].kept,
         )
         for rid, put in inputs.items()
     }
@@ -1703,10 +1799,23 @@ def restamped_record(record_json: Any, set_keys: Mapping[str, Any]) -> dict[str,
     return {**parse_record_json(record_json), **set_keys}
 
 
+def _json_held(value: Any) -> Any:
+    """`value` with each number JSON has no token for, an infinity or a NaN, as its text,
+    at any depth."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, Mapping):
+        return {k: _json_held(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_held(v) for v in value]
+    return value
+
+
 def stored_record_json(record: Mapping[str, Any]) -> str:
     """A record JSON as the records store it: keys sorted, any value JSON cannot hold as
-    its text."""
-    return json.dumps(dict(record), sort_keys=True, default=str)
+    its text. An infinity and a NaN are such values: `json.dumps` writes a token for one
+    that JSON does not have, and ClickHouse reads no field of a text that holds it."""
+    return json.dumps(_json_held(record), sort_keys=True, default=str, allow_nan=False)
 
 
 async def copy_records(
@@ -1715,40 +1824,33 @@ async def copy_records(
     *,
     from_namespace: str,
     to_namespace: str,
+    to_key: str,
     set_keys: Mapping[str, Any],
 ) -> int:
     """Copy every decision record the extractor holds at `memory_key` of `from_namespace`
-    into `to_namespace`, each with its record id, status, validity and label, and its
-    field rows, at one version drawn now, the record JSON restamped with `set_keys`
+    into `to_namespace` at `to_key`, each with its record id, status, validity and label,
+    and its field rows, at one version drawn now, the record JSON restamped with `set_keys`
     (`restamped_record`: a decision's `scope` and `origin_item` when it moves between the
-    two stores of its collection). A record the target holds at a version above the
+    two stores of its collection), a stored value its field refuses carried as a rewrite
+    carries one (`_restamped_fields`). A record the target holds at a version above the
     source's, a copy drawn after the source's last write of it, is left as it is, so a
-    repeat copies only what an earlier call did not and what the source wrote since.
-    Under the Postgres authority the key's record lock is taken in both namespaces and the
-    source's head copied as the target's in that transaction, and the copies go to
-    ClickHouse through a held `record.publish` job (`pg_records.copy_heads`).
-    OverloadedError while ClickHouse lacks a record of the source's key the authority
-    holds (a job still owes it a row, or the authority's head is a record it does not
-    hold) or the head moved since the read; CopyRefused when the target holds another
-    active record at the key. The target's schema must be active. Answers the records
-    copied."""
+    repeat copies only what an earlier call did not and what the source wrote since. Under
+    the Postgres authority the record locks of the key in the source and of `to_key` in the
+    target are taken and the source's head copied as the target's in that transaction, and
+    the copies go to ClickHouse through a held `record.publish` job
+    (`pg_records.copy_heads`). OverloadedError while ClickHouse lacks a record of the
+    source's key the authority holds (a job still owes it a row, or the authority's head is
+    a record it does not hold) or the head moved since the read; CopyRefused when the target
+    holds another active record at the key. The target's schema must be active. Answers the
+    records copied."""
     schema = decision_schema.SCHEMA_NAME
-    # Decision reads on this replica's writes: what they find is what moves, and a schema
-    # the caller just registered is found.
+    read = await _copy_read(
+        org, memory_key, from_namespace=from_namespace, to_namespace=to_namespace, to_key=to_key
+    )
+    if read is None:
+        return 0
+    ids, schema_id, field_map, there = read
     with decision_reads(), own_write_reads():
-        ids = await record_store.writer_record_ids(
-            org, from_namespace, schema, memory_key, EXTRACTOR_WRITER
-        )
-        if pg.enabled():
-            await _all_delivered(org, from_namespace, schema, memory_key, ids)
-        if not ids:
-            return 0
-        schema_id, _defs, field_map, _link = await _active_schema(org, to_namespace, schema)
-        there, active_there = await record_rewrites.versions(
-            org, to_namespace, schema, memory_key, ids
-        )
-        if active_there - set(ids):
-            raise CopyRefused(f"another active record holds the key in {quoted_name(to_namespace)}")
         stored, _active, fields = await record_rewrites.stored(
             org, from_namespace, schema, memory_key, ids, field_map
         )
@@ -1759,12 +1861,19 @@ async def copy_records(
     rows: dict[str, dict[str, Any]] = {}
     field_rows: dict[str, list[dict[str, Any]]] = {}
     for rid, held in sorted(todo.items()):
-        record_json = restamped_record(held.row["record_json"], set_keys)
+        rewrite = _restamped_fields(
+            restamped_record(held.row["record_json"], set_keys),
+            fields.get(rid, {}),
+            field_map,
+            scrub=True,
+            was=parse_record_json(held.row["record_json"]),
+        )
         rows[rid] = {
             **held.row,
             "namespace": to_namespace,
+            "memory_key": to_key,
             "schema_id": schema_id,
-            "record_json": stored_record_json(record_json),
+            "record_json": stored_record_json(rewrite.record_json),
             "version": version,
             "updated_at": now,
         }
@@ -1772,11 +1881,17 @@ async def copy_records(
             org=org,
             namespace=to_namespace,
             schema_name=schema,
-            memory_key=memory_key,
-            fields=_restamped_fields(record_json, fields.get(rid, {}), field_map, scrub=True),
+            memory_key=to_key,
+            fields=rewrite.fields,
         )
         field_rows[rid] = _record_field_rows(
-            put, field_map, record_id=rid, version=version, now=now, record=held.row
+            put,
+            field_map,
+            record_id=rid,
+            version=version,
+            now=now,
+            record=held.row,
+            kept=rewrite.kept,
         )
     if pg.enabled():
         job = await pg_records.copy_heads(
@@ -1785,6 +1900,7 @@ async def copy_records(
             memory_key,
             from_namespace=from_namespace,
             to_namespace=to_namespace,
+            to_key=to_key,
             writer=EXTRACTOR_WRITER,
             rows=list(rows.values()),
             fields=field_rows,
@@ -1798,6 +1914,43 @@ async def copy_records(
             list(rows.values()), [f for rid in sorted(field_rows) for f in field_rows[rid]]
         )
     return len(rows)
+
+
+async def check_copy(
+    org: str, memory_key: str, *, from_namespace: str, to_namespace: str, to_key: str
+) -> None:
+    """The checks `copy_records` runs before it writes, alone, for a caller that copies the
+    records last: OverloadedError while ClickHouse lacks a record of the source's key the
+    authority holds, CopyRefused while the target holds another active record at
+    `to_key`, and HTTPException 404 (`SCHEMA_NOT_FOUND`) when the source's key holds a
+    record and the target namespace holds no active decision schema."""
+    await _copy_read(
+        org, memory_key, from_namespace=from_namespace, to_namespace=to_namespace, to_key=to_key
+    )
+
+
+async def _copy_read(
+    org: str, memory_key: str, *, from_namespace: str, to_namespace: str, to_key: str
+) -> tuple[list[str], str, dict[str, dict[str, Any]], dict[str, int]] | None:
+    """What `copy_records` reads before it writes: the source's record ids, the target's
+    active schema id and field map, and the version the target holds of each record. None
+    for a key with no record; raises as `copy_records` does."""
+    schema = decision_schema.SCHEMA_NAME
+    # Decision reads on this replica's writes: what they find is what moves, and a schema
+    # the caller just registered is found.
+    with decision_reads(), own_write_reads():
+        ids = await record_store.writer_record_ids(
+            org, from_namespace, schema, memory_key, EXTRACTOR_WRITER
+        )
+        if pg.enabled():
+            await _all_delivered(org, from_namespace, schema, memory_key, ids)
+        if not ids:
+            return None
+        schema_id, _defs, field_map, _link = await _active_schema(org, to_namespace, schema)
+        there, active_there = await record_rewrites.versions(org, to_namespace, schema, to_key, ids)
+    if active_there - set(ids):
+        raise CopyRefused(f"another active record holds the key in {quoted_name(to_namespace)}")
+    return ids, schema_id, field_map, there
 
 
 async def _all_delivered(

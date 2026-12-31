@@ -463,7 +463,9 @@ class _World:
         the two alike."""
         r = self.add(key, **row)
         stored = getattr(r, "source_class", "derived")
-        writer = WriterRecord(r.agent, r.user_id, r.session_id, json.dumps(fields), None, stored)  # type: ignore[arg-type]
+        writer = WriterRecord(
+            r.agent, r.user_id, r.session_id, json.dumps(fields), None, stored, "rec-1", 1
+        )  # type: ignore[arg-type]
         self.records[key] = (writer, fields)
 
     def _patch(self, mp: pytest.MonkeyPatch) -> None:
@@ -639,9 +641,12 @@ class _World:
                 world.add(key, source_resource_id=inp.source_resource_id, version=9)
             return SimpleNamespace(memory_key=key)
 
-        async def mem_update(inp, *, in_namespace):
-            # The write names the namespace of the row the run read.
-            assert in_namespace in {r.namespace for r in world.rows if r.memory_id == inp.memory_id}
+        async def mem_update(inp, *, in_namespace, at_key):
+            assert (in_namespace, *at_key) in {
+                (r.namespace, r.agent, r.user_id, r.session_id, r.memory_key)
+                for r in world.rows
+                if r.memory_id == inp.memory_id
+            }
             if world.refuse_update:
                 raise world.refuse_update
             if inp.memory_id in world.value_moved:
@@ -2855,14 +2860,15 @@ async def test_a_decision_at_its_disambiguated_key_is_reconciled_there(monkeypat
 
 def _revised_by(monkeypatch: pytest.MonkeyPatch, revised_keys: Any) -> list[Any]:
     """`revised_keys` in place of the store's read, in a collection with a mirror, whose
-    decisions may take a disambiguated key: the scopes `other_stores` was asked for."""
+    decisions may take a disambiguated key: the scopes `may_be_disambiguated` was asked
+    for."""
     asked: list[Any] = []
 
-    async def other_stores(org: str, at: Any) -> list[str]:
+    async def may_be_disambiguated(org: str, at: Any) -> bool:
         asked.append(at)
-        return [_MIRROR]
+        return True
 
-    monkeypatch.setattr(de, "other_stores", other_stores)
+    monkeypatch.setattr(de, "may_be_disambiguated", may_be_disambiguated)
     monkeypatch.setattr(de, "revised_keys", revised_keys)
     return asked
 
@@ -2907,14 +2913,14 @@ async def test_a_run_in_a_collection_with_no_other_store_reads_no_key(monkeypatc
     _chunks(monkeypatch, (BODY, ("Spilling", "One")), (BODY, ("Spilling", "Two")))
     asked: list[Any] = []
 
-    async def other_stores(org: str, at: Any) -> list[str]:
+    async def may_be_disambiguated(org: str, at: Any) -> bool:
         asked.append(at)
-        return []
+        return False
 
     async def revised_keys(org: str, keys: Any, at: Any) -> set[str]:
         raise AssertionError("no key is read")
 
-    monkeypatch.setattr(de, "other_stores", other_stores)
+    monkeypatch.setattr(de, "may_be_disambiguated", may_be_disambiguated)
     monkeypatch.setattr(de, "revised_keys", revised_keys)
     report = await _run(window_chars=len(BODY) + 1)
     assert report.windows == 2 and asked == [scope_of("ns")]
@@ -6237,7 +6243,7 @@ async def test_a_writer_record_whose_row_is_deleted_between_the_reads_is_a_race(
     # The record's writer has no row (deleted between the reads); another identity's row
     # holds the key.
     fields = json.dumps(_same_fields(c))
-    writer = WriterRecord(de.EXTRACTOR_AGENT, "-", "-", fields, None, "derived")  # type: ignore[arg-type]
+    writer = WriterRecord(de.EXTRACTOR_AGENT, "-", "-", fields, None, "derived", "rec-1", 1)  # type: ignore[arg-type]
     world.records[_key(c)] = (writer, _same_fields(c))
     world.add(_key(c), agent="claude")
     report = await _run()

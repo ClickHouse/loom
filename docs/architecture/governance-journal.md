@@ -26,7 +26,8 @@ A removal runs inside `governance_journal.removal(path, ...)`:
    fails the versions before it are gone. A `memory.delete` answers as for a missing key
    instead when it finds only versions its caller is not served, so the error does not
    say such a version exists, and answers a plain `BACKEND_UNAVAILABLE` when its served
-   version went before the record of another version it is served failed
+   version went before the record of another version it is served failed, or before
+   that version's tombstone was refused
    ([labels](labels.md#one-current-version-per-key)).
 2. Its ClickHouse writes then run inside `ch.quorum_writes()` ([quorum
    writes](#quorum-writes)).
@@ -84,21 +85,30 @@ document rules or under a legal hold; `knowledge.bulk_delete` refused by the rul
 hold; `namespace.delete` of a held namespace, whose hold check and record both run under
 the lock a hold's placement takes; a branch of `code.repo.remove` or
 `code.repo.remove_all` that cannot be retired, is under a legal hold or is too close to
-the call's write deadline, since each branch records its own removal under the same
-locks once those checks pass; a ClickHouse `memory.demote` of a key with no live shared
-row and a ClickHouse blacklist sweep that matched nothing. A connected account's stop
-records once the stop is allowed, before its fence moves and before its row and its
-sources stop. A directory's delete of an owner records the removal of the owner's source
-worker accounts, enrollment challenges, reader links and worker source rows
-(`source_worker.owner_delete`) once the owner is found revoked, before a worker is asked
-to delete a token and before a row goes: the record is filed on the org and names the
-owner and the revocation's cutoff, which are what the deletes take. `loom reconcile`
-records it again for each owner whose rows it deletes after a Postgres restore, since the
-outbox was restored with those rows. A removal whose read runs inside its own write
-records even when it finds nothing: a working-memory block delete, a blacklist sweep's
-Postgres pages and the delete of a revoked owner's source worker rows, which records for
-an owner that holds none. An allowed `knowledge.bulk_delete` records every source it
-names, found or not. Replaying such a record removes nothing.
+the call's write deadline, since each branch records its own removal under the same locks
+once those checks pass; and a ClickHouse `memory.demote` of a key with no live shared row.
+A connected account's stop records once the stop is allowed, before its fence moves and
+before its row and its sources stop. A directory's delete of an owner records the removal
+of the owner's source worker accounts, enrollment challenges, reader links and worker
+source rows (`source_worker.owner_delete`) once the owner is found revoked, before a
+worker is asked to delete a token and before a row goes: the record is filed on the org
+and names the owner and the revocation's cutoff, which are what the deletes take.
+`loom reconcile` records it again for each owner whose rows it deletes after a Postgres
+restore, since the outbox was restored with those rows. A removal whose read runs inside
+its own write records even when it finds nothing: a working-memory block delete and the
+delete of a revoked owner's source worker rows, which records for an owner that holds
+none. An allowed `knowledge.bulk_delete` records every source it names, found or not.
+Replaying such a record removes nothing. A blacklist sweep records whatever it matched, on
+either authority: it also removes matches its caller cannot read, and a record written
+only when it matched would say whether there were any. `loom reconcile` has no replay of a
+sweep: its record does not say which matches the call left live (rows past its 5,000-row
+page, contended rows, protected rows), so a replay would remove more than the call did. It
+lists each sweep record from the replay start, one that matched nothing included, for
+re-issue, exit 3, but after a ClickHouse restore under the Postgres authority, where the
+republication carries it ([replay after a restore](#replay-after-a-restore)). A sweep
+issued again matches the store that holds the live memory, the authority's heads under the
+Postgres authority, so after a Postgres restore it removes the heads the restore brought
+back, which ClickHouse still holds deleted.
 
 The identity columns of a record name the scope the removal was asked for. A
 `memory.clear` stores `*` on each open axis, in its body and its identity columns alike:

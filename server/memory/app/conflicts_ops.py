@@ -65,6 +65,9 @@ _CLAIM_STATUSES: Final = (*SERVED_STATUSES, PROPOSED_STATUS)
 # fence the row (`prompt_fence.UNCLASSED_PEOPLE_UNDER`); the key; the tier that explains
 # a null value; and a copied row's class, by which the fence reads its text.
 _ROW_ALWAYS: Final = frozenset({"memory_id", "memory_key", "sensitivity", "source_class"})
+# not a setting: the review queue answers within its budget, and a page's decision trust
+# reads get this long together
+_TRUST_BUDGET_S: Final = 0.04
 # The key pairs an allow records, each with its two content hashes, or None for an
 # exception by key.
 _Pairs = dict[tuple[str, str], tuple[str, str] | None]
@@ -263,6 +266,30 @@ async def _attach_claim_order(
             )
 
 
+async def _page_trust(
+    org: str, pairs: list[tuple[_ConflictRow, dict[str, Any]]], want: frozenset[str] | None
+) -> None:
+    """Set each row's trust fields from the row as listed, keyed by the name it is stored
+    in, within `_TRUST_BUDGET_S` together. A person's kept version in the derived shadow
+    shares its id with the shared row beside it, and the trust read answers by id, so a
+    page that lists one id under both names reads each name's rows in a call of its own,
+    the calls side by side under the one deadline; any other page is one call."""
+    stored_by_id: dict[str, set[str]] = {}
+    for _row, listed in pairs:
+        stored_by_id.setdefault(str(listed["memory_id"]), set()).add(str(listed["namespace"]))
+    rounds = [pairs]
+    if any(len(stored) > 1 for stored in stored_by_id.values()):
+        names = sorted({str(listed["namespace"]) for _row, listed in pairs})
+        rounds = [[p for p in pairs if str(p[1]["namespace"]) == ns] for ns in names]
+    deadline = time.monotonic() + _TRUST_BUDGET_S
+    await asyncio.gather(
+        *(
+            apply_page_trust(org, part, want=want, timeout_s=deadline - time.monotonic())
+            for part in rounds
+        )
+    )
+
+
 async def handle_conflicts_list(
     input: ConflictsListInput,
 ) -> ConflictsListOutput:
@@ -327,15 +354,12 @@ async def handle_conflicts_list(
     ]
     with sequential_reads() if input.fresh else nullcontext():
         await _attach_claim_order(input, served, out_rows)
-    # The review queue answers within its budget: a decision's trust read gets 40 ms, and
-    # joins its record's class to the row's (`decision_trust.class_with_people`). A high
-    # row, listed without its value, takes no people, no check flag and no class of its
-    # record: the listing writes no audit row.
-    await apply_page_trust(
-        input.org,
-        [(o, {**r, "namespace": input.namespace}) for o, r in zip(out_rows, served, strict=True)],
-        want=wanted_trust_fields(input.fields),
-        timeout_s=0.04,
+    # Each row's trust fields, joined with its record's class
+    # (`decision_trust.class_with_people`), read under the name its row is stored in. A
+    # high row, listed without its value, takes no people, no check flag and no class of
+    # its record: the listing writes no audit row.
+    await _page_trust(
+        input.org, list(zip(out_rows, served, strict=True)), wanted_trust_fields(input.fields)
     )
     project_rows(out_rows, _ConflictRow, input.fields, always=_ROW_ALWAYS)
     return ConflictsListOutput(
@@ -369,6 +393,7 @@ async def handle_conflicts_propose_revision(
                 memory_id=str(r["mid"]),
                 memory_key=str(r["memory_key"]),
                 value=value,
+                source_class=copied_of(str(r["source_class"])),
                 pinned=bool(r.get("pinned") or False),
                 created_at=r["created_at"],
             )

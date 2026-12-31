@@ -20,7 +20,12 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput, KnowledgeUpsertInput
+from server.core import label_scope
+from server.knowledge.api.models_knowledge import (
+    KnowledgeAddInput,
+    KnowledgeBulkAddInput,
+    KnowledgeUpsertInput,
+)
 from server.knowledge.app import source_claims
 from server.knowledge.app import writes as kh
 from server.knowledge.store.pg_documents import HeadMoved
@@ -179,4 +184,39 @@ def test_a_guarded_rebuild_over_a_head_another_write_moved_is_a_conflict(
     _moved_before_the_claim(world, monkeypatch)
     out = rebuild(expected_revision=1)
     assert (out.outcome, out.revision) == ("conflict", 2)
+    assert world.effects == []
+
+
+def test_an_adds_rebuild_over_a_head_its_caller_is_no_longer_served_is_retried(
+    world: BuiltFromWrites, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """knowledge.add rebuilds under the label scope it read the head with: a removal its
+    caller lacks that came to cover the head once the add read it, before its claim, has
+    the rebuild read the head as none, so the call answers 409 for the caller to send it
+    again and applies no list. Fails when the rebuild reads the head as stored: the list
+    applies to a document the caller is not served."""
+    _upsert(derived_from=BUILT)
+    world.effects = []
+    removal = "fin#0:x"
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, org=org, unheld={"n": (removal,)})
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    one = source_claims.holding_source
+
+    @contextlib.asynccontextmanager
+    async def removed_first(org: str, ns: str, uri: str, **kw: Any) -> AsyncIterator[None]:
+        held = world.documents[PAGE]
+        update = {"reach_removed": [removal], "version": held.version + 1}
+        world.documents[PAGE] = held.model_copy(update=update)
+        async with one(org, ns, uri, **kw):
+            yield
+
+    monkeypatch.setattr(source_claims, "holding_source", removed_first)
+    body = KnowledgeAddInput.model_validate(
+        {"org": "o", "namespace": "n", **_entry(derived_from=BUILT)}
+    )
+    with pytest.raises(HeadMoved):
+        asyncio.run(kh.handle_knowledge_add(body))
     assert world.effects == []

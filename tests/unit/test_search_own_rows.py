@@ -145,7 +145,15 @@ async def test_the_side_reads_of_a_search_read_the_readers_own_rows(
         input=_input(mention_boost=0.5), all_hits=[hit], namespaces=[NS], actual_work={}
     )
     await ranking._apply_mention_boost(ctx)  # type: ignore[arg-type]
-    await payload._usage_rows(_CH(), ORG, [NS], ["k"], {})  # type: ignore[arg-type]
+    await payload._usage_rows(
+        _CH(),  # type: ignore[arg-type]
+        ORG,
+        [NS],
+        ["k"],
+        user_id=None,
+        session_id=None,
+        session_ids=[],
+    )
     tags, entities, usage = statements
     for sql, params in (tags, entities):
         assert "FROM loom.memory_embeddings FINAL" in sql and _document_term("") in sql
@@ -172,7 +180,14 @@ async def test_a_chunks_parent_classes_read_the_readers_own_rows(
 
     monkeypatch.setattr(lookups.probation, "held_out", lambda: False)
     chunk = {"parent_memory_key": "k"}
-    await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=_CH())  # type: ignore[arg-type]
+    await lookups.with_parent_classes(
+        [chunk],
+        org=ORG,
+        namespace=NS,
+        session_id=None,
+        session_ids=[],
+        ch=_CH(),  # type: ignore[arg-type]
+    )
     [(sql, params)] = statements
     assert "FROM loom.memory_embeddings FINAL" in sql and _document_term("") in sql
     assert _own_bound(params) == ([PLAIN], [ITEMS], ME, ORG)
@@ -180,8 +195,9 @@ async def test_a_chunks_parent_classes_read_the_readers_own_rows(
 
 class _StoredCH:
     """Answers the usage, ledger and tag reads with the caller's own row stored in the
-    shadow: its usage row and tags under the shadow, and its ledger credits under both the
-    target (an outcome label) and the shadow (a write's evidence)."""
+    shadow: its usage row, tags and ledger credits (an outcome label and a write's
+    evidence) under the shadow, and beside them a label an earlier build recorded under
+    the target's name, which no target row of the id holds here."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
@@ -194,8 +210,9 @@ class _StoredCH:
                 0,
             )
             return [
-                {**credit, "namespace": NS, "mid": "m1", "used_count": 2},
+                {**credit, "namespace": SHADOW, "mid": "m1", "used_count": 2},
                 {**credit, "namespace": SHADOW, "mid": "m1", "evidence_count": 1},
+                {**credit, "namespace": NS, "mid": "m1", "used_count": 5, "harm_count": 1},
             ]
         if "AS mids" in sql:
             row = {"mids": ["m1"], "pinned": 1, "evidence_count": 1, "reinforcement_base": 1}
@@ -230,8 +247,9 @@ async def test_a_hit_of_the_readers_own_row_carries_its_usage_and_tags(
     """Fails when a hit whose row is stored in the shadow is matched to the rows the usage
     and tag reads return by the namespace it names, the target: those rows are keyed by the
     shadow, so the hit would read zero counters, unpinned and no tags, and a hard tag
-    filter would drop it; or when the ledger's credits of the row are read under one of its
-    two names alone."""
+    filter would drop it; or when the row's ledger credits are not read under the shadow it
+    is stored in, or a credit under the target's name counts for it: such a credit is the
+    target row's of its id, and here no target row holds it, so it counts for no row."""
     from server.memory.app.search import payload
     from server.memory.app.search_tag_filter import enforce_hard_tag_filter
 
@@ -240,9 +258,9 @@ async def test_a_hit_of_the_readers_own_row_carries_its_usage_and_tags(
     monkeypatch.setattr("server.memory.app.search_tag_filter.get_client", lambda: ch)
     hit = _stored_hit()
     assert await payload._fill_hit_usage([hit], _input(include_usage=True), [NS]) == 1
-    assert (hit.used_count, hit.evidence_count, hit.pinned) == (2, 2, True)
+    assert (hit.used_count, hit.harm_count, hit.evidence_count, hit.pinned) == (2, 0, 2, True)
     [ledger] = [params for sql, params in ch.calls if "loom.memory_usage_events" in sql]
-    assert ledger["nss"] == [NS, SHADOW]
+    assert ledger["nss"] == [SHADOW]
     assert await payload._fill_hit_tags([hit], _input(include_tags=True), [NS]) == 1
     assert hit.tags == ["decision"]
     work: dict[str, Any] = {}
@@ -275,6 +293,8 @@ def _pg_reads() -> list[Any]:
     from server.memory.store import pg_memory
 
     row = RowKey(SHADOW, "a", "u1", "s1", "k")
+    # a read of every user and session
+    every: dict[str, Any] = {"user_id": None, "session_id": None, "session_ids": []}
     return [
         pytest.param(
             lambda: pg_memory.superseded_heads(ORG, [row], scope=WHOLE_NAMESPACE),
@@ -284,10 +304,10 @@ def _pg_reads() -> list[Any]:
             lambda: pg_memory.chunk_heads(ORG, [(SHADOW, "a", "u1", "k")]), id="chunk_heads"
         ),
         pytest.param(
-            lambda: pg_memory.parent_heads(ORG, NS, [row], ["k"]),
+            lambda: pg_memory.parent_heads(ORG, NS, [row], ["k"], agent=None, run_id=None, **every),
             id="parent_heads",
         ),
-        pytest.param(lambda: pg_memory.usage_rows(ORG, [NS], ["k"]), id="usage_rows"),
+        pytest.param(lambda: pg_memory.usage_rows(ORG, [NS], ["k"], **every), id="usage_rows"),
         pytest.param(
             lambda: pg_memory.live_versions(ORG, [(SHADOW, "a", "u1", "s1", "k", "", 1, "")]),
             id="live_versions",

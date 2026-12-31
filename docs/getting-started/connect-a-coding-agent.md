@@ -2,7 +2,7 @@
 title: "ClickHouse Loom: shared memory across Claude Code, Codex and Cursor"
 description: ClickHouse Loom is the shared memory for Claude Code, Codex and Cursor on one codebase. A fact saved in one client is readable in the next, under a token scoped to the namespace.
 seo:
-  title: "ClickHouse Loom: shared memory across Claude Code and Codex"
+  title: "How do Claude Code, Codex and Cursor share one memory?"
 ---
 
 # ClickHouse Loom: shared memory for Claude Code, Codex and Cursor
@@ -21,9 +21,9 @@ The Claude Code and Codex plugins default to `toolset=coding` with both memory a
 code hooks enabled. Leave these settings alone for normal coding. For a read-only
 agent, memory-only hooks or automatic case lookup, [choose a setup](../features/integrations/mcp-clients.md#which-settings-do-i-need).
 
-Use ClickHouse Loom when those agents, or the people running them, share one server and one namespace. Each person holds a token for that namespace. A lesson that names a function or file comes back flagged `changed` when the code changes. The same server holds the code index. For one developer on one machine with no server to run, or for memory inside an application you ship, the [comparison](../guides/compare-coding-agent-memory.md#short-answer) names the other fit from each project's own docs.
+Use ClickHouse Loom when those agents, or the people running them, share one server and one namespace. Each person holds a token for that namespace. A lesson that names a function or file comes back flagged `changed` when the code changes. The same server holds the code index. One person on one machine runs [ClickHouse Loom Lite](../use-cases/loom-lite.md) with `loom lite`, with no Docker. The engine is chDB and starts its own Keeper. For memory inside an application you ship, the [comparison](../guides/compare-coding-agent-memory.md#short-answer) names the other fit from each project's own docs.
 
-On all 500 LongMemEval-S questions, a fixed `gpt-5` reader answered 92.0% correctly from Loom's top 200 memories, and evidence recall@30 was 98.6%. On LoCoMo categories 1–4, Loom's own `memory.ask` answered 89.6% (an external `gpt-4.1-mini` reader scored 79.7% on the same questions). These are Loom's own runs on conversational questions, not a test of these three clients. The 92.0% figure holds the reader fixed. [LongMemEval-S](../benchmarks/results.md#longmemeval-s) · [LoCoMo](../benchmarks/results.md#locomo-conversational-qa).
+On all 500 LongMemEval-S questions, a fixed `gpt-5` reader answered 92.0% correctly from Loom's top 200 memories, and evidence recall@30 was 98.6%. On LoCoMo categories 1 to 4, Loom's own `memory.ask` answered 89.6% (an external `gpt-4.1-mini` reader scored 79.7% on the same questions). These are Loom's own runs on conversational questions, not a test of these three clients. The 92.0% figure holds the reader fixed. [LongMemEval-S](../benchmarks/results.md#longmemeval-s) · [LoCoMo](../benchmarks/results.md#locomo-conversational-qa).
 
 ClickHouse Loom gives Claude Code, Codex and Cursor shared long-term memory through plugins or MCP
 tools connected to the same self-hosted server. Invite each teammate to the team's
@@ -43,6 +43,27 @@ server yourself, start with the [quickstart](quickstart.md); to have your agent 
 pinned release and prove it works, give it the latest release's
 `https://github.com/ClickHouse/loom/releases/latest/download/agent-setup.txt` ([Set up
 Loom with your coding agent](agent-setup.md)).
+
+## How do Claude Code, Codex and Cursor share one memory?
+
+Connect all three to one ClickHouse Loom server and one namespace. Claude Code and Codex install the plugin, which records the session through hooks. Cursor connects over MCP. The Cursor plugin carries the MCP entry and skills and has no hooks. `loom install --client cursor` can add a code hook and, if you choose it, transcript capture. A fact one client saves is readable in a later session of any of them, under a token that can read the namespace. A lesson that names a function or file comes back flagged `changed` when that code changes. The same server holds the code index. Each person uses a token for the namespace. One person on one machine runs [ClickHouse Loom Lite](../use-cases/loom-lite.md) with `loom lite`, with no Docker. The engine is chDB and starts its own Keeper. It answers MCP at `http://127.0.0.1:7777/mcp`.
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "How do Claude Code, Codex and Cursor share one memory on one repository?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Connect all three to one ClickHouse Loom server and one namespace. Claude Code and Codex install the plugin, which records the session through hooks. Cursor connects over MCP. The Cursor plugin carries the MCP entry and skills and has no hooks. loom install --client cursor can add a code hook and, if you choose it, transcript capture. A fact one client saves is readable in a later session of any of them, under a token that can read the namespace. A lesson that names a function or file comes back flagged changed when that code changes. The same server holds the code index. Each person uses a token for the namespace. One person on one machine runs ClickHouse Loom Lite with loom lite, with no Docker. The engine is chDB and starts its own Keeper. It answers MCP at http://127.0.0.1:7777/mcp."
+      }
+    }
+  ]
+}
+</script>
 
 Already connected both clients? [Verify that a fresh Codex session can read a memory
 saved in Claude Code](#verify-shared-memory-between-claude-code-and-codex).

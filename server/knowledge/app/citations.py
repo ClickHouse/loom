@@ -78,6 +78,10 @@ OP = "knowledge.citations.check"
 MAX_TEXT_BYTES = 2 * 1024 * 1024  # not a setting: bounds one viewer call's memory and CPU
 # The distinct namespaces one request's references may name, the request's included.
 MAX_NAMESPACES = 4  # not a setting: bounds one viewer call's statements
+# The stored text kept as the words one passage was cut from, in characters. A passage
+# spans a quote and twice `PASSAGE_AROUND` of compared text; words past the bound (a
+# text of one long word) are not kept.
+_STORED_WORDS_MAX = 16_384  # not a setting: a bound on hostile input, not a tuning knob
 
 # The shape of a call past the usual one (`OP_SHAPE_BUDGETS_P99_MS`): its references
 # name more than one namespace, or it compares more text than one document may hold.
@@ -195,15 +199,17 @@ async def check_citations(
     `namespace` included, is gated here as a viewer read, so a caller no transport gated
     is held to the same rule. Runs under the reader's auth context. With `passages`, a
     `found` answer to a token carries, off the wire, the text around the quote: it is
-    cut from the text that was compared, so no document is read for it. With `turns`, a
-    `found` answer of a meeting or chat carries, off the wire, the quote's place in the
-    document's text, which places its `discussion` (`discussion_hits`). With `folded`, a
-    quote is found when it stands in the text after case and markup are folded too
-    (`quotes.quote_held`), anywhere, with no token, passage or place. Each document row
-    the check serves, the head it identifies and the row it compares, is noted on the
-    run's record beside the reply's own rows, with its label columns
-    (`read_receipts.note_served_rows_aside`): every reply that checks citations, whichever
-    rows it notes and in whatever order, records the documents' sets."""
+    cut from the text that was compared, so no document is read for it. It also carries
+    the stored words that text was cut from where `_stored_words_kept` says
+    (`_passage_source`). With `turns`, a `found` answer of a meeting or chat carries, off
+    the wire, the quote's place in the document's text, which places its `discussion`
+    (`discussion_hits`). With `folded`, a quote is found when it stands in the text after
+    case and markup are folded too (`quotes.quote_held`), anywhere, with no token,
+    passage or place. Each document row the check serves, the head it identifies and the
+    row it compares, is noted on the run's record beside the reply's own rows, with its
+    label columns (`read_receipts.note_served_rows_aside`): every reply that checks
+    citations, whichever rows it notes and in whatever order, records the documents'
+    sets."""
     for n, citation in enumerate(citations):
         # Refused here and not by the wire model, which is validated before the
         # namespace gate and would describe the op to a caller that gate refuses.
@@ -442,11 +448,14 @@ async def _compared(
     text. A write since the identifier read can have replaced a document with a larger
     one, so both text budgets are held again on the bytes that were read. Quotes are
     compared with, and passages cut from, the text without the passages the original hid
-    (`hidden_text.served`): a quote inside one is not found. With `turns`, each found
-    quote of a meeting or chat is placed in the document's text (`_cited_span`);
-    `folded` is `check_citations`'."""
+    (`hidden_text.served`): a quote inside one is not found. With `passages`, whether
+    the stored words of each passage are kept is read once, before the first text
+    (`_stored_words_kept`). With `turns`, each found quote of a meeting or chat is
+    placed in the document's text (`_cited_span`); `folded` is `check_citations`'."""
     # served: hidden_text.served
     left = MAX_TEXT_BYTES
+    # Read once for the check, and only with a text to cut a passage from.
+    stored_words = passages and bool(chosen) and await _stored_words_kept(org)
     for ns, documents in chosen.items():
         # Asked again: a source may pass the bound between the two reads.
         served = set(await copy_freshness.served(org, ns, [d.key for d in documents]))
@@ -477,7 +486,9 @@ async def _compared(
                 # and its answer names the meeting or chat but no turn.
                 place = bool(kind) and text == row.content
                 compared = await asyncio.to_thread(
-                    functools.partial(_verdicts, place=place, folded=folded),
+                    functools.partial(
+                        _verdicts, place=place, folded=folded, stored_words=stored_words
+                    ),
                     document.citing,
                     text,
                     row.revision,
@@ -498,6 +509,19 @@ async def _compared(
                         answer._doc_source_class = fenced_class(row.source_class)
                         answer._doc_ingested_at = row.ingested_at
                 answers.update(compared)
+
+
+async def _stored_words_kept(org: str) -> bool:
+    """Whether a check asked for passages keeps the stored words each passage was cut
+    from: the org declares a field class, or its declarations cannot be read. Their one
+    reader is the mask of a field class, and an org that declares none masks nothing
+    (`field_masking.masked_texts`). The declarations are the ones each masked read
+    takes, kept as a grant map is (`field_masking.org_classes`)."""
+    try:
+        return bool((await field_masking.org_classes(org)).by_namespace)
+    except field_masking.FieldClassesUnavailable:
+        # Kept: the mask that follows reads the declarations itself.
+        return True
 
 
 async def _stored_rows(
@@ -604,16 +628,19 @@ def _verdicts(
     *,
     place: bool = False,
     folded: bool = False,
+    stored_words: bool = True,
 ) -> dict[int, CitationAnswer]:
     """The answers for the citations of one text that was read. The text hash decides
     whether it is the cited text when a reference carries one, else the revision. A
     quote that is not found carries `partial_word` when its characters stand in the
     text: the matcher's first look for them told that, so no text is searched twice.
-    With `passages`, each `found` answer carries the text around its quote. With `place`
-    (the text is a meeting's or chat's), each `found` answer carries where its quote
-    stands in `content` (`_quote_doc_span`), from one index of the text. With `folded`,
-    a quote is found where it stands in the folded text (`quotes.quote_held`), and its
-    answer carries no token."""
+    With `passages`, each `found` answer carries the text around its quote and, with
+    `stored_words`, the stored words that text was cut from, None when they are not
+    known (`_passage_source`). With `place` (the text is a meeting's or chat's), each
+    `found` answer carries where its quote stands in `content` (`_quote_doc_span`). At
+    most one index of the text serves both (`_placed`). With `folded`, a quote is found
+    where it stands in the folded text (`quotes.quote_held`), and its answer carries no
+    token."""
     canonical = compared_text(content)
     sha = text_sha256(canonical)
     answers = {p.index: CitationAnswer(verdict="unchecked", reason="superseded") for p in citing}
@@ -646,10 +673,42 @@ def _verdicts(
         )
         if token and passages:
             answers[index]._passage, answers[index]._quote_spans = passage(canonical, token)
-    found = [(i, token) for i, (token, _) in places.items() if token]
-    if place and found:
-        raw = discussion.raw_index(content, canonical)
-        for i, token in found:
-            start, length = token_start(token), token_length(token)
-            answers[i]._quote_doc_span = raw.span(start, length) if raw is not None else None
+    found = [(answers[i], token) for i, (token, _) in places.items() if token]
+    kept = passages and stored_words
+    if found and (kept or place):
+        _placed(found, content, canonical, stored_words=kept, place=place)
     return answers
+
+
+def _placed(
+    found: Sequence[tuple[CitationAnswer, str]],
+    content: str,
+    canonical: str,
+    *,
+    stored_words: bool,
+    place: bool,
+) -> None:
+    """Set on each found answer of `content`, whose compared form is `canonical`, with
+    its token: with `stored_words`, the stored words its passage was cut from
+    (`_passage_source`); with `place`, where its quote stands in `content`
+    (`_quote_doc_span`). A text whose compared form differs from it in whitespace alone
+    is its own stored words, and its passages are kept as they are. Any other text is
+    indexed once for all its quotes (`discussion.raw_index`), and a passage's stored
+    words are the whole words of `content` that hold it, each run of whitespace one
+    space. They are None, not known, where the index cannot place the text's words or
+    the words run past `_STORED_WORDS_MAX`. Without `stored_words` they stay None: the
+    text is neither compared with its single-spaced form nor indexed for them."""
+    own = stored_words and canonical == " ".join(content.split())
+    raw = discussion.raw_index(content, canonical) if place or (stored_words and not own) else None
+    for answer, token in found:
+        start = token_start(token)
+        if own:
+            answer._passage_source = answer._passage
+        elif stored_words and raw is not None:
+            span = raw.span(start - answer._quote_spans[0][0], len(answer._passage))
+            if span is not None and span[1] - span[0] <= _STORED_WORDS_MAX:
+                answer._passage_source = " ".join(content[span[0] : span[1]].split())
+        if place:
+            answer._quote_doc_span = (
+                raw.span(start, token_length(token)) if raw is not None else None
+            )

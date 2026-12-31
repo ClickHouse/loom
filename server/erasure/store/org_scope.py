@@ -3,13 +3,14 @@ org"), and the statements of the org_delete job that reach them.
 
 ClickHouse. Every table with an `org` column is class `org` unless it is listed below: its
 rows go in the job's coalesced delete, one statement a table naming every org due
-(`delete_orgs`), and its count reads it (`count_orgs`). A table of `ORG_KEPT` keeps the
-org's rows, and one of `ORG_STEP` is reached by an erasure step the job calls once per
-org, and one of `ORG_DERIVED` is rebuilt from tables the delete takes. Each table with no
-`org` column is in `ORG_LESS` with its class (`expiry`, `deployment` or `dropped`) and its
-reason, or in `ORG_STEP`; of those, `BATCH_LOGS` goes beside the coalesced delete and
-count, by the content ids the orgs' deletions recorded (`delete_batch_logs`,
-`count_batch_logs`). tests/unit/test_org_deletion.py holds the lists to schemas/schema.sql.
+(`delete_orgs`), or one partition drop an org from a replicated `NAMESPACES` partitioned by
+org, and its count reads it (`count_orgs`). A table of `ORG_KEPT` keeps the org's rows, and
+one of `ORG_STEP` is reached by an erasure step the job calls once per org, and one of
+`ORG_DERIVED` is rebuilt from tables the delete takes. Each table with no `org` column is in
+`ORG_LESS` with its class (`expiry`, `deployment` or `dropped`) and its reason, or in
+`ORG_STEP`; of those, `BATCH_LOGS` goes beside the coalesced delete and count, by the content
+ids the orgs' deletions recorded (`delete_batch_logs`, `count_batch_logs`).
+tests/unit/test_org_deletion.py holds the lists to schemas/schema.sql.
 
 Postgres. Each table with an `org` column is in `PG_ORG_BATCHES`, deleted in transactions
 of at most `org_delete_batch_rows` rows walked in primary-key order (`delete_pg_batch`);
@@ -22,7 +23,9 @@ batch.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
+import time
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 from urllib.parse import quote
@@ -35,9 +38,11 @@ from server.core import (
     pg,
     pg_code_repos,
     pg_mirrors,
+    shard_replaced_tables,
 )
 from server.core.cell_ch import databases
 from server.core.ch import decision_reads, sequential_reads
+from server.core.ch_errors import error_line, retry_may_pass, timed_out
 from server.core.ch_writes import read_acknowledged
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store import key_tables, org_deletions, removal_markers
@@ -467,6 +472,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         (("namespace", "text"), ("record_id", "uuid"), ("field_name", "text")),
     ),
     Batch("loom.org_model_calls", ()),
+    Batch("loom.org_embedding_endpoints", (("role", "text"),)),
     Batch("loom.namespace_types", (("namespace", "text"), ("memory_type", "text"))),
     Batch("loom.org_retention", ()),
     Batch("loom.sql_access", (("namespace", "text"), ("user_name", "text"))),
@@ -552,6 +558,10 @@ PG_ORG_CONTENT: dict[str, str] = {
         "the content shard step, once no shard holds a row of the org: each row names where "
         "the org's rows are (`content_directory.forget_org`)."
     ),
+    "loom.content_moves": (
+        "the content shard step, before the namespaces' rows: a flipped move's row names the "
+        "source copy the step waits for (`content_directory.forget_org`)."
+    ),
     "loom.content_shards": (
         "the content shard step, once each dedicated database is dropped "
         "(`content_directory.forget_org`)."
@@ -594,6 +604,16 @@ ORDER BY database, name
 # A literal in every delete's WHERE: ClickHouse keeps the command's text, so a delete still
 # running is found by it (`delete_running`).
 _MARK = "'loom.org_delete' = 'loom.org_delete'"
+# The one table that takes sequential quorum inserts and may be partitioned by org. A delete
+# there can fail its later reads with code 289 (`server.core.schema.quorum_parts` says why), so
+# a replicated one loses the org's partition. `alter_sync = 0`: before 26.12 ClickHouse, as
+# its source reads (`cleanLastPartNode`; not measured), takes the part's name out of Keeper
+# only after its wait for the replicas, and a wait that fails would leave it there.
+NAMESPACES = "loom.namespaces"
+_DROP_S = 10.0  # not a setting: the least time a drop is given, which is metadata only
+# Why an org's drop did not end: its time ran out, ClickHouse refused it, or it was not sent
+# or found ClickHouse unable to take it now.
+DropEnd = Literal["cut", "refused", "later"]
 
 
 async def org_tables(*, ch: _CHClient | None = None) -> dict[str, str]:
@@ -604,7 +624,10 @@ async def org_tables(*, ch: _CHClient | None = None) -> dict[str, str]:
         _ORG_TABLES_SQL, {"dbs": databases(), "copy": ch_names.PROVIDER_COPY_PREFIX}
     )
     found = {f"{ch_names.logical(r['database'])}.{r['name']}": str(r["engine"]) for r in rows}
-    skipped = ORG_KEPT.keys() | ORG_STEP.keys() | ORG_DERIVED.keys()
+    # A table content shards replace is left out under the Postgres authority: the guard
+    # refuses its delete, and the org's documents go with its content shard rows.
+    guarded = shard_replaced_tables.guarded()
+    skipped = ORG_KEPT.keys() | ORG_STEP.keys() | ORG_DERIVED.keys() | guarded
     tables = {t: e for t, e in found.items() if t not in skipped}
     if pg.enabled():
         tables[BATCH_LOGS] = "MergeTree"
@@ -648,10 +671,11 @@ async def delete_orgs(
 ) -> None:
     """One delete of every row of `orgs` in `table`: a lightweight delete for a wide table
     (`LIGHTWEIGHT_PURGE_TABLES`), a key drop for a KeeperMap table, else a mutation, waited
-    for up to `wait_s` (`MutationStillRunning` past it, while it keeps running). A security
-    mirror's rows go too: org deletion is one of the writers `pg_mirrors.publishing` lets
-    reach it. A receipt table's erased markers are written first
-    (`removal_markers.mark_erased`)."""
+    for up to `wait_s` (`MutationStillRunning` past it, while it keeps running). A replicated
+    `NAMESPACES` partitioned by org loses each org's partition instead (`_drop_partitions`).
+    A security mirror's rows go too: org deletion is one of the writers
+    `pg_mirrors.publishing` lets reach it. A receipt table's erased markers are written
+    first (`removal_markers.mark_erased`)."""
     if table == BATCH_LOGS:
         raise ValueError(f"{BATCH_LOGS} is deleted by its orgs' ids (`delete_batch_logs`)")
     ch = ch or _default_client()
@@ -664,10 +688,80 @@ async def delete_orgs(
             await run_keeper_delete(table, where=where, params=params, ch=ch)
         elif table in LIGHTWEIGHT_PURGE_TABLES:
             await run_lightweight_delete(table, where=where, params=params, ch=ch, wait_s=wait_s)
+        elif (
+            table == NAMESPACES
+            and engine.startswith("Replicated")
+            and await _one_partition_an_org(ch)
+        ):
+            await _drop_partitions(orgs, wait_s=wait_s, ch=ch)
         else:
             await run_mutation(
                 table, mutation="DELETE", where=where, params=params, ch=ch, wait_s=wait_s
             )
+
+
+class DropsLeft(Exception):
+    """The orgs whose partition drop did not end, each with why. One cut or lost on the way
+    leaves no mutation to find, but may still land: the next pass sends the drop of each org
+    that still holds rows."""
+
+    def __init__(self, message: str, left: dict[str, DropEnd]) -> None:
+        super().__init__(message)
+        self.left = left
+
+
+async def _drop_partitions(orgs: Sequence[str], *, wait_s: float, ch: _CHClient) -> None:
+    """Drop the partition of each of `orgs` from `NAMESPACES`, for up to `wait_s`: each drop,
+    the client's retries included, in an even share of the time left, one of the shares being
+    for the tables after this one. A share is at least `_DROP_S`, which can use up that one,
+    and no drop is sent with less left. A drop that fails holds no other org: `DropsLeft`
+    names those left, by error, at the end. Each replica removes the rows once
+    it reads the drop in the replication log."""
+    ends = time.monotonic() + wait_s
+    left: dict[str, DropEnd] = {}
+    errors: dict[str, list[str]] = {}
+    for i, org in enumerate(orgs):
+        time_left = ends - time.monotonic()
+        if time_left < _DROP_S:
+            left |= dict.fromkeys(orgs[i:], "later")
+            errors["not sent, too little time left"] = list(orgs[i:])
+            break
+        try:
+            async with asyncio.timeout(max(time_left / (len(orgs) - i + 1), _DROP_S)):
+                await ch.execute(
+                    "ALTER TABLE loom.namespaces DROP PARTITION {org:String} "
+                    "SETTINGS alter_sync = 0, max_partition_size_to_drop = 0",
+                    params={"org": org},
+                )
+        except TimeoutError:
+            left[org] = "cut"
+            errors.setdefault("did not end in its time", []).append(org)
+        except Exception as e:  # noqa: BLE001 — one org's drop must not hold the others
+            errors.setdefault(error_line(e), []).append(org)
+            if timed_out(e):
+                left[org] = "cut"
+            else:
+                left[org] = "later" if retry_may_pass(e) else "refused"
+    if left:
+        raise DropsLeft(
+            f"{NAMESPACES}: {len(orgs) - len(left)} of {len(orgs)} partition drops ended; "
+            + "; ".join(
+                f"{error}: {', '.join(map(repr, names))}" for error, names in errors.items()
+            ),
+            left,
+        )
+
+
+async def _one_partition_an_org(ch: _CHClient) -> bool:
+    """Whether the partition key of `NAMESPACES` is `org` itself. Under any other key a
+    partition may hold another org's rows, and a drop cannot be undone."""
+    database, name = ch_names.split_table(NAMESPACES)
+    row = await ch.query_one(
+        "SELECT partition_key FROM system.tables "
+        "WHERE database = {db:String} AND name = {name:String}",
+        params={"db": database, "name": name},
+    )
+    return row is not None and str(row["partition_key"]) == "org"
 
 
 async def count_batch_logs(

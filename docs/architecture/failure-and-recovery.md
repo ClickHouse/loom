@@ -319,7 +319,11 @@ by that value that search may not find it yet
 
 A failure in an ingest job or a sync item is one of two classes: `item`, the item's own
 fault, and `dependency`, when the embedder, an extractor, a store or the source's upstream
-did not answer. The class comes from the failure itself (`server/knowledge/domain/failures.py`):
+did not answer, or when an unfinished erasure that may reach the item held back its write
+(no dependency is down there, so nothing is checked or held: a sync item waits with the
+reason `erasure_unfinished` and is charged its pass, and an ingest job waits 30 seconds
+with its attempt given back). The class comes from the failure itself
+(`server/knowledge/domain/failures.py`):
 a provider, store or extractor outage, or an upstream answer of `5xx` or none, is a
 dependency's; an upstream answer the fetch cannot use (a body that is not JSON) is the
 item's own. A timeout or a failed connection is the upstream's only where an item's
@@ -1169,17 +1173,81 @@ keeps that share of itself for orgs that hold little of it (`server/core/tenant_
 | Document bucket listings    | 4 (listings and deletes)                                          | S x reserve |
 | Code index status slots     | 8 (the status slots of a process)                                 | S x reserve |
 | `curator.status` turns      | 2 (`CALLS_AT_ONCE`)                                               | S x reserve |
+| Embedding reply buffers     | `calls_at_once()` from `LOOM_EMBEDDING_ROUTE_REPLY_BUFFER_MB`     | S x reserve |
 | Auth check slots            | `LOOM_AUTH_ATTEMPTS_CONCURRENCY` (8)                              | S x reserve |
 | Postgres pooled connections | `LOOM_PG_POOL_MAX_SIZE` + 2                                       | the 2 added |
 
 A unit counts against the org of the request that takes it: for the process pools the
 verified token's org, else the org of its tenant slot; for ClickHouse, Postgres, the
-document bucket and the auth check slots the org of its tenant slot, and `-` for a request
-that holds none and outside a request, where the evidence pack and the read of one org's
-namespace classifications count against their org. A code index status counts against the
-org of its namespace, whichever call started it; a `curator.status` call against the org of
-its tenant slot; and the auth check of a token exchange against the org of its trust, once
-its bot or workload is proved.
+document bucket and the auth check slots the org of its tenant slot. For those, a request
+that holds none, and work outside a request, count against `-`, except for three kinds of
+work that count against an org:
+
+- two routes that hold no tenant slot and take their org's key: the evidence pack, under
+  the pack's org, and `DELETE /mcp`, under the org of the token that ends its session;
+- a write a request moves off its path, under the request's key (listed below);
+- a read or task of one org's data that no request holds, under that org.
+
+These are such reads and tasks, each named by its query tag:
+
+- the read of one org's namespace classifications (`namespace_classification.refresh`);
+- a `memory.clean_up` group (`memory.clean_up`);
+- a namespace's list of replaced decisions (`memory.names_replaced`);
+- the mentor's read of an agent (`insights.mentor_read`);
+- the history policy's live-row count (`policy.namespace_rows`);
+- the review brief's conventions call (`code.review_brief.conventions`);
+- a namespace's vector-row count for the scan ceiling (`memory.scan_ceiling_count`);
+- the coverage sources read (`knowledge.coverage_sources`);
+- the copy stamps read (`knowledge.copy_stamps`) and the withhold read
+  (`copy_withheld_sources`), which decide the source copies a read leaves out;
+- a bot's spend read for its daily cost bound (`budget.bot_spend`);
+- the catalogue index refresh a card or source write starts (`catalog.index.refresh`);
+- the card probe a card write starts (`knowledge.catalog.probe`);
+- a live source's cards run (`live.cards`);
+- the settle of the single-valued relations a namespace's retired memory rows link
+  (`graph_settle`);
+- the content writer's read of an org's usage for its quotas (`content_quotas`);
+- a content slice's training check (`content_training`);
+- an org's content lists check (`content_org_lists`).
+
+Under the Postgres authority each of these sends the org's quota key too, so the cost
+rollup charges it to the org, except the last three: they run their statements on content
+shards and, as a writer's batch, send none, since a shard meters a select with a quota key
+as that org's search CPU ([metering](content-shards.md#metering)). The catalogue index
+refresh, the card probe, the cards run and the graph settle name their org as a job does
+(`customer.for_org`), which sends no quota key under ClickHouse alone; the reads before
+them send it under either authority.
+
+A write a request moves off its path runs in a task with none of the request's context
+but its tenant key and quota key (`callers_keys` in `server/core/background.py`), so it
+counts in the pools where the request's own statements do. These are such writes:
+
+- the namespace write key a write lands before its answer under ClickHouse alone
+  (`namespace_write_marks.key`);
+- an MCP session's run begin, check and close (`mcp.session_run`);
+- a graph projection's end (`graph_write_marks.end`);
+- a profile section's re-embed stub, queued by a profile write or by a search that finds
+  the section's vector stale;
+- the shared embedding cache's write (`embedding_cache.put`) and the LLM response cache's
+  (`llm_response_cache.put`);
+- an embedding route's last error, stored or cleared (`embedding_route.last_error`).
+
+The two cache writes send no quota key, so every caller's writes to a cache share one
+async-insert buffer; the others send the request's on their ClickHouse statements. Under
+the Postgres authority, where the cost rollup charges a statement to the org of its quota
+key ([cost per org](../operations/billing.md#cost-per-org)), the namespace write key is
+not written, and a graph projection's end and a route's last error write Postgres: of
+these writes, the rollup charges the MCP session's run and the profile stubs to the
+request's org. Work that serves many requests at once, or the process, counts against `-`
+whichever request started it: the flushes that send the rows of many requests in one
+statement (the namespace and graph write marks, the events stream, the usage meter, the
+read batch sender), the process's loops, and a security canary round, of which one runs in
+the deployment at a time.
+
+A code index status counts against the org of its namespace, whichever call started it; a
+`curator.status` call against the org of its tenant slot; and the auth check of a token
+exchange against the org of its trust, once its bot or workload is proved. A reply buffer
+counts against the org of the embedding route, including during verification.
 
 - **The rule.** Any org takes units while the pool, with them, holds at most S - R. Past
   that only an org holding at most f = R / 8 units (rounded up, at least 2 for Postgres
@@ -1763,28 +1831,34 @@ cut-off move, until a move back or a delete of either copy settles it. A restore
 the tombstone before the row landed reads the row again under the source's claim, which
 the move holds until its row is written, and answers `moved`.
 
-The erasure ledger is read for each document twice, as `knowledge.restore` reads it
+The erasure ledger is read for each document three times when the move copies it, and twice
+when it finishes an earlier move's copy, as `knowledge.restore` reads it
 (`unfinished_reaching` for the document's namespace and writer, filtered with `may_cover`):
-before its original is stored, for an erasure that may reach it where it is (unfinished when
-its text was written there: its first chunk's `created_at`, which a move stamps with when it
-copied the chunks, while the row keeps its ingest time) or the place it goes (unfinished
-when the move started), and again under the claims, just before its delete, for one
-registered since: one may have passed the copy, this move's or an earlier move's. That one
-takes back a copy this move wrote, leaves an earlier move's copy to the erasure, and answers
-`erased` without deleting the source, so an `erased` document always stays where it was.
-Under the Postgres authority a delete over a document an erasure removed meanwhile answers
-`erased` too. At both reads the move also reads the erasures that wait on a legal hold at
-either address (`legal_holds.erasure_owed`, the `waiting` rows of
-`loom.erasure_hold_waits`) and answers `erased` for one, since the release leg runs such
-an erasure at the waiting address alone
+before the claims (before its original is stored, when it copies), for an erasure that may
+reach it where it is (unfinished when its text was written there: its first chunk's
+`created_at`, which a move stamps with when it copied the chunks, while the row keeps its
+ingest time) or the place it goes (unfinished when the move started); under the claims just
+before a copy, for one recorded during the original's store or the claims' wait; and again
+just before its delete, for one registered since: one may have passed the copy, this move's
+or an earlier move's. That one takes back a copy this move wrote, leaves an earlier move's
+copy to the erasure, and answers `erased` without deleting the source, so an `erased`
+document always stays where it was. Under the Postgres authority a delete over a document an
+erasure removed meanwhile answers `erased` too. So does a copy or a source delete that the
+stored-row hold refuses (`server/erasure/domain/stored_hold.py`: an erasure recorded after
+the last read, or a full page of them): a copy this move wrote is taken back, and the index
+where it went is reset, since its vectors may be there, while an earlier move's copy stays
+where it went, for an erasure that reaches it there, with no reset. At each read the move
+also reads the erasures that wait on a legal hold at either address
+(`legal_holds.erasure_owed`, the `waiting` rows of `loom.erasure_hold_waits`) and answers
+`erased` for one, since the release leg runs such an erasure at the waiting address alone
 ([erasures and legal holds](legal-holds.md#erasures-and-legal-holds)); waiting rows it
 cannot read refuse that document with 503 `HOLDS_UNREADABLE`. The first read comes just
-before the original is stored in the new place, so
-an erasure whose originals step could miss it must register in the moment between that read
-and the store; the re-read before the delete then answers `erased`, and that original, named
-by no row, is the sweep's after `document_blob_min_age_seconds`, as any original whose row
-did not land. The move deletes no original itself: one is keyed by its bytes, and a
-concurrent write of the same bytes whose row has not landed yet may need it.
+before the original is stored in the new place, so an erasure whose originals step could
+miss it must register in the moment between that read and the store; a later read then
+answers `erased`, and that original, named by no row, is the sweep's after
+`document_blob_min_age_seconds`, as any original whose row did not land. The move deletes no
+original itself: one is keyed by its bytes, and a concurrent write of the same bytes whose
+row has not landed yet may need it.
 
 Concurrent writes: a text write takes no claim. Under the Postgres authority the copy's row
 and the delete each commit over the version read, so a write that took the source or the

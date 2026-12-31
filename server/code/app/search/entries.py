@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from typing import NamedTuple
 
 from server.code.app import stable_head
-from server.code.app.search.priors import asks_for_implementation, is_orientation_query
+from server.code.app.search.priors import is_orientation_query, package_lookup_allowed
 from server.code.app.search.state import _SearchState
 from server.code.domain.extract.lang_typescript import IMPORT_EXTS
 from server.code.domain.extract.lang_typescript_imports import (
@@ -24,6 +24,7 @@ from server.code.domain.symbol_body import CONTINUED_LINE_PREFIX, has_continuati
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo
 from server.core.ttl_cache import TtlCache
+from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
@@ -41,10 +42,11 @@ _CACHE: TtlCache[tuple[str, str, str, str], _Paths] = TtlCache(
 )
 _MANIFESTS = 40  # Leave room for the root and name matches in one 50-path read.
 _HOPS = 12
+# not a setting: the part of the call's own budget left to the steps after this read
 _PAGE_RESERVE_MS = 50
 
 
-def _repo_name(org: str, ns: str) -> str:
+def repository_name(org: str, ns: str) -> str:
     cfg = repo_for_namespace(org, ns)
     return cfg.repo.rsplit("/", 1)[-1] if cfg else ""
 
@@ -77,8 +79,10 @@ def lead_units(paths: Sequence[str], ranked: list[CodeUnit]) -> list[CodeUnit]:
 async def entry_prior(
     repo: CodeRepo, org: str, ns: str, st: _SearchState, query: str, ranked: list[CodeUnit]
 ) -> EntryPrior:
-    """Read ranking hints once. Only a repository tour can add units to the pool."""
-    if not asks_for_implementation(query) or st.result.partial or not st.model:
+    """Read ranking hints once. Only a repository tour can add units to the pool. A read
+    the deadline cut is left in `st.entries_cut`: the search names it once it has ranked,
+    since a partial answer turns off steps that need nothing of this read."""
+    if not package_lookup_allowed(query) or st.result.partial or not st.model:
         return EntryPrior()
     tour = is_orientation_query(query)
     if not tour and not any(unit.path.endswith(IMPORT_EXTS) for unit in ranked):
@@ -86,9 +90,11 @@ async def entry_prior(
     budget = st.result.budget
     seconds = None if budget is None else (budget.left_ms() - _PAGE_RESERVE_MS) / 1000
     if seconds is not None and seconds <= 0:
+        st.entries_cut = "package entries skipped"
         return EntryPrior()
+    bound = asyncio.timeout(seconds)
     try:
-        async with asyncio.timeout(seconds):
+        async with bound:
             entries, paths = await _indexed_entries(repo, org, ns, st.model)
             if not entries or not tour:
                 return EntryPrior(paths)
@@ -99,6 +105,10 @@ async def entry_prior(
             rows = await repo.chunks_for_paths(org, ns, st.model, missing, per_path=1)
             return EntryPrior(paths, entries, tuple(unit_from_chunk(r, score=0.0) for r in rows))
     except Exception as e:  # noqa: BLE001 — an optional prior never fails the search
+        if bound.expired():
+            st.entries_cut = "package entries cut at the deadline"
+        else:
+            degradations.partial("code_index", "entry_prior_dropped", e)
         log.debug("entry paths skipped: %s", type(e).__name__)
         return EntryPrior()
 
@@ -120,10 +130,19 @@ async def _indexed_entries(repo: CodeRepo, org: str, ns: str, model: str) -> _Pa
 
 
 async def _load(repo: CodeRepo, org: str, ns: str, model: str) -> _Paths:
+    entries = await declared_entries(repo, org, ns, model)
+    if not entries:
+        return (), frozenset()
+    hops = await _hops(repo, org, ns, model, entries)
+    return tuple(entries), frozenset(entries).union(hops)
+
+
+async def declared_entries(repo: CodeRepo, org: str, ns: str, model: str) -> list[str]:
+    """Resolve source entries inside the caller's stable-head read."""
     listed = await repo.live_paths_named(org, ns, "package.json", limit=_MANIFESTS)
     if not listed:
-        return (), frozenset()
-    preferred = _repo_name(org, ns)
+        return []
+    preferred = repository_name(org, ns)
     paths = lead_manifest_paths(listed, preferred)
     rows = await repo.chunks_for_paths(org, ns, model, paths, per_path=8)
     parts: dict[str, list[str]] = defaultdict(list)
@@ -135,7 +154,7 @@ async def _load(repo: CodeRepo, org: str, ns: str, model: str) -> _Paths:
     manifests = [(path, "\n".join(text)) for path, text in parts.items()]
     groups = ordered_lead_groups(manifests, preferred=preferred)
     if not groups:
-        return (), frozenset()
+        return []
     candidates = [path for _, group in groups for path in group]
     present = await repo.live_paths_present(org, ns, candidates)
     entries: list[str] = []
@@ -143,10 +162,7 @@ async def _load(repo: CodeRepo, org: str, ns: str, model: str) -> _Paths:
         match = next((path for path in group if path in present), None)
         if match and match not in entries:
             entries.append(match)
-    if not entries:
-        return (), frozenset()
-    hops = await _hops(repo, org, ns, model, entries)
-    return tuple(entries), frozenset(entries).union(hops)
+    return entries
 
 
 async def _hops(repo: CodeRepo, org: str, ns: str, model: str, entries: list[str]) -> list[str]:

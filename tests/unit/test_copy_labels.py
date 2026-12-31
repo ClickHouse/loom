@@ -41,7 +41,7 @@ ORG = "acme"
 
 def _row(**columns: Any) -> Any:
     base = {"namespace": "t", "input_namespaces": [], "reach_removed": [], "memory_key": "a"}
-    return SimpleNamespace(**{**base, **columns})
+    return SimpleNamespace(**{"memory_type": "semantic", "tags": [], **base, **columns})
 
 
 @pytest.fixture
@@ -523,4 +523,153 @@ async def test_a_label_too_wide_copy_is_refused_by_its_reason(
 
     monkeypatch.setattr(copy_rules, "copy_one", too_wide)
     out = await copy_rules._propose(_row(), Outcome("would_apply", "", "id-1"))
-    assert out == Outcome("refused", "label_too_wide", "id-1")
+    assert out == (Outcome("refused", "label_too_wide", "id-1"), None, False)
+
+
+# `copy_ops._shared_label` as the server runs it, which the `writes` fixture replaces.
+_SHARED_LABEL = copy_ops._shared_label
+# A decision's or another kind's row, whose typed record its kind's ops write beside it.
+_KIND_ROWS = [
+    {"memory_type": "decision"},
+    {"memory_type": "requirement"},
+    {"memory_type": "semantic", "tags": ["decision"]},
+]
+_KIND_IDS = ["decision", "requirement", "tagged_decision"]
+
+
+@pytest.mark.parametrize("kind", _KIND_ROWS, ids=_KIND_IDS)
+@pytest.mark.parametrize("writer", ["carol", ""], ids=["person", "no_subject"])
+async def test_the_label_of_a_kind_rows_copy_stored_apart_is_refused(
+    world: Any, kind: dict[str, Any], writer: str
+) -> None:
+    """A copy keeps its source's type and tags. Fails when the label of a copy of a
+    decision's or another kind's row that names a namespace is answered, a copy with no
+    principal behind it, labelled as a derivation leg's row, included: the copy would be
+    stored in the destination's shadow, beside no typed record, where a redaction of the
+    destination's versions never reaches it. Fails too when the refusal is another than a
+    restore's, 422 `label_too_wide` with cause `record`."""
+    with pytest.raises(LabelTooWideError) as refused:
+        await labels.label_for_copy(ORG, _row(**kind), "u", writer)
+    assert (refused.value.extra["cause"], refused.value.extra["limit"]) == ("record", 0)
+    assert str(refused.value).startswith(labels.KIND_ROW_STORED)
+    # Where the destination's readers read what the label names, it is a removal, and
+    # the copy is stored in the destination beside its records.
+    world["default_label"] = frozenset({"k", "t"})
+    label = await labels.label_for_copy(ORG, _row(**kind), "u", writer)
+    assert not label.stored_apart and label.reach_removed
+
+
+@pytest.fixture
+def labelled(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """`memory.copy_to` and `memory.cross_promote` over the `writes` fixture, from `A`,
+    whose default label names `a_default`, into `b`, whose default label names
+    `b_default`, labelled by `labels.label_for_copy` as the caller's copy; the label state
+    each writes, and the blacklist checks and the reads of the key's versions in `b`."""
+    seen = request.getfixturevalue("writes")
+    state = SimpleNamespace(
+        writes=seen, a_default=("k",), b_default=frozenset(), recorded=[], checked=[], read=[]
+    )
+
+    async def label_state(org: str, names: Any, **_: Any) -> dict[str, NamespaceLabelFacts]:
+        assert (org, list(names)) == ("o", ["A"])
+        return {"A": NamespaceLabelFacts(default_label=state.a_default), "k": NamespaceLabelFacts()}
+
+    async def person_writes(org: str, namespace: str) -> bool:
+        return False
+
+    async def target_grants(org: str, target: str, names: Any) -> TargetGrants:
+        assert target == "b"
+        return TargetGrants(target, default_label=state.b_default)
+
+    async def ready() -> bool:
+        return True
+
+    async def record_write(org: str, target: str, label: LabelSet, *, actor: str) -> None:
+        state.recorded.append((target, label))
+
+    async def enforce(**named: Any) -> None:
+        state.checked.append(named["namespace"])
+
+    async def key_pair(identity: Any, key: str, **_: Any) -> Pair[Any]:
+        state.read.append((identity.namespace, key))
+        return Pair(None, (), ())
+
+    monkeypatch.setattr(run_reads, "label_state", label_state)
+    monkeypatch.setattr(namespace_labels, "label_person_writes", person_writes)
+    monkeypatch.setattr(namespace_labels, "target_grants", target_grants)
+    monkeypatch.setattr(namespace_labels, "label_writes_ready", ready)
+    monkeypatch.setattr(namespace_labels, "removals_ready", ready)
+    monkeypatch.setattr(copy_ops, "_shared_label", _SHARED_LABEL)
+    monkeypatch.setattr(labels, "record_write", record_write)
+    monkeypatch.setattr(labels, "key_pair", key_pair)
+    monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", enforce)
+    return state
+
+
+@pytest.mark.parametrize("kind", _KIND_ROWS, ids=_KIND_IDS)
+@pytest.mark.parametrize("copy", embeds.COPIES, ids=["copy_to", "cross_promote"])
+async def test_a_copy_of_a_kind_row_stored_apart_is_refused(
+    labelled: Any, copy: Any, kind: dict[str, Any]
+) -> None:
+    """Fails when `memory.copy_to` or `memory.cross_promote` writes a decision's or another
+    kind's row whose label stores it in the destination's shadow; when the refusal is
+    another than a restore's, 422 `label_too_wide` with cause `record`, naming the label's
+    namespaces; or when the destination's blacklist or versions of the key are read, or
+    anything is written, audited or entered in the label state, first."""
+    labelled.writes.source = embeds._row("A", **kind)
+    with pytest.raises(LabelTooWideError) as refused:
+        await copy()
+    assert refused.value.extra == {
+        "reason": "label_too_wide",
+        "namespaces": ["k"],
+        "limit": 0,
+        "cause": "record",
+    }
+    assert str(refused.value).startswith(labels.KIND_ROW_STORED)
+    assert (labelled.checked, labelled.read, labelled.recorded) == ([], [], [])
+    assert (labelled.writes.rows(), labelled.writes.audited) == ([], [])
+
+
+@pytest.mark.parametrize("copy", embeds.COPIES, ids=["copy_to", "cross_promote"])
+async def test_a_copy_of_another_row_stored_apart_is_written_in_the_shadow(
+    labelled: Any, copy: Any
+) -> None:
+    """Fails when a copy of a row of no kind is refused for a label that stores it apart."""
+    await copy()
+    [row] = labelled.writes.rows()
+    assert (row["namespace"], row["memory_type"], row["input_namespaces"]) == (
+        shadow_of("b"),
+        "semantic",
+        ["k#0"],
+    )
+    [(target, label)] = labelled.recorded
+    assert (target, label.entries, labelled.checked, labelled.read) == (
+        "b",
+        ("k#0",),
+        ["b"],
+        [("b", "deploy/freeze")],
+    )
+
+
+@pytest.mark.parametrize(
+    ("a_default", "b_default", "removed"),
+    [((), frozenset(), []), (("k",), frozenset({"k"}), ["k#0:default_label"])],
+    ids=["unlabelled", "removals"],
+)
+@pytest.mark.parametrize("copy", embeds.COPIES, ids=["copy_to", "cross_promote"])
+async def test_a_copy_of_a_kind_row_stored_in_the_destination_is_written(
+    labelled: Any, copy: Any, a_default: tuple[str, ...], b_default: Any, removed: list[str]
+) -> None:
+    """Fails when a copy of a decision's row whose label names no namespace, removals
+    alone included, is refused: it is stored in the destination itself, beside the
+    destination's records."""
+    labelled.a_default, labelled.b_default = a_default, b_default
+    labelled.writes.source = embeds._row("A", memory_type="decision")
+    await copy()
+    [row] = labelled.writes.rows()
+    assert (row["namespace"], row["memory_type"], row["input_namespaces"]) == (
+        "b",
+        "decision",
+        [],
+    )
+    assert row["reach_removed"] == removed

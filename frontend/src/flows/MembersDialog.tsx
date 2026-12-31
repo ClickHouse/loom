@@ -14,7 +14,6 @@ import { needsRole } from "../lib/namespaceRole";
 import { allows } from "../lib/canCall";
 import { useRoleRead } from "../lib/useGrantRows";
 import { manageLine } from "../lib/callReason";
-import { invalidateShared } from "../lib/sharedReads";
 import { toast, toastError, toastErrorLine } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { renewReaders } from "./renewReaders";
@@ -393,7 +392,7 @@ export function MembersDialog({
   const isCode = kind === "code";
   // The role the token holds here by its claim, which the grant list does not carry: a scoped
   // or delegated token's own, or a flat admin claim's where no grant row caps it. On a
-  // repository, never an org or platform admin's own reach, which covers none.
+  // repository, never an org admin's own reach, which covers none.
   const roleRead = useRoleRead(org, namespace, isCode);
   const held = roleRead.role;
   // A collection is also shared with a group, an agent or everyone (`grants.create`).
@@ -923,9 +922,6 @@ export function MembersDialog({
                           try {
                             await withdrawRequest(org, namespace);
                             toast(`Withdrew ${roleWord(r.requested_role)} request`, "ok");
-                            // The shared list_mine read still holds the request, which the
-                            // pending-request notice and the picker show.
-                            invalidateShared("mine:");
                             load();
                           } catch (e) {
                             toastError("Cancel failed", e);

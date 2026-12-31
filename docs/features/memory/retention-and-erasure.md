@@ -126,8 +126,11 @@ suggestion and the capture by id and holds none of its reason or quote, so the e
 adds nothing the erasure of a user must reach. A redaction of a memory's version
 (`memory.redact`) drops the pending suggestions bound to that version at either end, with
 their reason and quote blanked, and deletes every stored version of a suggestion bound to
-it that still holds either, unless the live row still holds the same text. A redaction
-whose scrub fails is not done, and answers an error.
+it that still holds either, unless the live row still holds the same text. Two versions
+stored without a content hash do not hold the same text, and a suggestion is bound to such
+a version by the placeholder they share: a redaction of one drops the pending suggestions
+bound to any of the memory's, the live row's included. A redaction whose scrub fails is
+not done, and answers an error.
 
 A [change an agent asked for](conflicts-and-refusal.md#asking-for-a-change)
 (`loom.memory_change_requests`) holds the suggested text, the reason, who asked and in which
@@ -544,6 +547,24 @@ Every erasure deletes the rows it reaches and tombstones none. `memory.clear` to
 one agent's or user's memories in one namespace only
 ([delete is not erase](#delete-is-not-erase)).
 
+While a `namespace` or `namespace_list` erasure is unfinished (a failed one until the
+recovery worker ends it), a write it may reach answers 503 `BACKEND_UNAVAILABLE`,
+retryable, and stores nothing: memory intake, and a document, a working-memory block, a
+context offload or a conversation turn, its vector or its save, written to a namespace the
+erasure names or to that namespace's derived shadow. So do `knowledge.delete` and
+`knowledge.bulk_delete` of a document there, and on ClickHouse a `working_memory.delete`,
+whose tombstone copies the block; `knowledge.move` leaves such a document where it is and
+answers it `erased`. A `session` erasure holds back the turns of its own session, their
+vectors and their saves. Send the write again once the erasure finishes
+(`erasure.status`). A queued `knowledge.ingest` job runs again 30 seconds later on its
+own, its attempt not counted. A write that read the ledger before the erasure was recorded
+can still land after the step that erases its table: under ClickHouse any of them, and
+under Postgres a context offload, a turn or its vector, whose reads no lock orders with
+the step. So can a write of the previous build during an upgrade. The erasure's final
+census counts such a row, and the erasure does not complete while one is left. A `user_id`
+erasure holds back memory intake alone ([memory
+consent](../../architecture/memory-consent.md)).
+
 | `scope_type`     | `scope_value`                                                                  | Who may request it                               |
 | ---------------- | ------------------------------------------------------------------------------ | ------------------------------------------------ |
 | `user_id`        | The user id, across every namespace of the org                                 | The org-wide view                                |
@@ -656,15 +677,24 @@ observation of either (`observation:<key>`). Each step that deletes a row an ans
 under the row's own key deletes those answers with it: a verbatim chunk
 (`chunk:<session>:<index>`), a session digest (`summary:<session>`), an entity summary
 (`entity_summary:<entity>`), a typed record (its memory's key, or `record:<schema>:<id>`)
-and a namespace-wide copy (its key). The match is by key within the org.
+and a namespace-wide copy (its key). Such a step first stamps its rows as deleted
+(`tombstoned_at`), so the retrieval of a `memory.ask` sent after that reads none of them,
+then reads their keys, deletes the answers that list one, deletes the rows, and deletes
+those answers once more. The match is by key within the org. A `user_id` erasure also
+deletes every cached model response of the org that lists no key (an empty `window_keys`;
+[which calls store one](../../architecture/llm-architecture.md#response-cache)): such a
+row names no user, so the step that deletes the cached answers by key deletes them after
+those, and the step that deletes the user's memory rows does so again. The census counts
+the ones stored up to the second the erasure was requested in.
 
 A `namespace` erasure deletes the `memory.ask` precedents asked in the namespace and those
-whose window names a memory row of it or of its derived namespace, and the cached
-`memory.ask` answers asked in it. A `user_id` and a `namespace` erasure each move the
-org's write mark before their first step and again once the steps that delete what an
-answer can quote have run, so an answer stored before then is served only after a fresh
-retrieval ([stored answers](search-and-ask.md#memoryask)). A mark is best effort: a failed
-write of one is logged and does not fail the erasure.
+that list a row of it or of its derived namespace (a memory row of their window, or a
+ranked row their window leaves out), and the cached `memory.ask` answers asked in it. A
+`user_id` and a `namespace` erasure each move the org's write mark before their first step
+and again once the steps that delete what an answer can quote have run, so an answer
+stored before then is served only after a fresh retrieval
+([stored answers](search-and-ask.md#memoryask)). A mark is best effort: a failed write of
+one is logged and does not fail the erasure.
 
 ### Removing a person
 
@@ -767,8 +797,9 @@ hashed terms and turn counts, no words, and a session erasure does not reduce th
 session id is never `-`, which means no session.
 
 While a session erasure is unfinished (a failed one until the recovery worker ends it),
-memory intake holds back the late writes of that session only: other sessions of the
-namespace, and other namespaces, keep writing. It sends no `memory.erased` event, since
+memory intake, and the conversation turns of that session's thread with their vectors and
+saves, hold back the late writes of that session only: other sessions of the namespace,
+and other namespaces, keep writing. It sends no `memory.erased` event, since
 no memory row goes, and pauses no background work: conflict resolution, projection
 repair and the code-link sweeps keep running. Like every erasure, it drops the org's
 stored instance-transfer bundles and fails a running transfer, whose refusal names
@@ -816,7 +847,19 @@ flowchart TD
   the call answers `in_progress` and the worker resumes it. So does a saga whose steps
   all ran when the governance outbox refuses its receipt
   ([evidence records](../../architecture/governance-journal.md#evidence-records)): its
-  attempt is given back, and the worker completes it once the outbox takes the record.
+  attempt is given back, and the worker completes it once the outbox takes the record. A
+  recorded saga whose own row cannot be written, as while a store is down, answers
+  `in_progress` with its `erasure_id` and the steps it finished too. `person.remove` turns
+  that answer into a 503 that names the erasure. `collection.delete` goes on to remove the
+  collection, and an error it meets there carries `erasure_id`: send the delete again, after
+  the hold is released for a 423 `LEGAL_HOLD`. A `conversation.delete` that loses its
+  session's lease while the erasure runs answers 503 `OVERLOADED` without the id: send it
+  again, and it answers your erasure while it is unfinished, also once the session's turns
+  are gone. A 404 says that you have no turns there and no unfinished delete of it, not that
+  every erasure of the session completed. `erasure.list` shows you the session erasures you
+  asked for, one the recovery worker abandoned included; another person's it shows to an
+  org admin alone. An `erasure.request` refused because every long Postgres session of the
+  process is in use (503 `OVERLOADED`) recorded nothing: send it again.
 - **Document sources stop before the documents go.** A namespace erasure retires the
   namespace's [document sources](../knowledge.md#document-sources) in
   `knowledge_sources.retire` (`pg_knowledge_sources.retire` under the Postgres authority),

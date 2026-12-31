@@ -6,8 +6,12 @@ tests/integration/test_content_erasure_pg.py runs both steps on Postgres and Cli
 from __future__ import annotations
 
 import contextlib
+import itertools
+import random
 import uuid
-from collections.abc import AsyncIterator
+from collections import Counter
+from collections.abc import AsyncIterator, Callable, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -20,12 +24,19 @@ from server.erasure.app import saga, saga_steps
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store import mutations, steps_pg
 from server.knowledge.app import content_erasure as ce
-from server.knowledge.app import content_holds, content_writer
+from server.knowledge.app import content_holds, content_move_abort, content_writer
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.content_holds import ShardHolds
-from server.knowledge.store import permission_feeds, shard_erasure, shard_holds, source_keys
+from server.knowledge.store import (
+    content_moves,
+    permission_feeds,
+    shard_erasure,
+    shard_holds,
+    source_keys,
+)
 from server.settings import settings
 from server.workers import pass_context
+from tests.unit.clock_fake import ManualClock
 
 TEAM = Directory(
     org="acme",
@@ -55,6 +66,17 @@ class _Fakes:
         self.owners: dict[str, str] = {}
         # Whether the holds a read finds have targets that apply to the namespace.
         self.targets = True
+        # The buckets and source shards of the namespace's flipped move, the move an abort
+        # sets `aborted`, and the namespace's open move.
+        self.draining: list[ShardRange] = []
+        self.aborted: content_moves.Move | None = None
+        self.open: content_moves.Move | None = None
+        # What each read of an aborted move's announced write finds, and the state of its
+        # target shard.
+        self.sending: list[datetime | None] = []
+        self.target_state = "active"
+        # The row the key step finds under its lock, when not the one the step read.
+        self.locked: Directory | None = None
 
 
 @pytest.fixture
@@ -128,8 +150,9 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
         f.calls.append("rule")
         return 0
 
-    async def begin_key_step(_w: Any, entry: Directory) -> None:
+    async def begin_key_step(_w: Any, entry: Directory) -> Directory:
         f.calls.append("key_step")
+        return f.locked or entry
 
     async def end_key_step(_w: Any, entry: Directory) -> None:
         f.calls.append("key_step cleared")
@@ -185,6 +208,41 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
     monkeypatch.setattr(source_keys, "delete_namespace_keys", delete_keys)
     monkeypatch.setattr(permission_feeds, "delete_namespaces", delete_feeds)
     monkeypatch.setattr(content_placement, "insert_placement", insert_placement)
+
+    async def draining(_org: str, _ns: str, _ns_id: int) -> list[ShardRange]:
+        return f.draining
+
+    async def abort_move(_w: Any, _org: str, ns: str, _ns_id: int) -> None:
+        f.calls.append("abort_move")
+        f.entries = [
+            Directory(**{**e.__dict__, "state": "active", "target": ()}) for e in f.entries
+        ]
+
+    async def abort(_conn: Any, _org: str, _ns: str, _ns_id: int) -> None:
+        f.calls.append("abort")
+        f.open = f.aborted
+
+    async def open_move(_org: str, _ns: str) -> content_moves.Move | None:
+        return f.open
+
+    async def sending_until(_org: str, _move_id: Any) -> datetime | None:
+        f.calls.append("sending?")
+        return f.sending.pop(0) if f.sending else None
+
+    async def end_aborted(move: content_moves.Move) -> None:
+        f.calls.append(f"ended:{move.step}")
+        f.open = None
+
+    async def read_shard(shard_id: int) -> content_directory.Shard:
+        return content_directory.Shard(shard_id, "pooled", "", "w", "db", f.target_state, 1)
+
+    monkeypatch.setattr(content_directory, "read_shard", read_shard)
+    monkeypatch.setattr(content_moves, "draining", draining)
+    monkeypatch.setattr(content_directory, "abort_move", abort_move)
+    monkeypatch.setattr(content_moves, "abort", abort)
+    monkeypatch.setattr(content_moves, "open_move", open_move)
+    monkeypatch.setattr(content_moves, "sending_until", sending_until)
+    monkeypatch.setattr(content_moves, "end_aborted", end_aborted)
     return f
 
 
@@ -441,14 +499,103 @@ async def test_a_failed_take_hands_back_every_lease_taken_and_changes_nothing(
     assert fakes.calls == ["take:0", "hand_back:0"]
 
 
-@pytest.mark.parametrize("state", ["moving", "restoring"])
-async def test_a_namespace_moved_or_restored_meanwhile_is_dropped_on_a_later_run(
-    fakes: _Fakes, state: str
+def _aborted(target: int = 2) -> content_moves.Move:
+    return content_moves.Move("acme", uuid.uuid4(), "team", 11, TEAM.shards, target, "aborted")
+
+
+async def test_a_moving_namespace_has_its_move_aborted_then_its_target_copy_dropped(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fakes.entries = [Directory(**{**TEAM.__dict__, "state": state})]
+    moving = Directory(**{**TEAM.__dict__, "state": "moving", "target": (ShardRange(0, 1, 2),)})
+    fakes.entries = [moving]
+    fakes.aborted = _aborted()
+    # The write the run announced is still running at the first read, answered at the next.
+    fakes.sending = [datetime.now(UTC) + timedelta(seconds=30), None]
+    monkeypatch.setattr(content_move_abort, "POLL_S", 0.0)
+    assert await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes), saga="s1") == 1
+    assert fakes.calls[:10] == [
+        # Under the namespace's leases, which the move's run holds from its handover on.
+        "take:0",
+        "take:1",
+        "abort_move",
+        "abort",
+        "hand_back:0",
+        "hand_back:1",
+        # The run's last write waited for without the leases, then the target's copy
+        # dropping, which its masking pass drops, and the move ended.
+        "sending?",
+        "sending?",
+        "placement:11:dropping:4",
+        "ended:aborted",
+    ]
+    # Then the namespace drops as any active one does.
+    assert fakes.calls[10:13] == ["take:0", "take:1", "claim:team"]
+    assert "renumber" in fakes.calls
+
+
+async def test_a_move_an_earlier_attempt_aborted_has_its_target_copy_dropped_first(
+    fakes: _Fakes,
+) -> None:
+    fakes.open = _aborted()
+    assert await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes), saga="s1") == 1
+    assert fakes.calls[:4] == ["sending?", "placement:11:dropping:4", "ended:aborted", "take:0"]
+    # A copy already dropping is left as it is: the move only ends.
+    fakes.calls.clear()
+    fakes.holds = [0, 0]
+    fakes.open = _aborted()
+    fakes.placed[11] = content_placement.Placed(7, 11, 4, "dropping", 0, "acme", "team")
+    assert await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes), saga="s1") == 1
+    assert fakes.calls[:3] == ["sending?", "ended:aborted", "take:0"]
+
+
+async def test_an_aborted_move_whose_target_a_restore_replaced_only_ends(
+    fakes: _Fakes,
+) -> None:
+    """No pass reaches a replaced shard, nor any write the move announced to it: the move
+    ends without the wait and without a row on the lost shard, and the step goes on."""
+    fakes.open = _aborted()
+    fakes.target_state = content_directory.REPLACED
+    fakes.sending = [datetime.now(UTC) + timedelta(hours=1)]
+
+    async def lost(shard_id: int) -> str:
+        assert shard_id != 2, "the lost target was reached"
+        return f"shard{shard_id}"
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(content_directory, "writer_client", lost)
+        assert await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes), saga="s1") == 1
+    assert fakes.calls[:2] == ["ended:aborted", "take:0"]
+    assert fakes.open is None and "sending?" not in fakes.calls
+
+
+async def test_a_namespace_moved_away_drops_its_source_copy_too_until_the_moves_drop(
+    fakes: _Fakes,
+) -> None:
+    fakes.draining = [ShardRange(0, 1, 5)]
+    assert await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes), saga="s1") == 1
+    assert fakes.calls.count("placement:11:dropping:4") == 2
+
+
+async def test_a_move_that_flipped_while_the_step_waited_for_the_leases_drops_the_target(
+    fakes: _Fakes,
+) -> None:
+    """The key step's read under the leases, not the first one, places the namespace: one
+    that flipped meanwhile is dropped one generation above its flip, on its target and its
+    draining source copy."""
+    fakes.locked = Directory(**{**TEAM.__dict__, "shards": (ShardRange(0, 1, 2),), "generation": 4})
+    fakes.draining = [ShardRange(0, 1, 1)]
+    assert await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes), saga="s1") == 1
+    assert fakes.calls.count("placement:11:dropping:5") == 2
+    assert "placement:11:dropping:4" not in fakes.calls
+
+
+async def test_a_namespace_restored_meanwhile_is_dropped_on_a_later_run(
+    fakes: _Fakes,
+) -> None:
+    fakes.entries = [Directory(**{**TEAM.__dict__, "state": "restoring"})]
     with pytest.raises(BackendUnavailableError) as e:
         await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes))
-    assert e.value.extra["reason"] == f"namespace_{state}"
+    assert e.value.extra["reason"] == "namespace_restoring"
     assert fakes.calls == []
 
 
@@ -582,6 +729,72 @@ async def test_a_user_step_skips_a_held_document_with_a_wait_per_hold_through_it
     assert [[e.op for e in part] for part in sent] == [[cb.Op.CARRY]]
 
 
+async def test_a_user_step_reads_on_each_shard_the_documents_its_buckets_there_hold(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a shard's read takes every row it holds: from a split's flip to its drop
+    the source copy keeps the moved buckets' rows, whose heads only the target changes. A
+    namespace on one shard keeps every key there."""
+    spread = Directory(
+        **{
+            **TEAM.__dict__,
+            "namespace": "spread",
+            "ns_id": 21,
+            "writer_buckets": 4,
+            "shards": (ShardRange(0, 1, 1), ShardRange(2, 3, 2)),
+        }
+    )
+    fakes.entries = [TEAM, spread]
+    asked: dict[str, tuple[list[int], Any]] = {}
+
+    async def naming(
+        c: Any, org_id: int, ns_ids: Any, user_id: str, names: Any, limit: int, **kw: Any
+    ) -> list[shard_erasure.Naming]:
+        asked[c] = (sorted(ns_ids), kw["owned"])
+        return []
+
+    monkeypatch.setattr(shard_erasure, "naming", naming)
+    assert await ce.erase_user("acme", "ann", ["ann"]) == 0
+    assert asked == {
+        "shard1": ([11, 21], {21: content_directory.bucket_keys(0, 1, 4)}),
+        "shard2": ([21], {21: content_directory.bucket_keys(2, 3, 4)}),
+    }
+
+
+async def test_a_user_step_that_a_flip_moved_since_its_read_writes_nothing_and_runs_again(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page writes from what it read of a shard that a flip took the documents
+    from since the step read the namespace's row: the source copy's heads and tags are as
+    they were at the flip, so the step would end a version another writer changed on the
+    target, or one a hold names there. A move started since, on the same shards, and a row
+    an erasure renumbered since leave the page to write."""
+    sent: list[list[cb.Entry]] = []
+    flipped = Directory(**{**TEAM.__dict__, "shards": (ShardRange(0, 1, 2),), "generation": 4})
+    moving = Directory(**{**TEAM.__dict__, "state": "moving", "target": flipped.shards})
+    # The row as it is once the page's read returns.
+    now = [flipped]
+
+    async def naming(*_a: Any, **_kw: Any) -> list[shard_erasure.Naming]:
+        fakes.entries = list(now)
+        return [_naming(1)]
+
+    async def submit(entry: Directory, entries: Any) -> list[None]:
+        sent.append(list(entries))
+        return [None] * len(entries)
+
+    monkeypatch.setattr(shard_erasure, "naming", naming)
+    monkeypatch.setattr(content_writer, "submit", submit)
+    with pytest.raises(BackendUnavailableError) as e:
+        await ce.erase_user("acme", "ann", ["ann"])
+    assert e.value.extra["reason"] == "namespace_moved" and sent == []
+    for since in (moving, FRESH):
+        now[:] = [since]
+        fakes.entries, fakes.holds = [TEAM], [0]
+        assert await ce.erase_user("acme", "ann", ["ann"]) == 1
+    assert len(sent) == 2
+
+
 async def test_a_user_step_waits_out_a_restore_of_any_namespace_of_the_org(
     fakes: _Fakes,
 ) -> None:
@@ -652,6 +865,7 @@ async def test_the_user_step_names_the_running_saga_on_its_waits(
 
 ERASURE = uuid.UUID("0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0")
 LAB = Directory(**{**TEAM.__dict__, "namespace": "lab", "ns_id": 21})
+YARD = Directory(**{**TEAM.__dict__, "namespace": "yard", "ns_id": 31})
 
 
 class _Waits:
@@ -662,6 +876,37 @@ class _Waits:
         self.erased: list[tuple[int, list[bytes]]] = []
         self.done: list[tuple[int, bytes]] = []
         self.fails: set[int] = set()
+        # The shard a namespace's waits are on, where it is not shard 0.
+        self.shards: dict[int, int] = {}
+        # By shard, a namespace's waiting rows there besides its own shard's, as a move's
+        # source copy keeps them, and the documents a hold names there, where not `named`.
+        self.copies: dict[int, dict[int, list[shard_holds.Waiting]]] = {}
+        self.named_on: dict[int, set[bytes]] = {}
+        # What a pass draws below `n`: 0, so each order is the key order and each round
+        # starts at the first wait.
+        self.draw: Callable[[int], int] = lambda n: 0
+        # The page reads: the namespace, and the keys each read past and up to.
+        self.reads: list[tuple[int, Any, Any]] = []
+        # The documents of the waits the page reads returned, in turn.
+        self.seen: list[bytes] = []
+
+    def left(self, c: str, ns_id: int) -> list[shard_holds.Waiting]:
+        """The namespace's rows still waiting on the shard behind `c`: a done row outranks
+        its wait."""
+        shard = _shard(c)
+        if self.shards.get(ns_id, 0) == shard:
+            rows = self.rows.get(ns_id, [])
+        else:
+            rows = self.copies.get(shard, {}).get(ns_id, [])
+        return [r for r in rows if (ns_id, r.doc_key) not in self.done]
+
+
+def _shard(c: str) -> int:
+    return int(c.removeprefix("shard"))
+
+
+def _key(wait: shard_holds.Waiting) -> tuple[int, uuid.UUID, bytes]:
+    return (wait.hold, wait.erasure, wait.doc_key)
 
 
 @pytest.fixture
@@ -671,20 +916,44 @@ def waits(fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> _Waits:
     fakes.holds = [1] * 8
 
     async def serving_shards() -> list[int]:
-        return [0]
+        return sorted({0, *w.shards.values(), *w.copies})
 
-    async def waiting_namespaces(_c: Any) -> list[tuple[int, int, str]]:
-        return [(7, ns_id, "acme") for ns_id in sorted(w.rows)]
+    async def org_entries(_org: str, names: Any = None) -> list[Directory]:
+        """Each namespace on the shard its waits are on, unless a case spreads it."""
+        return [
+            e
+            if len(e.shards) > 1
+            else Directory(
+                **{
+                    **e.__dict__,
+                    "shards": content_directory.one_entry(
+                        w.shards.get(e.ns_id, 0), e.writer_buckets
+                    ),
+                }
+            )
+            for e in fakes.entries
+        ]
+
+    async def waiting_namespaces(c: Any, salt: int) -> list[shard_holds.WaitingNamespace]:
+        found = []
+        for ns_id in sorted({*w.rows, *w.copies.get(_shard(c), {})}):
+            left = w.left(c, ns_id)
+            if left:
+                drawn = _key(left[salt % len(left)])
+                found.append(shard_holds.WaitingNamespace(7, ns_id, "acme", len(left), drawn))
+        return found
 
     async def waiting(
-        _c: Any, org_id: int, ns_id: int, limit: int, after: Any
+        c: Any, org_id: int, ns_id: int, limit: int, *, after: Any, upto: Any
     ) -> list[shard_holds.Waiting]:
-        # A done row outranks its wait.
-        left = [r for r in w.rows[ns_id] if (ns_id, r.doc_key) not in w.done]
-        return [r for r in left if (r.hold, r.erasure, r.doc_key) > after][:limit]
+        w.reads.append((ns_id, after, upto))
+        found = [r for r in w.left(c, ns_id) if after < _key(r) <= upto][:limit]
+        w.seen += [r.doc_key for r in found]
+        return found
 
-    async def named(_c: Any, org_id: int, ns_id: int, holds: Any, keys: Any) -> dict[bytes, Any]:
-        return {k: (1,) for k in keys if k in w.named}
+    async def named(c: Any, org_id: int, ns_id: int, holds: Any, keys: Any) -> dict[bytes, Any]:
+        held = w.named_on.get(_shard(c), w.named)
+        return {k: (1,) for k in keys if k in held}
 
     async def erase_on(
         shard_id: int, entries: Any, user_id: str, names: Any, erasure: Any, keys: Any
@@ -702,12 +971,15 @@ def waits(fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> _Waits:
         return [user_id]
 
     monkeypatch.setattr(content_directory, "serving_shards", serving_shards)
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
     monkeypatch.setattr(shard_holds, "waiting_namespaces", waiting_namespaces)
     monkeypatch.setattr(shard_holds, "waiting", waiting)
     monkeypatch.setattr(shard_holds, "named", named)
     monkeypatch.setattr(shard_holds, "insert_waits", insert_waits)
     monkeypatch.setattr(ce, "_erase_user_on", erase_on)
     monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    monkeypatch.setattr(ce.secrets, "randbelow", lambda n: w.draw(n))
+    monkeypatch.setattr(ce.secrets, "randbits", lambda bits: w.draw(1 << bits))
     return w
 
 
@@ -778,18 +1050,15 @@ async def test_a_shard_that_cannot_be_read_leaves_the_others_to_run(
     noted = _noting(monkeypatch)
     # The lab's wait is on shard 0, the team's on shard 1.
     waits.rows = {11: [_wait(1, b"A")], 21: [_wait(1, b"C")]}
-    on_shard = {"shard0": [(7, 21, "acme")], "shard1": [(7, 11, "acme")]}
+    waits.shards = {11: 1}
     down = {"shard0"}
+    listed = shard_holds.waiting_namespaces
 
-    async def serving_shards() -> list[int]:
-        return [0, 1]
-
-    async def waiting_namespaces(c: Any) -> list[tuple[int, int, str]]:
+    async def waiting_namespaces(c: Any, salt: int) -> list[shard_holds.WaitingNamespace]:
         if c in down:
             raise BackendUnavailableError("the shard's writer is down", retry_after_s=1)
-        return on_shard[c]
+        return await listed(c, salt)
 
-    monkeypatch.setattr(content_directory, "serving_shards", serving_shards)
     monkeypatch.setattr(shard_holds, "waiting_namespaces", waiting_namespaces)
     result = content_holds.Released()
     await ce.finish_waits(result, FOREVER)
@@ -805,8 +1074,288 @@ async def test_a_shard_that_cannot_be_read_leaves_the_others_to_run(
     assert (again.waits, again.failed) == (1, []) and noted == ["content hold waits shard"]
 
 
-async def test_a_waits_run_past_its_deadline_is_left_for_the_next_pass(waits: _Waits) -> None:
+async def test_a_moved_documents_waits_run_on_the_shard_that_owns_its_bucket_alone(
+    waits: _Waits, fakes: _Fakes
+) -> None:
+    """Fails when a shard runs every wait it holds: from a split's flip to its drop the
+    source copy keeps the moved bucket's waits and its stale heads, which no hold names, so
+    it would end the moved document that a hold names on the target. The target runs that
+    wait, and the source the kept bucket's."""
+    kept, moved = bytes(16), b"\xff" * 16
+    fakes.entries = [
+        Directory(**{**TEAM.__dict__, "shards": (ShardRange(0, 0, 0), ShardRange(1, 1, 1))})
+    ]
+    # Shard 0 keeps bucket 0 and the moved bucket's wait; shard 1, the target, holds a copy
+    # of that wait and the tag a hold names.
+    waits.rows = {11: [_wait(1, kept), _wait(1, moved)]}
+    waits.copies = {1: {11: [_wait(1, moved)]}}
+    waits.named_on = {1: {moved}}
+    result = content_holds.Released()
+    await ce.finish_waits(result, FOREVER)
+    assert waits.erased == [(11, [kept])] and waits.done == [(11, kept)]
+    assert (result.waits, result.failed) == (1, [])
+    # Once no hold names the moved document, the target ends it.
+    waits.named_on = {1: set()}
+    again = content_holds.Released()
+    await ce.finish_waits(again, FOREVER)
+    assert waits.erased == [(11, [kept]), (11, [moved])]
+    assert waits.done == [(11, kept), (11, moved)] and again.waits == 1
+
+
+async def test_a_whole_moves_source_copy_leaves_its_waits_to_the_target(
+    waits: _Waits, fakes: _Fakes
+) -> None:
+    """Fails when a shard that holds none of a namespace's buckets reads its holds and its
+    waits: until the drop, a whole move's source copy keeps the waits the target runs."""
+    waits.rows = {11: [_wait(1, b"A")]}
+    waits.shards = {11: 1}
+    waits.copies = {0: {11: [_wait(1, b"A")]}}
+    result = content_holds.Released()
+    await ce.finish_waits(result, FOREVER)
+    assert waits.erased == [(11, [b"A"])] and waits.done == [(11, b"A")]
+    assert fakes.calls.count("holds:team") == 1
+    assert waits.reads == [(11, shard_holds.WAIT_START, shard_holds.WAIT_END)]
+
+
+async def test_a_waits_run_past_its_deadline_is_left_for_a_later_pass(waits: _Waits) -> None:
     waits.rows = {11: [_wait(1, b"A")]}
     result = content_holds.Released()
     await ce.finish_waits(result, 0.0)
     assert waits.erased == [] and result.left
+
+
+@pytest.fixture
+def slow(waits: _Waits, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    """Pages of one wait, a clock each page read moves by a second, and a pass's draws from a
+    seeded generator, so the passes a case runs are the same in every run."""
+    clock = ManualClock()
+    read = shard_holds.waiting
+
+    async def waiting(*args: Any, **bounds: Any) -> list[shard_holds.Waiting]:
+        clock.advance(1)
+        return await read(*args, **bounds)
+
+    monkeypatch.setattr(shard_holds, "waiting", waiting)
+    monkeypatch.setattr(ce.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(settings, "content_hold_release_page", 1)
+    fakes.holds = [1] * 64
+    waits.draw = random.Random(7).randrange
+    return clock
+
+
+async def _run_until_done(waits: _Waits, clock: ManualClock, due: tuple[int, bytes]) -> None:
+    """Passes, each with the time of four page reads, until `due` is done: twelve at most."""
+    for _ in range(12):
+        await ce.finish_waits(content_holds.Released(), clock.t + 4)
+        if due in waits.done:
+            return
+    raise AssertionError(f"the wait {due} was reached by none of twelve passes")
+
+
+_HELD = [bytes([n]) for n in range(8)]
+
+
+async def test_a_namespace_whose_held_waits_outlast_a_pass_leaves_the_next_to_be_reached(
+    waits: _Waits, slow: ManualClock
+) -> None:
+    """Fails when every pass starts at the same namespace: the team's eight waits, which a
+    hold still names, take all the page reads a pass has time for, and the lab's wait, whose
+    hold was let go, is never run."""
+    waits.rows = {11: [_wait(1, k) for k in _HELD], 21: [_wait(2, b"Z")]}
+    waits.named = set(_HELD)
+    await _run_until_done(waits, slow, (21, b"Z"))
+    assert waits.erased == [(21, [b"Z"])]
+
+
+async def test_a_holds_waits_that_outlast_a_pass_leave_the_waits_after_them_to_be_reached(
+    waits: _Waits, slow: ManualClock
+) -> None:
+    """Fails when every pass starts at a namespace's first wait: the eight waits hold 1
+    still names take all the page reads a pass has time for, and the wait of hold 2, let
+    go, which sorts after them, is never run."""
+    waits.rows = {11: [*(_wait(1, k) for k in _HELD), _wait(2, b"Z")]}
+    waits.named = set(_HELD)
+    await _run_until_done(waits, slow, (11, b"Z"))
+    assert waits.erased == [(11, [b"Z"])]
+
+
+async def test_a_shard_whose_held_waits_outlast_a_pass_leaves_the_next_to_be_reached(
+    waits: _Waits, slow: ManualClock
+) -> None:
+    """Fails when every pass starts at the same shard: the eight waits on shard 0, which a
+    hold still names, take all the page reads a pass has time for, and the wait on shard 1,
+    whose hold was let go, is never run."""
+    waits.rows = {11: [_wait(1, k) for k in _HELD], 21: [_wait(2, b"Z")]}
+    waits.shards = {21: 1}
+    waits.named = set(_HELD)
+    await _run_until_done(waits, slow, (21, b"Z"))
+    assert waits.erased == [(21, [b"Z"])]
+
+
+def _drawing(script: Sequence[int]) -> Callable[[int], int]:
+    """A pass's draws: `script` in turn for the draws of an order, each below the count of
+    those left to place, and 0 for a salt."""
+    left = iter(script)
+
+    def draw(n: int) -> int:
+        return next(left) if 1 < n <= len(script) + 1 else 0
+
+    return draw
+
+
+async def test_a_pass_walks_each_shard_and_namespace_once_in_the_order_it_draws(
+    waits: _Waits, fakes: _Fakes
+) -> None:
+    """Fails when a pass goes round from one drawn, which gives three of the six orders of
+    three, or walks a shard or a namespace twice or not at all: its draws, each below the
+    count of those left to place, give every order once, and the key order when each is 0."""
+    fakes.entries = [LAB, TEAM, YARD]
+    fakes.holds = [1] * 36
+    waits.rows = {11: [_wait(1, b"A")], 21: [_wait(1, b"C")], 31: [_wait(1, b"E")]}
+    # The three namespaces of one shard, then the three shards that each hold one of them.
+    for shards in ({}, {21: 1, 31: 2}):
+        waits.shards = shards
+        orders = []
+        for script in itertools.product(range(3), range(2)):
+            waits.draw, waits.done = _drawing(script), []
+            result = content_holds.Released()
+            await ce.finish_waits(result, FOREVER)
+            assert result.failed == []
+            orders.append(tuple(ns_id for ns_id, _ in waits.done))
+        assert orders[0] == (11, 21, 31)
+        assert sorted(orders) == sorted(itertools.permutations((11, 21, 31)))
+    # One hold read for each namespace of each pass, and none over.
+    assert fakes.holds == []
+
+
+async def test_a_namespace_comes_before_one_that_outlasts_the_pass_in_half_the_orders(
+    waits: _Waits, slow: ManualClock, fakes: _Fakes
+) -> None:
+    """Fails when a pass goes round the namespaces from one drawn, which reaches the
+    namespace next after the one whose held waits outlast the pass in one order of five:
+    over every order a pass can draw, each of the four others is reached in half."""
+    held, others = 2, (1, 3, 4, 5)
+    fakes.entries = [
+        Directory(**{**TEAM.__dict__, "namespace": f"n{n}", "ns_id": n}) for n in range(1, 6)
+    ]
+    fakes.holds = [1] * 600
+    waits.rows = {held: [_wait(1, k) for k in _HELD], **{n: [_wait(2, b"Z")] for n in others}}
+    waits.named = set(_HELD)
+    reached: Counter[int] = Counter()
+    for script in itertools.product(range(5), range(4), range(3), range(2)):
+        waits.draw, waits.done = _drawing(script), []
+        # The time of the four others' page reads, two each: the held waits' ten take
+        # what is left of it, so a pass reaches the namespaces its order has before them.
+        await ce.finish_waits(content_holds.Released(), slow.t + 8)
+        reached.update(ns_id for ns_id, _ in waits.done)
+    assert reached == dict.fromkeys(others, 60)
+
+
+async def test_a_namespace_with_more_waits_than_a_page_is_walked_round_from_the_one_drawn(
+    waits: _Waits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the walk from past the wait drawn ends at the last wait, or reads a wait
+    twice: it goes round to the first and ends at the one drawn."""
+    monkeypatch.setattr(settings, "content_hold_release_page", 2)
+    waits.rows = {11: [_wait(1, bytes([n])) for n in range(5)]}
+    keys = [_key(r) for r in waits.rows[11]]
+    waits.draw = lambda n: 2 if n > 5 else 0  # the salt, which draws the third wait
+    result = content_holds.Released()
+    await ce.finish_waits(result, FOREVER)
+    assert [doc_key for _, doc_key in waits.done] == [bytes([n]) for n in (3, 4, 0, 1, 2)]
+    start, end = shard_holds.WAIT_START, shard_holds.WAIT_END
+    assert waits.reads == [
+        (11, keys[2], end),
+        (11, keys[4], end),
+        (11, start, keys[2]),
+        (11, keys[1], keys[2]),
+    ]
+    assert (result.waits, result.left) == (5, False)
+
+
+async def test_a_namespace_whose_waits_fit_a_page_is_read_once_from_the_first(
+    waits: _Waits,
+) -> None:
+    """Fails when a namespace with no more waits than a page is walked from a wait drawn,
+    which reads it in two parts on every pass."""
+    waits.rows = {11: [_wait(1, b"A"), _wait(1, b"B")]}
+    waits.draw = lambda n: n - 1
+    await ce.finish_waits(content_holds.Released(), FOREVER)
+    assert waits.reads == [(11, shard_holds.WAIT_START, shard_holds.WAIT_END)]
+    assert waits.done == [(11, b"A"), (11, b"B")]
+
+
+async def test_a_round_cut_at_the_last_wait_leaves_the_first_ones_for_a_later_pass(
+    waits: _Waits, slow: ManualClock
+) -> None:
+    """Fails when the walk goes round to the first wait past its stop time."""
+    waits.rows = {11: [_wait(1, bytes([n])) for n in range(3)]}
+    waits.draw = lambda n: 1 if n > 3 else 0  # the salt, which draws the second wait
+    result = content_holds.Released()
+    await ce.finish_waits(result, slow.t + 2)
+    # The third wait, then a read past it that finds none, and the pass's time is over.
+    assert waits.done == [(11, bytes([2]))] and len(waits.reads) == 2
+    assert result.left
+
+
+def _after_the_listing(monkeypatch: pytest.MonkeyPatch, change: Callable[[], None]) -> None:
+    """`change` runs between a shard's listing and its page reads: what another replica's
+    pass does to the waits in that time."""
+    listed = shard_holds.waiting_namespaces
+
+    async def waiting_namespaces(c: Any, salt: int) -> list[shard_holds.WaitingNamespace]:
+        found = await listed(c, salt)
+        change()
+        return found
+
+    monkeypatch.setattr(shard_holds, "waiting_namespaces", waiting_namespaces)
+
+
+async def test_a_namespace_listed_above_a_page_whose_waits_fit_one_by_its_reads_is_read_whole(
+    waits: _Waits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the walk takes the listing's count for what its reads find: three of the
+    five waits listed are done by the first page read, which leaves none waiting past the
+    one drawn, and the two that still wait are read once each, the held one too, and the
+    walk ends."""
+    monkeypatch.setattr(settings, "content_hold_release_page", 2)
+    waits.rows = {11: [_wait(1, bytes([n])) for n in range(5)]}
+    keys = [_key(r) for r in waits.rows[11]]
+    waits.named = {bytes([1])}
+    waits.draw = lambda n: 2 if n > 5 else 0  # the salt, which draws the third wait
+    others = [(11, bytes([n])) for n in (0, 3, 4)]
+    _after_the_listing(monkeypatch, lambda: waits.done.extend(others))
+    result = content_holds.Released()
+    await ce.finish_waits(result, FOREVER)
+    start, end = shard_holds.WAIT_START, shard_holds.WAIT_END
+    assert waits.reads == [(11, keys[2], end), (11, start, keys[2]), (11, keys[2], keys[2])]
+    assert waits.seen == [bytes([1]), bytes([2])]
+    assert waits.done == [*others, (11, bytes([2]))]
+    assert (result.waits, result.left) == (1, False)
+
+
+async def test_a_round_whose_drawn_wait_is_done_by_its_reads_ends_at_the_waits_key(
+    waits: _Waits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the round ends at the row drawn and not at its key: the wait the listing
+    drew is done by the first page read, and the round reads every wait left once, the
+    held ones too, and ends."""
+    monkeypatch.setattr(settings, "content_hold_release_page", 2)
+    waits.rows = {11: [_wait(1, bytes([n])) for n in range(5)]}
+    keys = [_key(r) for r in waits.rows[11]]
+    waits.named = {bytes([1]), bytes([4])}
+    waits.draw = lambda n: 2 if n > 5 else 0  # the salt, which draws the third wait
+
+    _after_the_listing(monkeypatch, lambda: waits.done.append((11, bytes([2]))))
+    result = content_holds.Released()
+    await ce.finish_waits(result, FOREVER)
+    start, end = shard_holds.WAIT_START, shard_holds.WAIT_END
+    assert waits.reads == [
+        (11, keys[2], end),
+        (11, keys[4], end),
+        (11, start, keys[2]),
+        (11, keys[1], keys[2]),
+    ]
+    assert waits.seen == [bytes([n]) for n in (3, 4, 0, 1)]
+    assert waits.erased == [(11, [bytes([3])]), (11, [bytes([0])])]
+    assert (result.waits, result.left) == (2, False)

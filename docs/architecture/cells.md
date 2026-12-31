@@ -2677,14 +2677,14 @@ org created before owner claims: a platform admin issues one with
   mails nothing. `org.update(reissue_owner_claim)` with `owner_email` binds the new claim to
   that address and mails it there; the row's address stays as it is. A resend of the reissue
   would name the version it moved, so a mail not taken answers the new version with
-  `emailed` false, and the caller reissues again at it. An org admin of the org, or a
-  platform admin, reads the address with `org.owner.get`, which with no router answers none
-  for an org in use with no row and 404 for a name in no use. Only an org admin changes it,
-  with `org.owner.set` on a token of the org that its principal uses itself and that holds
-  org_admin among its own roles (`authz.org_reach`): a platform admin's token, of the org or
-  of another, and a `*`, scoped or delegated token are refused, as is a third-party client's
-  session. With no router the change gives an org in use with no row its row first, as the
-  host's `loom org admin add` does. The address is stored trimmed and lowercased, with no
+  `emailed` false, and the caller reissues again at it. An org admin of the org reads the
+  address with `org.owner.get`, which with no router answers none for an org in use with no
+  row and 404 for a name in no use. Only an org admin changes it, with `org.owner.set` on a
+  token of the org that its principal uses itself and that holds org_admin among its own
+  roles (`authz.org_reach`): a platform admin's token, of the org or of another, and a `*`,
+  scoped or delegated token are refused, as is a third-party client's session. With no
+  router the change gives an org in use with no row its row first, as the host's
+  `loom org admin add` does. The address is stored trimmed and lowercased, with no
   confirmation mail: the dashboard shows it to every admin of the org. The org's cell serves
   both ops, and the router takes the change only from the cell the org is placed on (404 for
   another) and only for an active or suspended org. No audit row holds the address, since
@@ -2881,7 +2881,9 @@ another org.
   steps no `org` column reaches (instance transfers, the link target check worker's cursors,
   the document bucket, the external backends), the org's usage meter totals, kept in the
   record, and one delete a ClickHouse table naming every org due, up to 1,000, never while
-  the table's last one runs; the content writers' [batch
+  the table's last one runs. A replicated `loom.namespaces` partitioned by org loses each
+  org's partition instead, one statement an org
+  ([why](clickhouse.md#deletes-and-mutations)). The content writers' [batch
   logs](content-writers.md#the-batch-log), with no `org` column, take theirs by the content
   ids the deletions recorded at the content key step. While a `loom authority migrate`
   pre-copy exists, each org is then deleted from its Postgres too, refusals included
@@ -2903,8 +2905,15 @@ another org.
   `loom.org_delete.stuck` gauge, and `loom org erase --org <org>` runs it again, but leaves
   a deletion still in its stop wait to that wait. A delete still failing is found again by
   every org that reaches its table, so clear it first: fix its cause, or end it with
-  `KILL MUTATION` on the table's mutation whose command names `loom.org_delete`. One org's
-  failed erase step holds up no other org. The calls a deleting or deleted org's clients
+  `KILL MUTATION` on the table's mutation whose command names `loom.org_delete`. A partition
+  drop of `loom.namespaces` leaves no mutation to kill, and one that fails holds its own org
+  alone. It counts a round when ClickHouse refused it, or when its time ran out in a pass
+  that had more than half of its budget for the drops; one ClickHouse could not take at that
+  moment, or not sent for want of time, is sent at the next pass, counts none and keeps its
+  org in the `loom.org_delete.waiting_orgs` gauge. The worker's `org_delete` line naming
+  `loom.namespaces` gives the cause of each. For a drop whose time ran out, check Keeper's
+  health and the table's rows in `system.replication_queue`. One org's failed erase step
+  holds up no other org. The calls a deleting or deleted org's clients
   still send are refused, and their request rows name no org, so the count does not find
   them. A count that found nothing keeps in the record each store it counted, at 0, and
   when: the receipt answers them.

@@ -1058,6 +1058,68 @@ def test_a_released_held_issue_now_ignored_is_forgotten(
     assert _listings(hub, API) == ["2026-01-01T00:29:00.000Z"]
 
 
+# Fails when an issue an unfinished erasure held back keeps a reason built from its class
+# name, which reads back as the item's own failure: a held ingest job and a held file of
+# every other kind wait with a reason of class `dependency`.
+def test_an_issue_an_unfinished_erasure_holds_back_waits_as_a_dependency_s_failure(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core.errors import ErasureUnfinished
+
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    hub.issue(API, 1, updated=10)
+
+    async def held(*_a: Any, **_k: Any) -> Any:
+        raise ErasureUnfinished(
+            "A document write waits for an unfinished erasure that may reach it",
+            whole_namespace=True,
+        )
+
+    monkeypatch.setattr(source_sync_github.native_write, "write_native", held)
+    _sync()
+    [_revision, passes, reason] = _detail(world)["file_waits"]["acme/api#1"]
+    assert (passes, reason) == (1, failures.ERASURE_WAIT)
+    assert failures.reason_class(reason) == "dependency"
+    assert world.upserts == []
+
+
+@pytest.mark.parametrize("store_down", [False, True])
+def test_an_issue_the_object_store_fails_to_write_waits_on_the_store_check(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch, store_down: bool
+) -> None:
+    """Fails when the write records its own class (`write_failed:ObjectStoreError`), which
+    names no dependency: the issue is then charged at once as its own failure, and the
+    store is never asked."""
+    from server.core.object_store import ObjectStoreError
+    from server.knowledge.app import dependency_checks
+
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    hub.issue(API, 1, updated=10)
+    asked: list[str] = []
+
+    async def down(dep: str, **_: Any) -> bool:
+        asked.append(dep)
+        return store_down
+
+    async def failed(*_a: Any, **_k: Any) -> Any:
+        raise ObjectStoreError("object store write failed (ServiceUnavailable)", operation="write")
+
+    monkeypatch.setattr(dependency_checks, "down", down)
+    monkeypatch.setattr(source_sync_github.native_write, "write_native", failed)
+    _sync()
+    detail = _detail(world)
+    assert asked == ["store"] and world.upserts == []
+    if store_down:
+        # Held, not charged: the issue is listed again once the store answers.
+        assert "acme/api#1" not in detail.get("file_waits", {})
+        assert detail["status"] == "dependency_hold"
+        assert detail["dependency_hold"]["dependency"] == "store"
+    else:
+        [_revision, passes, reason] = detail["file_waits"]["acme/api#1"]
+        assert (passes, reason) == (1, "write_failed:BackendUnavailableError")
+        assert failures.reason_class(reason) == "dependency"
+
+
 def test_a_given_up_issue_is_tried_again_by_the_next_full_listing(
     world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
 ) -> None:

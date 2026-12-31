@@ -70,7 +70,8 @@ _ROW_LABELS = {"records": label_scope.HEAD_COLUMNS, "fields": label_scope.DEPEND
 
 
 class Head(NamedTuple):
-    """A head as a redaction or the decision purge reads it."""
+    """A head as a redaction or the decision purge reads it, with the removal entries of
+    its writer's memory row at the key, by which a read judges it (`scoped_heads`)."""
 
     schema_name: str
     memory_key: str
@@ -78,6 +79,7 @@ class Head(NamedTuple):
     memory_id: str | None
     version: int
     record_json: str
+    reach_removed: tuple[str, ...] = ()
 
 
 def _encoded(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -277,8 +279,9 @@ async def writer_heads(
     writer: tuple[str, str, str],
 ) -> list[Head]:
     """The heads of `keys` under `schemas` (None: any schema) that `writer` (agent,
-    user_id, session_id) wrote. A value Postgres cannot store finds none, as no row holds
-    it."""
+    user_id, session_id) wrote, each with the removal entries of its writer's memory row
+    at the key (`_WRITER_LABEL`). A value Postgres cannot store finds none, as no row
+    holds it."""
     keys = _storable_only(keys)
     if schemas is not None:
         schemas = _storable_only(schemas)
@@ -286,14 +289,15 @@ async def writer_heads(
         return []
     args: list[Any] = [org, namespace, keys, *writer]
     rows = await pg.fetch(
-        "SELECT schema_name, memory_key, record_id::text AS record_id, "
-        "memory_id::text AS memory_id, version, record_json FROM loom.records "
-        "WHERE org = $1 AND namespace = $2 AND memory_key = ANY($3::text[]) "
-        "AND identity_agent = $4 AND user_id = $5 AND session_id = $6"
-        + _schema_arm("schema_name", schemas, args),
+        "SELECT r.schema_name, r.memory_key, r.record_id::text AS record_id, "
+        "r.memory_id::text AS memory_id, r.version, r.record_json, w.reach_removed "
+        f"FROM loom.records r {_WRITER_LABEL} "
+        "WHERE r.org = $1 AND r.namespace = $2 AND r.memory_key = ANY($3::text[]) "
+        "AND r.identity_agent = $4 AND r.user_id = $5 AND r.session_id = $6"
+        + _schema_arm("r.schema_name", schemas, args),
         *args,
     )
-    return [Head(**r) for r in rows]
+    return [Head(**{**r, "reach_removed": tuple(map(str, r["reach_removed"] or ()))}) for r in rows]
 
 
 async def pending_records(
@@ -569,10 +573,12 @@ async def _hidden(org: str, namespace: str, args: list[Any]) -> str:
     key, so it is hidden when that row's head carries a removal the request's label scope
     leaves out (`label_scope.pg_namespaces`), whatever label it was published with. ''
     when the scope leaves out no row of the namespace."""
-    scope = await label_scope.scope(org, [namespace])
+    scope = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     if not scope.narrows:
         return ""
-    admits = label_scope.pg_namespaces(scope, label_scope.binder(args), alias="m")
+    admits = label_scope.pg_namespaces(
+        scope, label_scope.binder(args), alias="m", table="loom.memory"
+    )
     return _WRITER_HIDDEN.format(admits=admits)
 
 
@@ -923,21 +929,23 @@ async def copy_heads(
     *,
     from_namespace: str,
     to_namespace: str,
+    to_key: str,
     writer: tuple[str, str, str],
     rows: Sequence[Mapping[str, Any]],
     fields: Mapping[str, Sequence[Mapping[str, Any]]],
     read_versions: Mapping[str, int],
 ) -> jobs.Job | None:
-    """The Postgres step of a key's records copied into another namespace
-    (`records.copy_records`), in one transaction under the key's record lock in both
-    namespaces: the source's head, when the copy holds its record, becomes the target's
-    head in place of the one the target holds, when that one is a record the copy writes
-    again or there is none (`rows` are the copies, `fields` their field rows by record
-    id), and a held `record.publish` job of the target carries every copy to ClickHouse.
+    """The Postgres step of a key's records copied into another namespace at `to_key`
+    (`records.copy_records`), in one transaction under the record lock of the key in the
+    source and of `to_key` in the target: the source's head, when the copy holds its
+    record, becomes the target's head in place of the one the target holds, when that one
+    is a record the copy writes again or there is none (`rows` are the copies, `fields`
+    their field rows by record id), and a held `record.publish` job of the target carries
+    every copy to ClickHouse.
     None, with nothing written, while the source's head stands at another version than
     `read_versions` names, or a job still owes ClickHouse a row of the source's key: the
     rows read are not the key's whole state, and the caller reads again."""
-    if not rows or not _storable(org, from_namespace, to_namespace, schema, memory_key):
+    if not rows or not _storable(org, from_namespace, to_namespace, schema, memory_key, to_key):
         return None
     mine, by = _of_writer(schema, writer)
     by_id = {str(r["record_id"]): r for r in rows}
@@ -953,7 +961,7 @@ async def copy_heads(
                 org,
                 [from_namespace, to_namespace],
                 [schema, schema],
-                [memory_key, memory_key],
+                [memory_key, to_key],
             )
             owed = await conn.fetchval(owed_sql, *owed_args)
             head = await conn.fetchrow(
@@ -973,7 +981,7 @@ async def copy_heads(
                 org,
                 to_namespace,
                 schema,
-                memory_key,
+                to_key,
                 *by,
             )
             copied = by_id.get(head["record_id"]) if head is not None else None
@@ -1197,7 +1205,7 @@ async def live_writer_head(
     live = _HEAD_WRITER_LIVE.format(kind="$3", also="")
     row = await pg.fetchrow(
         "SELECT r.identity_agent, r.user_id, r.session_id, r.record_json, r.created_at, "
-        "r.source_class "
+        "r.source_class, r.record_id::text AS rid, r.version "
         "FROM loom.records r WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
         f"AND r.memory_key = $4 AND {live} ORDER BY r.version DESC LIMIT 1",
         org,

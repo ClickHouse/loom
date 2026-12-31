@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import functools
 import logging
 import operator
 import re
@@ -119,24 +118,17 @@ def mirrored(table: str) -> bool:
 # -- which statements name a mirror -----------------------------------------------------
 
 
-def _spellings(name: str) -> str:
-    e = re.escape(name)
-    return f'(?:{e}|`{e}`|"{e}")'
-
-
-@functools.lru_cache(maxsize=64)
-def _table_pattern(table: str, database: str) -> re.Pattern[str]:
+def _names_table(sql: str, table: str, database: str) -> bool:
     alias, name = table.split(".", 1)
-    databases = "|".join(_spellings(d) for d in dict.fromkeys((alias, database)))
-    return re.compile(rf'(?<![\w.`"])(?:{databases})\s*\.\s*{_spellings(name)}(?![\w`"])')
+    if name not in sql:
+        return False
+    return ch_names.table_pattern((alias, database), (name,)).search(sql) is not None
 
 
 def named(sql: str) -> list[str]:
     """The registered mirror tables `sql` names as a whole identifier."""
     database = ch_names.database()
-    return [
-        t for t in _mirrors if t.split(".", 1)[1] in sql and _table_pattern(t, database).search(sql)
-    ]
+    return [t for t in _mirrors if _names_table(sql, t, database)]
 
 
 # A statement's leading whitespace and comments. ClickHouse takes `#` as a comment only

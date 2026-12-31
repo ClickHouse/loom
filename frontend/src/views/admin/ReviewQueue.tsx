@@ -90,6 +90,7 @@ import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import { BusyButton } from "../../components/ui/BusyButton";
+import { RetryNamespaceAccess } from "../../components/RetryNamespaceAccess";
 import { Loading } from "../../components/ui/Loading";
 import { JOB_KEY_MISSING, RESOLVER_OFF, useHealthProblems } from "../../components/ProblemsBanner";
 import { ScopeBadge } from "../../components/ScopeBadge";
@@ -124,6 +125,7 @@ import { isMemoryNamespace } from "../../lib/namespace";
 import { PageContainer } from "../../layout/PageContainer";
 import { docsText } from "../../lib/docsText";
 import { learningSource } from "../../lib/learningWords";
+import { CHANGES_ASKED, LOOM_SUGGESTED } from "../../lib/worklistWords";
 
 // The Decisions tab's code loads when the tab first opens, with its rows' quotes and review
 // actions.
@@ -619,7 +621,8 @@ function countNotice(
       const missing = d.kinds.filter((k) => tabWork(work, [k]) === "unknown");
       if (!missing.length) return [];
       if (d.tab === "suggestions" && missing.length === 1) {
-        const list = missing[0] === SUGGESTION_KIND ? "links and kinds" : "change requests";
+        // The list whose count is missing, by its heading on the tab.
+        const list = missing[0] === SUGGESTION_KIND ? LOOM_SUGGESTED : CHANGES_ASKED;
         return [`${QUEUE_TABS.suggestions} (${list})`];
       }
       return [QUEUE_TABS[d.tab]];
@@ -1191,6 +1194,7 @@ export function ReviewQueue() {
           </p>
         </div>
       )}
+      <RetryNamespaceAccess key={`access/${scopeKey}`} read={queueRole} namespace={identity.namespace} />
       {notice && (
         <p className="mt-0 mb-3 text-sm text-text-muted" role="note">
           {notice}
@@ -1744,6 +1748,9 @@ const REVIEW_REASON = {
   unknown: "Loom cannot verify both versions from the recorded comparison. Read both memories before deciding.",
   changed: "At least one memory has changed since the comparison. Check the current versions below.",
   contradiction: "The resolver found a contradiction. It could not tell which memory to keep.",
+  uncertain: "The resolver's confidence was too low to act. Check both sources and dates before deciding.",
+  sessions:
+    "These claims came from separate anonymous sessions. Check whether they describe the same task before choosing which to keep.",
   different:
     "The comparison did not establish that one claim updates the same fact. Check the subject, scope and date.",
   individual: "The resolver flagged this update for individual review. Check which version still applies.",
@@ -1764,6 +1771,9 @@ function valueReviewReason(pair: Record<string, unknown>): ManualReason | null {
   if (pair.reason === "inverted_bounds") return "inverted";
   if (pair.reason === "different_targets") return "targets";
   if (pair.action !== "nothing") return null;
+  if (pair.reason === "low_confidence") return "uncertain";
+  if (pair.reason === "different_sessions") return "sessions";
+  if (pair.reason === "different_fact") return "different";
   if (pair.reason === "same_current_value") return "same";
   if (pair.reason === "different_measures") return "measures";
   if (pair.reason === "different_locations") return "locations";
@@ -3533,9 +3543,9 @@ function BacklogSources({ backlog }: { backlog: ConflictBacklog }) {
           ))}
         </div>
         <p className="m-0 mt-2 text-xs text-text-muted">
-          These totals count memories. One memory can belong to several pairs. The resolver can skip pinned memories,
-          reach its retry limit or leave no saved comparison when confidence is low. Bulk updates need a saved
-          comparison of both current values.
+          These totals count memories. One memory can belong to several pairs. The resolver can skip pinned memories or
+          reach its retry limit. Open a pair to see any saved explanation. Bulk updates need a verified comparison of
+          both current values.
         </p>
       </details>
     </div>

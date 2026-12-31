@@ -2,9 +2,9 @@
 link reads and a decision's lineage erase, a writer's read-back of its own rows at an end
 and a source's board state, the decisions holding a lineage link to a purged one, the
 reads of field-class masking, the one-column card reads, the decision mining worker's
-reads and budget, and the reads of an upstream tenant's registrations: the org's sources
-of a kind that hold their own credential, and the count of the items two sources' copies
-share."""
+reads and budget, the candidate reads of a `not_linked` filter, and the reads of an
+upstream tenant's registrations: the org's sources of a kind that hold their own
+credential, and the count of the items two sources' copies share."""
 
 from __future__ import annotations
 
@@ -18,8 +18,10 @@ from server.auth.context import collections_where
 from server.core import pg
 from server.core.label_scope import LabelScope
 from server.core.principals import COLLECTION_PREFIX
+from server.core.tag_sql import TagFilter
 from server.erasure.store import census
 from server.identity.store import namespaces as namespaces_repo
+from server.knowledge.app import copy_freshness
 from server.knowledge.app.item_links_read import LinkScope, StrongOnly, authority_terms
 from server.knowledge.app.search import HybridSearchQuery, _common_where
 from server.knowledge.app.source_access import ReadPlan
@@ -39,6 +41,7 @@ from server.knowledge.store import (
     group_members,
     item_links,
     mining_spend,
+    org_lists,
     presenters,
     slack_removals,
     source_access,
@@ -228,6 +231,15 @@ async def _slack_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
         await slack_removals.retention_removed_days(ORG, NS, "eng-slack", after=after, ch=ch)
 
 
+async def _mentions(ch: RecordingCH, c: dict[str, Any]) -> None:
+    # Two ends exercise the settings on each side of the union.
+    await item_links.mention_examples(ORG, [1, 2], [NS], per_key=2, ch=ch)
+
+
+async def _leaves(ch: RecordingCH, c: dict[str, Any]) -> None:
+    await org_lists.leaves(1, MODEL, 1, [1, 2], from_sums=False, client=ch)
+
+
 async def _links(ch: RecordingCH, c: dict[str, Any]) -> None:
     # A walk's end read: live now or as of a time, holding then or not, by relation or
     # direction, from a key's start and past a position, under the authority rule every
@@ -256,6 +268,13 @@ async def _links(ch: RecordingCH, c: dict[str, Any]) -> None:
         valid_at=at,
         ch=ch,
     )
+    # The mention reads of entity addresses: from the keys' start and past a row, of every
+    # key at once and of each key on its own arm.
+    row = item_links.MentionRow(NS, _PUBLIC_URI, 1, 3, "stated:text")
+    for after in (None, row):
+        await item_links.mention_ends(ORG, [1, 2], [NS], limit=11, after=after, ch=ch)
+    for past in ({}, {2: row}):
+        await item_links.mention_examples(ORG, [1, 2], [NS], per_key=3, after=past, ch=ch)
     await item_links.alias_rows(ORG, [1], [NS], ch=ch)
     await item_links.owned_alias_addresses(ORG, {(NS, _PUBLIC_URI): [_PUBLIC_URI]}, ch=ch)
     # a decision's lineage erase deletes every version of the keys its set no longer keeps
@@ -269,6 +288,44 @@ async def _links(ch: RecordingCH, c: dict[str, Any]) -> None:
     # a document relabelled in place writes its record again under the new label
     await item_links.relabel_record(
         ORG, NS, _PUBLIC_URI, label_set_id=7, reach_removed=["ops#5:public"], now_ns=1, ch=ch
+    )
+
+
+async def _witness_candidates(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A `not_linked` filter's candidate reads. A page of the namespaces searched, from the
+    start and past a key by a page of one, under each filter a document row answers and
+    the withhold the legs take ahead of them (`Withheld.ahead_of_legs`): a source past the
+    bound and, with `native`, a native source withheld and a namespace whose withhold
+    cards were not read, whose held addresses the statement leaves out. Then a page of a
+    mirror under the terms of a mirror's discovery statements and the mirror's withhold,
+    which leaves nothing out."""
+    held = copy_freshness.Withheld(
+        pairs=frozenset({(NS, _SOURCE)}),
+        org=ORG,
+        tagged=frozenset({(NS, "source:wiki")}) if c["native"] else frozenset(),
+        unread_native=frozenset({NS}) if c["native"] else frozenset(),
+    )
+    searched = item_links.CandidateFilter(
+        (NS,),
+        source_homes=((NS, "source:wiki"),),
+        tags=TagFilter(("team",), "exact_any"),
+        uri_prefixes=("manual/",),
+        dated=DateRange(_DATED, _DATED),
+        created=DateRange(_DATED, _DATED),
+        created_kinds=("recording",),
+    )
+    exclude = held.ahead_of_legs().sql
+    for after, n in ((("", ""), 1000), ((NS, _PUBLIC_URI), 1)):
+        await item_links.witness_candidates(ORG, searched, after=after, n=n, exclude=exclude, ch=ch)
+    mirrors = item_links.CandidateFilter(
+        (_MIRROR,),
+        source_tags=("source-id:" + _SOURCE,),
+        access_keys=("owner:reader",),
+        observed_tags=("source-id:" + _SOURCE,),
+    )
+    mirror_held = copy_freshness.Withheld().ahead_of_legs().sql
+    await item_links.witness_candidates(
+        ORG, mirrors, after=("", ""), n=1000, exclude=mirror_held, ch=ch
     )
 
 
@@ -483,6 +540,8 @@ def cases() -> list[Case]:
             {},
             rows=rows_by_substring({"SELECT DISTINCT pass_id": [{"pass_id": "pass-0"}]}),
         ),
+        Case("item_link_mentions", item_links.__name__, _mentions, {}),
+        Case("org_list_leaves", org_lists.__name__, _leaves, {}),
         Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
         Case("item_link_lineage_holders", item_links.__name__, _holders, {}),
         Case(
@@ -490,6 +549,12 @@ def cases() -> list[Case]:
             item_links.__name__,
             _links,
             {"as_of": (False, True), "pairs": (False, True)},
+        ),
+        Case(
+            "not_linked_candidate_reads",
+            item_links.__name__,
+            _witness_candidates,
+            {"native": (False, True)},
         ),
         Case("slack_retention_removed_days", slack_removals.__name__, _slack_removals, {}),
         Case("source_pass_reads", source_passes.__name__, _passes, {}),

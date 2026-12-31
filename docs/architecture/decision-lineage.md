@@ -388,9 +388,10 @@ active and inside its time (not deleted, superseded, rejected, conflicted, expir
 its stated validity, `valid_to`) and carries no `decision:outcome-known` tag, whatever its
 date and whether a person confirmed it: `open_owned_sql()` in
 `server/memory/store/decision_owners.py`, the one predicate of an open decision an owner
-holds. Every review kind reads active decisions alone, so the review queue's
-`owner_inactive` rows are the decisions counted here; a conflicted one counts once
-settling its conflict leaves it active.
+holds. A decision a labelled write stored in the namespace's derived shadow is left out,
+since `decision.review` corrects no decision stored there. Every review kind reads active
+decisions alone, so the review queue's `owner_inactive` rows are the decisions counted
+here; a conflicted one counts once settling its conflict leaves it active.
 
 - **The worklist kind `decision_owner_inactive`** lists, to a writer of the namespace,
   one entry per person and namespace: the count in `open_count`, the oldest decision's
@@ -738,22 +739,48 @@ goes on.
 
 ### Restore
 
-`knowledge.restore` of a document restores, after the document, every decision the
+`knowledge.restore` of a document restores, after the document, the decisions the
 cascade retired from it alone within 14 days (`decision_lineage.restore_for_document`),
-counted in namespaces the caller may read: `decisions_restored` counts them, and
-`decisions_not_restored` says why the others stay (`expired`: retired more than 14 days
-ago; `replaced`: a newer row or another writer's holds the key, or a person deleted,
-blacklisted or redacted its text since). A restore that fails counts in neither, notes
-the degradation `decisions_deferred`, and the worker revives the row within the window
-(R3). An earlier incarnation's edge restores nothing, and a privacy-marked edge is
-never restored. A decision restored on its own (`memory.restore`) while its document is
-gone is kept with `kept_by = restored`.
+those in namespaces the caller may not read included, and counts those in namespaces it
+may read: `decisions_restored` counts them, and `decisions_not_restored` says why the
+others stay (`expired`: retired more than 14 days ago; `replaced`: a newer row or
+another writer's holds the key, or a person deleted, blacklisted or redacted its text
+since). A decision whose row carries a [removal entry](labels.md#reading-labelled-rows)
+the caller does not hold counts `replaced`, as a key with no row: neither its writer
+record nor memory.restore, which reads the key under the same scope and would restore
+none of it, is read for it, and the worker revives it later (R3). A restore that fails
+counts in neither, notes the degradation `decisions_deferred`, and the worker revives
+the row within the window (R3). An earlier incarnation's edge restores nothing, and a
+privacy-marked edge is never restored. A decision restored on its own (`memory.restore`)
+while its document is gone is kept with `kept_by = restored`.
 
 `knowledge.inspect` `decisions_of` previews what removing up to 50 addresses would do:
 per address, the served decisions mined from it alone that a removal would retire or
 delete (`decisions_unfrozen`) and those it would keep (`decisions_frozen`). The
 namespace report's `cascade` and `knowledge.source.inspect`'s `cascade` and `decisions`
 count the cascade's edges by state.
+
+The preview, the source and legal hold previews that share it, and the deleted document
+list's `decisions_retired`, `decisions_restorable`, `decisions_restorable_until` and
+`decisions_restorable_ids` count a decision only in a namespace the caller may read, and
+only when the caller is served its row: a row that carries a
+[removal entry](labels.md#reading-labelled-rows) the caller does not hold counts as a
+key with no row (`decision_lineage._admitted_heads`), so no read after the heads asks
+for it. The other documents that keep a decision live are read under the caller's label
+condition too (`document_state.admitted_head_facts`): a document the caller's labels
+hide reads as an address with no row. A withheld copy counts as stored and keeps its
+decision live, as the cascade keeps it. Both reads, and the heads read of
+`knowledge.restore` above, take a row before it is judged, so in each of these calls
+that reads decision heads the caller's scope and the org decide before the read whether
+the request holds its store figures back
+([reading labelled rows](labels.md#reading-labelled-rows)). A count therefore says what
+the removal does as far as the documents the caller's labels admit tell: a decision that
+a document the caller's labels hide keeps live counts as one the removal retires or
+deletes, while the cascade keeps it. That happens only while the decision's row lacks a
+removal entry that document carries, as after the document gained it since the decision
+was last mined ([mined decisions](labels.md#mined-decisions)): a decision carries the
+removal entries of the documents it is mined from, so the caller's labels otherwise hide
+the decision too.
 
 ### Metrics
 
@@ -892,12 +919,21 @@ answers a platform admin alone.
 `document_removals.privacy_remove` writes the records first, then a tombstone for each
 live document through the document funnel (`knowledge.bulk_delete`'s path, review route
 `internal:privacy-removal`, which no review policy refuses), so a removal that stops
-between the two leaves a record the purge finds. Under the Postgres authority the removal
+between the two leaves a record the purge finds. The delete is handed the version the
+removal read of each address, the one its record holds (`removed_version`), and
+tombstones an address only at that version, under either authority: when the delete finds
+an address at another version under the sources' claims, written or deleted after the
+removal read it, it deletes and records nothing of its page and the removal answers the
+409 of a moved head (`HeadMoved`). The records written stay `removed`, each naming the
+document its removal read: at an address whose head is another document by then, the
+purge deletes only the versions below that head's revision (below); the removal's caller
+asks again and decides on what the address holds then. The purge's repair hands its
+delete the version it read in the same way. Under the Postgres authority the removal
 first asks, in the read a list delete uses, whether an address of the call (one it was
 given, or the summary's address of a recording's transcript it was given) has a head
 above the row it read of it, or a head and no row. With one, the whole call is refused
-with 409 (`HeadUnpublished`, or `HeadMoved` for a head a write committed since that
-read) before it writes a record, a tombstone or an audit row ([storage
+with 409 (`HeadUnpublished`, or `HeadMoved` for a head a write committed since that read)
+before it writes a record, a tombstone or an audit row ([storage
 authority](storage-authority.md#knowledge-documents)). It writes one
 `knowledge.document.removed` or `knowledge.document.deferred` audit row per document,
 naming it by `address_hmac`, a hash of its address keyed by the root secret, never by
@@ -1197,8 +1233,11 @@ restores as any deleted one.
 ## A decision's version and digests
 
 `server/memory/app/decision_targets.py` is the one read of a decision key's state
-(`key_states`). It is the system's view, read over the whole namespace, and is never
-served as it is.
+(`key_states`). It is the system's view, read over the whole namespace unless a caller's
+read scope is given, and is never served as it is. A read scope bounds the rows, and so
+liveness, the departure, the successor, the last user, whether a team row is live and the
+versions the fingerprint covers. The key's records (the ordinal, the digests, the stage,
+`success`, and whether the history holds the key) are read whoever wrote them.
 
 | Field          | Meaning                                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1227,6 +1266,21 @@ A caller is served a decision's text (`reader_view`) only when it holds the view
 the namespace, a decision row at the key lies in its read scope, and the identity that
 wrote the record served lies in that scope too: a key's one active record may be another
 identity's than the row the reader holds, and no older text is served in its place.
+
+How a decision left and which decision superseded it come from the rows the caller reads.
+A document's Rests on list and a write's `decisions` warnings read them with
+`reader_states`: in a namespace where the caller holds the viewer role, the rows of its
+read scope that its label scope admits, under the request's per-item limits. A write
+judges whether a decision it names is live over the whole namespace's rows, its writer's
+among them (`resolve_refs`). When none of the writer's rows is live, it stores and answers
+`not_live` with the departure of those rows alone (`key_states` under the writer's scope)
+when one of them was ever live; otherwise `unknown`. Under a narrowed scope the
+namespace's read looks up no successor, which no answer takes: the writer's state, its
+successor included, is read over its own rows. The Rests on list words that stored
+departure only when the reader's own state names none. Another user's or session's row at
+the key, or a row the caller's labels leave out, changes neither the departure nor the
+successor, nor whether the successor's key is read. A scope that does not resolve, or a
+namespace without the grant, reads no state.
 
 Two reads find what changed in a namespace at the cost of its change rate, whatever number
 of its keys a caller follows:
@@ -1288,14 +1342,19 @@ When a call changes a decision (a key it superseded, its own key when the claims
 moved, or the outcome digest on `decision.outcome`), the answer names the documents that
 rest on it (`server/knowledge/app/resting_documents.py`): one prefix read of
 `loom.document_link_targets` for the keys, up to 1,000 documents in (namespace,
-source_uri) order; of those, the ones `link_targets.readable` lets the caller know of;
-then their heads (`link_targets.document_heads`, no title or text, following the
+source_uri) order; of those, the ones `link_targets.readable_rows` lets the caller know
+of; then their heads (`link_targets.document_heads`, no title or text, following the
 Postgres document authority), which decide the live ones and the count; then the titles
 of the ones listed, at most 20, and, where a field class is hidden from the request, the
-item values those titles are masked by. A listed document the titles read no longer finds
-is named by its source_uri, so the list and the count agree. A readable document past the
-first 1,000 is neither listed nor counted. `memory.backlinks` answers the same list for a
-decision key, up to its `limit`.
+item values those titles are masked by. The checks of `readable_rows` and their
+withheld-copies reads count in no part of the request (`item_links_read.uncounted`) and
+keep what a check notes only for a namespace with a document kept, so a document the
+caller may not read changes none of those checks' figures, no audit row and no recorded
+check. The prefix read (`document_links.resting_pages`) is counted work over the edges of
+every document, one the caller may not read too. A listed document the titles read no
+longer finds is named by its source_uri, so the list and the count agree. A readable
+document past the first 1,000 is neither listed nor counted. `memory.backlinks` answers
+the same list for a decision key, up to its `limit`.
 
 A call that revises its own key's claims stores them with the record, so the same call
 sent again after a later step failed finds them stored and names none of the documents
@@ -1430,12 +1489,27 @@ runs the revision migration (`decision_gates.revision_ready`), it stamps the rec
 (`records.held_decision_record_history`) with sequential consistency before the row
 write, which adds no record, so a read that fails writes nothing. A build before it
 writes a record with no revision, or with the revision of the record it replaces, so no
-key holds a stamp beside such a build. Nothing serializes two writes at one key, since
-`decision.record` takes no lease per key: two that read the same ordinal both stamp it
-plus one, so two records share a revision and the key's revision rises by one for both.
-Its readers stay right: the second write still moves the newest record version, which the
-key's state fingerprint holds, and a document's decision mark is decided by the claims
-and outcome digests (`decision_marks.classify`), not by the revision.
+key holds a stamp beside such a build. The write holds the key's record lock
+(`records.decision_record_lock`) from that read through the record write, so two writes at
+one key stamp successive ordinals; a review that names a version holds the lock through
+its confirmation, and its write runs inside it. No reader needs a revision to be unique:
+every write moves the newest record version, which the key's state fingerprint holds, and
+a document's decision mark is decided by the claims and outcome digests
+(`decision_marks.classify`), not by the revision. A value the write keeps from a stored
+record that its field refuses, such as a `confidence` that is no finite number, is left
+out where the version's record is composed, before a tag is built from it
+(`decisions.restated`): a value of the record an outcome or a correction replaces, of the
+proposal an accept writes, of the record a narrowing copies (`copy_version`) and of the
+current record a version a source states takes its scope from, as the current version, a
+history one or a proposal. The version stores that field `absent` and the record it
+supersedes keeps the value, so the write answers no refusal for a field its caller did not
+send, and a row whose write builds a success, failure or category tag (`decision.record`,
+`decision.outcome`, a version a source states) carries none of a value its record leaves
+out; a correction, an accept and a narrowing's copy keep those tags of the row they read.
+A value the write sets itself is judged as a record write's, before the row is written
+(`decisions.check_values`), so one a field refuses stores neither row nor record. A
+history version's record is checked before the version said before it is closed, so a
+refused one closes none.
 
 The extractor calls `handle_decision_record` with an internal `people` keyword, never a
 wire field: it stores the people its quotes passed as given, with no evidence check or
@@ -1476,18 +1550,23 @@ emptied required field is written `absent`. A change that would leave the key tw
 records is refused, and a call that sets a status lands whole or leaves every record: its
 insert lands only while every record still stands at the version read, judged in that one
 statement, so a swap of the active record never lands half over a write that landed
-before it. ClickHouse holds no lock of the key, so a writer that takes none, such as
-`decision.record`, can still land inside the statement, as it can between two writes of
-its own; a caller that sets a status serialises its writes of the key. Under the Postgres
+before it. ClickHouse holds no lock of the key and the rewrite takes none, so another
+write of the key can still land inside the statement unless the caller holds that write's
+lock; a caller that sets a status serialises its writes of the key. Under the Postgres
 memory authority the key's held head and the pending `record.publish` rows of the records
 are rewritten first, under the key's record lock, and a record the authority holds at
 another version than the one read, or one made active while the head is a record the call
 leaves, is left for its caller to read again; a record made active on a key that holds no
-head becomes its head. `decision_sources.stamp_versions` empties the quotes that support
-only some versions (a quote naming no version supports its edge's versions, or the key's
-active record on an edge that names none) and, on an edge left with no quote or supporting
-no other version, the speaker and its person keys; an edge the stamp would not change is not
-rewritten.
+head becomes its head. In either form a value a change brings is judged as a write's, and
+one the stored record already holds that its field refuses is carried, not refused: a field
+row that holds it is written again as stored, and with no field row the value is written
+`absent` and null in the record's JSON, so one such value never leaves a key's records
+unwritten. The JSON a record write or a rewrite stores holds an infinity or a NaN as its
+text, which keeps it text ClickHouse's JSON functions read.
+`decision_sources.stamp_versions` empties the quotes that support only some versions (a
+quote naming no version supports its edge's versions, or the key's active record on an edge
+that names none) and, on an edge left with no quote or supporting no other version, the
+speaker and its person keys; an edge the stamp would not change is not rewritten.
 
 A writer settles a key's pending proposal with `decision.review`
 (`server/memory/app/decision_review.py`), under the decision's review lease, and only
@@ -1588,7 +1667,8 @@ neither refreshed nor given a change.
    judged since the search defers the candidate, and so does a busy lease. So does a
    stored edge of this document that a fresh edge never replaces (refused, erasure-stamped
    or kept), before anything is written. A history version or a proposal whose record the
-   blacklist refuses is refused as its current version's memory row would be, before
+   blacklist refuses is refused as its current version's memory row would be, and one
+   whose record holds a value a field refuses as that version's record would be, before
    anything is written. A history version lands only once the version said before it is
    closed at its said time, over the version read. The edge is written last, with the
    check flags a mined edge of its origin gets, found in the record it supports, and read
@@ -1662,38 +1742,48 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   decision never merges into a decision of the whole namespace or of another list origin.
   It is joined to no decision of another scope by a link either (`link_scopes`): a link
   would name it to readers its list does not admit.
-- **Collisions.** A decision moved between the namespace and its mirror keeps its key. A
-  new decision whose key the namespace's other store holds (the mirror for a decision of
-  the whole namespace, the namespace for a per-item one) takes the key with `~s` and 8 hex
-  of its scope's digest, from the extractor and from `decision.record` alike, so the
-  namespace and the key name one decision. The extractor reports, links and later
-  reconciles the decision under the key it was recorded at. A key that holds the writer's
-  live decision is a revision of it and keeps its key, and so is a `~s` key that holds
-  one, even once the other store no longer holds the plain key, so one statement of one
-  scope stays one decision. With no live decision at the plain key,
+- **Collisions.** A per-item decision's key carries its list origin's digest (`item_key`),
+  and so does a narrowed one's once every live server writes a narrowing's key forms: a
+  narrowing derives it from the namespace decision's key (`under_origin`,
+  [narrowing a source](#narrowing-a-source)), for a part it copies and for a decision it
+  moves whole with its memory id alike, but for a move begun before then, which goes on at
+  the decision's own key, and a split begun before then, which goes on from its copy after
+  the decision's whole key (`after_key`). Before then a narrowing, as an earlier build's,
+  moves a decision whole under its own key and copies a part at a key with a second
+  suffix, so a mirror may hold decisions at keys of the whole namespace and such copies
+  (rolling-upgrade rule 1124), but for a move and a split begun once every live server
+  wrote those forms, which go on at the keys they began at if that stops holding. A new
+  decision of the whole namespace, from the extractor
+  or from `decision.record`, takes the key it derives with no read of a mirror's
+  decisions: the key a writer is answered says nothing of what a mirror holds, which the
+  mirror's item lists may refuse that writer, and so it may share its key with such a
+  mirror decision.
+  A widening moves a kept decision from the mirror into the namespace with its key
+  ([path changes](#path-changes)), so the namespace may hold a per-item key. A new
+  per-item decision whose key the namespace holds takes the key with `~s` and 8 hex of its
+  scope's digest (`decision_scope.disambiguated`), so the namespace and the key name one
+  decision. The extractor reports, links and later reconciles the decision under the key
+  it was recorded at. A key that holds the writer's live decision is a revision of it and
+  keeps its key, and so is a `~s` key that holds one, even once the namespace no longer
+  holds the plain key, so one statement of one scope stays one decision: a per-item one,
+  and one of the whole namespace that an earlier build recorded at a `~s` key while a
+  mirror held the plain key. With no live decision at the plain key,
   `decision_scope_keys.recorded_key` reads, side by side, the `~s` key in the decision's
-  own store and the plain key in each other store (`other_stores`): every mirror the
-  namespace has had, written `deleted` or not, for a decision of the whole namespace,
-  after one read of the mirror registry, and the namespace for a per-item one. A
-  namespace that never had a mirror holds no `~s` key, and its keys are read no further.
+  own store and, for a per-item decision, the plain key in the namespace; for a decision
+  of the whole namespace it reads only the namespace's own `~s` key, and only once the
+  namespace has had a mirror (`may_be_disambiguated`, one read of the mirror registry).
   The extractor finds such a decision before it places a candidate
   (`decision_scope_keys.revised_keys`): one keyed read per window of both keys of each
   candidate the support check keeps whose key the document holds no row at and no
   earlier window read, whatever the run may read, as that record write reads them, and
-  none in a namespace that never had a mirror, which a run reads once. A
+  none for a decision of the whole namespace of a namespace that never had a mirror. A
   candidate whose `~s` key holds a live decision of its scope, and whose plain key holds
   none, is placed and reconciled at the `~s` key, so a frozen or another writer's
   decision there is compared as a stored row, never revised blind. A run that cannot
   read the keys stops before it keeps the window's candidates, and writes and retires
-  nothing. A `~s` key in a `decision.record` answer tells its writer that the namespace's
-  other store holds a decision at the plain key. Decisions move both ways with their keys:
-  a widening moves a kept decision from the mirror into the namespace
-  ([path changes](#path-changes)), and a narrowing moves into the mirror, whole, with its
-  memory id, a kept decision whose every version the source's items alone support
-  ([narrowing a source](#narrowing-a-source)). Every other key in a mirror carries its
-  list origin's digest, so a mirror holds a key of the whole namespace only for a decision
-  a narrowing moved there, and a `~s` key in a `decision.record` answer then tells its
-  writer that the mirror holds a decision at the plain key.
+  nothing. A per-item decision is the extractor's alone (`scope` is no wire field), so a
+  `decision.record` answer names a `~s` key only for a decision of the whole namespace an
+  earlier build recorded there.
 - **Labels.** The decision is written under the mining identity and labelled for the
   mirror (`labels.derive_label` with the mirror as its target), with no item entry and no
   item set: the leg answers no request. Who reads it is the current list of its item, at
@@ -1769,12 +1859,16 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   `decision.precedents` once the answer is cut to its `top_k` (`Admission.note_served`),
   on the `search.query` memory section for each decision the fold admits, and on the other
   reads for each decision their check admits (`decision_mirror.admit`), a list's or a
-  timeline's before the answer is cut, as a search notes the copies it ranked. A
-  later write of the reader is then attributed to that item (`labels.item_evidence`), so
-  it is kept for its writer or stored for the readers every item's list admits, never for
-  a reader of the namespace that list leaves out. The item alone is noted: noted as a
-  namespace, the mirror would stand in place of the namespaces a `decision.precedents`
-  answer names in the run's record (`run_reads.served_names`).
+  timeline's before the answer is cut, as a search notes the copies it ranked. A links
+  read resolves the decisions that assert its rows before its owner check drops some of
+  them, and keeps rows its answer need not serve, so its check notes nothing: its answer
+  notes each decision it serves by the item the decision's row carries
+  (`item_links_read.ServedRow`). A later write of the reader is then attributed to that
+  item (`labels.item_evidence`), so it is kept for its writer or stored for the readers
+  every item's list admits, never for a reader of the namespace that list leaves out. The
+  item alone is noted: noted as a namespace, the mirror would stand in place of the
+  namespaces a `decision.precedents` answer names in the run's record
+  (`run_reads.served_names`).
 - **Run records.** A run is read by every viewer of the namespace, so its record names no
   per-item decision the namespace does not hold. `run.begin` and `run.complete` leave such
   a key out of the run's row, its report, its reflection and the audit row, whoever the
@@ -1803,14 +1897,20 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   figures (`event_args.request_work_columns`): no statement count, rows, bytes, time or
   refusal of its ClickHouse or Postgres statements and no wait for a pooled connection,
   since an admin of the namespace reads the row through `erasure.export`. So a refused or
-  orphaned decision leaves the answer exactly as a key nobody holds leaves it. A request
-  cut to an audience, a request of no per-item scope and a failed read admit none, and a
-  list or timeline reads none of the mirror for the first two (`decision_mirror.read_leg`
-  prepares the plan before it reads), so their answer is the same whatever the mirror
-  holds. A failed read of the plan, or of its check, fails a list that folds (503), whose
-  pages would skip what it did not read; a timeline then serves the collection's events
-  alone and names `item_decisions_dropped` in `degraded`, and a list that only counts
-  serves its page with no count in `applied`.
+  orphaned decision leaves the answer exactly as a key nobody holds leaves it. In place
+  of those figures the row holds `store_parts_withheld = "true"`, and `cost.summary`
+  counts the CPU of the request's statements, which carry its call tag alone, only for an
+  org admin (`usage_measures.compute_sql`), since the org's viewers read compute. That the
+  org admin still reads it is accepted: they own the org's bill, so their compute totals
+  must add up to what the org spends, and a held call's CPU seconds tell them no more
+  than the response time of their own call, the residual a held request already leaves.
+  A request cut to an audience, a request of no per-item scope and a failed read admit
+  none, and a list or timeline reads none of the mirror for the first two
+  (`decision_mirror.read_leg` prepares the plan before it reads), so their answer is the
+  same whatever the mirror holds. A failed read of the plan, or of its check, fails a
+  list that folds (503), whose pages would skip what it did not read; a timeline then
+  serves the collection's events alone and names `item_decisions_dropped` in `degraded`,
+  and a list that only counts serves its page with no count in `applied`.
 - **Words of the item alone.** A decision is served with the words of the item it governs
   from, the one document its check admitted the caller to, as a search hit is
   (`decision_mirror.said_in_item`): `memory.get` and `memory.get_by_id` serve its outcome
@@ -2075,20 +2175,24 @@ what an earlier one left.
   one left with no copy then is named `later`. While the namespace holds no head of the
   key but still a history of it, a history left by a removed copy whose delete still
   runs, the key is `busy`: the version copy would take those versions for copied.
-  Otherwise it writes the target first: every extractor record of the key with its record
-  id, status, validity and field rows, the record's `scope` and `origin_item` emptied
-  (`records.copy_records`; under the Postgres authority the key's record lock is taken in
-  both namespaces, the head copied as the target's head and the copies sent through a
-  held `record.publish` job, and a key a job still owes ClickHouse a row of waits, a
-  history version the authority has not published yet included); every memory version as
-  stored, with its memory id, key, version, trace and expiry reason, through
-  `inserts.insert_memory_versions`, one at a time; the search documents and a long
-  value's chunks through the paths that write their index copies; the proposals, their
-  record JSON restamped as the records'; the review records, lexical statistics,
-  reinforcement row, pending re-derivations and reference rows; and last the edges, with
-  `scope` emptied and `doc_namespace` kept. Each of those last copies is an
-  `INSERT ... SELECT` that reads its rows in an inner query and is counted first: one
-  that writes fewer rows than the count stops the move (`failed`) before the edges. Then
+  Otherwise it writes the target first: every memory version as stored, with its memory
+  id, key, version, trace and expiry reason, through `inserts.insert_memory_versions`, one
+  at a time; the search documents and a long value's chunks through the paths that write
+  their index copies; the proposals, their record JSON restamped as the records' are; the
+  review records, lexical statistics, reinforcement row, pending re-derivations and
+  reference rows; the edges, with `scope` emptied and `doc_namespace` kept; and last every
+  extractor record of the key with its record id, status, validity and field rows, the
+  record's `scope` and `origin_item` emptied (`records.copy_records`; under the Postgres
+  authority the key's record lock is taken in both namespaces, the head copied as the
+  target's head and the copies sent through a held `record.publish` job). The records'
+  checks run before anything is written (`records.check_copy`): another active record at
+  the key refuses the move, and a key a job still owes ClickHouse a record row of waits,
+  as one whose history holds a version the authority has not published yet does before its
+  first version is written. The records go last so that a move stopped partway holds none
+  at the target: an older build takes records that state a part's versions at their times
+  for its own copy of that part (rolling-upgrade rule 1124). Each keyed copy is an
+  `INSERT ... SELECT` that reads its rows in an inner query and is counted first: one that
+  writes fewer rows than the count stops the move (`failed`) before the edges. Then
   the lineage link set is sent under the decision's owner in the namespace, with the
   scope links it held. Only for a key whose set was sent (else `busy`) the decision purge
   removes every row of the key from the mirror with cause `moved`, which also erases the
@@ -2110,21 +2214,52 @@ what an earlier one left.
   assignment's `degraded`.
 - **Copies left behind.** A move that stops after its copy began and before the mirror's
   deletes ran removes, under the same leases, what it copied: the decision purge of the
-  namespace's rows of the key that carry a memory id or record id the mirror's rows of
-  the key hold, which no other decision's rows do, or a live or kept edge under the
-  mirror head's memory id, which a removal whose rows went leaves until its edges are
-  written `deleted`. A head in the namespace past the mirror's version, a write made
-  there since the copy, keeps its rows. A link another decision holds to the copy names
-  the decision at its mirror address again, where it stays. The removal is purged again
-  while it is not confirmed, as the mirror's purge is. A widening also looks for such a
-  copy of a decision that stays in the mirror (one about to retire, one a person deleted,
-  one another source also supports, one whose items all left) and removes it under the
-  decision's review lease, so no copy a move is still writing is taken for one. A
-  decision whose copy is not removed by the end of the widening (its removal unconfirmed,
-  or its lease busy) does not retire yet, since the retire drops the edges by which the
-  next widening finds the copy, and is named `purging`. A key with no row in the mirror
-  whose namespace edges have no head beside them is such a removal, finished there, never
-  a landed move.
+  namespace's rows of the key that carry a memory id or record id the mirror's rows of the
+  key hold, which no other decision's rows do, or a live or kept edge under a memory id
+  the mirror's key held, which a removal whose rows went leaves until its edges are
+  written `deleted`. A head in the namespace is the copy's only under a memory id the
+  mirror's key held, the decision's or an earlier incarnation's, at a version the mirror
+  holds of the key: a copy keeps both and every other write draws them afresh, and the two
+  stores' stamps say nothing of which write came last. Any other head is a write made
+  there since the copy, which keeps its rows; where it finds only the copy's edges, the
+  removal writes those `deleted` and purges nothing, since the purge would take that
+  write's rows. A key that holds other decisions' history, records or edges with no row of
+  theirs is purged whole instead (`decision_moves.purge_left`), with what the decision's
+  own earlier move left there, and only while it holds no head but the copy that move
+  made: under the review lease of every memory id the key's versions and edges carry, so a
+  removal of theirs that runs keeps the key; the rows those ids name in every table a
+  delete by id takes go too, all but those of an id a row of the namespace at another key
+  holds, or under Postgres a head the authority holds there, whose decision keeps them. An
+  id whose head stands at the purged key, the copy the decision's own move made, goes with
+  the key whatever another key holds of it, in both storage modes, and under Postgres its
+  delete by (namespace, id) takes its head at every key: the narrowing removes every key
+  holding the decision's rows together (below), so no move goes on at one of them
+  meanwhile. The purge is confirmed only once none is left;
+  each link another decision holds to the key is dropped, and the key stays `busy` while
+  one still names it or its holders cannot be read, since the decision moved there next
+  would be named by it. Such leftovers are no live decision's: a removal not confirmed
+  leaves them, so does a memory retention window, which deletes a key's rows and versions
+  but no record or edge, and so does an edge a document's new copy repointed after a
+  removal confirmed. A decision's records with no version beside them are no write still
+  running, though a decision's record names no memory id whose lease would hold it: a move
+  writes a decision's records last, after its versions, and every other writer of the
+  mirror writes a decision's row before its record. A copy stopped partway, whose newest
+  row is an earlier
+  incarnation's since the versions copy oldest first, is the copy's, removed, and a repeat
+  of the move goes on over it. A link another decision holds to the copy names the
+  decision at its mirror address again, where it stays. The removal is purged again while
+  it is not confirmed, as the mirror's purge is. A widening also looks for such a copy of
+  a decision that stays in the mirror (one about to retire, one a person deleted, one
+  another source also supports, one whose items all left) and removes it under the
+  decision's review lease, so no copy a move is still writing is taken for one. A decision
+  whose copy is not removed by the end of the widening (its removal unconfirmed, or its
+  lease busy) does not retire yet, since the retire drops the edges by which the next
+  widening finds the copy, and is named `purging`. A key with no row in the mirror whose
+  namespace edges have no head beside them is such a removal, finished there, never a
+  landed move; one whose head there is under another memory id than those edges' is a
+  write made there since, which keeps the key: the decision's edges there alone are
+  written `deleted`, and the move is `gone` (`purging` while one rewritten since its read
+  is left).
 - **Budget.** A widening starts retires and moves for 20 seconds (`SWITCH_BUDGET_S`) and
   names the rest `later` in its `left`, so an assignment's call does not wait for every
   decision of a large source; the next assignment moves them.
@@ -2133,10 +2268,21 @@ what an earlier one left.
   it since its copy, and a review record only where the namespace holds none of its id;
   the other copies land on the rows they wrote, as their tables keep one row a key and
   version or drop an insert of a block they hold. Only a key whose mirror row is gone is
-  recognised by its edges, which are copied last, in one statement: a namespace that
-  holds its head and a live or kept edge of the key under a memory id the mirror's edges
-  of the key name holds the whole copy, so the key is only purged from the mirror
-  again.
+  recognised by its edges, copied after every row in one statement, and its records,
+  copied last: a namespace that holds a live or kept edge of the key under a memory id the
+  mirror's edges of the key name, its head under one of those ids, and records holds the
+  whole copy, so the key is only purged from the mirror again; so does one with no
+  record when the mirror's key holds no record in any version and none of the copy's
+  edges, in any state, names one (`record_ids`), as for a decision with none, whose move
+  copies none. One with that head and edges and no record while the mirror's key still
+  holds records, or one of its edges names one, is a move stopped before its records
+  whose source went since by another hand (its own purge runs only once the records
+  landed): it is removed at the head's version, and the key is `purging` until that is
+  confirmed. An edge names records only once a placement pins it, so a decision no other
+  document was placed onto, such as one only the document it was mined from states, has
+  edges that name none: its copy stopped before its records, whose source's records a
+  purge took with its rows, reads as one of a decision with none and is kept, by choice,
+  since a copy is deleted only where the stores show what it lacks.
 - **What each table becomes.** `decision_moves.MOVE_TABLES` classes every table the
   decision purge deletes from as `copied`, `rederived` (the vector and chunk index copies,
   written with the copied rows) or `dropped` (caches, conflict rows, the Postgres follower
@@ -2191,64 +2337,211 @@ reader still reads, so it is split by version rather than moved whole.
   address its copy takes in the mirror (its address with the source's id): that copy,
   which carries its list, is sent after the switch, so no two items merge.
 - **The mirror's decisions.** Each list origin's part becomes a new decision of the mirror
-  at the collection decision's key under the part's list origin
-  (`decision_scope.under_origin`, then `decision_scope_keys.recorded_key`), which no
-  version's text changes. Its versions are written oldest first through the extractor's
-  write (`decision.copy_version`), with `scope` and `origin_item` the address of the part's
-  item in the mirror, which the per-item read admits the decision through, and the
-  decision's pin, the first under a key the mirror does not hold (`absent`) and each next
-  one at the previous one's hash. The decision's review records follow (`decision_moves`
-  store `copy_reviews`), each whole so that withdraws and clears fold on the copy as on
-  the decision, but with its reason and note kept only when the content it was made on
-  and the content it left are both the text of the part's versions: a person's words
-  about a version of another part, or one that stays, never reach the part's readers.
-  Then comes the attestation they project (`decision_review.project_copied`), and last
-  the part's edges with the copies' record ids; an edge that names only versions the
-  copy does not hold (a proposal's) is not copied, a copied edge keeps no quote of such
-  a version, which would read as a quote of the copy's active version, and a copy whose
-  review records were written short gets no edge, so it never reads as whole. A repeat
-  reads the copy an earlier run left: when it holds the part's first versions in order
-  (said at the same time, stating the same texts), cut off partway or outgrown by a
-  version its item supports since, the repeat writes the rest over the copy's served
-  hash, then the review records and every edge that names other versions than it should.
-  A copy that holds the part's edges, which go last, and a version said when each of the
-  part's versions was is whole: the repeat copies only the review records it lacks. So a
-  settle cut before it dropped the source's edges, after it purged versions whose copies
-  stay or stripped versions whose copies keep their words, is finished by the next run.
-  The mining of the item's copy derives the same key when the copy's list names no
-  origin, so a split run after the copies retired (an owed one, below) can find there the
-  decision the mirror mined from that copy, with its edge and no copy of the part, served
-  or retired by the cascade, which keeps its records and turns its edges `retired`: the
-  part's decision is then at that key disambiguated by the part's scope
-  (`decision_scope.disambiguated`), beside the mined one, which only the item's list reads
-  too. While the key under the part's list origin holds no copy of the part, the
-  disambiguated key is the part's once it holds anything, so every later run finds the
-  copy there, whatever mining did to the mined decision since: withdrew it or dropped its
-  edge. A key the mirror holds otherwise leaves the decision as it is, named `refused`.
+  at the collection decision's key under the part's list origin, which no version's text
+  changes: its base key with the digest (`decision_scope.under_origin`) once every live
+  server writes that form (`decision_gates.narrowing_keys_ready`), and before then the
+  whole key with the digest after it (`decision_scope.after_key`), as an older build
+  copies it (the two are one key for a key with no suffix); then
+  `decision_scope_keys.recorded_key`. A per-item decision a widening moved into the
+  collection, narrowed back to its own list origin, derives its own key, which the
+  collection holds, so its part's copy goes at that key disambiguated by the part's scope.
+  Its versions are written oldest first through the extractor's write
+  (`decision.copy_version`), with `scope` and `origin_item` the address of the part's item
+  in the mirror, which the per-item read admits the decision through, and the decision's
+  pin, the first under a key the mirror does not hold (`absent`) and each next one at the
+  previous one's hash. The decision's review records follow (`decision_moves` store
+  `copy_reviews`), each whole so that withdraws and clears fold on the copy as on the
+  decision, but with its reason and note kept only when the content it was made on and the
+  content it left are both the text of the part's versions: a person's words about a
+  version of another part, or one that stays, never reach the part's readers. Then comes
+  the attestation they project (`decision_review.project_copied`), and last the part's
+  edges with the copies' record ids; an edge that names only versions the copy does not
+  hold (a proposal's) is not copied, a copied edge keeps no quote of such a version, which
+  would read as a quote of the copy's active version, and a copy whose review records were
+  written short gets no edge, so it never reads as whole. A repeat reads the copy an
+  earlier run left: when it holds the part's first versions in order (said at the same
+  time, stating the same texts), cut off partway or outgrown by a version its item
+  supports since, the repeat writes the rest over the copy's served hash, then the review
+  records and every edge that names other versions than it should. A copy that holds the
+  part's edges, which go last, and a version said when each of the part's versions was is
+  whole: the repeat copies only the review records it lacks. So a settle cut before it
+  dropped the source's edges, after it purged versions whose copies stay or stripped
+  versions whose copies keep their words, is finished by the next run. A split begun at
+  the other key form, before or after the mark changed, goes on from its copy there (rule
+  1124). A copy is judged by the records its key holds alone: a copy that holds records,
+  at either form, is taken before a row no record states, and such a row at the form the
+  mark names before one at the other. A key, in either form, may serve a row whose text
+  no record ClickHouse holds there states: a mining and a copy each write a row before
+  its record (`_write_decision`, for every version), and under Postgres a record whose
+  send to ClickHouse failed lands later, with the publish loop. Under ClickHouse alone a
+  record write lands or fails at once, so such a row stating the version the copy writes
+  next, at the key of a decision no widening moved into the collection, is the copy's
+  own, cut off between its row and its record: the next run writes that version again
+  over it, with its record, and goes on. A copy that holds a record of each of the
+  part's versions writes no version, so it takes the review records it lacks and its
+  edges whatever its head states. Otherwise nothing is written there, and the decision
+  is left `unrecorded`, with no review record copied onto the row's id and no version
+  copied twice, while the row may be another's (`decision_narrowing._waits`): it states
+  no text of the version the copy writes next (a mining's revision, an edit or a
+  redaction of the copy); or the key holds no record and the collection's decision cites
+  the mirror, as one a widening moved into it does, so a mining of the item's copy,
+  whose first row cites the mirror as the copy's would, may state the part's own text
+  and is said at the item's time, as the part's version was, cannot be told from the
+  copy; or, under Postgres, a record the authority holds at the key and ClickHouse lacks
+  states it (`kind_records`), a copy whose send is pending. A row that names a document
+  of the mirror otherwise is a mined decision, and the part goes beside it at once
+  (below). A row under any memory id the collection's key has held, which a move of the
+  decision whole stopped before its records leaves, is no copy: the move goes on from
+  it. A decision nothing stays of waits so too, before any writer's own edit is read,
+  rather than moving whole beside such a row at its keeping part's key, which may be a
+  copy an earlier run made of that part (below), unless that copy is whole, which takes
+  only the review records it lacks. The retirement worker counts the decisions so left
+  (below), and no answer names them. Most such waits end on their own: a pending send
+  lands with the publish loop, and a mining cut off before its record is mined again at
+  the next pass, whose record, which takes no precondition, states the row when that
+  mining derives the same key. These do not: a mining's row whose record never lands,
+  its tries given up (`failures.GIVE_UP_PASSES`) or its next mining deriving another
+  key; a row that states none of the part's versions at a copy that is not whole; and
+  the first copy of a decision a widening moved into the collection whose record write
+  failed after its row. No column of the row can name the narrowing that wrote it
+  without a reader seeing it, so the run cannot take that last row for its own. Each
+  leaves its decision `unrecorded` at every run, readable to the whole collection, until
+  a mining of the mirror records a decision at that key. A switch of the source back to
+  be read by the whole collection ends the owed split, with its count, and leaves the
+  row: the widening moves back the mirror's decisions that hold an edge from the
+  source's documents, which none of these rows holds, and no token opens the mirror, so
+  a later narrowing of the source derives the same key and waits on that same row again.
+  The mining of the item's copy derives the
+  same key when the copy's list names no origin, so a split run after the copies
+  retired (an owed one, below) can find there, in either form, the decision the mirror
+  mined from that copy, served or retired by the cascade, which keeps its records and
+  turns its edges `retired`. It is never taken for a copy of the part, whatever its texts
+  and times (`decision_narrowing._mined`): it names a document of the mirror, by an edge
+  there that is not deleted or by its row's citation (`source_resource_id`), which a
+  mining writes with its first row, before its record and its edge, and holds no edge at a
+  document of the part; a part's edges are at the collection's documents, and a copy
+  writes those alone, last, so an edge at a document of the mirror never marks a copy. A
+  copy's rows cite what the collection decision's head cites, a document of the mirror for
+  a decision a widening moved into the collection: for that one the citation tells
+  nothing, and a key that holds no edge yet (a mining's first rows, or a copy stopped
+  before its edges) is judged by its texts and times. A decision mined at the key under
+  the part's list origin sends the part's copy beside it, to that key disambiguated by the
+  part's scope (`decision_scope.disambiguated`), which only the item's list reads too; one
+  mined at the other key form leaves the part at the key the run derives; and one at a key
+  the key lookup chose is never copied onto (`refused`). A key that holds no record and
+  serves no row but holds another decision's live or kept edges, as a removal whose rows
+  went leaves them, is taken as a mined decision's is: the part goes beside it. The key
+  the part is copied to that holds such edges (the key the lookup chose, or the key
+  beside when it holds them too) is purged whole first, as a keeper move purges the key
+  it moves to (`decision_narrowing._clear_edged`, `decision_moves.purge_left`), and the
+  part is copied there once that purge is confirmed and no link names the key, `busy`
+  until then: its edges would share those edges' sort key at a document both cite, and
+  nothing else removes them. While the key under the part's list origin holds no copy of
+  the part, the disambiguated key is the part's once it holds anything, so every later
+  run finds the copy there, whatever mining did to the mined decision since: withdrew it
+  or dropped its edge. Before a run copies a part, it removes what a move of the
+  decision whole (below) that an earlier run began left in the mirror, when the move
+  stopped and its copy's removal was not confirmed, at each key such a move writes that
+  no move of this run goes on at: the decision's own key, where every move begun before
+  the mark writes, the key under each part's list origin with that key disambiguated,
+  and every other key of the mirror that holds one of the decision's memory ids or
+  record ids, or a live or kept edge under such a memory id (`decision_moves` store
+  `keys_of_ids`, and under the Postgres authority each key it holds a head of such an id
+  at, which ClickHouse may not hold yet), as one under the list origin of a part that
+  has left the plan since, its item gone or no longer supporting the decision
+  (`decision_narrowing._moves_left`), whatever the run does next, a decision left
+  `edited` included. The keeper's keys are kept for its move (below) only while no other
+  key holds the decision's rows or edges: a removal takes the decision's rows by its
+  memory id, under Postgres its head at every key, so a move going on at one key while
+  another is removed would find a history with no head there, `busy` for good. Where
+  they stand at two keys, every one is removed and the move starts afresh. What the
+  mirror holds at a key is the decision's own when a memory id or a record id there is
+  one the collection's key holds, or a live or kept edge there is under such a memory
+  id, as a removal whose rows went leaves until its edges are written `deleted`. Each is
+  removed under the decision's review lease, as a move's copy left behind is
+  ([path changes](#path-changes), Copies left behind; `decision_moves.remove_moved`),
+  and no part is copied onto it. The decision is left `busy` while any of it is left,
+  and `refused` while a write made at its key since keeps it, those rows staying;
+  otherwise no row of the mirror keeps the decision's memory id while the collection
+  holds it. A key the mirror holds otherwise leaves the decision as it is, named
+  `refused`. A part's first copy waits (`busy`) while a decision's `restates` or
+  `revises` link names its key, or those links cannot be read
+  (`decision_lineage_links.key_named`): a purge there confirmed with a holder's set not
+  sent leaves such a link, which would name the copy.
 - **Nothing stays.** When no version stays, the part holding every version, the
-  originating item's first, keeps the decision's memory id and key: the other parts are
-  copied, then the decision moves whole ([path changes](#path-changes)). The move's
+  originating item's first, keeps the decision's memory id: the other parts are copied,
+  then the decision moves whole ([path changes](#path-changes)) to the decision's base key
+  with the part's list origin's digest (`under_origin`), so the mirror holds no key of the
+  whole collection ([per-item decisions](#per-item-decisions), Collisions). That is the
+  key a copy of the part takes, but for a per-item decision a widening moved into the
+  collection and narrowed back to its own list origin, which keeps its key while a copy of
+  its part goes beside it (above). It is that key disambiguated by the part's scope while
+  another decision holds it, in the mirror or in the collection. Until every live server
+  moves a decision there (`decision_gates.narrowing_keys_ready`), the decision moves under
+  its own key, as an older build moves it. A move an earlier run began goes on where it
+  wrote while no other decision holds that key, by its rows or its live or kept edges, and
+  the decision's rows stand at no other of those keys, whatever the mark: at the
+  decision's own key, beside the key, or under it (`decision_narrowing._keeper_key`, which
+  reads what the mirror holds there as before a part is copied). Where they stand at two,
+  both are removed first and the move starts afresh, as before a part is copied (above).
+  One at a key another decision took since goes where a new move goes: to
+  the decision's own key before the mark, else under the key while it is free, else beside
+  it. What such a move wrote at a key this one does not go on at, or at one another
+  decision holds too, is removed first, as before a part is copied (above). A key that
+  holds another decision's live or kept edges is taken, as one that holds its rows is: a
+  copy there would share those edges' sort key at a document both cite. No decision is
+  moved beside another decision's row: it is left `refused` while that decision's row
+  stands at the key, a tombstone too, read as the move itself reads the key. Where only
+  other decisions' history, records or live or kept edges are there, with no row, the key
+  is purged whole first (`decision_moves.purge_left`, as above), whatever else of the
+  decision's own is there, and the decision is left `busy` until that purge is confirmed
+  and no link names the key: nothing else may ever remove those leftovers once the removal
+  that left them is gone, or once a memory retention window took the rows and versions
+  and left the records and edges. A move to a key that holds none of the decision's rows
+  waits (`busy`) on every later run too while a link names the key or its holders cannot
+  be read (`decision_lineage_links.key_named`), since a purge confirmed there leaves the
+  key empty. What the decision's own move left elsewhere is removed before any of this. A
+  run narrows the decisions of one base key one after another: they derive the
+  same mirror keys for a part of one list origin, and a move judges the key it writes at
+  under its own decision's review lease alone, so two at once could both find the key
+  free.
+  Every memory version, a writer's own edit among them, every record, review record and
+  edge, and every row the decision's memory id or key names (`decision_moves.MOVE_TABLES`:
+  a change request, a code link, an event or instruction reference, a belief source, its
+  reinforcement and lexical statistics) goes with it, renamed to that key, and each
+  `restates` or `revises` link another decision holds to it names it there. The move's
   first step runs under the review lease its copy holds, so nothing mining writes before
   the copy goes with it: the decision is read again there, unchanged and with still no
-  version to stay, every proposal a document outside the part stated is deleted, and
-  then every edge of such a document is dropped in any state (the other parts', the other
-  sources', and one of the source's documents that supports no version), last, so a
-  delete that fails leaves every edge for the next run. With no such part,
-  or when an earlier run copied that part already (one whose settle then found no
-  version left to stay), every part is copied, that copy reused rather than made twice,
-  and the decision is purged from the collection, under its review lease and read again
-  there unchanged, as below. No part keeps the id then: moving the decision under it
-  would take memory versions that hold another part's text, whose redaction in place
-  runs as a mutation the move could copy before it applies. Either way, the other sources'
-  documents whose live edges went with the decision are asked to be mined again, as for
-  a retired one, once the move is done or the purge is confirmed, before the rows the
-  change queued for the decision end; a move stopped at its copy asks too, so the
-  decision left in the collection gets those edges back. One whose purge was not
-  confirmed asks nothing, since a mining beside that purge could write over the row it
-  deletes, and a later run may hold those edges no more (the move dropped them, or the
-  purge landed since): the run counts each such document (`Narrowed.unasked`, reported
-  as for a retire), and the decision may come back only at its next change. The switch's
-  own run leaves the decision `purging`, named in its `decisions_left`.
+  version to stay, every proposal a document outside the part stated is deleted, and then
+  every edge of such a document is dropped in any state (the other parts', the other
+  sources', and one of the source's documents that supports no version), last, so a delete
+  that fails leaves every edge for the next run. A move an earlier run stopped partway
+  goes on from the rows it left, which are never read as that part's copy
+  (`decision_narrowing._copied_before`): a copy is known by its records, which a move
+  writes last and which keep their ids, as a copied part's never do; its
+  copy, when the move stops before the collection's purge, is removed at the key it was
+  written at, and a link another decision holds to it names the decision in the collection
+  again. The key is read before the lease: a move refused there because another decision
+  took the key since leaves the decision `busy`, and the next run reads the key again.
+  With no such part, or when an earlier run copied that part already (one whose settle
+  then found no version left to stay), every part is copied, that copy reused rather than
+  made twice, and the decision is purged from the collection, under its review lease and
+  read again there unchanged, as below. No part keeps the id then: moving the decision
+  under it would take memory versions that hold another part's text, whose redaction in
+  place runs as a mutation the move could copy before it applies. Nor does a copy take a
+  row the decision's memory id or key names, or a link another decision holds to it: each
+  names the whole decision, never a version, so no part can be told it is about, and a
+  copy would show it to the readers of a part it may not speak of. The purge deletes them,
+  as a retired decision's purge does. Either way, the other sources' documents whose live
+  edges went with the decision are asked to be mined again, as for a retired one, once the
+  move is done or the purge is confirmed, before the rows the change queued for the
+  decision end; a move stopped at its copy asks too, so the decision left in the
+  collection gets those edges back. One whose purge was not confirmed asks nothing, since
+  a mining beside that purge could write over the row it deletes, and a later run may hold
+  those edges no more (the move dropped them, or the purge landed since): the run counts
+  each such document (`Narrowed.unasked`, reported as for a retire), and the decision may
+  come back only at its next change. The switch's own run leaves the decision `purging`,
+  named in its `decisions_left`.
 - **What stays.** Under the decision's review lease, with the decision read again and
   unchanged since its copies were made (its head version, its review records and its
   split), the collection's side is settled (`decision_removal.narrowing_plan`): each
@@ -2305,12 +2598,18 @@ reader still reads, so it is split by version rather than moved whole.
   or split once its time is spent (the request's `decision_moves.SWITCH_BUDGET_S`, or
   the retirement pass's budget), and a split once started runs to its end. A decision
   whose mutations are behind, whose split changed under the lease, whose copy's key was
-  refused, whose purge was not confirmed, whose writer's own edit the split would lose
-  (`edited`), that a person stands behind and whose versions read none, the extractor
-  holding no active record of it (`unread`), that a person stood behind since the run's
-  read (`kept`) or that the run had no time to start (`later`) is named in
-  `decisions_left` in the answer's `degraded`, and keeps the source's edges. The
-  retirement of the copies the switch left in the collection (`source_retirements`)
+  refused, whose copy, lacking a version's record, finds its key serving a row no record
+  there states that may be another writer's (`unrecorded`, `decision_narrowing._waits`:
+  the row states no text of the version the copy writes next, or the key holds no record
+  and the collection's decision cites the mirror, or, under Postgres, a record the
+  authority holds at the key and ClickHouse lacks states the row), whose purge was not
+  confirmed, whose writer's own edit the split would lose (`edited`), that a person
+  stands behind and whose versions read none, the extractor holding no active record of
+  it (`unread`), that a person stood behind since the run's read (`kept`) or that the
+  run had no time to start (`later`) keeps the source's edges, and the answer's
+  `degraded` notes `decisions_left`, with a detail that names only decisions left for a
+  person for a reason the collection's own rows decide (below).
+  The retirement of the copies the switch left in the collection (`source_retirements`)
   splits the source's decisions again first and holds the retirement while a decision a
   rerun may split is left, so their edges still name the source's documents. While it
   holds, the source's next full turn, which waits for the retirement, sends no document
@@ -2338,15 +2637,55 @@ reader still reads, so it is split by version rather than moved whole.
   keeps the scan's run and the retirement's apart. A decision so left keeps its edges
   from the source's documents, `kept` once the copies retire, which the split counts as
   it counts a live edge. The switch's `decisions_left` note names each decision its run
-  left for a person, by reason (`edited: <key>; refused: <key>; unread: <key>`), so the
-  admin who made the switch learns which decisions stay readable to the whole
-  collection. The retirement worker's runs are private work, whose log lines are
-  dropped, so each pass counts what they leave, with no key or address, in its status
-  row (the `counts` of the `knowledge_source_retire` entry of
-  `GET /v1/admin/workers.status`): `narrowed_for_a_person`, the decisions left for a
-  person, and `narrowed_unasked`, the documents left unasked to be mined again. Each run
-  queues under the same change id (the switch's source id and when its retirement entry
-  was queued), so a version queued once is not queued twice.
+  left for a person for a reason the collection's own rows decide, its versions and
+  records, by reason (`edited: <key>; unread: <key>`), so the admin who made the switch
+  learns which decisions stay readable to the whole collection
+  (`decision_narrowing.NAMED_REASONS`). It names no decision left `refused` or
+  `unrecorded`, as it names none left `busy` or `later`, and no answer, sync state or
+  log names one at any run: rows of the mirror that admin may not be admitted to decide
+  both, one bit per decision that every run reads again. The run reads a writer's own
+  edit (`decision_narrowing._edit_lost`) after it removes what an earlier move left in
+  the mirror and after it checks whether a part's earlier copy waits on a record, so a
+  decision those leave `refused`, `busy` or `unrecorded` first is not named `edited`,
+  though its split would lose an edit: a mirror row can leave unnamed a decision that
+  would otherwise be named. A decision is left `refused` for what the mirror holds at the
+  key its part's copy or its move goes to (another decision's rows, records or blacklist,
+  or a write made there since), such as a decision mined from an item's copy, which that
+  item's list alone reads ([labels](labels.md#mined-decisions)), and `unrecorded` for a
+  row no record states at a part's key. An answer must not depend on a row its caller
+  cannot read
+  ([access follows the source](document-sources.md#access-follows-the-source)). The
+  refusal itself stands, whoever made the switch: a copy written over another decision
+  would replace that decision's rows, and a move to its key would share its edges' sort
+  key at a document both cite (above), so one would hide the other; and the retirement
+  worker runs the same split again with no caller. What such a decision still shows the
+  collection's admins it shares with one left `busy` or `later`: the code
+  `decisions_left`, and `SOURCE_RETIRING` for another switch while the retirement holds
+  the copies. One left `unrecorded` holds them for up to `SPLIT_WAIT_SECONDS`, stays owed
+  and is tried again at each run of the split; one left `refused` waits for a person and
+  holds them no more than a decision the run split. One thing it shows that a decision
+  left `busy` or `later` does not: one left `refused` or `unrecorded` keeps the versions
+  that move in the collection after later runs, and its edges from the source's documents
+  `kept`, named nowhere, where a decision the run split has lost both and one left
+  `edited` or `unread` is named. So an admin who compares the switch's preview
+  (`decisions.affected`, with the versions that move), or the decision's `kept` edges from
+  the source, with the collection after a rerun can tell that a row stands at a key
+  derived from the decision, never what that row holds. This is accepted, since the
+  refusal must stand: hiding it would take a narrowing past the mirror's refusal, touching
+  rows their writer did not ask to touch, or hiding the collection's own decision from its
+  readers. The retirement worker's runs are private work, whose log lines are dropped, so
+  each pass counts what they leave, with no key or address, in its status row (the
+  `counts` of the `knowledge_source_retire` entry of `GET /v1/admin/workers.status`, a
+  platform admin's view of the whole deployment):
+  `narrowed_for_a_person`, the decisions left for a person, `narrowed_unasked`, the
+  documents left unasked to be mined again, and `narrowed_unrecorded`, the decisions
+  left `unrecorded` (above), each summed over every org, of which a count above zero
+  pass after pass may be a wait no run ends. The pass's log line, written outside its
+  private work, leaves out `narrowed_for_a_person` and `narrowed_unrecorded`, which rows
+  of the mirror decide (a decision is left `refused` for what the mirror holds at its
+  copy's key), and is not written while only they are above zero. Each run queues under
+  the same change id (the switch's source id and when its retirement entry was queued),
+  so a version queued once is not queued twice.
 - **Rollout.** Nothing is split before every live server reads a scoped key (migration
   519, rule 1059): until then a run reads only whether a decision holds a live or kept
   edge from the source's documents (one key at most). When one does, it answers
@@ -3012,9 +3351,12 @@ decision whose row is `high`, as the review queue shows its outcome, so its word
 read only by id, audited), and the owner of its lineage links, so a link is served only
 to a reader of the decision and of both its ends. A reader of one of two scopes that
 state the same decision sees its own decision alone, and neither the other's quote nor
-the link between them. A decision whose rows live in a mirror resolves nothing, so a link
-that names one is left out with no count. When the decisions cannot be read, their links
-are dropped and `degraded` names `knowledge: decisions_unread`.
+the link between them. A per-item decision, whose rows live in the mirror of a collection
+the reader reads, resolves only once the list of the item it governs from admits the reader
+now, shown under the collection at its address there with `access: per_item`
+([per-item decisions](#per-item-decisions)). Any other decision of a mirror resolves
+nothing, so a link that names one is left out with no count. When the decisions cannot be
+read, their links are dropped and `degraded` names `knowledge: decisions_unread`.
 
 **The chain.** `memory.chain` reads the lineage links after its walk over memory edges
 (`decision_history.chain_ends`, `server/memory/app/chain.py`). It starts from each node
@@ -3063,11 +3405,14 @@ record a hypothesis's stated status is served from, each experiment an assessmen
 and the ends of each suggestion. The seed's decision and a version's statement and stamp,
 read without them, record their namespace's removal summary ([recording the labelled rows
 a run read](labels.md#recording-the-labelled-rows-a-run-read)). Each link a side keeps
-notes the row of each item asserting it that is no decision, so a write drawn from the
-chain carries a labelled document's label set. A cut side tells that links exist past
-those it serves, so it notes those rows of every link it read and of each link found past
-a node's read, with the row of each such link's other end that is no decision. A failed
-read of the leg serves the walk alone and is named `memory.chain: decision_links_unread`.
+notes the row of each item asserting it that is no decision, or a per-item one
+(`_asserting_items`), and of its end when that is a per-item one (`_item_rows`), so a
+write drawn from the chain carries a labelled document's label set. A cut side tells that
+links exist past those it serves, so it notes those rows of every link it read and of each
+link found past a node's read, with the row of each such link's other end that is no
+decision, or a per-item one (`_item_rows`). A per-item decision's row carries the item it
+governs from, so the chain notes it as a read of that item. A failed read of the leg
+serves the walk alone and is named `memory.chain: decision_links_unread`.
 `decision_history.current_across` names the version said latest among the ends a reader
 reads, reading each decision end's active record for its current version's stamp.
 

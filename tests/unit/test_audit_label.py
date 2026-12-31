@@ -225,7 +225,7 @@ async def test_the_versions_a_write_or_delete_leaves_behind_are_noted_for_no_aud
     assert await mem.tombstone_unannounced([hidden, hidden], trace="t", op="memory.delete")
     document = SimpleNamespace(**{**LABELLED, "source_uri": "notes/a.md"})
 
-    async def removed(org: str, doc: Any, now: Any) -> None:
+    async def removed(org: str, doc: Any, now: Any, **_: Any) -> None:
         audit_label.note(doc)
 
     monkeypatch.setattr(writes, "_remove_document", removed)

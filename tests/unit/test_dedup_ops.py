@@ -11,8 +11,8 @@ from fastapi import HTTPException
 from server.core.hashing import sha256_value
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import pg_memory
-from server.memory.store.dedup import DuplicateCluster
-from server.memory.store.rows import MemoryRow
+from server.memory.store.dedup import DuplicateCluster, DuplicateRef
+from server.memory.store.rows import IdHead, MemoryRow
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 
@@ -118,8 +118,18 @@ async def test_memory_dedup_list_enriches_with_canonical(
                 canonical_id="canon-uuid-1",
                 dup_count=2,
                 dups=(
-                    ("dup-uuid-A", "key_A", "agent-1", datetime(2026, 5, 18), 1),
-                    ("dup-uuid-B", "key_B", "agent-2", datetime(2026, 5, 18), 1),
+                    DuplicateRef(
+                        "dup-uuid-A",
+                        ("clickhouse", "finance", "agent-1", "-", "-", "key_A"),
+                        datetime(2026, 5, 18),
+                        1,
+                    ),
+                    DuplicateRef(
+                        "dup-uuid-B",
+                        ("clickhouse", "finance", "agent-2", "-", "-", "key_B"),
+                        datetime(2026, 5, 18),
+                        1,
+                    ),
                 ),
             ),
             DuplicateCluster(canonical_id="gone", dup_count=1, dups=()),
@@ -130,6 +140,10 @@ async def test_memory_dedup_list_enriches_with_canonical(
         [
             {
                 "mid": "canon-uuid-1",
+                "org": "clickhouse",
+                "namespace": "finance",
+                "user_id": "-",
+                "session_id": "-",
                 "memory_key": key,
                 "agent": "canonical-agent",
                 "version": 1,
@@ -137,6 +151,13 @@ async def test_memory_dedup_list_enriches_with_canonical(
             }
         ],
     )
+
+    async def page_heads(org, ids, namespaces, *, strong, label):
+        assert (org, namespaces, strong) == ("clickhouse", ["finance"], True)
+        assert set(ids) == {"canon-uuid-1", "gone", "dup-uuid-A", "dup-uuid-B"}
+        return [IdHead("finance", mid, None, "active", False) for mid in ids if mid != "gone"]
+
+    monkeypatch.setattr(memory_repo, "live_heads", page_heads)
     monkeypatch.setattr(memory_repo, "find_duplicate_clusters", fake_clusters)
     monkeypatch.setattr(ch_module, "get_client", lambda: ch)
 
@@ -151,7 +172,7 @@ async def test_memory_dedup_list_enriches_with_canonical(
     assert not out.clusters[1].bulk_revision
     assert bool(out.clusters[0].bulk_revision) is eligible
     (read,) = ch.calls
-    assert set(read.params["ids"]) == {"canon-uuid-1", "gone"}
+    assert set(read.params["ids"]) == {"canon-uuid-1"}
     assert "value" not in read.sql
     assert out.clusters[0].canonical_created_at == datetime(2026, 5, 17)
     c = out.clusters[0]
@@ -208,13 +229,13 @@ def _fake_store(
 
     async def fake_served_heads(
         org: str, namespace: str, memory_ids: list[str], label: Any, **_k: Any
-    ) -> dict[str, MemoryRow]:
+    ) -> tuple[dict[str, MemoryRow], set[str]]:
         # the read's org and namespace filters
         return {
             mid: row
             for mid in memory_ids
             if (row := rows.get(mid)) is not None and (row.org, row.namespace) == (org, namespace)
-        }
+        }, set()
 
     async def fake_tombstone(
         org: str, mid: str, *, namespace: str, ch: Any = None, skip: Any = None
@@ -249,6 +270,45 @@ def _resolve_input(decision: str, **over: Any) -> Any:
         "confirm_canonical_key": "k",
     }
     return MemoryDedupResolveInput(**(base | over))
+
+
+@pytest.mark.asyncio
+async def test_duplicate_review_checks_each_visible_id_once_in_bounded_batches(monkeypatch) -> None:
+    from server.core import ch
+    from server.memory import store as memory_repo
+    from server.memory.app.dedup import _live_counts
+
+    seen = []
+
+    async def heads(org, ids, namespaces, *, strong, label):
+        assert org == "acme" and namespaces == ["books"] and strong
+        assert ch.sequential_reads_active() and ch.decision_reads_var.get()
+        assert 0 < len(ids) <= memory_repo.LIVE_HEADS_IDS_MAX
+        seen.extend(ids)
+        rows = [IdHead("books", mid, None, "active", False) for mid in ids]
+        if DUP in ids:
+            rows.append(IdHead("books", DUP, None, "active", False))
+        if CANON in ids:
+            rows.append(IdHead("books", CANON, datetime(2026, 1, 1), "active", False))
+        return rows
+
+    monkeypatch.setattr(memory_repo, "live_heads", heads)
+    ids = {str(n) for n in range(memory_repo.LIVE_HEADS_IDS_MAX)} | {DUP, CANON}
+    counts = await _live_counts("acme", "books", ids)
+    assert seen == sorted(ids) and counts[DUP] == 2 and counts[CANON] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["keep_canonical", "keep_duplicate", "keep_both"])
+async def test_duplicate_review_refuses_a_self_reference(monkeypatch, decision) -> None:
+    from server.memory.app.dedup import handle_memory_dedup_resolve
+
+    tombstoned, cleared = _fake_store(monkeypatch, _pair(duplicate_of=DUP))
+    with pytest.raises(HTTPException) as error:
+        await handle_memory_dedup_resolve(_resolve_input(decision, canonical_id=DUP))
+    assert error.value.status_code == 409
+    assert error.value.detail["code"] == "DEDUP_AMBIGUOUS_ID"
+    assert tombstoned == cleared == []
 
 
 @pytest.mark.asyncio
@@ -970,8 +1030,9 @@ def _moved(
         ({"status": "active", "duplicate_of": "", "value": "another text"}, 404),
         ({"lock_mode": "no_delete"}, 423),
         ({"tags": ["touched"]}, 200),
+        ({"agent": "restored"}, 404),
     ],
-    ids=["rewritten", "locked", "touched"],
+    ids=["rewritten", "locked", "touched", "different_writer"],
 )
 async def test_keep_canonical_judges_a_duplicate_that_moved_before_its_delete_again(
     monkeypatch: pytest.MonkeyPatch, rewritten: dict[str, Any], answer: int
@@ -1005,8 +1066,9 @@ async def test_keep_canonical_judges_a_duplicate_that_moved_before_its_delete_ag
         ({"value": "another text", "content_sha256": "b" * 64}, 1, False),
         ({"tags": ["touched"]}, 1, True),
         ({"tags": ["touched"]}, 10**6, False),
+        ({"session_id": "restored"}, 1, False),
     ],
-    ids=["rewritten", "touched", "touched_at_every_try"],
+    ids=["rewritten", "touched", "touched_at_every_try", "different_session"],
 )
 async def test_keep_duplicate_deletes_only_the_text_the_pair_was_read_with(
     monkeypatch: pytest.MonkeyPatch, rewritten: dict[str, Any], times: int, gone: bool

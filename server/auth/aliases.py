@@ -63,7 +63,8 @@ the directory itself, `alias_holders` reads the persons a list of addresses, and
 addresses granted on some namespaces, name as verified aliases, as the grant folds read
 them, and `verified_ties` reads the spellings of a whole list of subjects, an alias's
 person's included, in at most three statements. `account_handles` reads the active accounts
-by their handle alone, as stored, whatever their email, and `account_handle` the first.
+by their handle alone, as stored, whatever their email, and `account_handle` the first,
+raising `TooManySpellings` where that read ends at its bound with none.
 """
 
 from __future__ import annotations
@@ -76,7 +77,13 @@ from contextvars import ContextVar
 from typing import Any
 
 from server.auth.fail_closed import note_unreadable
-from server.core.ascii_case import ascii_lower
+from server.core.ascii_case import (
+    DOTTED_I,
+    KELVIN_SIGN,
+    ascii_lower,
+    translation,
+    translation_ready,
+)
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
 from server.core.principals import PUBLIC, account_address_refusal, has_aliases, is_public
@@ -227,6 +234,8 @@ async def aliases_of(org: str, subject: str, *, ch: object | None = None) -> lis
 
 
 async def _read_and_keep(org: str, subject: str, ch: object | None, generation: int) -> list[str]:
+    """The read of a miss (`read_aliases`, private work inside a request), kept unless the
+    org's directory changed while it ran."""
     started = time.monotonic()
     out = await read_aliases(org, subject, ch)
     if _GENERATION.get(org, 0) == generation:  # else the directory changed while it ran
@@ -272,7 +281,11 @@ class TooManySpellings(Exception):
     erasure names the person answers that it does (`ledger_reads.names_a_person`). The
     token cascade of a grant revoke goes on under the subject as written and the rows the
     revoke took, and the first boot's task copy leaves out the tasks under the user id
-    alone (`saga_steps.names_the_users`). An erasure step and a command fail."""
+    alone (`saga_steps.names_the_users`). An erasure step and a command fail. The read of
+    a name's one handle (`account_handle`) raises it where it ended at its bound with none
+    that is the name: a write filed under a person's handle (`labels.person_user`) then
+    stores nothing and answers 503 `BACKEND_UNAVAILABLE`, and a person's own mail upload
+    (`mail_ingest`) writes no thread: its job is tried again, then fails."""
 
     def __init__(self) -> None:
         super().__init__(
@@ -325,29 +338,40 @@ async def _rows(
     `alias_rows.admitted` keeps it. The read with `whole` is the whole one, for
     `spellings` alone: the statement answers each pair of handle and address of those
     accounts once, with no alias, more than `WHOLE_TIE_ROWS` pairs raise
-    `TooManySpellings`, and `whole_ties` checks nothing."""
-    from server.core import pg
+    `TooManySpellings`, and `whole_ties` checks nothing.
 
-    if pg.enabled():
-        rows = await _rows_in_postgres(
-            org,
-            subject,
-            verified=verified,
-            conn=conn,
-            with_aliases=with_aliases,
-            active_only=active_only,
-            whole=whole,
-        )
-    else:
-        rows = await _rows_in_clickhouse(
-            org,
-            subject,
-            ch,
-            verified=verified,
-            with_aliases=with_aliases,
-            active_only=active_only,
-            whole=whole,
-        )
+    The read is private work inside a request (`ch.uncounted_in_request`), as the other
+    reads of a subject's accounts and aliases are (`_tie_rows`, `account_handles`,
+    `alias_rows.admitted`): under ClickHouse-only it takes in every account of the org,
+    `loom.namespaces` being sorted by `(org, namespace)`, the org's SSO links where it
+    checks a verified email (`VERIFIED_EMAIL_SQL`), and the aliases of every person,
+    `loom.person_aliases` by `(org, person, address)`, and whether a cached read runs at
+    all depends on other principals' changes. So the request counts none of it, whoever
+    the subject is. A failure still raises."""
+    from server.core import pg
+    from server.core.ch import uncounted_in_request
+
+    with uncounted_in_request():
+        if pg.enabled():
+            rows = await _rows_in_postgres(
+                org,
+                subject,
+                verified=verified,
+                conn=conn,
+                with_aliases=with_aliases,
+                active_only=active_only,
+                whole=whole,
+            )
+        else:
+            rows = await _rows_in_clickhouse(
+                org,
+                subject,
+                ch,
+                verified=verified,
+                with_aliases=with_aliases,
+                active_only=active_only,
+                whole=whole,
+            )
     # Each bound counts before the filter below: a row it drops took a place of it too.
     if whole:
         if len(rows) > WHOLE_TIE_ROWS:
@@ -467,9 +491,9 @@ def _alias_limit() -> int:
 
 
 async def read_aliases(org: str, subject: str, ch: object | None) -> list[str]:
-    """`subject` and the spellings a verified email ties to it, read uncached;
-    raises when the directory cannot be read (`subject_aliases` caches, and
-    answers the subject alone on a failed read)."""
+    """`subject` and the spellings a verified email ties to it, read uncached, as private
+    work inside a request (`_rows`); raises when the directory cannot be read
+    (`subject_aliases` caches, and answers the subject alone on a failed read)."""
     return _tied(subject, await _rows(org, subject, ch))
 
 
@@ -485,11 +509,11 @@ def _tied(subject: str, rows: list[dict[str, Any]]) -> list[str]:
 def invalidate(org: str, subjects: Iterable[str]) -> None:
     """Drop the cached reads of `org` that asked about, or found, one of
     `subjects`: a row naming them changed."""
-    lowered = {s.lower() for s in subjects if s}
+    named = {s.lower() for s in subjects if s}
     _GENERATION[org] = _GENERATION.get(org, 0) + 1
     _CACHE.pop_where(
         lambda key, spellings: (
-            key[0] == org and bool(lowered & {s.lower() for s in (key[1], *spellings)})
+            key[0] == org and bool(named & {s.lower() for s in (key[1], *spellings)})
         )
     )
 
@@ -626,8 +650,8 @@ async def alias_holder(org: str, address: str, *, ch: object | None = None) -> s
 
 
 def _alias_holder(address: str, held: list[dict[str, Any]]) -> str | None:
-    lowered = address.lower()
-    return next((str(r["owner_email"]) for r in held if r["contact_email"] == lowered), None)
+    low = address.lower()
+    return next((str(r["owner_email"]) for r in held if r["contact_email"] == low), None)
 
 
 async def login_handle(org: str, subject: str, *, ch: object | None = None) -> str | None:
@@ -666,26 +690,59 @@ async def verified_owner(org: str, subject: str, *, ch: object | None = None) ->
     return min(owners, key=lambda o: ("@" in o, o), default=None)
 
 
+async def _handles_in_postgres(org: str, low: str) -> list[dict[str, Any]]:
+    """The read of `account_handles` on the registry's head: each stored handle once, in
+    byte order, one past the bound, as the ClickHouse statement answers them. The head
+    folds ASCII letters alone (`pg_registry.folded`). Where no capital beyond ASCII but
+    the Kelvin sign lowers into `low`, a handle is matched with that sign read as `k`, on
+    its index key, then whole (`pg_registry.equals`): the fold of the
+    `namespaces_owner_address` index, which for a `low` with no `k` is the fold of every
+    handle `str.lower()` lowers to it. For any other `low` the statement lowers the fold
+    the rest of the way (`ascii_case.translation`, whose table the first read of a process
+    builds off the event loop): `İ` to the two characters it lowers to, each capital
+    beyond ASCII that lowers to a character of `low` to that character, and the sigma
+    that ends a word to the one within it, in `low` too. So a handle the statement reads
+    lowers to `low`, or to `low` with a sigma in its other form. The caller's fold leaves
+    out the second, the only kind of handle that takes a place of the bound and is not
+    answered."""
+    from server.core import pg
+    from server.core.pg_registry import equals, folded
+
+    await translation_ready()
+    rest = translation(low)
+    if rest is None or (rest[0] == KELVIN_SIGN and DOTTED_I not in low):
+        address = folded("replace(owner_email, U&'\\212A', 'k')")
+        named, args = equals(address, "$2::text"), [org, low]
+    else:
+        source, target, spelling = rest
+        dotted = f"replace({folded('owner_email')}, U&'\\0130', U&'i\\0307')"
+        named = f"translate({dotted}, $3::text, $4::text) = $2::text"
+        args = [org, spelling, source, target]
+    return await pg.fetch_rows(
+        'SELECT DISTINCT owner_email COLLATE "C" AS owner_email FROM loom.namespaces'
+        f" WHERE org = $1 AND active AND {named} ORDER BY 1 LIMIT {WHOLE_TIE_ROWS + 1}",
+        *args,
+    )
+
+
 async def account_handles(org: str, name: str) -> tuple[list[str], bool]:
     """The login handles (`owner_email`), as stored and sorted, of the active accounts
     whose handle is `name` in any case, verified or not, with or without a contact email:
     what a subject revocation reaches by handle (`subject_revocation.revoke_in_org`). The
-    first `WHOLE_TIE_ROWS` of them in that order, and whether the directory holds more.
-    Read past another replica's write, in one decision statement; raises when the
-    directory cannot be read."""
+    first `WHOLE_TIE_ROWS` of them in that order, and whether the directory holds more:
+    either store answers each handle once, in order, one past the bound. Read past another
+    replica's write, in one decision statement, or under Postgres from the registry's head
+    (`_handles_in_postgres`); raises when the directory cannot be read. Private work
+    inside a request, as `_rows` says."""
     from server.core import pg
-    from server.core.ch import decision_reads, get_client, own_write_reads
-    from server.core.pg_registry import folded_or_wide, select
+    from server.core.ch import decision_reads, get_client, own_write_reads, uncounted_in_request
 
     low = name.lower()
-    more = False
     if pg.enabled():
-        # No LIMIT: the head answers a row for each namespace of a handle, and each handle
-        # wider than its folding, for the fold below to judge.
-        where = f"org = $1 AND active AND {folded_or_wide('owner_email', '$2')}"
-        rows = await select(("owner_email",), where, org, low)
+        with uncounted_in_request():
+            rows = await _handles_in_postgres(org, low)
     else:
-        with own_write_reads(), decision_reads():
+        with own_write_reads(), decision_reads(), uncounted_in_request():
             rows = await get_client().query_all(
                 "SELECT DISTINCT owner_email FROM loom.namespaces FINAL"
                 " WHERE org = {org:String} AND ifNull(active, true) = true"
@@ -693,17 +750,29 @@ async def account_handles(org: str, name: str) -> tuple[list[str], bool]:
                 f" ORDER BY owner_email LIMIT {WHOLE_TIE_ROWS + 1}",
                 params={"org": org, "low": low},
             )
-        # Counted before the fold: a handle it drops took a place of the statement's bound.
-        more = len(rows) > WHOLE_TIE_ROWS
     handles = sorted({h for h in (str(r["owner_email"]) for r in rows) if h.lower() == low})
-    return handles[:WHOLE_TIE_ROWS], more or len(handles) > WHOLE_TIE_ROWS
+    # Counted before the fold: a handle it drops took a place of the statement's bound.
+    return handles[:WHOLE_TIE_ROWS], len(rows) > WHOLE_TIE_ROWS
 
 
 async def account_handle(org: str, name: str) -> str | None:
     """The login handle (`owner_email`), as stored, of the active account whose handle is
     `name` in any case (`account_handles`, the first in sort order): the user id an
-    erasure under that handle matches exactly. None when no account's handle is `name`."""
-    return next(iter((await account_handles(org, name))[0]), None)
+    erasure under that handle matches exactly. None when no account's handle is `name`.
+    Raises `TooManySpellings` where that read ended at its bound with no handle that is
+    `name`: the store may hold one past the bound, so the read answers neither a handle
+    nor that there is none, and its caller stores under no spelling of its own."""
+    handles, more = await account_handles(org, name)
+    if not handles and more:
+        log.warning(
+            "aliases: the read of the handles that are %s in %s ended at its bound of %d"
+            " rows with none; no handle is answered",
+            log_value(repr(name)),
+            log_value(repr(org)),
+            WHOLE_TIE_ROWS,
+        )
+        raise TooManySpellings
+    return next(iter(handles), None)
 
 
 async def verified_handles(org: str, subject: str, *, ch: object | None = None) -> list[str]:
@@ -881,12 +950,13 @@ async def _tie_rows(
     `granted_on` (namespaces whose granted addresses are read in the statement), the same
     statement answers the verified aliases at each, as (person, address) pairs, which tie
     only once `alias_rows.admitted` keeps them. No statement when there is nothing to read.
-    With `fresh`, read past another replica's write."""
+    With `fresh`, read past another replica's write. Private work inside a request, as
+    `_rows` says."""
     from server.core import pg
-    from server.core.ch import decision_reads, own_write_reads
+    from server.core.ch import decision_reads, own_write_reads, uncounted_in_request
 
     active_only = not include_inactive
-    with own_write_reads() if fresh else nullcontext(), decision_reads():
+    with own_write_reads() if fresh else nullcontext(), decision_reads(), uncounted_in_request():
         if pg.enabled():
             rows = await _ties_in_postgres(
                 org, keys, addresses or [], granted_on or [], active_only=active_only
@@ -1025,20 +1095,29 @@ async def _ties_in_postgres(
     return await pg.fetch_rows(" UNION ALL ".join(branches), *args)
 
 
-# `held_by_loom_principal`'s account and grant branches under the ClickHouse authority.
-_CH_HEADS_HELD = f"""
+# `held_by_loom_principal`'s account branch under the ClickHouse authority.
+_CH_ACCOUNT_HELD = f"""
             SELECT 1 FROM loom.namespaces FINAL
             WHERE org = {{org:String}}
               AND (lowerUTF8(owner_email) = {{e:String}}
                    OR (contact_email != '' AND lowerUTF8(contact_email) = {{e:String}}
-                       AND {VERIFIED_EMAIL_SQL}))
-            UNION ALL
+                       AND {VERIFIED_EMAIL_SQL}))"""
+# Its grant branch, `{within}` the namespaces asked of ('' for every one).
+_CH_GRANTS_HELD = """
             SELECT 1 FROM loom.namespace_grants FINAL
-            WHERE org = {{org:String}} AND lowerUTF8(subject) = {{e:String}}
-            UNION ALL"""
+            WHERE org = {{org:String}}{within} AND lowerUTF8(subject) = {{e:String}}"""
+# The term that binds the grant and ledger branches to the namespaces an administrator
+# asks of.
+_WITHIN = " AND namespace IN {ns:Array(String)}"
 
 
-async def held_by_loom_principal(org: str, email: str, *, ch: object | None = None) -> bool:
+async def held_by_loom_principal(
+    org: str,
+    email: str,
+    *,
+    namespaces: Collection[str] | None = None,
+    ch: object | None = None,
+) -> bool:
     """Whether `email` names a Loom principal of `org`: an account whose login handle it is
     (verified or not, with or without a contact email, active or not), an account whose
     verified contact email it is, a grant written under it (any status, revoked
@@ -1056,40 +1135,93 @@ async def held_by_loom_principal(org: str, email: str, *, ch: object | None = No
     other replicas' writes; under the Postgres authority the grants and the accounts with
     their links are read from their heads first (`pg_grants.subject_held`,
     `_account_held`), and the statement reads the ledger alone. Raises when any of it
-    cannot be read, or before the grants' or the links' copy has passed."""
+    cannot be read, or before the grants' or the links' copy has passed.
+
+    With `namespaces`, as an administrator of those namespaces alone can tell
+    (`_held_within`): a grant or a request row of another namespace holds nothing.
+    Without, the statement reads the org's whole ledger on a false answer, and under
+    ClickHouse-only every account of the org and the org's SSO links
+    (`VERIFIED_EMAIL_SQL`), so inside a request it is private work under either authority
+    and the request counts none of it, the person's own rows included, as with a grant
+    fold. Under the Postgres authority the head reads before it, by key, stay counted."""
     from server.core import pg, pg_grants
-    from server.core.ch import class_timeout_s, get_client, own_write_reads, statement_timeout
-    from server.core.event_source import ALL_EVENTS
+    from server.core.ch import get_client, uncounted_in_request
 
     e = email.lower()
-    heads = _CH_HEADS_HELD
+    client = ch or get_client()
+    if namespaces is not None:
+        return await _held_within(org, e, sorted(set(namespaces)), client)
+    heads = [_CH_ACCOUNT_HELD, _CH_GRANTS_HELD.format(within="")]
     if pg.enabled():
         # The ClickHouse grants and links stopped at their copies: a later one is the head's.
         if await pg_grants.subject_held(org, e) or await _account_held(org, e):
             return True
-        heads = ""
-    client = ch or get_client()
-    # The outer SELECT carries the LIMIT: after a bare UNION ALL it binds its last branch.
-    sql = f"""
-        SELECT 1 AS held FROM ({heads}
-            SELECT 1 FROM {ALL_EVENTS}
-            WHERE org = {{org:String}} AND kind = 'request'
-              AND lowerUTF8(subject) = {{e:String}} AND impersonated_by = ''
-        )
-        LIMIT 1
-        """
-    # No sort key orders the ledger by subject, so a false answer reads the org's whole
-    # ledger: the DDL class's deadline, as an erasure's whole-org count takes.
-    with own_write_reads(), statement_timeout(class_timeout_s("ddl")):
-        rows = await client.query_all(sql, params={"org": org, "e": e})  # type: ignore[attr-defined]
+        heads = []
+    with uncounted_in_request():
+        return await _ledger_held(client, heads, "", {"org": org, "e": e})
+
+
+async def _held_within(org: str, e: str, namespaces: list[str], client: Any) -> bool:
+    """`held_by_loom_principal` as an administrator of `namespaces` alone can tell: a grant
+    on one of them or a request row of one of them, read on the request in one statement
+    (under the Postgres authority, the grants from their head first), each table by its
+    `(org, namespace)` key prefix; then, only when neither holds `e`, an account as for
+    the whole org, read as private work inside a request (`ch.uncounted_in_request`): the
+    registry is the org's, and its read takes in other principals' accounts. So the
+    answer does not depend on another namespace's rows or another principal's account,
+    and the statements the request counts read those namespaces' rows. The granule at
+    each end of their key range in each part can also hold rows of the namespace next to
+    it, and the read counts those rows; the Postgres grant head has no such edge."""
+    from server.core import pg, pg_grants
+    from server.core.ch import own_write_reads, uncounted_in_request
+
+    heads = [_CH_GRANTS_HELD.format(within=_WITHIN)]
+    if pg.enabled():
+        if await pg_grants.subject_held(org, e, namespaces=namespaces):
+            return True
+        heads = []
+    if await _ledger_held(client, heads, _WITHIN, {"org": org, "e": e, "ns": namespaces}):
+        return True
+    with uncounted_in_request():
+        if pg.enabled():
+            return await _account_held(org, e)
+        with own_write_reads():
+            rows = await client.query_all(
+                f"{_CH_ACCOUNT_HELD}\n            LIMIT 1", params={"org": org, "e": e}
+            )
     return bool(rows)
 
 
-async def _account_held(org: str, lowered: str) -> bool:
+async def _ledger_held(client: Any, heads: list[str], within: str, params: dict[str, Any]) -> bool:
+    """Whether a request row of the org `within` the namespaces bound (every one for ''),
+    or a row one of the branches `heads` reads, holds `params["e"]`: one statement."""
+    from server.core.ch import class_timeout_s, own_write_reads, statement_timeout
+    from server.core.event_source import ALL_EVENTS
+
+    ledger = f"""
+            SELECT 1 FROM {ALL_EVENTS}
+            WHERE org = {{org:String}}{within} AND kind = 'request'
+              AND lowerUTF8(subject) = {{e:String}} AND impersonated_by = ''"""
+    branches = "\n            UNION ALL".join([*heads, ledger])
+    # The outer SELECT carries the LIMIT: after a bare UNION ALL it binds its last branch.
+    sql = f"""
+        SELECT 1 AS held FROM ({branches}
+        )
+        LIMIT 1
+        """
+    # No sort key orders the ledger by subject, so a false answer reads the whole ledger of
+    # the org, or of the namespaces bound: the DDL class's deadline, as an erasure's
+    # whole-org count takes.
+    with own_write_reads(), statement_timeout(class_timeout_s("ddl")):
+        rows = await client.query_all(sql, params=params)
+    return bool(rows)
+
+
+async def _account_held(org: str, low: str) -> bool:
     """`held_by_loom_principal`'s account branch on the registry's and the links' heads: an
-    account of `org` whose handle, or whose verified contact email, is `lowered` in any
-    case, folded as `str.lower()` folds it (`folded_or_wide`). Refuses until the links' copy
-    has passed: a command run beside a booting server would find no link."""
+    account of `org` whose handle, or whose verified contact email, is `low` in any case,
+    folded as `str.lower()` folds it (`folded_or_wide`). Refuses until the links' copy has
+    passed: a command run beside a booting server would find no link."""
     from server.auth import pg_sso_links
     from server.core import mode_steps, pg, pg_grants
     from server.core.pg_registry import folded_or_wide
@@ -1101,11 +1233,11 @@ async def _account_held(org: str, lowered: str) -> bool:
         f" AND ({folded_or_wide('n.owner_email', '$2')}"
         f" OR (n.contact_email <> '' AND {folded_or_wide('n.contact_email', '$2')}))",
         org,
-        lowered,
+        low,
     )
     return any(
-        str(r["owner_email"]).lower() == lowered
-        or (r["verified"] and str(r["contact_email"]).lower() == lowered)
+        str(r["owner_email"]).lower() == low
+        or (r["verified"] and str(r["contact_email"]).lower() == low)
         for r in rows
     )
 

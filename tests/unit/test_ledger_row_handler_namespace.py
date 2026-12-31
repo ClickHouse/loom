@@ -23,7 +23,7 @@ import inspect
 import json
 import sys
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -892,7 +892,11 @@ def _a_read_at_a_past_time(
             newest_status="active",
         )
         head = past_time_store.Head(
-            version=newest, tombstoned_at=None, expires_at=None, created_at=written
+            version=newest,
+            tombstoned_at=None,
+            expires_at=None,
+            created_at=written,
+            status="active",
         )
 
     async def _key(*_a: Any, **_k: Any) -> tuple[str, str, str, str]:
@@ -1157,6 +1161,13 @@ def test_a_call_by_id_that_finds_no_live_row_leaves_no_namespace_noted(
             assert request_work.mark_mirrored()
         return heads.pop(0) if heads else None
 
+    async def _heads(
+        _org: str, _namespace: str, memory_ids: Sequence[str], **_: Any
+    ) -> dict[str, MemoryRow]:
+        # The shared head a review reads by id (`live_head_by_id` with `shared`).
+        row = await _head()
+        return {} if row is None else dict.fromkeys(memory_ids, row)
+
     async def _ready() -> bool:
         return True
 
@@ -1171,6 +1182,7 @@ def test_a_call_by_id_that_finds_no_live_row_leaves_no_namespace_noted(
     monkeypatch.setattr(memory_repo, "namespaces_of_id", _holders)
     monkeypatch.setattr(authz, "row_reach", _reach)
     monkeypatch.setattr(memory_repo, "get_by_id", _head)
+    monkeypatch.setattr(memory_repo, "heads_by_ids", _heads)
     monkeypatch.setattr(memory_update, "get_client", lambda: object())
     monkeypatch.setattr(decision_review, "review_fleet_ready", _ready)
     monkeypatch.setattr(decision_review, "review_lease", _held)
@@ -1362,7 +1374,10 @@ def test_an_apply_everywhere_by_key_is_filed_in_the_namespace_it_names_with_its_
         return ["n"]
 
     async def _live(inp: Any, _ch: Any) -> list[dict[str, Any]]:
-        return [{"memory_id": memory_id} for memory_id in live.get(inp.memory_key, [])]
+        return [
+            _held_row(memory_id=memory_id, agent="a" if memory_id == _MID else "b").model_dump()
+            for memory_id in live.get(inp.memory_key, [])
+        ]
 
     async def _head(_memory_id: str, **_: Any) -> MemoryRow | None:
         return heads.pop(0) if heads else None
@@ -1445,6 +1460,8 @@ def test_a_review_whose_decision_is_gone_after_its_write_leaves_no_namespace_not
             session_id=head.session_id,
             record_json=json.dumps({"outcome": "as recorded"}),
             created_at=head.created_at,
+            record_id="rec-1",
+            version=10,
         )
 
     async def _unwritten(*_a: Any, **_k: Any) -> bool:
@@ -1467,8 +1484,11 @@ def test_a_review_whose_decision_is_gone_after_its_write_leaves_no_namespace_not
                 if_match_sha256=sha,
                 fields={"outcome": "as corrected"},
             )
+            active = SimpleNamespace(
+                record_id="rec-1", version=10, record={"outcome": "as recorded"}
+            )
             written = decision_review._correct(
-                review, head, [], "human:reviewer", sha, False, mark=""
+                review, head, [], "human:reviewer", sha, False, active=active, mark=""
             )
         else:
             mark = SimpleNamespace(review_id="r1")
@@ -1607,8 +1627,9 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
     is not there. A site outside the list would file a ledger row in a namespace no check
     admitted its caller on, or in the namespace that holds an id the call answered as
     missing. `policy_gate.gate_row` is called once by each handler of `_ASKS_THE_RULES`,
-    with its op's name; `handle_memory_verify` calls it twice, for a call by key before
-    the lookup and for a call by id once it has the row."""
+    with its op's name (`handle_memory_redact` in the redaction it nests);
+    `handle_memory_verify` calls it twice, for a call by key before the lookup and for a
+    call by id once it has the row."""
     found, _ = _sites()
     assert dict(found) == {
         ("note_row_namespace", "server/auth/authz.py", "row_in_scope"): 1,
@@ -1655,11 +1676,23 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
         ): 1,
         ("drop_row_namespace", "server/memory/app/update.py", "_no_live_row"): 1,
         ("drop_row_namespace", "server/memory/app/verify.py", "_not_found"): 1,
-        **{(f"gate_row {op}", *where): 1 for where, op in _ASKS_THE_RULES.items()},
+        **{
+            (f"gate_row {op}", *where): 1
+            for where, op in _ASKS_THE_RULES.items()
+            if where != _REDACTS
+        },
         ("gate_row memory.verify", "server/memory/app/verify.py", "handle_memory_verify"): 2,
+        # The redaction asks, for a version the caller is served and for one it is not.
+        (
+            "gate_row memory.redact",
+            "server/memory/app/curation.py",
+            "handle_memory_redact.redaction",
+        ): 1,
     }
 
 
+# The redact handler, whose ask runs in the redaction it nests.
+_REDACTS = ("server/memory/app/curation.py", "handle_memory_redact")
 # The function in which each op asks the history rules of the namespace its check noted
 # (`policy_gate.gate_row`), once it has the row: (file, function) and the op.
 _ASKS_THE_RULES = {

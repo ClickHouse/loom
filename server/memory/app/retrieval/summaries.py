@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import class_index
@@ -17,6 +17,7 @@ from server.core.vectors.index.methods import AGENT_SCOPE
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.search_parsing import _iso_date
+from server.memory.domain.search_sql import user_session_bounds
 from server.memory.domain.search_types import SearchHit
 from server.memory.domain.sensitivity import without_high
 from server.observability import degradations
@@ -79,8 +80,8 @@ async def fetch_session_summaries(
     embedding_model: str,
     n: int = _SESSION_SUMMARY_TOP_N,
     run_id: str | None = None,
-    session_id: str | None = None,
-    session_ids: list[str] | None = None,
+    session_id: str | None,
+    session_ids: list[str],
     rule: PackRule | None = None,
 ) -> list[SearchHit]:
     """Top-N session summaries by cosine.
@@ -90,12 +91,13 @@ async def fetch_session_summaries(
     run-scoped read does not fold other runs' digests into the pool.
     `session_id` / `session_ids` are the read's session bound (an own_session
     read scope, the caller's session pick), applied as the fact leg applies
-    them; None / empty = every session. `rule` is a pack's: a digest of any memory the
-    pack would not serve is left out (`current_summary_sources`), and so is one of any
-    memory the request's label scope leaves out. A digest repeats its memories word for
-    word, so its hit names the copied class of the strictest of them, read from the heads
-    its text was checked against, and whether one of those heads is an `external` head no
-    attestation covers, which probation reads.
+    them (`user_session_bounds`); None / empty = every session. Both are required,
+    so no caller reads every session by leaving them out. `rule` is a pack's: a digest
+    of any memory the pack would not serve is left out (`current_summary_sources`), and
+    so is one of any memory the request's label scope leaves out. A digest repeats its
+    memories word for word, so its hit names the copied class of the strictest of them,
+    read from the heads its text was checked against, and whether one of those heads is
+    an `external` head no attestation covers, which probation reads.
 
     Reads `loom.session_summaries` (one RMT(version) row per session, embedded
     with the same model/dim as facts so the cosine is comparable). Returns
@@ -129,14 +131,11 @@ async def fetch_session_summaries(
     if run_id is not None:
         where.append("run_id = {run_id:String}")
         params["run_id"] = run_id
-    if session_id is not None:
-        where.append("session_id = {session_id:String}")
-        params["session_id"] = session_id
-    if session_ids:
-        where.append("session_id IN {session_ids:Array(String)}")
-        params["session_ids"] = [str(x) for x in session_ids]
+    # The user term above reads the rows written for no user when the read names none.
+    where.extend(user_session_bounds(None, session_id, session_ids, params, alias=""))
     where_sql = " AND ".join(where)
     label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     # Leave room for source-state exclusions and, across agents, duplicate sessions.
     # The shortlist stays bounded; source checks precede deduplication and top-n.
     batch = int(n) * _SESSION_SUMMARY_OVERFETCH
@@ -278,6 +277,7 @@ async def summary_entities_present(ch: Any, org: str, namespaces: list[str]) -> 
 
     key = (org, tuple(sorted(set(namespaces))))
     scope = await label_scope.scope(org, key[1])
+    await request_work.withhold_store_parts_under(org, scope)
     now = time.monotonic()
     cached = _SUMMARY_ENTITY_CACHE.get(key) if scope.plain else None
     if cached is not None and (now - cached[0]) < settings.memory_summary_entity_ttl_s:
@@ -349,10 +349,12 @@ async def fetch_entity_summaries(
         "ents": ents,
         "n": int(n),
     }
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     where = [
         "org = {org:String}",
         # A summary carries the removals of the rows it was built from.
-        await label_scope.where(params, org=org, targets=[namespace]),
+        label_scope.namespaces_sql(label, params),
         "user_id = {uid:String}",
         "embedding_model = {model:String}",
         "embedding_dim > 0",

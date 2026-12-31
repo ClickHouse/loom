@@ -114,6 +114,7 @@ _CONFIG_OPS: Final = (
     "namespace.export_ontology", "namespace.guide_get", "namespace.guide_history",
     "namespace.list_ontology", "namespace.register_ontology", "namespace.set_inherited_ontology",
     "namespace.plan_ontology", "namespace.apply_ontology",
+    "org.embedding_endpoint", "org.set_embedding_endpoint",
     "org.model_calls", "org.register_ontology", "org.list_ontology",
     "org.set_inherited_ontology", "org.export_ontology", "org.plan_ontology",
     "org.apply_ontology", "org.public_grants", "org.set_public_grants",

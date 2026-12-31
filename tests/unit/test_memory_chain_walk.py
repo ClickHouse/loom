@@ -464,57 +464,10 @@ async def test_a_chain_s_heads_read_carry_a_stored_row_s_class(
     (head,) = await reads.kind_heads("o", "n", ["note:a"], scope=WHOLE_NAMESPACE, ch=ch)
     assert (head.source_class, head.text) == ("imported", _SAID)
 
-    async def live_key_heads(org: str, namespace: str, keys: list[str], **_: Any) -> list[Any]:
-        return [
-            _stored(value=json.dumps(_SAID), status="active", expires_at=None, valid_to=None)
-            | {"on_expire": ""}
-        ]
+    async def readable_key_heads(org: str, keys: list[str], **_: Any) -> list[Any]:
+        return [_stored(value=json.dumps(_SAID))]
 
     monkeypatch.setattr(reads.pg, "enabled", lambda: True)
-    monkeypatch.setattr(reads.pg_memory, "live_key_heads", live_key_heads)
+    monkeypatch.setattr(reads.pg_memory, "readable_key_heads", readable_key_heads)
     (head,) = await reads.kind_heads("o", "n", ["note:a"], scope=WHOLE_NAMESPACE)
     assert (head.source_class, head.text) == ("imported", _SAID)
-
-
-@pytest.mark.asyncio
-async def test_the_postgres_kind_heads_read_the_shadow_rows_the_label_scope_admits(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when the Postgres twin of `reads.kind_heads` reads the target's heads alone: a
-    labelled row is stored in the target's derived shadow, and ClickHouse's read serves the
-    one whose label set the request reads. Neither serves a row of a set it does not."""
-    from server.core import label_scope
-    from server.core.label_scope import LabelScope
-
-    shadow = "n~derived"
-    stored = {
-        "n": [_stored(memory_key="note:a")],
-        shadow: [
-            _stored(namespace=shadow, memory_key="note:b", memory_id="id-b", label_set_id=7),
-            _stored(namespace=shadow, memory_key="note:c", memory_id="id-c", label_set_id=8),
-        ],
-    }
-    asked: list[list[str]] = []
-
-    async def live_key_heads(
-        org: str, namespace: str, keys: list[str], *, shadows: Sequence[str] = (), **_: Any
-    ) -> list[Any]:
-        asked.append([namespace, *shadows])
-        return [
-            {**r, "value": json.dumps(_SAID), "status": "active", "expires_at": None}
-            | {"valid_to": None, "on_expire": ""}
-            for name in (namespace, *shadows)
-            for r in stored.get(name, [])
-            if r["memory_key"] in keys
-        ]
-
-    async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
-        return LabelScope(targets=tuple(targets or ()), shadows={shadow: (7,)})
-
-    monkeypatch.setattr(reads.pg, "enabled", lambda: True)
-    monkeypatch.setattr(reads.pg_memory, "live_key_heads", live_key_heads)
-    monkeypatch.setattr(label_scope, "scope", scope)
-    keys = ["note:a", "note:b", "note:c"]
-    heads = await reads.kind_heads("o", "n", keys, scope=WHOLE_NAMESPACE)
-    assert sorted(h.memory_key for h in heads) == ["note:a", "note:b"]
-    assert asked == [["n", shadow]]

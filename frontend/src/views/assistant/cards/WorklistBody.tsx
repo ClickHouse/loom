@@ -39,7 +39,7 @@ import {
   ASKED_TO_PUBLISH,
   ASKS_TO_PUBLISH,
   CHANGES_ASKED,
-  COUNT_HOLDS_NOT_SHOWN,
+  countIncludes,
   DECLINED,
   ITEMS_GONE,
   KEPT_FOR_PEOPLE_WHO_LEFT,
@@ -47,7 +47,9 @@ import {
   LIST_ALL,
   listAllName,
   LOOM_SUGGESTED,
+  newestNotShown,
   NOTHING_IN_WHAT_WAS_READ,
+  OPEN_SUGGESTIONS,
   openSuiteName,
   PERSON_LEFT,
   PUBLICATION_DECLINED,
@@ -58,6 +60,7 @@ import {
   retryName,
   showing,
   showingFirst,
+  SUGGESTIONS_NOT_SHOWN,
   SUITE_DRAFTS,
   totalWords,
   WAITING_FOR_REVIEW,
@@ -73,8 +76,12 @@ import { useCardSection } from "./section";
  * memory row names its key, its writer and its steward, and says how often its key was
  * served and how the runs it was served to were graded; an entry, which is not a memory
  * row, names its label, its state and since when it waits. Every number is a field of the
- * answer: the card adds and subtracts none, compares only the suggestions' count with that
- * kind's rows (below), and shows a null as words, never 0.
+ * answer but four: the rows the card shows of a kind and those it holds back, which it
+ * counts, the scan of the suggestions' list read (below), named where a read lists none
+ * of a count above it, and the most orphaned decisions a purge takes, named where their
+ * count is capped. The card compares only the suggestions' count and the limit of its own
+ * List all with the number of that kind's rows, and that count with the scan, and shows a
+ * null as words, never 0.
  * Neither carries a value. A conflict, a fact whose evidence changed or a stale
  * verification opens in the memory drawer under the writer's identity; a proposal, a
  * review and a disputed definition open their address in the Review queue, a report opens
@@ -95,8 +102,9 @@ import { useCardSection } from "./section";
  * never reads as empty. A kind that holds more than the card read says how many of it show
  * and offers List all, one read of that kind alone at the op's largest limit: its answer
  * replaces the section's rows and is kept in the section, never with the conversation, whose
- * stored card is bounded. The suggestions' count holds some no list shows the caller: read
- * whole with fewer rows than its count, that kind says what the rest are, with no number.
+ * stored card is bounded. The suggestions' count holds some no list shows the caller, so
+ * under its rows that kind says what its count includes, what of the rest settling its
+ * rows does not list, or where the suggestions its list read did not reach are read.
  */
 
 /** Where an entry opens: the page, its query and the link's accessible name, and the
@@ -409,8 +417,9 @@ const KINDS: Record<string, KindSpec> = {
   // A kind or a link Loom suggested for a memory, named by the memory's key, with what is
   // suggested after its state: the Review queue's Suggestions tab, where a writer accepts
   // or rejects it. The tab lists a memory's suggestions together and has no address for one.
-  // The count holds every pending suggestion and the rows those whose memories the caller
-  // reads as they were when suggested, so a kind read whole can count more than it lists.
+  // The count holds the pending suggestions, one on a memory held for review only for a
+  // caller who sees every held row, and the rows those whose memories the caller reads as
+  // they were when suggested, so a kind read whole can count more than it lists.
   link_suggestion: {
     label: LOOM_SUGGESTED,
     link: (e) => ({
@@ -420,7 +429,7 @@ const KINDS: Record<string, KindSpec> = {
     }),
     name: (e) => e.target_key,
     stateWords: () => WAITING_FOR_REVIEW,
-    unlisted: COUNT_HOLDS_NOT_SHOWN,
+    unlisted: SUGGESTIONS_NOT_SHOWN,
   },
   live_operation: {
     label: "Proposed operations",
@@ -657,6 +666,10 @@ function openLink({ view, query, arriveFocus }: EntryLink) {
  *  and an answer show the same head of a kind. "Show the other N listed" shows the rest of
  *  a kind the card read whole; List all reads the rest of one it did not. */
 const FIRST_ROWS = 5;
+
+/** The pending suggestions one list read examines, newest first: the server's `LIST_SCAN`.
+ *  Of a count above it, one the caller may be shown can wait past the rows a read lists. */
+const SUGGESTIONS_SCAN = 500;
 
 /** One row of a kind: a memory row, keyed by its id, or an entry, keyed by its whole
  *  address (a memory and a document can share a key). */
@@ -951,7 +964,8 @@ function useQuestionTexts(
  *  show beside List all, which reads that kind alone in the scope the card's answer names:
  *  the answer that lands replaces the section's entry, rows and the fields a row reads from
  *  its answer, and a read that fails replaces nothing. The read is the section's own state
- *  and is stopped when the section leaves. */
+ *  and is stopped when the section leaves. Suggestions of which the answer lists none have
+ *  no List all, which would examine the same ones: the section says what the count holds. */
 export function KindSection({
   kind: first,
   namespace,
@@ -968,6 +982,7 @@ export function KindSection({
   blocked: string | null;
 }) {
   const { prefix, level } = useCardSection();
+  const linked = useCardLinked();
   // The List all answer that holds the kind, once one landed.
   const [all, setAll] = useState<NamespaceWorklist | null>(null);
   const [busy, setBusy] = useState(false);
@@ -990,7 +1005,8 @@ export function KindSection({
   // With no served read recorded, a count of 0 is not the row's own.
   const served = answer.served_recorded ? periodOf(answer) : null;
   const more = useShowMore(rows, FIRST_ROWS, ROWS);
-  // List all, or Retry, stands under the rows until an answer lands.
+  // List all, or Retry, stands under the rows until an answer lands, but for suggestions
+  // of which the answer lists none (below).
   const offered = k.truncated && all === null;
   // The five-row fold opens where List all cannot bring the rest: a failed read, or a
   // reason that is settled. A role still loading keeps the fold, so a card restored at
@@ -1036,9 +1052,42 @@ export function KindSection({
     );
   };
   const total = totalWords(k);
+  // What stands under the suggestions, the kind whose count holds what no list shows the
+  // caller. A read examines the newest suggestions, up to the scan, and lists the first the
+  // caller may be shown, up to its limit. One that lists none examined them all, at any
+  // limit. One that lists some ended before its limit only where the card knows the limit:
+  // List all asked for the op's largest, and the first answer names none.
+  // - Ended, under a count the list read scans whole: the rows are every one a read shows
+  //   the caller, and the kind says what else its count includes.
+  // - No row, under a count above the scan: the read examined its newest suggestions and
+  //   may show none, and one the caller may be shown can wait past them. The kind says so
+  //   and links to the tab, which reads on. The cut line would name rows to settle, and
+  //   List all would examine the same suggestions.
+  // - Any other answer with more counted is cut: settling its rows lists the rest.
+  const suggestionsKind = !!spec?.unlisted;
+  const ended = rows.length === 0 || (all !== null && rows.length < WORKLIST_MAX_LIMIT);
+  const scannedWhole = k.total <= SUGGESTIONS_SCAN;
+  const shortWithinScan = suggestionsKind && ended && scannedWhole;
+  const noRowAboveScan = suggestionsKind && rows.length === 0 && !scannedWhole;
+  // Every row a read shows the caller is listed: what else the count holds.
+  const countLine =
+    spec?.unlisted && (!k.truncated || shortWithinScan) && k.total > rows.length ? countIncludes(spec.unlisted) : null;
+  // The one line a kind draws on what its count holds that no list shows. The heading is
+  // read with it: a List all answer of no row takes the region that said how many rows show
+  // and hands the focus to the heading. An answer of no row over a count above the scan is
+  // cut while the op's largest limit stays within the scan, so the two lines never stand
+  // together (tests/unit/test_worklist_card_kinds.py holds the limit).
+  const unlistedId = `${id}-unlisted`;
   return (
     <section aria-labelledby={id} className="space-y-1.5" data-kind={k.kind}>
-      <SectionHeading id={id} level={level} label={label} {...countOf(k)} focusable />
+      <SectionHeading
+        id={id}
+        level={level}
+        label={label}
+        {...countOf(k)}
+        focusable
+        describedBy={countLine || noRowAboveScan ? unlistedId : undefined}
+      />
       <p className="text-xs text-text-muted">{k.reason}</p>
       {/* What the List all answer left out, where the card does not already say it. */}
       {all !== null && <DegradedNotes notes={listOf(all.degraded).filter((note) => !shownNotes.includes(note))} />}
@@ -1070,18 +1119,37 @@ export function KindSection({
           Show the other {rows.length - shown.length} listed
         </Link>
       )}
-      {/* A kind read whole lists every row the caller may be shown: its count holds more. */}
-      {spec?.unlisted && !k.truncated && k.total > rows.length && (
-        <p className="text-xs text-text-muted" data-unlisted>
-          {spec.unlisted}
+      {countLine && (
+        <p id={unlistedId} className="text-xs text-text-muted" data-unlisted>
+          {countLine}
         </p>
       )}
-      {k.truncated && (
+      {/* Where the suggestions past the scan are read. The sentence names the tab, for a card
+          whose links are off. */}
+      {noRowAboveScan && (
+        <div className="flex flex-wrap items-center gap-x-3 text-xs text-text-muted" data-past-scan>
+          <p id={unlistedId} data-unlisted>
+            {newestNotShown(SUGGESTIONS_SCAN)}
+          </p>
+          {linked && (
+            <Link
+              component="button"
+              type="button"
+              size="sm"
+              className="min-h-9 pointer-coarse:min-h-11"
+              onClick={() => openQueue({ tab: "suggestions" })}
+            >
+              {OPEN_SUGGESTIONS}
+            </Link>
+          )}
+        </div>
+      )}
+      {k.truncated && !shortWithinScan && !noRowAboveScan && (
         <div className="flex flex-wrap items-center gap-x-3 text-xs text-text-muted" data-cut>
           <p role="status">
             {offered
               ? `${showing(shown.length, total)}${failed ? `. ${REST_UNREAD}` : ""}`
-              : showingFirst(shown.length, total)}
+              : showingFirst(shown.length, total, spec?.unlisted)}
           </p>
           {offered && (
             <Unavailable reason={blocked}>

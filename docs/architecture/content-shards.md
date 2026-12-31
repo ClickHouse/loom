@@ -94,8 +94,9 @@ read. The rows derived from a document's text or access carry only their ids:
 | `access_principal_groups` | per principal and source, a bitmap of the access-group indexes that name it               |
 
 A document-keyed row's identity is its head's. A term row in term order would carry a random
-`ins_time` on each of a chunk's rows, so postings and term counts carry none; a move
-rebuilds them on its target.
+`ins_time` on each of a chunk's rows, so postings and term counts carry none; a move copies
+postings whole and from the batch logs, and term counts summed ([moving a
+namespace](#moving-a-namespace)).
 
 ## The tables
 
@@ -125,12 +126,16 @@ marks, derivations, held items, item links, address aliases and audit labels of 
 document (`census.CONTENT_MOVED`). Each keeps the cell table's columns, adds `doc_key` and
 `content_version`, and seals a column that holds the document's text or a participant under
 the document key: the sealed column takes the cell column's name with `_enc`, and no key or
-skip index reads it. The four that carry removals on the cell (`document_facets`,
-`item_derivations`, `item_links` and `item_link_ends`, `label_scope.CARRYING_DERIVED`) leave
-out `label_set_id` and `reach_removed`: a shard serves their rows only through their head,
-which carries the label. A table whose key puts other columns ahead of `doc_key` indexes
-`doc_key` with a bloom filter, so a document's rows are found without reading the
-namespace's range; no skip index reads the document's address.
+skip index reads it. The five that carry removals on the cell (`document_facets`,
+`document_marks`, `item_derivations`, `item_links` and `item_link_ends`,
+`label_scope.CARRYING_DERIVED`) leave out `label_set_id` and `reach_removed`, and
+`document_marks` leaves out `withheld` too. A shard serves the rows of the other four only
+through their head, which carries the label. A mark episode carries the label of the
+document version it describes, which a later head at its address need not carry, so a shard
+serves no episode until its copy carries the label columns and `withheld`. A table
+whose key puts other columns ahead of `doc_key` indexes `doc_key` with a bloom filter, so a
+document's rows are found without reading the namespace's range; no skip index reads the
+document's address.
 `discussion_turns.speaker_keys` holds a per-org keyed HMAC of each normalised speaker key,
 plain, under its bloom filter index, so a speaker erasure finds its rows in SQL. Its
 `person_keys` stay plain under their bloom filter too: they are keyed hashes already
@@ -685,10 +690,13 @@ The `content_recount` worker runs under the Postgres authority, at start and the
 `knowledge_content_recount_pass_seconds` (`server/knowledge/app/content_recount.py`), on
 each shard's writer service ([warehouse services](content-directory.md#warehouse-services)),
 since it writes the corrections its reads decide. It reads the marks of `active` namespaces
-whose org takes work and recounts each in steps. What `term_df` should hold of a term is
-counted from the postings of the namespace's live versions by the writers' rule: a posting
-counts when its version's newest head is `live` and it carries that head's group index, so a
-version's postings under its old group, until the masking pass deletes them, count once.
+whose org takes work and recounts each in steps, but leaves the mark of a namespace a
+[split](#a-namespace-larger-than-a-shard) moved buckets off the shard until its drop, since
+the split took those buckets out of the counts at its flip and their rows wait there for the
+drop. What `term_df` should hold of a term is counted from the postings of the namespace's
+live versions by the writers' rule: a posting counts when its version's newest head is
+`live` and it carries that head's group index, so a version's postings under its old group,
+until the masking pass deletes them, count once.
 
 A step is a term range. The term space is cut into even ranges, as many as
 `knowledge_content_recount_range_postings` goes into the namespace's postings by `term_df`'s
@@ -1073,17 +1081,18 @@ times its scale, and the chunk's `hidden` flag and passage (`vector_codes.rescor
 candidate whose vector is gone has no answer. After each round, a least-squares line of the
 rescored int8 scores on their code scores gives the best unrescored candidate's estimate:
 the line at its code score plus `content_rescore_margin` times the line's residual standard
-deviation. Rescoring stops once that estimate is below the 10th rescored score
-(`vector_lists.rescoring_done`), or at `content_rescore_limit` candidates. The best
-unrescored code score is the union's next one, or the bound of a shard whose returned
-candidates are all rescored, where that is higher. The margin is in deviations, so a code
-score is never compared with an int8 score. A shard's bound counts every row its statement
-returned, those of a namespace the search does not serve too, though only the served ones
-are candidates. Before a round, a shard whose returned candidates are all rescored and whose
-bound reaches the code score of the last candidate the round would take is asked once for
-its rows below the last one it returned, a candidate statement of the vector leg alone
-(`vector_leg.rescore_rounds`). Past the stage's cut-off no round starts and no shard is
-asked for more.
+deviation. Rescoring stops once the rounds have sent the search's fusion depth and that
+estimate is below the 10th rescored score (`vector_lists.rescoring_done`), or once they have
+sent `content_rescore_limit` candidates. A candidate counts once sent, answered or not, so a
+shard that never answers does not keep the rounds going. The best unrescored code score is
+the union's next one, or the bound of a shard whose returned candidates are all rescored,
+where that is higher. The margin is in deviations, so a code score is never compared with an
+int8 score. A shard's bound counts every row its statement returned, those of a namespace
+the search does not serve too, though only the served ones are candidates. Before a round, a
+shard whose returned candidates are all rescored and whose bound reaches the code score of
+the last candidate the round would take is asked once for its rows below the last one it
+returned, a candidate statement of the vector leg alone (`vector_leg.rescore_rounds`). Past
+the stage's cut-off no round starts and no shard is asked for more.
 
 The leg and the rescoring carry the query's vector and words in their text, so both run with
 `LOG_TEXT_CUT`: the query log keeps neither.
@@ -1299,9 +1308,13 @@ the ranges read, are completed from `chunk_terms`: one keyed statement a shard h
 scores each over every query term. A content version names one version of one document, so
 the statement reads by the key's lead, each candidate's content version, the rows of each
 candidate's document, and keeps its chunk's by namespace, chunk and posting key. The two
-legs are fused by reciprocal rank over each one's best `knowledge_content_fusion_depth`,
-with the cell's weights and `search_fusion_rrf_k`, equal scores by key: another rescoring
-round never lengthens the fused list.
+legs are fused by reciprocal rank over each one's best `knowledge_content_fusion_depth`, or
+over as many as main's search fuses for the page when that is more (three times the page, at
+least 20: `search_legs.fused_rows`), with the cell's weights and `search_fusion_rrf_k`,
+equal scores by key. Each leg fuses at most what it holds: the vector leg's rounds send at
+least that depth to rescoring, up to `content_rescore_limit`, and another rescoring round
+never lengthens the fused list; the lexical leg holds its C completed candidates, so a page
+of more than a third of C fuses at most C of that leg.
 
 The page is the fused order's first passing candidates. One round sends a statement to each
 shard holding one of the fused top `limit` or of the `content_page_margin` after them: it
@@ -1592,6 +1605,46 @@ yet. For a namespace it:
 
 A namespace whose directory row a stopped copy made is copied again from the start: its rows
 on the shard are deleted first. ClickHouse-only and Loom Lite never run it.
+
+## Stale readers
+
+Under the Postgres authority a namespace's documents live on its content shards, and main's
+tables of the same rows stay in the cell's schema with no rows: a reader that still named
+one would answer empty. `server/core/shard_replaced_tables.py` holds those tables,
+`GUARDED`: every cell table that heads, segments, the vector tables, postings and `term_df`
+replace, and every per-document table that moves whole to a shard. The link tables are not
+in it, since only their rows derived from a content document move.
+
+`shard_replaced_tables.guard` is a statement guard of the ClickHouse client. It refuses,
+with `ContentTableInPostgresMode`, a statement or an insert that names a table of the set in
+the cell's own database, by the `loom` alias or the configured name. A shard's statements
+name their tables without a database and run in the shard's, so it never matches them. No
+mode registers it yet: the change that moves every document reader and writer onto the
+shards registers it, with a unit test that fails on a reference to these tables outside a
+ClickHouse-only module. That test is the gate, and the guard a backstop: a reader that
+catches every exception logs the refusal and answers as it does for any failed read.
+
+Inside `shard_replaced_tables.migrating()` the guard passes every statement. The cutover
+copy and the first Postgres boot's one-time steps (`boot.carry_moved_queues`, at boot and in
+`loom migrate`) run there, since they read these tables before the deployment serves. The
+schema migrations go through the migration runner's own client, which the guard does not
+see.
+
+Every run-time listing of the cell's tables that sends a statement to what it lists leaves
+out `shard_replaced_tables.guarded()`, the registered guard's set: org deletion, `loom
+backup`, the sign-up and namespace probes, the cell scan, the cell move's removal and the
+usage readers. `tests/unit/test_shard_replaced_tables.py` holds each to it, and fails on a
+new module that lists the cell's org-keyed tables without reading it. An absorb lists and
+copies through raw drivers, which the guard does not see, so its list keeps every table.
+With no guard registered, as in ClickHouse-only and Loom Lite, the set is empty and every
+listing keeps every table.
+
+In place of these tables, the in-use checks of a name and of an org
+(`steps_pg.pg_holds_namespace`, `steps_pg.pg_holds_org`) read the keys a namespace's
+documents are sealed under, `loom.content_source_keys`: a name whose documents live only on
+its shard stays held until its erasure deletes them. The org check counts any row, so the
+keyless row an erasure keeps as its count holds the org until the org is deleted. Neither
+check reads the directory row, which outlives the name's content.
 
 ## The recall check
 
@@ -2092,32 +2145,39 @@ An org deletion (`server/erasure/app/org_delete.py`) reaches its content shards 
 of its own, on a cell alone (`server/erasure/app/org_delete_content.py`); ClickHouse-only
 and Loom Lite have no content shard:
 
-1. The content key step, before the job's Postgres batches: each namespace's writer leases
-   are taken, its `placement` row on each shard turns `dropping`, read back, and its
-   directory row turns `dropping`. The leases come with none of a take's wait
-   ([leases](content-writers.md#leases)), which the org's stop wait ([deleting an
-   org](cells.md#deleting-an-org)) has outlasted. A namespace whose directory row reads
-   `dropping` already leaves out the org's dedicated shards: the row keeps reads and writes
-   off it, and step 2 drops those shards whole, or has dropped them. The namespaces go in
-   name order, each org at this step in an even share of the pass's time, as at the job's
-   other steps: one whose share runs out stops before the next namespace, keeps the last one
-   it stopped on its record, and goes on after it at the next pass. Then one Postgres
-   transaction deletes the org's source keys, hold keys and held source keys, and records
-   the org's content id and, the first time, the commit's time as the deletion's
+1. The content key step, before the job's Postgres batches: each namespace's unflipped move
+   is aborted, and what an aborted move copied turns `dropping` on its target, as a
+   namespace erasure does ([moving a namespace](#moving-a-namespace)); then its writer
+   leases are taken, its `placement` row on each shard turns `dropping`, a flipped move's
+   source copy included, read back, and its directory row turns `dropping`, refused for a
+   row that turned `moving` since, whose move the next pass aborts. The leases come with
+   none of a take's wait ([leases](content-writers.md#leases)), which the org's stop wait
+   ([deleting an org](cells.md#deleting-an-org)) has outlasted. A namespace whose directory
+   row reads `dropping` already leaves out the org's dedicated shards: the row keeps reads
+   and writes off it, and step 2 drops those shards whole, or has dropped them. The
+   namespaces go in name order, each org at this step in an even share of the pass's time,
+   as at the job's other steps: one whose share runs out stops before the next namespace,
+   keeps the last one it stopped on its record, and goes on after it at the next pass. Then
+   one Postgres transaction deletes the org's source keys, hold keys and held source keys,
+   and records the org's content id and, the first time, the commit's time as the deletion's
    `unreadable_at`; the job's record takes them only once that transaction committed. From
    that commit no sealed byte of the org opens, in a shard, a batch log or a backup, held
    versions included: an org's deletion is outside a hold's scope. The org's wraps go with
    main's key batch, since they wrap its memory and journal keys too.
 2. The content shard step, after the batches. On a pooled shard the masking pass drops the
-   org's `dropping` namespaces whole and turns their `placement` rows `dropped`, ids only,
-   which the step waits for. Before any database drops, the step reads what depends on the
-   cell's configuration, so a cell that cannot read it waits with every database in place:
-   the backup configuration of each ClickHouse Cloud service that may have held the org's
-   rows, those of the pooled warehouses and the org's own (another org's dedicated warehouse
-   never did), and each dedicated warehouse's caches. Each service of a dedicated warehouse
-   drops its filesystem cache on every replica of `LOOM_CH_CLUSTER` (`ON CLUSTER`) and reads
-   it back from each (`clusterAllReplicas`). A replica that does not answer, or a cluster
-   name the service does not know, fails the read, and the step waits rather than read one
+   org's `dropping` namespaces whole, and the copies their moves left, and turns their
+   `placement` rows `dropped`, ids only. The step waits until every `placement` row of the
+   org reads `dropped` on each pooled shard the directory or one of the org's moves names,
+   ended moves among them, which also covers a copy the directory no longer names, such as
+   an aborted or reverted move's target; a pooled shard that never held a row of the org is
+   not read. Before any database drops, the step reads what depends on the cell's
+   configuration, so a cell that cannot read it waits with every database in place: the
+   backup configuration of each ClickHouse Cloud service that may have held the org's rows,
+   those of the pooled warehouses and the org's own (another org's dedicated warehouse never
+   did), and each dedicated warehouse's caches. Each service of a dedicated warehouse drops
+   its filesystem cache on every replica of `LOOM_CH_CLUSTER` (`ON CLUSTER`) and reads it
+   back from each (`clusterAllReplicas`). A replica that does not answer, or a cluster name
+   the service does not know, fails the read, and the step waits rather than read one
    replica alone; a ClickHouse Cloud warehouse waits while `LOOM_CH_CLUSTER` is empty, since
    its endpoint balances over its replicas. Then each dedicated shard's namespaces get
    `dropped` rows, ids only and naming the cell, on the cell's first pooled shard, read
@@ -2128,8 +2188,8 @@ and Loom Lite have no content shard:
    `backups_expire_at`, by when every backup that held the org's rows has expired: the
    longest of two `content_backup_window_days` where Loom backs shards up and each of those
    Cloud services' backup period and retention together. Then `content_directory.forget_org`
-   deletes the org's lease rows, `content_namespaces` rows, dedicated `content_shards` rows,
-   the warehouses left with no shard, and `content_orgs` last.
+   deletes the org's lease rows, `content_moves` rows, `content_namespaces` rows, dedicated
+   `content_shards` rows, the warehouses left with no shard, and `content_orgs` last.
 
 The org's batch logs on the cell's service go with the job's ClickHouse tables, by the
 content id the deletion recorded. Both steps can run again, so a deletion stopped anywhere
@@ -2425,6 +2485,7 @@ ClickHouse-only and Loom Lite have no content shard and keep their own counts an
 | `documents`                 | running count | each writer batch, corrected by [the daily recount](#the-daily-recount) |
 | `written_bytes`             | per hour      | each writer batch: the text bytes of its new versions                   |
 | `stored_bytes`              | level         | the metering worker, once an hour: its bytes in every table             |
+| `chunks`                    | level         | the metering worker, with `stored_bytes`: its `segments` rows           |
 | `search_cpu_us`             | per hour      | the metering worker, from the search service's query log                |
 | `unembedded_chunks:<model>` | running count | writer batches and the drain ([unembedded chunks](#unembedded-chunks))  |
 | `embedding_tokens:<model>`  | per hour      | the drain ([fair shares and budgets](#fair-shares-and-budgets))         |
@@ -2450,9 +2511,11 @@ request id (`ns=<id>,<id>`, `ch.namespaces_tag`); a statement over several is sp
 them in proportion to their chunks on the shard (their `segments` rows), and one that names
 none of the org's namespaces there, such as one run under the private-work rule, whose tag
 is empty, is split so over every one of them. While the chunks cannot be read the split is
-even. A writer's batch sends no quota key, so a shard whose search service is its writer's
-meters none of the writer's statements as a caller's. A first pass reads the last
-`content_metering_backfill_hours` hours of the log, and a pass at most that many.
+even. A writer's batch sends no quota key, nor do the read of an org's usage for its
+[quotas](#quotas), a slice's training check and an org's lists check, so a shard whose
+search service is its writer's meters none of the writer's statements as a caller's. A
+first pass reads the last `content_metering_backfill_hours` hours of the log, and a pass at
+most that many.
 
 Then, once an hour, it reads every table of the shard that holds namespaces' rows (a
 MergeTree table with `org_id` and `ns_id` columns), `vectors`, `vector_codes`,
@@ -2467,6 +2530,16 @@ starts after the first shard the pass ran out of time on and reads only the tabl
 hour the process has not read yet: a shard whose reads take longer than a pass leaves the
 others theirs and is metered over several passes, and its search hours wait rather than
 split evenly. Either measure is metered whatever the other does.
+
+With each hour's stored bytes the worker writes each namespace's chunks, its `segments`
+rows, which the operator's status sums by org
+([dedicated shards](content-directory.md#dedicated-shards)). Once they are in, it records
+the shard's totals on its `loom.content_shards` row, which placement reads
+([placement at creation](content-directory.md#placement-at-creation)): the bytes on disk of
+every table's rows, those of namespaces it does not meter and its own included, the text
+bytes the namespaces wrote in the hour before, and the CPU of the newest hour of the search
+service's statements it metered, summed over the namespaces. A record that fails leaves the
+last hour's totals until the next hour's.
 
 Each hour's rows of a measure go out in one insert with the worker's own marker row of that
 hour (`org_id` and `ns_id` 0, metric `metered:<measure>`), under a token of the shard,
@@ -2500,10 +2573,12 @@ write no `loom.org_usage_counts` row. A process reads an org's usage, one statem
 shard that holds its namespaces, all at once, every `content_quota_read_seconds`: a writer
 bucket's start waits for the read, and a batch that finds it due starts the next one and
 checks the last, so a batch sends no statement for it and keeps its two Postgres statements,
-the key read and the lease re-check. An org can pass a limit by what other processes write
-in that time. Until a first read lands, as when the shards do not answer, a process checks
-nothing. A failed read is logged and tried again after `content_quota_retry_seconds`, twice
-that after each further failure, up to the read interval.
+the key read and the lease re-check. The read runs in a task of its own under the org's key
+in the [tenant reserve](failure-and-recovery.md#tenant-reserve). An org can pass a limit by
+what other processes write in that time. Until a first read lands, as when the shards do not
+answer, a process checks nothing. A failed read is logged and tried again after
+`content_quota_retry_seconds`, twice that after each further failure, up to the read
+interval.
 
 These quotas replace `knowledge_source_max_documents` in content namespaces: a source there
 holds any number of documents, since its sync reads its stored copies by key. A Notion
@@ -2631,7 +2706,8 @@ default, prints the namespaces and the backup, and `--apply` runs it. A run reco
 step it finished in the Postgres row `loom.content_restores` (`started`, `fenced`,
 `restored`, `done`) and when it ended, at most one unfinished run a shard and org, and a run
 started again goes on after its last one. A namespace already back is `active` and is not
-restored twice.
+restored twice. A run first sets each namespace a move put on the shard after its backup
+back on the move's source copy ([moving a namespace](#moving-a-namespace)).
 
 While a run is unfinished, the backup worker leaves the shard it restores and the shard it
 restores into alone. It never backs up a shard a whole shard's run replaced, nor does `loom
@@ -2639,7 +2715,9 @@ doctor` report one overdue, and it deletes that shard's backups once the shard i
 restored into has one of its own ([backups](#backups)). A backup that started before a
 shard's last restore ended is refused, since it lacks what that restore wrote back and one
 taken while it ran can lack rows older than the logs a replay reads; the worker's first look
-at the shard after the run starts a backup.
+at the shard after the run starts a backup. So is a backup that started before the flip of
+a move onto the shard whose drop its run claimed, while the namespace serves from the shard
+([moving a namespace](#moving-a-namespace)).
 
 A whole shard restores into a new shard:
 
@@ -2679,6 +2757,11 @@ A whole shard restores into a new shard:
    until it serves. Another cell's namespaces, which that cell's directory still places on
    the lost shard, have their rows deleted too, and their `placement` rows turn `dropped`
    with their cell kept: no directory, pass or erasure of either cell would reach that copy.
+   So are the rows of every id the copy holds that no `placement` row there names and the
+   run does not restore, read from every table but for the shard's own rows at org id 0, the
+   metering worker's hour markers: a backup taken while a [move](#moving-a-namespace) copied
+   onto the shard holds what it had copied and no `placement` row of it, whatever became of
+   the move or its org since.
 3. Each namespace comes back on its own, smallest first, as below.
 4. The new shard takes new namespaces, and the lost one is `replaced`: no pass, backup or
    check reaches it again, and it is not restored again. Where its service still answers,
@@ -2733,7 +2816,11 @@ Each namespace, under its writer leases:
   its head insert, or when no row records its outcome: its callers got no answer
   (`outcome_unknown`). One a record says did not land is skipped, so a write answered with
   an error never appears, and so is one above its epoch's lowest closing row. A closing
-  row's `withdrawn` heads are inserted.
+  row's `withdrawn` heads are inserted. Where a move off the shard flipped before the backup
+  started and its set-back placed the namespace back there later (see [the target
+  lost](#moving-a-namespace)), the rows are read from an hour before the flip instead: such
+  a backup can hold the source copy as the flip left it, without what was written on the
+  target since.
 - A backup copies the tables one at a time while writes go on, so a batch can be in some
   restored tables and not in others. The replay inserts only what a table lacks: on a
   MergeTree table (`segments`, `vectors`, `chunk_terms`, `postings`, `dataset_rows`) a row
@@ -2804,6 +2891,342 @@ Each namespace, under its writer leases:
 A failure leaves the namespaces not yet back `restoring` and named in `coverage`, and the
 run started again goes on. Every statement on a shard goes through its `ContentShardClient`,
 under the decision settings.
+
+## Moving a namespace
+
+`loom content move --namespace <org>/<namespace> [--to <shard>]`
+(`server/knowledge/app/content_move.py`) moves a namespace to another shard while it serves:
+to the shard `--to` names, which may take it (`check_shard_for`, `check_target_shard`), or
+by default to the one a new namespace of the org would go to of the others, its dedicated
+shard when it has one. A dry run, the default, prints the buckets, the source and target
+shards, and `--apply` runs it. A namespace spread over shards moves a range of its writer
+buckets at a time, a [split](#a-namespace-larger-than-a-shard). The Postgres row
+`loom.content_moves` records each step finished (`started`, `copied`, `caught_up`,
+`flipped`, `dropping`, `dropped`), the insert-time watermarks and when the move flipped and
+ended, at most one unfinished move a namespace, and a run started again goes on after its
+last step. A move an erasure aborted stays unfinished until its target copy is `dropping`
+(below); a run that finds one finishes that, then starts a new move.
+
+1. The directory row turns `moving`, its target entries naming the target
+   (`content_directory.start_move`), in the transaction that writes the move's row. Reads
+   and writes go on at the source; no training starts there (`vector_training._active`).
+2. Once no training runs on the source, each table that carries `ins_time` is copied up to
+   the source service's clock at the step's start, `t0`, `content_move_range_seconds` of
+   insert time a statement, counted from the epoch. One read of the source names the spans
+   that hold a row, and the empty ones are skipped, such as the years between the queue's
+   parked rows, at the epoch, and the rest. A copy is an `INSERT … SELECT` on the target's
+   writer service that inserts the source's rows of the range whose hash of every column the
+   target lacks there, so one sent again adds nothing. On one service it reads the source's
+   database; across services it reads through `remoteSecure` (`remote` without TLS) at the
+   source writer's native port (`content_move_native_port`, else 9440 for 8443 and 9000),
+   with the deployment's credentials passed as query parameters. Each range is then checked:
+   of the source's distinct rows in it, how many the target lacks, which must be none, else
+   the range is copied again, up to `content_move_check_attempts` times, past which the run
+   stops. The check compares rows, not a count and a hash of each side: a source row a merge
+   replaced since its copy is not read, so a target that also holds it passes. `postings`,
+   which carry no `ins_time`, are copied the same way once `t0` is read, by ranges of
+   `content_move_postings_rows` of the source's rows in the order of their key's `term`,
+   `level` and `doc_key8`. A read of the source in that order finds the key each range ends
+   at, so the corpus term every chunk has, or a common word, spreads over several ranges,
+   and no statement holds the hashes of more of the target's rows in memory than a range and
+   the rows of one document that share its last key. These ranges are not checked: the
+   source takes writes meanwhile, which no insert time bounds, and step 3 replays every
+   posting the writers logged after the copy read.
+3. The ranges again from `t0` less the send bound up to the clock now, `t1`: a row inserted
+   before `t0` lands within the send bound. The postings come from the [batch
+   logs](content-writers.md#the-batch-log) the writers wrote since an hour before `t0`, what
+   the target lacks of them by key, as a restore replays them: a term row carries no insert
+   time to range on.
+4. The run first checks the target as the flip does (`content_directory.check_move_target`),
+   so a target that may not take the flip stops no write. Every writer lease of the
+   namespace is handed to the run, or taken once it expired
+   (`content_writer.operation_leases`); a write meanwhile answers `writer_starting` with its
+   `retry_after_s`. A holder that never answers bounds the wait at twice the TTL plus the
+   send bound, past which the run stops with `WriterStarting` and a run started again takes
+   them again.
+5. Under the leases, where no write lands, the ranges from `t1` less the send bound to
+   each table's last row, `embed_queue` whole, since the writer process stamps its
+   `ins_time` and its clock may run ahead of or behind the source's, and the postings
+   logged since an hour before `t1`.
+6. The rows no range copies, each of the target's rows of the namespace deleted first:
+   `term_df` as one summed row per (term, level), the metering hours before the source's
+   current one, and `access_principal_groups` whole, whose merges fold several inserts into
+   one row. Then the target's rows are made whole as a restore leaves them: its queue rows
+   the drain has nothing to send for deleted, as the drain's deletes on the source are not
+   copied, and its counts of chunks without a vector moved to exact reads; under each model
+   the newest complete generation kept, every live vector coded (`vector_training.cover`)
+   and every bitmap rebuilt from the copied groups and members with its count of code
+   rows; its masking watermarks at the epoch, so the target's first pass masks every head
+   copied, ended versions' postings among them; and its term statistics written whole from
+   the target's `term_df` (`content_term_stats.refresh_namespace`), so the planner's first
+   read after the flip finds them. The org lists list its code rows again on the target
+   ([org lists](#org-lists)); the passes' own rows start from nothing there. The ledger
+   needs no replay within one cell: the namespace's source keys are in the cell's Postgres,
+   which both shards' writers read.
+7. The flip: the target's `placement` row `active` one generation above the namespace's and
+   every row of its ids either shard holds, since a move back finds the `dropped` row its
+   last move left; then, in one Postgres transaction, the directory row `active` on the
+   target at that generation (`content_directory.flip_move`, which refuses a row no longer
+   `moving` as the run read it, and a target shard that is not `active` or has an unfinished
+   restore, whole or of the namespace's org) and the move `flipped`, at the target service's
+   clock; then the source's row `draining` at that generation. The leases go back, and each
+   bucket's next holder starts an epoch above every one the target holds. A flip cut short
+   before its commit leaves the namespace on the source, where reads and writes go on, as no
+   row they check changed; one its transaction refused gives the leases back at once. One
+   that fails from the commit on keeps the leases until the directory caches' staleness
+   bound passed, so no write lands on the target while a reader may still read the source as
+   `active`; a run started again writes the source's `draining` row first.
+8. A reader that still has the old row finds the source `draining` and reads the directory
+   again ([stale readers](#stale-readers), `content_placement.served`). Every erasure step's
+   batch of a bucket the move took writes its heads on the source copy too until its drop: a
+   user erasure's batch inserts its `erased` heads there under the placement guard, which
+   admits them on a `draining` row (`content_placement.head_guard`), before its own on the
+   target, and the masking pass masks the source copy as it masks a served one. A source
+   copy that refuses them once its drop began is left; any other failure fails the batch
+   before its heads land on the target, so the step runs again on both copies. A namespace
+   erasure under a hold does the same with the `held_keys` rows it writes through the
+   namespace's writer, and the [hold rule](legal-holds.md#holds-on-content-shards), which
+   that erasure and a hold's release write, runs on every bucket the move took of the source
+   copy as it does on the target; a copy whose guard refuses it once its drop began is left.
+9. Once a complete backup of the target that started after the flip exists, the run claims
+   the drop: the move `dropping`, in a transaction that holds the namespace's directory row
+   lock, finds the row still serving the moved buckets from the target and finds no
+   restore of the target unfinished, whole or of the namespace's org
+   (`content_moves.claim_drop`). Then the source's row turns `dropping` one generation up,
+   after the directory caches' staleness bound and the longest read, so no reader that
+   found the source copy before the flip is still reading it. The masking pass drops the
+   copy, keeping its batch logs, term statistics and leases, which the target's namespace
+   still writes, and leaves an id-only `dropped` row whose `cell` names this cell. Where
+   Loom backs the target up, a run that finds no such backup starts one; where ClickHouse
+   Cloud does, `--backup` names a done one. A run that ends before the drop says what it
+   waits for in `waiting`.
+
+Under the Postgres authority every shard statement of a move goes through a
+`ContentShardClient`, with the decision settings, and each copy's deadline is
+`content_move_statement_seconds`.
+
+A move drops the source's metering rows of the hour open at the flip, and the metering
+worker's later rows of it there: the target counts that hour from the flip on, the rate
+quota reads its written bytes as such, and the hours before it move.
+
+**Erasure during a move.** A user erasure before the flip writes on the source, and its
+heads are copied as any row is. Each of its pages reads the directory row again after its
+reads and before its writes, so a flip since fails the step, which runs again on the target
+([a namespace larger than a shard](#a-namespace-larger-than-a-shard)). A namespace erasure
+reads the namespace's row again before it drops it. One found `moving` has its move aborted
+under the namespace's leases, which the run holds from step 4 to the flip, so no flip comes
+after: the directory row `active` on the source and the move `aborted` in one transaction,
+and the leases go back. Then, without the leases, it waits until the write the run last
+announced on the move's row answered or its deadline passed (a run announces each before it
+sends it, and stops once the move is aborted), marks the target's `placement` row of the
+namespace `dropping`, which the target's masking pass drops, and ends the move
+(`content_move_abort`), or only ends it where a restore replaced the target; an erasure or a
+run that finds the move aborted and unfinished does that part first. The erasure then drops
+the namespace as any: the key step reads the row under the leases, refuses one that turned
+`moving` since, which the saga runs again, and takes the shards and generation of a move
+that flipped while it waited for the leases; a move refuses to start while the key step is
+marked. After the flip, until the drop, the erasure marks both copies `dropping`, and the
+run then ends the move. A target that still drops a copy refuses a move to it until its
+masking pass.
+
+**An org deletion during a move.** The deletion's content key step aborts an unflipped move
+and drops what its target holds, as a namespace erasure does, and marks a flipped move's
+source copy `dropping` as well as its target, until the move drops it ([deleting an
+org](#deleting-an-org)). The move's rows stay until the content shard step, which waits for
+the masking pass to drop every copy of the org's namespaces on the pooled shards, and then
+deletes them with the directory rows. A run that finds the namespace `dropping` under its
+id, as an org deletion leaves it and a namespace erasure under a hold does while it runs,
+leaves the source copy as it is and says so in `waiting`.
+
+**The target lost.** Until the drop's claim no backup or batch log of the target may hold
+the rows the move copied. A restore of the target, whole or of the namespace's org, sets
+each such namespace back on its source copy (`content_restore.set_back`) once its run row is
+written, which it writes under a lock on the shard's registry row
+(`content_directory.lock_shard`): a flip reads that row under a share lock and refuses a
+target with an unfinished restore, so it either commits first and the restore finds it, or
+does not flip. Setting back means `restoring`, the source copy fenced, the batch logs
+written since an hour before the flip replayed there, its derived rows made whole and its
+term statistics written whole as a restore brings a namespace back, then `active` on the
+source two generations up; its rows on the target turn `dropping` where the target answers,
+and the move ends `reverted`, so a move started again copies the namespace afresh. Before
+the set-back reads the source, it reads under the namespace's directory row lock whether a
+whole restore of the source is unfinished, and if one is, ends the move `source_lost`, as
+that restore keeps no copy of a namespace placed elsewhere (below), and reads nothing from
+the source, whose service may be gone. So two whole restores whose shards are the sources of
+each other's moves both go on once both run rows are written. Once the set-back started, it
+refuses a source shard that is not `active` (`content_directory.check_set_back`), or, where
+a whole restore of it wrote its run row meanwhile, refuses until the restore runs again,
+which then ends the move. It reads this in the transaction that turns the row `restoring`
+and again in the one that places it on the source, under a share lock on the source's
+registry row. A whole restore writes its run row under that row's lock before it reads the
+shard's namespaces, so it finds the namespace placed back, or the set-back refuses. A
+restore of one org on the source is no bar: it restores only the namespaces the directory
+places there, which the set-back's is not until it ends. A later restore of the source from
+a backup that started before the set-back ended replays the namespace's logs from an hour
+before the flip. The source copy is fenced whether it is `draining` or still `active`, as it
+is where the flip committed and its `draining` row did not land. The source copy has one
+owner: the set-back reads the move's step under the namespace's directory row lock, in the
+transaction that turns the row `restoring`, and the drop's claim takes that lock and refuses
+a row that no longer serves from the target. The claim also reads the target's registry row
+under a share lock and waits while a restore of the target, whole or of the namespace's org,
+is unfinished, so a restore whose run row came first sets the namespace back, however often
+it is run again. A namespace whose drop the run claimed first is left to the restore, which
+refuses a backup that started before the flip of such a move when it writes its run row,
+while the namespace serves from the shard (`content_moves.check_backup`): only the target
+and its backups since the flip hold what the move copied. A whole restore points a claimed
+move at the shard it restored into, in the transaction that sets the target `replaced`
+(`content_moves.retarget`), and the run goes on with the drop from there. A run that finds
+the namespace set back, or being set back, writes nothing on the source copy. A restore of
+one org ends there when every namespace it had on the shard was set back, without restoring
+the backup. A backup of the target taken before a flip holds what the move had copied and no
+`placement` row of it, so a whole restore of the target also deletes the rows of every id
+that no `placement` row there names, without reading the move's row, which an org's deletion
+deletes. A move onto a target a whole restore closed does not flip; once the restore
+replaced the target, a move onto it that had not flipped ends at its next run, which aborts
+it under the namespace's leases and starts a new one, or at a namespace erasure, and neither
+reaches the lost shard.
+
+**The source lost.** After the flip the namespace serves from the target, but until the drop
+every erasure batch of it also writes on the source copy, so a source that does not answer
+fails those steps, which the saga runs again. A whole restore of the source shard deletes
+what its backup held of the namespace, as of any namespace the directory no longer places
+there, and in the transaction that sets the shard `replaced` it ends each flipped move off
+the shard (`content_moves.end_from`), so the steps then run on the target alone: a move
+whose drop was claimed ends `dropped`, and one whose drop was not ends `source_lost`, as the
+target holds the only live copy of what it copied, maybe in no backup of the target yet. A
+restore of the target, whether its run row came before or after the move ended, sets no such
+namespace back and does not refuse a backup older than the flip: it lists the namespace in
+its report's `sole_copies`. One whose set-back finds the source's whole restore unfinished
+ends the move itself, and one whose set-back was under way when that restore wrote its run
+row fails and ends the move when it runs again. A restore of one org keeps the namespace's
+rows on the shard, deletes and copies back only its other namespaces, and replays the
+namespace's logs onto its rows as it brings it back; a whole restore brings the namespace
+back from its backup and the logs like the rest. Where that backup started before the move
+copied the namespace, as it can while both shards are lost before a backup of the target
+holds the copy, the namespace comes back without the rows the move had not copied when that
+backup started and that were written over an hour before it: the source's backup holds them,
+but the source's restore deleted them as of a namespace placed elsewhere, and no restore
+brings them back.
+
+## A namespace larger than a shard
+
+A namespace whose chunks pass what one shard holds (`content_shard_chunks`) spreads over
+shards by writer-bucket range: its directory row's `shard` list holds one entry a shard,
+each a contiguous range of its writer buckets ([the
+tables](content-directory.md#the-tables)). Its bucket count is a multiple of its shard
+count, with at most 64 buckets on any one shard and no cap on the total, so a bucket never
+spans shards (`content_directory.check_ranges`). A namespace has no size cap: a connector's
+source does not choose its size. `loom content status` and `loom doctor` name each namespace
+that holds more chunks on one shard than a shard holds, from the chunks the metering worker
+wrote, with the command that spreads it.
+
+A split moves the writer buckets at the start or the end of one shard's entry to a shard
+that holds none of the namespace; the shard it leaves keeps the rest:
+
+```bash
+loom content buckets --namespace acme/docs --count 16 --apply
+loom content move --namespace acme/docs --buckets 8-15 --apply
+```
+
+The first command sets the bucket count the next split needs ([a change of bucket
+count](content-writers.md#a-change-of-bucket-count)), each shard keeping the same document
+keys; the second moves buckets 8 to 15 by the [move's steps](#moving-a-namespace), which
+differ in these ways:
+
+- `--to` defaults to the shard a new namespace of the org would go to, of those that hold
+  none of the namespace, and the source is the shard that holds the buckets.
+- Each copy and check reads the rows of the range's document keys
+  (`content_directory.bucket_keys`), by `doc_key`, `postings` by `doc_key8`, and the
+  postings replayed from the batch logs are kept to those keys too. Of `document_blobs`
+  each copy and check reads the originals of its insert-time range that the range's heads
+  name (`content_sha256`), and of the heads only those that name one of them. The tables
+  no document key places are copied whole, and the source keeps them: `access_members`,
+  `sync_entries`, and `access_groups` and `writer_epochs`, whose bucket numbers name other
+  documents after a change of bucket count. The kept buckets' writers go on inserting into
+  those and into `document_blobs`, so step 5 reads them up to the source's clock as it
+  starts, past every row the moved buckets' stopped writers wrote, and not to their last
+  row.
+- No code row or centre is copied. The target trains its slice's centres from the vectors
+  copied once they pass `content_exhaustive_rows` (`vector_training.train_uncoded`), and
+  codes each vector (`vector_training.cover`); steps 3 and 5 code again each version whose
+  logged heads moved it to another access group or made it live
+  (`content_restore.code_recoded`). Each insert is announced on the move's row as every
+  target write is, so a namespace erasure that aborts the move waits for it.
+- Step 4 takes the moved buckets' leases. The flip takes every other lease of the namespace
+  too, since it raises the generation of every shard's `placement` row, which every head
+  insert checks ([the shards' `placement`
+  rows](content-directory.md#the-shards-placement-rows)).
+- Step 6 copies `access_principal_groups` whole, whose rows hold groups of every bucket,
+  then rebuilds every bitmap on the target from the copied groups and members. It copies no
+  `term_df` row or metering hour: the target's `term_df` and live documents are recounted
+  from what it holds (`content_recount.recount_now`), and its term statistics written whole
+  from that count.
+- The flip writes the target's `placement` row before the directory commits the new entries
+  and every other shard's row `active` at the new generation after it, the source's
+  included, and the move's row records the source's clock under every lease (`drop_before`).
+  Still under every lease, it then inserts on the source, negated, each (term, level) of the
+  target's `term_df` and the target's count of live documents, so the source's counts and
+  the term statistics fed from its `term_df` changes leave the moved buckets out from the
+  flip on. The source's [daily recount](#the-daily-recount) waits for the drop, since it
+  would count the moved buckets' rows again.
+- Step 9 waits for the target's backup and the readers as a move does, claims the drop,
+  then takes the moved documents' summed members out of the [org lists](#org-lists)
+  (`org_lists.take_out`), deletes the range's rows from the source
+  (`content_moves.drop_buckets`, the governance journal's `content.move` path), and marks
+  the source's counts for the recount, which corrects what a run cut short between the
+  flip's commit and its counts left. The originals go first, each only where no head of the
+  rest of the namespace names it (`content_moves.drop_blobs`), and only those inserted
+  before `drop_before`: every head that names one had landed by then, and a kept bucket's
+  writer, which lands an original before the head that names it, inserts later ones after
+  it. The kept buckets' writers go on throughout.
+
+Each shard holds the namespace's slice for its buckets, with its own centres, trained under
+the lease of the namespace's lowest writer bucket on the shard ([training](#training)). An
+access group's index comes from its bucket's own range ([access groups](#access-groups)), so
+a split keeps every index and its copied bitmaps. A write goes to its bucket's writer on
+that shard, a get to its document's shard, and a search sends its candidate and text
+statements to each of the namespace's shards and sums `term_df` over them as over several
+namespaces, so a spread namespace counts once a shard in a search's statements. Every read
+that reaches several shards (a search's legs, a list, a grep) keeps on each the documents of
+its buckets there (`content_directory.owned_keys`, `vector_codes.owned_term`), so from the
+flip the source copy of the moved buckets serves no read while it waits for its drop.
+
+A document erasure runs on its document's shard, a namespace erasure on every shard of the
+namespace, a restore on each shard as on any, and the residue census reads every shard the
+directory row names. A user erasure, and the hold release leg's run of its waits, read on
+each shard only the documents of its buckets there, so from the flip they read the moved
+documents' heads and holds on the target alone, and the writer copies the step's heads to
+the source copy (`content_writer._send_to_source_copies`). Each page reads the directory row
+again after its reads and before its writes: a flip since fails the step, or the run, which
+runs again on the row as it is then. A target lost before the split's drop is claimed sets
+the moved buckets back on the source (`content_restore.set_back`), which stays `active` for
+the rest.
+
+Between the flip and the source's drop and recount:
+
+- The source's count of chunks without a vector still counts the moved buckets.
+- The source's bitmaps keep the moved groups' indexes, which no code row it serves matches.
+- The source's embedding drain may still embed chunks of the moved buckets; their vectors
+  leave with the drop. The source keeps their queue rows, which it needs again when a lost
+  target sets the buckets back on it.
+
+A restore of a shard of a spread namespace, whole or of its org, deletes from the restored
+copy the rows of the buckets another shard holds, as a split's drop deletes them, its
+originals only those inserted before the copy's clock, which the run reads under the
+namespace's leases (`content_restore._drop_unowned`): a backup taken before a split's drop
+holds the moved buckets' rows, which no later erasure of them would reach there. A whole
+restore of the source replays the kept buckets' logs from an hour before its backup started,
+not from the flip, which only a set-back needs (`content_moves.set_back_flip`), and ends the
+split, `source_lost` before the drop's claim and `dropped` after it
+(`content_moves.end_from`). A restore of one org on a split's source does not start until
+the split's drop is claimed (`content_moves.check_no_split`, read under the shard's lock,
+which a split's flip reads its shards under): it would put the backup's copy of the moved
+buckets in place of the one a lost target sets the buckets back on, and a set-back replays
+the batch logs from an hour before the flip alone.
+
+A split's pause is steps 4 to 7, which read only the rows written since `t1` and the
+target's own counts. Its candidate statements stay one a shard: no key range splits one
+shard's statement, and the lever on a statement's cost is the chunks a shard holds.
 
 ## Registries
 

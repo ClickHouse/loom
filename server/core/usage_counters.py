@@ -10,8 +10,13 @@ rows: evidence counts the first write plus each evidence event, recall each reca
 credit, and the last recall is the later time. Under the Postgres authority
 `memory.get`, `memory.bulk_get` and `memory.list` by score serve those counter rows
 instead, one fold pass behind. A statement takes the rule as SQL (`COUNTERS` with
-`usage_join`), a read that has the rows already as Python (`raised` over
-`TOTALS_BY_ID`).
+`usage_join`), a read that has the rows already as Python (`raised` over the totals
+`totals_of_rows` reads).
+
+The ledger keys a credit by the name it was recorded under. Every writer records a row's
+credit under the name the row is stored in, a labelled row's under its target's derived
+shadow, and every read counts a credit for the row of its id stored under its name alone:
+one id can be live under a target and in its shadow, under labels a reader does not hold.
 
 `loom.memory_usage_totals` is keyed by memory_id, so one writer's memories spread over
 every granule of the namespace's totals. A statement that orders one writer's rows by
@@ -29,7 +34,7 @@ them.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any, Literal
 
 from server.core.datetimes import to_naive_utc
@@ -103,34 +108,59 @@ def folded_join(writer: str = "") -> str:
          AND usage.usage_key = memory.memory_key AND usage.usage_mid = memory.memory_id"""
 
 
-# The summed usage of every memory of one namespace.
+# The summed usage of every memory of one namespace. Both totals reads convert the
+# maximum to DateTime before nullIf: SimpleAggregateFunction cannot be nullable.
 SCOPE_TOTALS = """
     SELECT memory_id,
            sum(evidence_count) AS evidence_count,
            sum(recall_count) AS recall_count,
            -- Events other than recalls carry the epoch here.
-           nullIf(max(last_recalled_at), toDateTime(0)) AS last_recalled_at
+           nullIf(toDateTime(max(last_recalled_at)), toDateTime(0)) AS last_recalled_at
     FROM loom.memory_usage_totals
     WHERE org = {org:String} AND namespace = {ns:String}
     GROUP BY memory_id
 """
-# The same for some memories of the namespace, a primary-key read: what `raised` takes for
-# rows read without the join.
-TOTALS_BY_ID = """
-    SELECT memory_id,
+# The same for some memories, by the name each credit was recorded under, a primary-key
+# read: what `owned_totals` takes for rows read without the join. The two lists match
+# every pairing of a name and an id; `owned_totals` keeps the pairs a row holds.
+TOTALS_BY_NAME = """
+    SELECT namespace, toString(memory_id) AS mid,
            sum(evidence_count) AS evidence_count,
            sum(recall_count) AS recall_count,
-           nullIf(max(last_recalled_at), toDateTime(0)) AS last_recalled_at
+           nullIf(toDateTime(max(last_recalled_at)), toDateTime(0)) AS last_recalled_at
     FROM loom.memory_usage_totals
-    WHERE org = {org:String} AND namespace = {ns:String}
+    WHERE org = {org:String} AND namespace IN {nss:Array(String)}
       AND memory_id IN {ids:Array(UUID)}
-    GROUP BY memory_id
+    GROUP BY namespace, memory_id
 """
+
+
+def owned_totals[O](
+    totals: Iterable[Mapping[str, Any]], owners: Mapping[tuple[str, str], O]
+) -> dict[O, dict[str, Any]]:
+    """`TOTALS_BY_NAME`'s rows summed for the row each counts for, as `raised` takes them:
+    the counts added, the later last recall. `owners` maps a row's (stored namespace,
+    memory id) to the key the sums come back under; a credit whose pair no row holds
+    counts for none."""
+    summed: dict[O, dict[str, Any]] = {}
+    for t in totals:
+        owner = owners.get((str(t["namespace"]), str(t["mid"])))
+        if owner is None:
+            continue
+        acc = summed.setdefault(
+            owner, {"evidence_count": 0, "recall_count": 0, "last_recalled_at": None}
+        )
+        acc["evidence_count"] += int(t.get("evidence_count") or 0)
+        acc["recall_count"] += int(t.get("recall_count") or 0)
+        last, at = acc["last_recalled_at"], t.get("last_recalled_at")
+        if at is not None and (last is None or to_naive_utc(at) > to_naive_utc(last)):
+            acc["last_recalled_at"] = at
+    return summed
 
 
 def raised(row: Mapping[str, Any], totals: Mapping[str, Any] | None) -> dict[str, Any]:
-    """`row`'s three counters as `COUNTERS` serves them, from its memory's `TOTALS_BY_ID`
-    row (None when it has none)."""
+    """`row`'s three counters as `COUNTERS` serves them, from its `owned_totals` (None when
+    it has none)."""
     totals = totals or {}
     last = row.get("last_recalled_at")
     used = totals.get("last_recalled_at")

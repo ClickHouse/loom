@@ -31,7 +31,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -39,16 +39,18 @@ from typing import Any
 
 import server.memory.store as memory_repo
 from server.clients._http_errors import CredentialsRefused, refused_credentials, refused_key
+from server.clients.embedding_route import calls_at_once, route_inputs
 from server.core import label_scope, org_registry
 from server.core.background import gather_or_cancel
 from server.core.datetimes import utc_now
-from server.core.errors import ProviderUnavailableError
+from server.core.errors import ErasureUnfinished, ProviderUnavailableError
 from server.core.hashing import hash_text
 from server.core.repo_base import query_all_sliced
 from server.embedding import get_embedder
 from server.embedding.documents import fit_inputs
 from server.embedding.outage import Outage
-from server.llm import customer, endpoint_posture, identity
+from server.llm import customer, embedding_route, endpoint_posture, identity
+from server.llm.embedding_route import Route
 from server.memory.app.model_attribution import attribution_for, memory_writers
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_searchable_type
@@ -381,13 +383,15 @@ async def _embed_rows(
 
     Up to `embedding_worker_concurrency` calls run at once, each for one writer's rows; a
     writer with more than the pass's rows over that many is cut into parts, so one org's
-    backlog keeps every call busy. No call starts past half the pass's deadline (counted
-    from `started`, the pass's start), and the calls still running at three quarters of it
-    are cut, so the last quarter writes what the calls found: a cut call keeps the vectors
-    and errors of its rows whose texts came back (`_embed_group`). Once a call finds the
-    provider down (`Outage.down`), no other call starts. A cut call's other rows, and those
-    of the parts no call took, come back HELD with no retry time (`_left_for_next_pass`):
-    nothing is written for them and the next pass takes them again."""
+    backlog keeps every call busy. A group an org's embedding route carries runs in the
+    route lane instead (`_route_lane`), so a slow route holds no deployment slot. No call
+    starts past half the pass's deadline (counted from `started`, the pass's start), and
+    the calls still running at three quarters of it are cut, so the last quarter writes
+    what the calls found: a cut call keeps the vectors and errors of its rows whose texts
+    came back (`_embed_group`). Once a call finds the provider down (`Outage.down`), no
+    other deployment call starts. A cut call's other rows, and those of the parts no call
+    took, come back HELD with no retry time (`_left_for_next_pass`): nothing is written for
+    them and the next pass takes them again."""
     from server.workers.registry import pass_deadline_seconds
 
     deadline = pass_deadline_seconds("embedding_worker")
@@ -399,16 +403,22 @@ async def _embed_rows(
     # Read once a pass, so a hold's key has the shape of the group it holds.
     apart = endpoint_posture.keeps_namespaces_apart()
     groups = await customer.groups((attribution_for(r, writers) for r in rows), apart=apart)
+    lanes = {who: await embedding_route.lane_of(who.org, who.namespace) for who in groups}
     width = int(settings.embedding_worker_concurrency)
     share = -(-len(rows) // width)
+    # A routed group goes in parts of one route request each, which its route's calls
+    # take at once.
+    sizes = {who: route_inputs(embedder.dim) if lanes[who] else share for who in groups}
     parts = [
-        (who, positions[i : i + share])
+        (who, positions[i : i + sizes[who]])
         for who, positions in groups.items()
-        for i in range(0, len(positions), share)
+        for i in range(0, len(positions), sizes[who])
     ]
     # One slot per row of each part, set as its call answers: a cut call keeps what it found.
     got: list[list[_Embedded]] = [[(None, HELD)] * len(positions) for _, positions in parts]
-    untaken = iter(zip(parts, got, strict=True))
+    taken = list(zip(parts, got, strict=True))
+    deployment = [p for p in taken if lanes[p[0][0]] is None]
+    untaken = iter(deployment)
     # Shared by the calls: an answer to any of them says the provider is up.
     outage = Outage()
     down = False
@@ -418,19 +428,38 @@ async def _embed_rows(
         for (who, positions), slots in untaken:
             if down or time.monotonic() >= stop_at:
                 return
+            # A routed org's groups keep their namespace (`customer.groups`), and so do
+            # their holds' keys.
+            own = apart or bool(who.namespace)
             if await _embed_part(
-                embedder, rows, positions, who, writers, fills, slots, outage, apart=apart
+                embedder, rows, positions, who, writers, fills, slots, outage, apart=own
             ):
                 down = True  # every other call would wait out the same retries
 
+    async def take_routed(
+        who: customer.Attribution, positions: list[int], slots: list[_Embedded], outage: Outage
+    ) -> bool:
+        with embedding_route.isolating():
+            return await _embed_part(
+                embedder, rows, positions, who, writers, fills, slots, outage, apart=True
+            )
+
+    routed = [
+        (route, who, positions, slots)
+        for (who, positions), slots in taken
+        if (route := lanes[who]) is not None
+    ]
     try:
         async with asyncio.timeout(cut_at - time.monotonic()) as cut:
-            await gather_or_cancel(*(take_parts() for _ in range(min(width, len(parts)))))
+            await gather_or_cancel(
+                *(take_parts() for _ in range(min(width, len(deployment)))),
+                _route_lane(routed, take_routed, stop_at),
+            )
     except TimeoutError:
         if not cut.expired():
             raise
     out: list[_Embedded] = [(None, HELD)] * len(rows)
-    for (_, positions), slots in zip(parts, got, strict=True):
+    for (_, positions), slots in taken:
         for i, one in zip(positions, slots, strict=True):
             out[i] = one
     if cut.expired():
@@ -440,6 +469,48 @@ async def _embed_rows(
             sum(_left_for_next_pass(r, err) for r, (_, err) in zip(rows, out, strict=True)),
         )
     return out
+
+
+async def _route_lane(
+    parts: list[tuple[Route, customer.Attribution, list[int], list[_Embedded]]],
+    take: Callable[[customer.Attribution, list[int], list[_Embedded], Outage], Awaitable[bool]],
+    stop_at: float,
+) -> None:
+    """Embed the parts an org's embedding route carries, each `(route, writer, positions,
+    slots)`: each route takes up to its concurrency calls at once, the routes round-robin
+    for the calls a process runs at once (`calls_at_once`), outside the deployment's slots.
+    Each route has its own `Outage`: a probe it answers isolates the texts it fails, held
+    alone with no attempt spent; one it leaves unanswered stops that route's calls in the
+    pass and opens its breaker, and never stops the deployment's. A probe the deployment's
+    embedder leaves unanswered (the route did not serve the call, its fallback on) stops
+    the route's calls in the pass and blames the route for nothing. No call starts past
+    `stop_at`."""
+    by_route: dict[tuple[str, str, int], list[tuple[Any, ...]]] = {}
+    for route, *part in parts:
+        by_route.setdefault((route.org, route.role, route.generation), []).append((route, *part))
+    lane = asyncio.Semaphore(calls_at_once())
+
+    async def run(queue: Iterator[tuple[Any, ...]], outage: Outage) -> None:
+        for route, who, positions, slots in queue:
+            async with lane:
+                if outage.down or time.monotonic() >= stop_at:
+                    return
+                if await take(who, positions, slots, outage) and _routed_failure(outage.error):
+                    embedding_route.went_down(route, f"left a probe unanswered ({outage.error})")
+
+    runners = []
+    for queued in by_route.values():
+        queue, outage = iter(queued), Outage()
+        width = min(queued[0][0].concurrency, len(queued))
+        runners += [run(queue, outage) for _ in range(width)]
+    await gather_or_cancel(*runners)
+
+
+def _routed_failure(error: BaseException | None) -> bool:
+    """Whether `error`, a probe's, is the route's own: the probe went to the route."""
+    return isinstance(error, ProviderUnavailableError) and (
+        error.extra.get("provider") == embedding_route.PROVIDER
+    )
 
 
 def _left_for_next_pass(row: dict[str, Any], error: str) -> bool:
@@ -829,13 +900,13 @@ def _record_fill_outcomes(
 async def _insert(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """`insert_embedding_rows` of a pass's rows, sent together. When an erasure holds one of
     their scopes, by its refusal lock (`refusals.RefusalLocked`) or its unfinished ledger
-    row (`refusals.ErasureUnfinished`), they are sent again a namespace at a time, and a
+    row (`errors.ErasureUnfinished`), they are sent again a namespace at a time, and a
     namespace that only session erasures refuse is sent a session at a time, since those
     hold back only their own sessions' rows: the vectors already paid for land for every
     other scope, and the held one's stubs wait for the next pass."""
     try:
         return await memory_repo.insert_embedding_rows(rows)
-    except (refusals.RefusalLocked, refusals.ErasureUnfinished):
+    except (refusals.RefusalLocked, ErasureUnfinished):
         log.info("embedding worker: an erasure holds a scope; one namespace at a time")
     inserted: list[dict[str, Any]] = []
     for (org, namespace), group in _split(rows, "org", "namespace").items():
@@ -843,7 +914,7 @@ async def _insert(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             inserted += await memory_repo.insert_embedding_rows(group)
         except refusals.RefusalLocked:
             log.info("embedding worker: an erasure holds %s/%s; its stubs wait", org, namespace)
-        except refusals.ErasureUnfinished as e:
+        except ErasureUnfinished as e:
             if e.whole_namespace:
                 log.info("embedding worker: an erasure holds %s/%s; its stubs wait", org, namespace)
             else:
@@ -865,7 +936,7 @@ async def _insert_sessions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         except refusals.RefusalLocked:
             # A page holds the namespace, or a user of these rows, not the session.
             log.info("embedding worker: an erasure lock holds session %s's stubs", session)
-        except refusals.ErasureUnfinished as e:
+        except ErasureUnfinished as e:
             log.info("embedding worker: an erasure holds session %s; its stubs wait", session)
             if e.whole_namespace:
                 break

@@ -11,7 +11,6 @@ import shutil
 import subprocess
 import sys
 import tomllib
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -106,6 +105,10 @@ def test_a_bump_moves_every_version_and_nothing_else(tmp_path: Path) -> None:
     prepare.bump(target, prepare.planned_chart(target, current, chart, root), root)
     assert prepare.check(root=root) == []
     assert prepare.read(prepare.SERVER, root) == target
+    assert (
+        f'export const softwareVersion = "{target}";'
+        in (root / "docs/lib/site-identity.mjs").read_text()
+    )
     assert json.loads((root / "lite/npm/package.json").read_text())["version"] == target
     for path in {pin.path for pin in prepare.PINS}:
         before = (ROOT / path).read_text().splitlines()
@@ -120,9 +123,13 @@ def test_a_bump_moves_every_version_and_nothing_else(tmp_path: Path) -> None:
     # The files still parse as what they are.
     for path in ("server.json", "frontend/package-lock.json", "sdk/typescript/package-lock.json"):
         json.loads((root / path).read_text())
-    lock = tomllib.loads((root / "uv.lock").read_text())
-    (server,) = [p for p in lock["package"] if p["name"] == "clickhouse-loom-server"]
-    assert server["version"] == target
+    for path, name in (
+        ("uv.lock", "clickhouse-loom-server"),
+        ("chat_app/uv.lock", "clickhouse-loom"),
+    ):
+        lock = tomllib.loads((root / path).read_text())
+        (package,) = [p for p in lock["package"] if p["name"] == name]
+        assert package["version"] == target
     for path in ("frontend/package-lock.json", "sdk/typescript/package-lock.json"):
         data = json.loads((root / path).read_text())
         assert data["version"] == data["packages"][""]["version"] == target
@@ -534,20 +541,6 @@ def test_the_merged_pull_requests_are_the_squash_merges_since_the_tag(tmp_path: 
     assert list(prepare.squash_merges("v1.0.0", tmp_path)) == [12, 13, 14]
 
 
-def test_the_author_date_not_the_committer_date_is_the_merge_time(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """On an older line the commit is new, the merge is not: gh's window starts at the merge."""
-    git_repo.git(tmp_path, "init", "-q")
-    _commit(tmp_path, "before (#1)")
-    git_repo.git(tmp_path, "tag", "v1.0.0")
-    monkeypatch.setenv("GIT_AUTHOR_DATE", "2026-11-01T10:00:00+00:00")  # merged on main
-    monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-11-20T10:00:00+00:00")  # picked later
-    _commit(tmp_path, "A fix (#12)")
-    merged = int(datetime(2026, 11, 1, 10, tzinfo=UTC).timestamp())
-    assert prepare.squash_merges("v1.0.0", tmp_path) == {12: merged}
-
-
 def test_the_candidates_on_this_commit_are_listed_highest_first(tmp_path: Path) -> None:
     git_repo.git(tmp_path, "init", "-q")
     _commit(tmp_path, "one")
@@ -593,10 +586,16 @@ def _gh_listing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, numbers: list[i
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     pulls = [
-        {"number": n, "title": f"T{n}", "body": _body("New Feature", f"Entry {n}.")}
+        {
+            "number": n,
+            "state": "MERGED",
+            "title": f"T{n}",
+            "body": _body("New Feature", f"Entry {n}."),
+        }
         for n in numbers
     ]
-    (bin_dir / "listed.json").write_text(json.dumps(pulls))
+    rows = {f"p{pr['number']}": pr for pr in pulls}
+    (bin_dir / "listed.json").write_text(json.dumps({"data": {"repository": rows}}))
     gh = bin_dir / "gh"
     gh.write_text(
         f'#!/bin/sh\nprintf "%s\\n" "$@" > "{bin_dir}/args"\ncat "{bin_dir}/listed.json"\n'
@@ -609,15 +608,44 @@ def _gh_listing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, numbers: list[i
 def test_the_notes_read_the_merged_pull_requests_in_one_call_in_merge_order(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 23:30 UTC the day before: a merger east of UTC, as GitHub records it.
-    monkeypatch.setenv("GIT_AUTHOR_DATE", "2026-11-07T00:30:00+01:00")
     root = _released(tmp_path / "repo")
     gh = _gh_listing(tmp_path, monkeypatch, [14, 13, 12])
     text = prepare.release_notes("1.1.0", "v1.0.0", root)
     assert "- Entry 12. (#12)\n- Entry 13. (#13)\n- Entry 14. (#14)\n" in text
-    # A UTC day before the oldest merge since the tag: 2026-11-06T23:30Z.
     args = (gh / "args").read_text().splitlines()
-    assert args[args.index("--search") + 1] == "merged:>=2026-11-05"
+    assert args[:3] == ["api", "graphql", "-f"]
+    assert args[3].count("pullRequest(number:") == 3
+    assert "p12:pullRequest(number:12)" in args[3]
+
+
+def test_notes_read_every_batch_beyond_the_search_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    requested = []
+
+    def respond(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        batch = [int(n) for n in re.findall(r"pullRequest\(number:(\d+)\)", args[-1])]
+        assert 0 < len(batch) <= 50
+        requested.extend(batch)
+        rows = {f"p{n}": {"number": n, "state": "MERGED"} for n in reversed(batch)}
+        return subprocess.CompletedProcess(args, 0, json.dumps({"data": {"repository": rows}}))
+
+    monkeypatch.setattr(subprocess, "run", respond)
+    numbers = list(range(1, 1002))
+    assert (
+        [pr["number"] for pr in prepare.pull_requests(dict.fromkeys(numbers, ""))]
+        == requested
+        == numbers
+    )
+
+
+def test_unmerged_pull_request_stops_the_notes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = _gh_listing(tmp_path, monkeypatch, [12])
+    listed = gh / "listed.json"
+    listed.write_text(listed.read_text().replace('"state": "MERGED"', '"state": "CLOSED"'))
+    assert prepare.pull_requests({12: "T12"})[0]["number"] == 12
+    with pytest.raises(ValueError, match="did not return the merged pull requests #12$"):
+        prepare.pull_requests({12: "Another title"})
 
 
 def test_notes_with_nothing_merged_since_the_tag_ask_gh_for_nothing(
@@ -1213,7 +1241,7 @@ def test_a_missing_gh_is_one_line(
     prepared: list[tuple[str, ...]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        prepare, "release_notes", lambda version, previous: prepare.pull_requests({1: 0})
+        prepare, "release_notes", lambda version, previous: prepare.pull_requests({1: "A"})
     )
     monkeypatch.setenv("PATH", str(tmp_path))  # no gh on it
     monkeypatch.setattr(sys, "argv", ["prepare.py", "notes", "1.2.0"])
@@ -1369,3 +1397,39 @@ def test_a_soaked_candidate_run_again_after_its_final_is_told_to_run_the_final(
     assert error and "v1.2.0 is already tagged" in error
     assert "v1.2.0-rc.3 is not run and its tag stays" in error
     assert "If no v1.2.0 run passed its version job, the release run published nothing" in error
+
+
+@pytest.mark.parametrize(
+    ("version", "tagged", "base"),
+    [
+        ("1.5.0", False, "HEAD~1"),
+        ("1.5.0", True, "refs/tags/v1.5.0"),
+        ("1.5.1", False, "refs/tags/v1.5.0"),
+    ],
+)
+def test_only_the_first_compatible_release_can_use_its_parent_before_tagging(
+    tmp_path: Path, version: str, tagged: bool, base: str
+) -> None:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    steps = workflow["jobs"]["mixed-version"]["steps"]
+    (step,) = [s for s in steps if "--schema-from-head" in s.get("run", "")]
+    git_repo.git(tmp_path, "init", "-q")
+    _commit(tmp_path, "base")
+    if tagged:
+        git_repo.git(tmp_path, "tag", "v1.5.0")
+    (tmp_path / "server.py").write_text(f'__version__ = "{version}"\n')
+    gate = tmp_path / "scripts/gates/mixed_version.py"
+    gate.parent.mkdir(parents=True)
+    gate.write_text("import sys\nprint(*sys.argv[1:])\n")
+    result = subprocess.run(
+        ["bash", "-ec", step["run"]],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.strip() == f"--require --base {base} --schema-from-head"

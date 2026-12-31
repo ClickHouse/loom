@@ -1196,9 +1196,9 @@ def test_complete_credits_used_memories_and_positive_evidence(env, monkeypatch) 
     fake.all.append([{"memory_key": "ci:fix:2026-09-11"}])  # written under run
     fake.all.append(
         [  # key -> id (dup id)
-            {"memory_id": "id-a", "memory_key": "ci:flaky"},
-            {"memory_id": "id-a", "memory_key": "ci:flaky"},
-            {"memory_id": "id-b", "memory_key": "runner:image"},
+            {"memory_id": "id-a", "memory_key": "ci:flaky", "namespace": "n"},
+            {"memory_id": "id-a", "memory_key": "ci:flaky", "namespace": "n"},
+            {"memory_id": "id-b", "memory_key": "runner:image", "namespace": "n"},
         ]
     )
     fake.one.append({"n": 4})  # observations
@@ -1240,7 +1240,7 @@ def test_failed_run_records_used_and_harm_but_no_evidence(env) -> None:
     fake, events, h = env
     fake.one.append(_run_row())
     fake.all.append([])  # written, read before the credit
-    fake.all.append([{"memory_id": "id-a", "memory_key": "ci:flaky"}])
+    fake.all.append([{"memory_id": "id-a", "memory_key": "ci:flaky", "namespace": "n"}])
     fake.one.append({"n": 0})  # observations
     out = asyncio.run(
         h.handle_run_complete(
@@ -1299,7 +1299,7 @@ def test_cancelled_run_records_used_only(env) -> None:
     fake, events, h = env
     fake.one.append(_run_row())
     fake.all.append([])  # written, read before the credit
-    fake.all.append([{"memory_id": "id-a", "memory_key": "ci:flaky"}])
+    fake.all.append([{"memory_id": "id-a", "memory_key": "ci:flaky", "namespace": "n"}])
     fake.one.append({"n": 0})
     out = asyncio.run(
         h.handle_run_complete(
@@ -1319,7 +1319,7 @@ def test_outcome_override_and_explicit_duration(env) -> None:
     fake, events, h = env
     fake.one.append(_run_row())
     fake.all.append([])  # written, read before the credit
-    fake.all.append([{"memory_id": "id-a", "memory_key": "k"}])
+    fake.all.append([{"memory_id": "id-a", "memory_key": "k", "namespace": "n"}])
     fake.one.append({"n": 0})
     out = asyncio.run(
         h.handle_run_complete(
@@ -2115,8 +2115,8 @@ def test_a_close_goes_on_past_a_procedure_whose_run_is_refused(env, monkeypatch)
     fake.all.append([])  # written, read before the credit
     fake.all.append(
         [
-            {"mid": "id-h", "memory_key": "proc:held"} | used,
-            {"mid": "id-p", "memory_key": "proc:deploy"} | used,
+            {"mid": "id-h", "memory_key": "proc:held", "namespace": "n"} | used,
+            {"mid": "id-p", "memory_key": "proc:deploy", "namespace": "n"} | used,
         ]
     )
     fake.one.append({"n": 0})
@@ -2157,6 +2157,7 @@ def test_procedural_memories_used_land_a_procedure_run(env, monkeypatch) -> None
         [
             {
                 "mid": "id-a",
+                "namespace": "n",
                 "memory_key": "ci:flaky",
                 "memory_type": "semantic",
                 "agent": "claude",
@@ -2165,6 +2166,7 @@ def test_procedural_memories_used_land_a_procedure_run(env, monkeypatch) -> None
             },
             {
                 "mid": "id-p",
+                "namespace": "n",
                 "memory_key": "proc:deploy",
                 "memory_type": "procedural",
                 "agent": "ops-bot",
@@ -2202,6 +2204,7 @@ def test_procedural_memories_used_land_a_procedure_run(env, monkeypatch) -> None
         [
             {
                 "mid": "id-p",
+                "namespace": "n",
                 "memory_key": "proc:deploy",
                 "memory_type": "procedural",
                 "agent": "ops-bot",
@@ -2452,8 +2455,8 @@ def test_a_close_after_the_clients_keeps_its_account_and_adds_the_rest(env) -> N
     fake.all.append([])  # written, read before the credit
     fake.all.append(
         [
-            {"memory_id": "id-a", "memory_key": "auth.login.timeout"},
-            {"memory_id": "id-b", "memory_key": "ci:flaky"},
+            {"memory_id": "id-a", "memory_key": "auth.login.timeout", "namespace": "n"},
+            {"memory_id": "id-b", "memory_key": "ci:flaky", "namespace": "n"},
         ]
     )
     out = asyncio.run(
@@ -2540,7 +2543,7 @@ def test_a_close_sent_again_credits_nothing(env) -> None:
             metadata='{"k": 1, "retain": "keep"}',
         )
     )
-    fake.all.append([{"memory_id": "id-a", "memory_key": "auth.login.timeout"}])
+    fake.all.append([{"memory_id": "id-a", "memory_key": "auth.login.timeout", "namespace": "n"}])
     out = asyncio.run(
         h.handle_run_complete(
             RunCompleteInput(
@@ -2646,7 +2649,10 @@ def test_a_later_close_keeps_a_runs_memories_used_to_one_reports_limit(env) -> N
     fake.one.append(_run_row(status="completed", completed_at=T0, memories_used=held))
     fake.all.append([])  # written, read before the credit
     fake.all.append(
-        [{"memory_id": "id-a", "memory_key": "new.a"}, {"memory_id": "id-b", "memory_key": "new.b"}]
+        [
+            {"memory_id": "id-a", "memory_key": "new.a", "namespace": "n"},
+            {"memory_id": "id-b", "memory_key": "new.b", "namespace": "n"},
+        ]
     )
     asyncio.run(
         h.handle_run_complete(
@@ -2748,7 +2754,7 @@ def test_a_run_the_idle_sweep_closed_takes_its_clients_close_once(env) -> None:
         )
     )
     fake.all.append([])  # written, read before the credit
-    fake.all.append([{"memory_id": "id-a", "memory_key": "ci:flaky"}])
+    fake.all.append([{"memory_id": "id-a", "memory_key": "ci:flaky", "namespace": "n"}])
     out = asyncio.run(
         h.handle_run_complete(
             RunCompleteInput(

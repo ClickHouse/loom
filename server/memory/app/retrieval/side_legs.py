@@ -19,7 +19,12 @@ from server.memory.domain import recall
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.record_kinds import current_record_sql
 from server.memory.domain.search_parsing import _iso_date, _record_excerpt, _record_query_tokens
-from server.memory.domain.search_sql import _build_where, bind_unspaced, names_sql
+from server.memory.domain.search_sql import (
+    _build_where,
+    bind_unspaced,
+    identity_bounds,
+    names_sql,
+)
 from server.memory.domain.search_text import _GENERIC_ENTITY_FILTER
 from server.memory.domain.search_types import (
     RecordParent,
@@ -209,23 +214,14 @@ async def _pool_page(
 
 def _record_identity_where(q: SearchQuery, params: dict[str, Any]) -> list[str]:
     """The records leg's identity terms, binding their parameters into `params`: agent (a
-    record written without one stays readable), user, the read's session bound (an
-    own_session read scope, the caller's session pick — as on the fact, chunk and digest
-    legs)."""
+    record written without one stays readable), and the fact leg's user and session terms
+    (`identity_bounds`): the user, the read's session bound (an own_session read scope,
+    the caller's session pick) and its session set."""
     where: list[str] = []
     if q.scope == "private" and q.agent not in ("*", "-"):
         where.append("r.identity_agent IN {record_agents:Array(String)}")
         params["record_agents"] = [q.agent, ""]
-    if q.user_id is not None:
-        where.append("r.user_id = {user_id:String}")
-        params["user_id"] = q.user_id
-    if q.session_id is not None:
-        where.append("r.session_id = {session_id:String}")
-        params["session_id"] = q.session_id
-    if q.session_ids:
-        where.append("r.session_id IN {session_ids:Array(String)}")
-        params["session_ids"] = [str(x) for x in q.session_ids]
-    return where
+    return [*where, *identity_bounds(q, params, alias="r")]
 
 
 async def _search_memory_records(

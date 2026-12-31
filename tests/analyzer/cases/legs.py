@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from server.core import label_scope
+from server.core.naming import key_names
 from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.domain import probation
@@ -394,6 +395,8 @@ async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         since=_AS_OF if c["accessible"] else None,
         rule=_PACK_RULE if c["accessible"] else None,
         probation=c["triples"],  # as memory.ask's searches read it
+        session_id=None,
+        session_ids=[],
     )
 
 
@@ -421,6 +424,8 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         query_vec=VEC,
         embedding_model=MODEL,
         run_id="run-1" if c["user_id"] else None,
+        session_id=None,
+        session_ids=[],
     )
     await fetch_entity_summaries(
         ch,
@@ -631,8 +636,8 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
         await past_time_search.candidates(sql, params | score_params, "score", ch=ch)
 
 
-# A hypothesis version the ladder reads, and the request may read (no removal), so
-# `ladder_versions` reads the kind versions' states with its second statement.
+# A hypothesis version the ladder reads, and the request may read (`readable`, no
+# removal), so `ladder_versions` reads the kind versions' states with its second statement.
 _LADDER_ROWS = rows_by_substring(
     {
         "AS aside": [
@@ -640,6 +645,7 @@ _LADDER_ROWS = rows_by_substring(
                 "namespace": NS,
                 "reach_removed": [],
                 "label_set_id": 0,
+                "readable": 1,
                 "agent": AGENT,
                 "user_id": "-",
                 "session_id": "-",
@@ -732,7 +738,7 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of a read of memory at another time, whole-namespace and narrowed."""
     from server.identity.domain.read_scope import ReadFilters
-    from server.memory.store import history, past_time, refusals
+    from server.memory.store import past_time, refusals
 
     scope = (
         ReadFilters(scope="own_session", user_id="u1", session_id="s1")
@@ -779,9 +785,10 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await past_time.key_of_id(ORG, NS, "00000000-0000-0000-0000-000000000001", scope=scope, ch=ch)
     await past_time.namespaces_of_id(ORG, "00000000-0000-0000-0000-000000000001", ch=ch)
-    await past_time.before_retained_history(ORG, NS, record_ns, scope=scope, ch=ch)
+    held = label_for([NS])
+    await past_time.before_retained_history(ORG, NS, record_ns, label=held, scope=scope, ch=ch)
     await _past_time_search(ch, scope, record_ns, narrowed=c["narrowed"])
-    await history.earliest_version_in_namespace(ORG, NS, scope=scope, ch=ch)
+    await past_time.oldest_version(ORG, NS, label=held, scope=scope, ch=ch)
     # the text of the first ranked shared copies the history serves
     await past_time.shared_rows(ORG, NS, [("k1", 3), ("k2", 1)], 5, ch=ch)
     # the versions the shared copies hold of the keys a run was served, and the current
@@ -819,9 +826,9 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time.change_counts(changed, scope=scope, ch=ch)
     fenced = changed.fenced_users
     await past_time.before_retained_history(
-        ORG, NS, record_ns, scope=scope, fenced_users=fenced, ch=ch
+        ORG, NS, record_ns, label=held, scope=scope, fenced_users=fenced, ch=ch
     )
-    await history.earliest_version_in_namespace(ORG, NS, scope=scope, fenced_users=fenced, ch=ch)
+    await past_time.oldest_version(ORG, NS, label=held, scope=scope, fenced_users=fenced, ch=ch)
     # a list's keys: the first page of a whole namespace by its head at the record time,
     # and a later page of one identity under a prefix, for a world time
     head = past_time.HeadFilters(
@@ -837,16 +844,29 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         if c["narrowed"]
         else past_time.ScopeQuery(ORG, NS, "*", "*", "*", head=head)
     )
-    await past_time.keys_at(
-        listed,
-        record_ns,
-        scope=scope,
-        after=ids[0] if c["narrowed"] else None,
-        limit=101,
-        since_s=1_700_000_000,
-        margin_s=60,
-        ch=ch,
+    # about a world time; before 1970, which no stored start is at or before; and past the
+    # end of a DateTime column, which every stored start is at or before
+    worlds = (
+        (
+            datetime(2023, 11, 1, tzinfo=UTC),
+            datetime(1960, 1, 1, tzinfo=UTC),
+            datetime(2200, 1, 1, tzinfo=UTC),
+        )
+        if c["narrowed"]
+        else (None,)
     )
+    for world in worlds:
+        await past_time.keys_at(
+            listed,
+            record_ns,
+            scope=scope,
+            after=ids[0] if c["narrowed"] else None,
+            limit=101,
+            since_s=1_700_000_000,
+            margin_s=60,
+            world=world,
+            ch=ch,
+        )
 
 
 async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -854,6 +874,11 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     user = "alice" if c["user_id"] else None
     vec = VEC if c["vector"] else None
+    # The session and the session set a read is bounded to, as memory.ask hands them on.
+    bound: dict[str, Any] = {
+        "session_id": "s1" if c["session"] else None,
+        "session_ids": ["s1", "s2"] if c["session"] else [],
+    }
     await M.find_by_content_terms(
         org=ORG,
         namespace=NS,
@@ -863,6 +888,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         user_id=user,
         cues=["friday"] if c["vector"] else None,
         ch=ch,
+        **bound,
     )
     await M.find_by_identifier(
         org=ORG,
@@ -875,9 +901,17 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         case_insensitive=c["vector"],
         order="cosine" if c["vector"] else "recent",
         ch=ch,
+        **bound,
     )
     await M.find_by_key_facet(
-        org=ORG, namespace=NS, facets=["deploy"], scope=c["scope"], agent=AGENT, user_id=user, ch=ch
+        org=ORG,
+        namespace=NS,
+        facets=["deploy"],
+        scope=c["scope"],
+        agent=AGENT,
+        user_id=user,
+        ch=ch,
+        **bound,
     )
     await M.find_by_key_prefix(
         org=ORG,
@@ -887,6 +921,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         agent=AGENT,
         user_id=user,
         ch=ch,
+        **bound,
     )
     await M.find_chunks_by_identifier(
         org=ORG,
@@ -899,6 +934,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         markers=["fixed"] if c["vector"] else None,
         order="cosine" if c["vector"] else "recent",
         ch=ch,
+        **bound,
     )
     await M.find_chunks_by_session_date(
         org=ORG,
@@ -909,14 +945,17 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         scope=c["scope"],
         agent=AGENT,
         ch=ch,
+        **bound,
     )
     # The keyed read of the chunks' parent classes that memory.ask and memory.get run after
-    # their chunk reads, and under memory.ask's hold the read of the turns a chunk whose
-    # row stores no class copies, under the agent and user of that row.
+    # their chunk reads, inside the bounds the chunks were read under, and under
+    # memory.ask's hold the read of the turns a chunk whose row stores no class copies,
+    # under the agent and user of that row.
     chunk = {"memory_key": "chunk:s1:0", "parent_memory_key": "k1", "agent": AGENT, "user_id": "-"}
-    await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
+    reach: dict[str, Any] = {"scope": c["scope"], "agent": AGENT, "user_id": user, **bound}
+    await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch, **reach)
     with probation.holding_out(True):
-        await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
+        await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch, **reach)
     await M.find_history_target(ORG, "00000000-0000-0000-0000-000000000001", 7, ch=ch)
     # A namespace restore's match of its payload rows to stored versions, and the count a
     # snapshot gives of the kept rows it leaves out.
@@ -939,6 +978,47 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await M.rollback_change_rows(
         ORG, NS, 5, memory_keys=["k1"] if c["vector"] else None, **window, ch=ch
+    )
+    # Its reads of the derived shadow under the caller's label terms: the keys it sees
+    # change, or (the vector axis) a page of those whose head it does not read, which it
+    # writes apart, a range of keys after one up to another, of named keys too (the
+    # user_id axis), with the end of the next page, and with the protection's mark (the
+    # user_id axis), and the oldest version it reads.
+    from server.memory.app import namespace_rollback
+    from server.memory.domain.rollback import Page
+
+    shadow = f"{NS}~derived"
+    terms = await namespace_rollback.label_terms(ORG, shadow)
+    named = ["k1"] if c["vector"] and c["user_id"] else None
+    await M.rollback_change_rows(
+        ORG,
+        shadow,
+        5,
+        memory_keys=named,
+        terms=terms.others() if c["vector"] else terms,
+        keep_protected=bool(c["user_id"]),
+        page=Page(("a", "-", "-", "k1"), ("a", "-", "-", "k9")) if c["vector"] else None,
+        **window,
+        ch=ch,
+    )
+    if c["vector"]:
+        after = (shadow, "a", "-", "-", "k9")
+        await M.slice_end(ORG, after, rows=5000, namespace_filter=shadow, memory_keys=named, ch=ch)
+    elif c["user_id"]:
+        # The caller's read of named keys, and the read of the labels of those that come
+        # into its reads, which an applied call notes.
+        await M.rollback_change_rows(
+            ORG, shadow, 5, memory_keys=["k1"], terms=terms, keep_protected=True, **window, ch=ch
+        )
+        await M.rollback_incoming_labels(
+            ORG, shadow, 5, memory_keys=["k1"], terms=terms, **window, ch=ch
+        )
+    # The oldest version of the shadow the caller reads, and of the namespace's own rows
+    # when a removal hides some of them, with the namespace's change read under its terms.
+    await M.earliest_readable_version(ORG, shadow, **window, ch=ch)
+    await M.earliest_readable_version(ORG, NS, **window, ch=ch)
+    await M.rollback_change_rows(
+        ORG, NS, 5, terms=await namespace_rollback.label_terms(ORG, NS), **window, ch=ch
     )
     await M.find_duplicate_clusters(ORG, NS, ch=ch)
     await M.chained_duplicates(ORG, await label_scope.scope(ORG, [NS]), ch=ch)
@@ -1050,7 +1130,7 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     # the versions above, then the column hashes of a copy and the row it copies
     await M.live_keys(ORG, NS, scope=WHOLE_NAMESPACE, limit=10, ch=ch)
     # A chunk page, from the beginning and past one user's copy of a shared position.
-    for cursor in ("", evidence_transfer._encode_cursor("s", 0, "u1", "a" * 64)):
+    for cursor in ("", evidence_transfer._encode_cursor("s", 0, "u1", "a" * 64, 0)):
         await evidence_transfer.handle_memory_export_evidence(
             MemoryExportEvidenceInput(org=ORG, namespace=NS, cursor=cursor)
         )
@@ -1109,7 +1189,6 @@ async def _kind_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
     first = (AGENT, "-", "-") if held else None
     await reads._kind_heads(
         ORG,
-        NS,
         ["k1", "k2"],
         label=label_for([NS]),
         scope=pinned if held else WHOLE_NAMESPACE,
@@ -1399,6 +1478,8 @@ async def _literal_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
         limit=5,
         held_out=c["held"],
         reach=reach,
+        session_id="s1" if asked else None,
+        session_ids=["s1", "s2"] if asked else [],
         user_id="u1" if asked else None,
         ch=ch,
     )
@@ -1436,6 +1517,8 @@ async def _waiting_batches(ch: RecordingCH, c: dict[str, Any]) -> None:
         scope=own if narrowed else WHOLE_NAMESPACE,
         reach=reach,
         held_out=c["held"],
+        session_id="s1" if narrowed else None,
+        session_ids=["s1", "s2"] if narrowed else [],
         agent="a" if narrowed else None,
         user_id="u1" if narrowed else None,
         limit=5,
@@ -1466,6 +1549,25 @@ async def _source_bodies(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _expand_source_bodies(
         _memory_hits(c),
         MemorySearchInput(org=ORG, namespace=NS, query="q", bodies="source", **asked),
+    )
+
+
+async def _evidence_support(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The count of the links of the memories a search's hits name, beside a computed row
+    that names none: rows and records (`_memory_hits`), a shared copy alone, whose source
+    its `promoted_from` names, or all of them."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.evidence_support import _evidence_support_count
+
+    asked = {"agent": "a", "user_id": "u", "session_id": "s"} if c["asked"] else {}
+    computed = SimpleNamespace(memory_key="derived_aggregate")
+    copy = SimpleNamespace(memory_key="k5", _row_identity=("_shared", "-", "-"))
+    hits = {
+        "copied": [copy],
+        "all": [*_memory_hits({"hits": "both"}), copy],
+    }.get(c["hits"]) or _memory_hits(c)
+    await _evidence_support_count(
+        MemorySearchInput(org=ORG, namespace=NS, query="q", **asked), [computed, *hits]
     )
 
 
@@ -1674,7 +1776,7 @@ async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
         await change_requests.open_page(ORG, NS, after=first, ch=ch)
     await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
     await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
-    await change_requests.purge_keys(ORG, NS, [("a", "-", "-", "k")], ch=ch)
+    await change_requests.purge_keys(ORG, tuple(key_names(NS)), [("a", "-", "-", "k")], ch=ch)
 
 
 # One open change, so the page below it renders.
@@ -1781,7 +1883,15 @@ async def _instruction_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
         cap=20,
         ch=ch,
     )
-    await instructions.refs_for_repo(ORG, "0123456789", ch=ch)
+    # The names a hide or a plan reads, a sync's with the ids it names, and a plan's under
+    # a token narrowed to one user or one session.
+    names = [NS, f"{NS}~derived"]
+    await instructions.refs_for_repo(ORG, "0123456789", names, ch=ch)
+    await instructions.refs_for_repo(ORG, "0123456789", names, ids=["01234567-89ab"], ch=ch)
+    if c["narrowed"]:
+        session = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+        for scope in (own, session):
+            await instructions.refs_for_repo(ORG, "0123456789", names, scope=scope, ch=ch)
     await instructions.refs_for_memories(ORG, [(NS, "00000000-0000-0000-0000-000000000001")], ch=ch)
     await instructions.org_has_refs(ORG, ch=ch)
     # Under an erasure (the rows below answer one), a ref of a gone memory is deleted again.
@@ -2028,7 +2138,12 @@ def cases() -> list[Case]:
             "memory_repo.finders",
             MR,
             _memory_finders,
-            {"scope": ("private", "shared"), "user_id": (False, True), "vector": (False, True)},
+            {
+                "scope": ("private", "shared"),
+                "user_id": (False, True),
+                "vector": (False, True),
+                "session": (False, True),
+            },
         ),
         Case("memory_repo.webhooks", MR, _memory_webhooks, {}),
         Case("memory_repo.workers", MR, _memory_workers, {"filters": (False, True)}),
@@ -2097,6 +2212,12 @@ def cases() -> list[Case]:
             _source_bodies,
             {"hits": ("named", "record", "both"), "asked": (False, True)},
             rows=_LINK_ROWS,
+        ),
+        Case(
+            "evidence_support",
+            "server.memory.app.search.evidence_support",
+            _evidence_support,
+            {"hits": ("named", "record", "both", "copied", "all"), "asked": (False, True)},
         ),
         Case(
             "summary_sources.stored_session_digest",

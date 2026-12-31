@@ -64,7 +64,7 @@ from server.memory.domain import probation
 from server.memory.domain.graph_quality import IntervalRepair
 from server.memory.domain.trust import subject_of
 from server.memory.store import pg_projection_repairs as pg_repairs
-from server.memory.store.rows import IdentityKey
+from server.memory.store.rows import IdentityKey, MemoryRow
 from server.observability import degradations
 from server.settings import settings
 
@@ -170,10 +170,11 @@ def facts_owed_payload(key: Sequence[str], memory_id: str, version: int) -> dict
 
 # The `error_type` of a failure recorded with Loom-written text, not an exception.
 TEXT_REASON = "-"
-# Why a retry gives up a failure whose capture's session it cannot read (`_failure_session`):
-# the source name does not tell the session apart, and the repair gives it up rather than
-# guess.
+# Why a retry gives up a failure whose session its source name does not tell apart.
 UNREAD_SESSION = "unread_session"
+# Why a retry gives up a belief-source failure that names no row it can link
+# (`_retry_belief_sources`).
+NO_ROWS_NAMED = "no_rows_named"
 
 
 def projection_failure_row(
@@ -448,8 +449,8 @@ def _failure_of(row: Mapping[str, Any]) -> ProjectionFailureRow:
 
 
 def _claimed(job: jobs.Job) -> ProjectionFailureRow:
-    """A claimed job as the active failure its run retries, the job on it. No creation
-    time: a job's grace is its due time (`_new_job`, `pg_repairs.due_now`)."""
+    """A claimed job as the active failure its run retries, the job on it, created when
+    the job was enqueued."""
     base = _active(
         job.id,
         org=job.org,
@@ -458,7 +459,7 @@ def _claimed(job: jobs.Job) -> ProjectionFailureRow:
         payload=job.payload,
         summary=job.summary,
     )
-    return replace(base, job=job)
+    return replace(base, created_at=to_naive_utc(job.created_at), job=job)
 
 
 def _failure_id(text: str) -> uuid.UUID | None:
@@ -1010,108 +1011,172 @@ async def scan_active_projection_failures(
     return [_row_from_ch(dict(row)) for row in rows]
 
 
+# A capture's rows under its user: those of its session, and the rows it adopted by id. With
+# `adopted` empty the second term folds away, and the read keeps `session_id` in its key
+# range (`EXPLAIN indexes = 1`).
+_CAPTURE_ROWS = (
+    "AND user_id = {uid:String}"
+    " AND (session_id = {sid:String} OR toString(memory_id) IN {adopted:Array(String)})"
+)
+
+
 async def _retry_belief_sources(
     failure: ProjectionFailureRow,
     *,
     ch: Any,
 ) -> str:
-    """Link the rows a capture's failed link insert left unlinked to its turns
-    (`evidence_ids`); the reason that gives the failure up, or ''. A
+    """Link the rows a capture's failed link insert left unlinked to every one of its
+    turns (`evidence_ids`, no span); the reason that gives the failure up, or ''. A
     `memory_belief_sources` failure's rows are those its capture linked: the live rows of
     its keys under the capture's agent, user and session, one a key, as
-    `extract.evidence._written_links` read them; with no session read
-    (`_failure_session`) it links nothing. Rows stored apart (`BELIEF_SOURCES_APART`) are
-    those of the ids the failure names. So no other user's or session's row of a key takes
-    the capture's turns, and no key names two rows. The table keeps one link per key and
-    turn, so a second row of a key would replace the capture's link under FINAL.
+    `extract.evidence._written_links` read them, and the rows it adopted, which keep
+    their own sessions, by the key and id it names (`adopted`) under that agent and user;
+    with no session read (`_failure_session`) it links nothing. Rows stored apart
+    (`BELIEF_SOURCES_APART`) are those of the ids the failure names. So no row the capture
+    did not link takes its turns: the table keeps one link per key and turn, so a second
+    row of a key would replace the capture's link under FINAL.
 
-    It fails while one of these rows that the failure names by id is a live head ClickHouse
-    does not hold yet (`_unpublished`), so the next retry links that one; one deleted since
-    is waited for no longer."""
+    A failure that names no key and no adopted row (a capture that only adopted, recorded
+    by a build that names no adopted row), or one of rows stored apart that names no id,
+    is given up before any read (`NO_ROWS_NAMED`): no pass can tell which rows to link.
+    The rows found are linked. It fails while a row it names that `loom.memory` does not
+    show is a live head (`_unpublished`), so a later pass links that one; one deleted
+    since is waited for no longer, whether named by id or by key alone. A delete leaves a
+    row's links in place, so a `memory.restore` or `namespace.rollback` that brings the
+    row back under its id once the failure is done brings it back without the capture's
+    turns as its evidence."""
     evidence_ids = [str(eid) for eid in list(failure.payload.get("evidence_ids") or []) if str(eid)]
-    if not evidence_ids or not failure.memory_keys:
-        raise ValueError("memory_belief_sources retry requires memory_keys and evidence_ids")
+    if not evidence_ids:
+        raise ValueError("memory_belief_sources retry requires evidence_ids")
     apart = failure.projection == BELIEF_SOURCES_APART
+    # The rows the failure names by id: those stored apart, or the capture's own rows it
+    # linked by id since ClickHouse did not hold them yet (`_link_retry`).
+    named = {str(mid) for mid in failure.payload.get("memory_ids") or ()}
+    # Rows stored apart are linked by the ids their failure names: another user's row of
+    # the same key in that namespace is not theirs to link.
+    ids = named if apart else set()
+    # The rows a capture adopted, (memory_key, memory_id); none from an older build.
+    adopted = {(str(k), str(mid)) for k, mid in failure.payload.get("adopted") or ()}
+    if not (failure.memory_keys or adopted) or (apart and not named):
+        return NO_ROWS_NAMED
     params: dict[str, Any] = {
         "org": failure.org,
         "ns": failure.namespace,
         "agent": failure.agent,
-        "keys": failure.memory_keys,
+        "keys": sorted({*failure.memory_keys, *(key for key, _ in adopted)}),
     }
-    owner = None
+    owner: tuple[str, str] | None = None
     if not apart:
         session = _failure_session(failure)
         if session is None:
             return UNREAD_SESSION
         owner = str(failure.payload.get("user_id") or "-"), session
         params["uid"], params["sid"] = owner
-    rows = await ch.query_all(
-        f"""
-        SELECT memory_key, toString(memory_id) AS memory_id
-        FROM loom.memory FINAL
-        WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
-          AND agent = {{agent:String}}
-          {"" if apart else "AND user_id = {uid:String} AND session_id = {sid:String}"}
-          AND memory_key IN {{keys:Array(String)}}
-          AND tombstoned_at IS NULL
-        """,
-        params=params,
-    )
-    # Rows stored apart are linked by the ids their failure names: another user's row of
-    # the same key in that namespace is not theirs to link.
-    named = {str(mid) for mid in failure.payload.get("memory_ids") or ()}
-    ids = named if apart else None
-    links = [
-        (str(row["memory_key"]), str(row["memory_id"]))
-        for row in rows
-        if row.get("memory_id") and (ids is None or str(row["memory_id"]) in ids)
-    ]
-    waiting = await _unpublished(failure, named - {mid for _, mid in links}, owner=owner, ch=ch)
-    if not links:
-        if named and not waiting:
-            return ""  # each was deleted since
-        raise ValueError("no live memories found for belief-source retry")
-    from server.memory.app.evidence import link_belief_sources
+        params["adopted"] = sorted(mid for _, mid in adopted)
+    # Read as `_written_links` reads them: a replica that has not seen a row answers none.
+    with sequential_reads():
+        rows = await ch.query_all(
+            f"""
+            SELECT memory_key, toString(memory_id) AS memory_id, session_id
+            FROM loom.memory FINAL
+            WHERE org = {{org:String}}
+              AND namespace = {{ns:String}}
+              AND agent = {{agent:String}}
+              {"" if apart else _CAPTURE_ROWS}
+              AND memory_key IN {{keys:Array(String)}}
+              AND tombstoned_at IS NULL
+            """,
+            params=params,
+        )
+    own = set(failure.memory_keys)
+    links: list[tuple[str, str]] = []
+    found_keys: set[str] = set()  # the keys of the capture's session found live
+    for row in rows:
+        key, mid = str(row["memory_key"]), str(row.get("memory_id") or "")
+        if not mid:
+            continue
+        if apart:
+            linked = mid in ids
+        else:
+            mine = key in own and row["session_id"] == session
+            if mine:
+                found_keys.add(key)
+            linked = mine or (key, mid) in adopted
+        if linked:
+            links.append((key, mid))
+    if links:
+        from server.memory.app.evidence import link_belief_sources
 
-    await link_belief_sources(
-        org=failure.org,
-        namespace=failure.namespace,
-        memory_links=links,
-        evidence_ids=evidence_ids,
-        support_type="extracted_from",
+        await link_belief_sources(
+            org=failure.org,
+            namespace=failure.namespace,
+            memory_links=links,
+            evidence_ids=evidence_ids,
+            support_type="extracted_from",
+            ch=ch,
+        )
+    # Read once the links are written, for the rows named that `loom.memory` did not show:
+    # the pass that finds the rest writes the links again in place.
+    waiting = await _unpublished(
+        failure,
+        named - {mid for _, mid in links},
+        adopted=set() if apart else adopted - set(links),
+        keys=set() if apart else own - found_keys,
+        owner=owner,
         ch=ch,
     )
     if waiting:
         raise ValueError("a memory of the belief-source retry is not in ClickHouse yet")
-    return ""
+    return ""  # each row not found was deleted since
 
 
 async def _unpublished(
     failure: ProjectionFailureRow,
     memory_ids: set[str],
     *,
+    adopted: set[tuple[str, str]],
+    keys: set[str],
     owner: tuple[str, str] | None,
     ch: Any,
 ) -> bool:
-    """Whether the authority holds one of `memory_ids`, which a read of ClickHouse by the
-    failure's keys did not find, as a live head under one of those keys and, but for a row
-    stored apart (None), of the capture's `owner`, its user and session: the retry links no
-    other, so it waits for none. A row whose delivery is parked is waited for until an
-    operator retries it or the memory is deleted: ending sooner would lose its link."""
-    if not memory_ids:
-        return False
-    from server.memory.store import heads_by_ids_for_write
+    """Whether a row of a belief-source failure that a read of ClickHouse did not find is a
+    live head: one of `memory_ids` under one of the failure's keys and, but for a row
+    stored apart (None), of the capture's `owner`, its user and session; one of the
+    `adopted` (key, id) of the capture's user; and, under the Postgres memory authority,
+    the capture's row of one of `keys` under its session. The retry links no other, so it
+    waits for none. Such a row is committed and not yet published, or a deleted row whose
+    restore or rollback is not published yet, or ClickHouse was restored from a backup
+    before `loom reconcile` publishes the head again. A row whose delivery is parked is
+    waited for until an operator retries it, a later write of its key is published (which
+    keeps the id, so the retry links it) or the memory is deleted: ending sooner would
+    lose its link. A failed read raises, and the failure stays."""
+    by_id = memory_ids | {mid for _, mid in adopted}
+    heads: dict[str, MemoryRow] = {}
+    if by_id:
+        from server.memory.store import heads_by_ids_for_write
 
-    heads = await heads_by_ids_for_write(
-        failure.org, failure.namespace, sorted(memory_ids), ch=ch, strong=True
-    )
-    return any(
-        h.agent == failure.agent
-        and h.memory_key in failure.memory_keys
-        and (owner is None or (h.user_id, h.session_id) == owner)
-        for h in heads.values()
-    )
+        heads = await heads_by_ids_for_write(
+            failure.org, failure.namespace, sorted(by_id), ch=ch, strong=True
+        )
+    live = [(mid, h) for mid, h in heads.items() if h.agent == failure.agent]
+    named_heads = [
+        h for mid, h in live if mid in memory_ids and h.memory_key in failure.memory_keys
+    ]
+    if owner is None:
+        # Rows stored apart: named by id under any user and session, with no adopted row.
+        return bool(named_heads)
+    uid, session = owner
+    if any((h.user_id, h.session_id) == owner for h in named_heads) or any(
+        (h.memory_key, mid) in adopted and h.user_id == uid for mid, h in live
+    ):
+        return True
+    if not keys or not pg.enabled():
+        # ClickHouse's read of the capture's keys was the store's own.
+        return False
+    from server.memory.store.reads import live_ids_by_identity_keys
+
+    own = [(failure.org, failure.namespace, failure.agent, uid, session, k) for k in sorted(keys)]
+    return bool(await live_ids_by_identity_keys(own))
 
 
 async def _retry_follow_rows(failure: ProjectionFailureRow, *, ch: Any) -> str:
@@ -1455,9 +1520,10 @@ async def _retry_memory_chunks(
     links that name each turn a chunk copies; the reason that gives the failure up, or ''.
     The chunks store the class of those turns (`probation.class_of_turns`): `external`
     when one of them stores it, so a source whose requests declared different classes is
-    held whole by its chunks' rows. They are stored under the capture's session, and with
-    no session read (`_failure_session`) nothing is read or written: chunks under another
-    session would serve the turns to its readers."""
+    held whole by its chunks' rows. The turns are read, and the chunks stored, under the
+    capture's session. With no session read (`_failure_session`) nothing is read or
+    written: under a session guessed from part of the source name (`proj` for `proj:42`)
+    the read finds none of the capture's turns, or another capture's."""
     session_id = _failure_session(failure)
     if session_id is None:
         return UNREAD_SESSION
@@ -1639,8 +1705,7 @@ async def _live_refs(failure: ProjectionFailureRow, *, ch: Any) -> list[tuple[in
     """The line ranges a link failure names for its request's turns (`evidence_refs`),
     less those of a turn whose evidence row is gone or tombstoned in its latest version;
     none, with no read, for a failure that names none. The turns are read by their ids:
-    the failure of a retried chunk write is recorded under a source name with no run, which
-    no evidence row stores."""
+    the failure of a retried chunk write names run `-`, not its capture's run."""
     named = failure.payload.get("evidence_refs")
     refs = [
         (int(r[0]), int(r[1]), str(r[2]))

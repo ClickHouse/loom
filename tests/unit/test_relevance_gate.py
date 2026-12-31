@@ -5,13 +5,22 @@ judge's tests live in bench/test_relevance_gate.py.
 
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.memory.api.models_ask import MemoryAskInput
-from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
+from server.memory.api.models_search import (
+    MemorySearchInput,
+    MemorySearchOutput,
+    _MemorySearchHit,
+)
+from server.memory.app import code_grounding
+from server.memory.app.ask import pool
+from server.settings import settings
+from tests.unit.test_memory_code_staleness import _link
 
 # ---- through memory.ask ---------------------------------------------------
 
@@ -169,6 +178,218 @@ async def test_window_rel_floor_through_ask(ask_env, monkeypatch) -> None:
     ask_env.llm = _FakeLLM(["Blue [m1]."])
     out = await _run()
     assert out.gate_mode == "" and "[m5]" in ask_env.llm.calls[0][1]
+
+
+# ---- the knee beside the rows of a bound code index --------
+
+# The cosines of the memories `m1` to `m12`. At a floor of 0.75 the cut keeps the seven
+# at 0.465 or more, three quarters of the best one's 0.62.
+_COSINES = [0.62, 0.60, 0.58, 0.55, 0.52, 0.50, 0.47, 0.44, 0.40, 0.36, 0.33, 0.30]
+_KEPT = [f"m{i}" for i in range(1, 8)]
+_CUT = [f"m{i}" for i in range(8, 13)]
+_NOTE, _RECORD = "code:staleness", "code_pr:code-a:12345"
+_UNITS = [f"code:code-a:src/{name}.cpp:{line}" for line, name in enumerate("abc", 1)]
+_STEPS = ("pr_temporal_gate", "code_enrichment", "pr_grounding", "code_staleness")
+
+
+def _keys(rows: list[Any]) -> list[str]:
+    return [m.memory_key for m in rows]
+
+
+def _memory(key: str, cosine: float, memory_type: str = "semantic") -> _MemorySearchHit:
+    """The memory `key` as the vector leg ranks it at `cosine`."""
+    return _MemorySearchHit(
+        memory_key=key,
+        memory_type=memory_type,
+        content_excerpt=f"the reader of {key} retries twice",
+        distance=1.0 - cosine,
+        similarity=cosine,
+        rank_score=cosine,
+        source="fact",
+    )
+
+
+def _code_row(key: str, similarity: float) -> _MemorySearchHit:
+    """A row of the code index as the grounding builds one, at `similarity`."""
+    return _MemorySearchHit(
+        memory_key=key,
+        memory_type="code",
+        content_excerpt=f"[code index] {key}",
+        distance=1.0 - similarity,
+        similarity=similarity,
+        rank_score=similarity,
+        source="code_index",
+    )
+
+
+def _asked(rows: list[Any]) -> Any:
+    """The run of an ask whose searches ranked `rows`, before the grounding and the cut.
+    Its question names one identifier and one pull request."""
+    asked = "where does helper_fn retry, and what did PR #12345 change"
+    return pool._AskRun(
+        search_input=MemorySearchInput(org="o", namespace="ns", query=asked),
+        question=asked,
+        query_text=asked,
+        settings=settings,
+        target_k=len(rows),
+        window=len(rows),
+        recency_weight=0.0,
+        held_out=True,
+        ranked=list(rows),
+        synth_pool=list(rows),
+    )
+
+
+@pytest.fixture
+def code_index(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """The code index `code-a`, which the caller may read, bound to the ask while `bound`
+    is set. Its search answers three units for the identifier the question names and its
+    ledger one merged pull request, #12345. No symbol is looked up and no link is read."""
+    import server.code.app.search.handler as code_search
+    import server.code.app.symbol as code_symbol
+    import server.code.domain.idents as idents
+    import server.code.store.index as code_store
+    from server.code.app import closing
+
+    index = SimpleNamespace(bound=True)
+
+    async def target(*_a: Any) -> tuple[str, str]:
+        return ("o", "code-a") if index.bound else ("", "")
+
+    async def search(_input: Any) -> Any:
+        units = [
+            SimpleNamespace(
+                path=f"src/{name}.cpp",
+                start_line=line,
+                symbol=name,
+                signature="",
+                description="",
+                recent_prs=[],
+            )
+            for line, name in enumerate("abc", 1)
+        ]
+        return SimpleNamespace(abstain=False, as_of={"branch": "main"}, results=units)
+
+    async def no_definition(_input: Any) -> Any:
+        return SimpleNamespace(definitions=[])
+
+    class _Ledger:
+        async def prs_by_number(self, org: str, ns: str, numbers: list[int], **_k: Any) -> Any:
+            merged = {"pr_number": 12345, "author": "ci", "title": "retry the read"}
+            return {12345: merged | {"merged_at": datetime(2026, 9, 14)}}
+
+        async def items_by_number(self, *_a: Any, **_k: Any) -> dict[int, Any]:
+            return {}
+
+    async def no_closing_links(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(code_grounding, "_authorized_code_target", target)
+    monkeypatch.setattr(idents, "embedded_idents", lambda _query: {"helper_fn"})
+    monkeypatch.setattr(code_search, "handle_code_search", search)
+    monkeypatch.setattr(code_symbol, "handle_code_symbol", no_definition)
+    monkeypatch.setattr(code_store, "CodeRepo", _Ledger)
+    monkeypatch.setattr(closing, "attach", no_closing_links)
+    monkeypatch.setattr(settings, "memory_ask_code_hop_symbols", 0)
+    return index
+
+
+@pytest.mark.parametrize(
+    ("steps", "before", "after"),
+    [
+        pytest.param({"code_staleness"}, [_NOTE], [], id="note"),
+        pytest.param({"code_enrichment"}, [], _UNITS, id="units"),
+        pytest.param({"pr_grounding"}, [_RECORD], [], id="pull_request"),
+        pytest.param(set(_STEPS), [_NOTE, _RECORD], _UNITS, id="all"),
+    ],
+)
+async def test_the_cut_keeps_the_same_memories_beside_the_rows_of_a_bound_code_index(
+    code_index: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    steps: set[str],
+    before: list[str],
+    after: list[str],
+) -> None:
+    """Twelve memories are cut at a floor of 0.75, once with no code index bound and once
+    beside the rows a bound one adds: the note on code that moved, three code units, the
+    record of one pull request, or all five. Both cuts keep `m1` to `m7`, the memories
+    within three quarters of the best memory's cosine, cut `m8` to `m12` and count seven
+    rows kept and five cut. Each row of the code index stays where the grounding put it.
+    Fails when the cut measures a row of the code index."""
+    for step in _STEPS:
+        monkeypatch.setattr(settings, f"memory_ask_{step}", step in steps)
+    runs: dict[bool, Any] = {}
+    for bound in (False, True):
+        code_index.bound = bound
+        rows = [_memory(f"m{i}", cosine) for i, cosine in enumerate(_COSINES, 1)]
+        for row in rows:  # the links the search read: `m2` is about code that changed
+            row._code_links = [_link("m2", "changed")] if row.memory_key == "m2" else []
+        runs[bound] = _asked(rows)
+        await pool._ground_and_cut(runs[bound], window_rel_floor=0.75)
+    for run in runs.values():
+        assert (run.gate_mode, run.gate_kept, run.gate_dropped) == ("knee", 7, 5)
+        assert (_keys(run.ranked), _keys(run.cut)) == (_KEPT, _CUT)
+    assert _keys(runs[False].synth_pool) == _KEPT
+    assert _keys(runs[True].synth_pool) == [*before, *_KEPT, *after]
+    of_the_index = [m.source == "code_index" for m in runs[True].synth_pool]
+    assert of_the_index == [True] * len(before) + [False] * 7 + [True] * len(after)
+
+
+@pytest.fixture
+def between_code_rows(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
+    """The grounding puts the pool between two rows of the code index, the first at
+    similarity 1.0 and the last at 0.0. Returns the two rows."""
+    first = _code_row("code:code-a:src/a.cpp:1", 1.0)
+    last = _code_row("code:code-a:src/b.cpp:2", 0.0)
+
+    async def grounded(query: str, search_input: Any, hits: list[Any], config: Any) -> list[Any]:
+        return [first, *hits, last]
+
+    monkeypatch.setattr(code_grounding, "apply_code_grounding", grounded)
+    return first, last
+
+
+async def test_the_cut_measures_no_row_of_the_bound_code_index(
+    between_code_rows: tuple[Any, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Five memories stand between a row of the code index at similarity 1.0 and one at
+    0.0. At a floor of 0.75 and a kept minimum of 2 the cut holds the memories against
+    the best of them, 0.62: it keeps the two at 0.62 and 0.60 and cuts the other three,
+    the last a memory its writer typed `code`. Both rows of the code index keep their
+    places and neither is counted. Fails when the cut measures a row of the code index,
+    or tells one by its type where the leg that built it marks it (`source`)."""
+    first, last = between_code_rows
+    monkeypatch.setattr(settings, "memory_ask_relevance_gate_min_keep", 2)
+    rows = [
+        _memory("m1", 0.62),
+        _memory("m2", 0.60),
+        _memory("m3", 0.30),
+        _memory("m4", 0.28),
+        _memory("m5", 0.10, memory_type="code"),
+    ]
+    run = _asked(rows)
+    await pool._ground_and_cut(run, window_rel_floor=0.75)
+    assert _keys(run.synth_pool) == [first.memory_key, "m1", "m2", last.memory_key]
+    assert (_keys(run.ranked), _keys(run.cut)) == (["m1", "m2"], ["m3", "m4", "m5"])
+    assert (run.gate_mode, run.gate_kept, run.gate_dropped) == ("knee", 2, 3)
+
+
+async def test_the_cut_skips_a_pool_whose_measured_rows_are_the_kept_minimum(
+    between_code_rows: tuple[Any, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three memories stand between the two rows of the code index, and the kept minimum
+    is 3: the cut has no more rows to measure than it must keep, so it does not run. No
+    row is cut, the counts say no cut ran and the pool keeps its five rows in order.
+    Fails when a row of the code index counts among the rows the cut measures."""
+    first, last = between_code_rows
+    monkeypatch.setattr(settings, "memory_ask_relevance_gate_min_keep", 3)
+    rows = [_memory("m1", 0.62), _memory("m2", 0.30), _memory("m3", 0.10)]
+    run = _asked(rows)
+    await pool._ground_and_cut(run, window_rel_floor=0.75)
+    assert (run.gate_mode, run.gate_kept, run.gate_dropped) == ("", 0, 0)
+    assert run.cut == []
+    assert _keys(run.synth_pool) == [first.memory_key, "m1", "m2", "m3", last.memory_key]
+    assert _keys(run.ranked) == ["m1", "m2", "m3"]
 
 
 # ---- loss-analysis follow-ups in memory.ask ---------------------------------
@@ -425,7 +646,9 @@ async def test_deep_first_answer_that_says_not_recorded_is_read_again_over_turns
         [],
         400,
         {"premise_system": "P."},
-        search_input=SimpleNamespace(org="o", namespace="n", agent="a", user_id=None),
+        search_input=SimpleNamespace(
+            org="o", namespace="n", agent="a", user_id=None, session_id=None, session_ids=[]
+        ),
         answer="The memories do not record how long The Nightingale took.",
         held_out=True,
     )

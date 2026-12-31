@@ -25,7 +25,7 @@ from fastapi import HTTPException
 from server.core import label_scope, naming, pg
 from server.core.hashing import sha256_value
 from server.core.label_scope import LabelScope
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import conflicts
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
@@ -87,16 +87,60 @@ async def test_a_key_read_tests_the_removals_after_the_merge(
 async def test_an_id_read_locates_by_names_and_tests_the_removals_on_the_head(
     hiding: list[tuple[str, tuple[str, ...]]],
 ) -> None:
-    ch = RecordingCH().on(
-        "SELECT created_at, memory_key", [{"created_at": "2026-01-01 00:00:00", "memory_key": "k"}]
-    )
-    ch.on("PREWHERE", [])
-    got = await memory_reads.get_by_id(MID, scope=WHOLE_NAMESPACE, org=ORG, namespace=NS, ch=ch)
+    ch = RecordingCH().on("PREWHERE", [])
+    session = ReadFilters(scope="own_session", user_id="owner", session_id="here")
+    got = await memory_reads.get_by_id(MID, scope=session, org=ORG, namespace=NS, ch=ch)
     assert got is None
-    locate, head = ch.calls
-    assert NAMES in locate.sql and "reach_removed" not in locate.sql
+    (head,) = ch.calls
     before, after = _before_and_after(head.sql)
-    assert NAMES in before and "reach_removed" not in before and TESTS in after
+    assert before.count(NAMES) == 2 and "reach_removed" not in before
+    assert before.count("user_id = {scope_uid:String}") == 2
+    assert before.count("session_id = {scope_sid:String}") == 2
+    assert head.params["scope_uid"] == "owner" and head.params["scope_sid"] == "here"
+    assert TESTS in after and "memory_id = {mid:UUID}" in after
+    assert head.params["lk_n"] == [NS] and head.params["ls_u0"] == [ENTRY]
+    assert hiding == [(ORG, (NS,))]
+
+
+async def test_a_keyed_id_read_checks_the_id_after_merging_the_exact_writer_key(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    ch = RecordingCH().on("PREWHERE", [])
+    session = ReadFilters(scope="own_session", user_id="owner", session_id="here")
+    key = ("bot", "owner", "here", "runbook")
+    got = await memory_reads.get_by_id(MID, scope=session, org=ORG, namespace=NS, ch=ch, at_key=key)
+    assert got is None
+    (head,) = ch.calls
+    before, after = _before_and_after(head.sql)
+    assert NAMES in before and "memory_id =" not in before and "reach_removed" not in before
+    assert "user_id = {scope_uid:String}" in before and "session_id = {scope_sid:String}" in before
+    assert tuple(head.params[name] for name in ("agent", "uid", "sid", "key")) == key
+    assert TESTS in after and "memory_id = {mid:UUID}" in after
+    assert "tombstoned_at IS NULL" in after
+
+
+@pytest.mark.parametrize("name", [NS, NS + "~derived"])
+async def test_a_postgres_keyed_reread_is_held_to_the_stored_name(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """A write checks the target's permissions and rereads only the selected copy."""
+    calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def labels(org: str, targets: list[str]) -> LabelScope:
+        assert (org, targets) == (ORG, [NS])
+        return LabelScope(targets=(NS,), shadows={NS + "~derived": (7,)})
+
+    async def fetch(sql: str, *args: Any) -> None:
+        calls.append((sql, args))
+
+    monkeypatch.setattr(label_scope, "scope", labels)
+    monkeypatch.setattr(pg, "fetchrow", fetch)
+    key = ("bot", "owner", "here", "runbook")
+    await pg_memory.head_by_id(MID, scope=WHOLE_NAMESPACE, org=ORG, namespace=name, at_key=key)
+    ((sql, args),) = calls
+    assert "label_set_id" in sql and "memory_id = $1" in sql
+    assert args[-5:] == (name, *key)
+    assert f"AND namespace = ${len(args) - 4} AND agent =" in sql
 
 
 async def test_a_bulk_key_read_fetches_its_located_versions_by_names_alone(
@@ -182,15 +226,15 @@ async def test_heads_read_by_id_leave_out_what_the_scope_hides(
     """A serving read by id applies `admits` after the heads are resolved; the write
     path's read keeps every head, so a rewrite never skips a row it was asked for."""
     other = "00000000-0000-0000-0000-000000000002"
-    heads = {
-        MID: SimpleNamespace(namespace=NS, reach_removed=[ENTRY], label_set_id=0),
-        other: SimpleNamespace(namespace=NS, reach_removed=[], label_set_id=0),
-    }
+    heads = [
+        SimpleNamespace(memory_id=mid, version=1, namespace=NS, reach_removed=removed)
+        for mid, removed in ((MID, [ENTRY]), (other, []))
+    ]
 
-    async def resolved(*_a: Any, **_k: Any) -> dict[str, Any]:
+    async def resolved(*_a: Any, **_k: Any) -> list[Any]:
         return heads
 
-    monkeypatch.setattr(memory_reads, "_clickhouse_heads_by_ids", resolved)
+    monkeypatch.setattr(memory_reads, "_clickhouse_rows_by_ids", resolved)
     assert list(await memory_reads.heads_by_ids(ORG, NS, [MID, other])) == [other]
     assert list(await memory_reads.heads_by_ids_for_write(ORG, NS, [MID, other])) == [MID, other]
 
@@ -427,8 +471,11 @@ async def test_the_postgres_search_reads_of_the_heads_bind_the_condition(
     await pg_memory.duplicate_status(ORG, [RowKey(NS, "bot", "-", "-", "k")], scope=WHOLE_NAMESPACE)
     await pg_memory.live_versions(ORG, [(NS, "bot", "-", "-", "k", "", 1, "")])
     await pg_memory.chunk_heads(ORG, [(NS, "bot", "-", "k")])
-    await pg_memory.parent_heads(ORG, NS, [RowKey(NS, "bot", "-", "-", "k")], ["k"])
-    await pg_memory.usage_rows(ORG, [NS], ["k"])
+    # a read of every user and session
+    every: dict[str, Any] = {"user_id": None, "session_id": None, "session_ids": []}
+    parent = RowKey(NS, "bot", "-", "-", "k")
+    await pg_memory.parent_heads(ORG, NS, [parent], ["k"], agent=None, run_id=None, **every)
+    await pg_memory.usage_rows(ORG, [NS], ["k"], **every)
     assert len(calls) == 5
     for sql, args in calls:
         assert "?|" in sql and [ENTRY] in args and [NS] in args, sql
@@ -452,6 +499,7 @@ async def test_the_conflict_listing_fetches_values_by_names_alone(
     hiding: list[tuple[str, tuple[str, ...]]],
 ) -> None:
     located = {
+        "namespace": NS,
         "memory_id": MID,
         "version": 1,
         "conflict_with": [],
@@ -480,6 +528,7 @@ async def test_a_conflict_names_no_peer_the_scope_hides_under_the_whole_namespac
 
     monkeypatch.setattr(label_scope, "_loader", load)
     located = {
+        "namespace": NS,
         "memory_id": "00000000-0000-0000-0000-000000000003",
         "version": 1,
         "conflict_with": [hidden, readable],
@@ -528,7 +577,12 @@ async def test_a_duplicate_names_no_canonical_the_scope_hides(
     from server.memory.app.dedup import handle_memory_dedup_list
 
     readable = "00000000-0000-0000-0000-000000000002"
-    dup = ("00000000-0000-0000-0000-000000000003", "k", "bot", datetime(2026, 1, 1), 1)
+    dup = dedup.DuplicateRef(
+        "00000000-0000-0000-0000-000000000003",
+        (ORG, NS, "bot", "-", "-", "k"),
+        datetime(2026, 1, 1),
+        1,
+    )
     clusters = [
         dedup.DuplicateCluster(canonical_id=canonical, dup_count=1, dups=(dup,))
         for canonical in (MID, readable)
@@ -537,10 +591,34 @@ async def test_a_duplicate_names_no_canonical_the_scope_hides(
     async def found(*_a: Any, **_k: Any) -> list[dedup.DuplicateCluster]:
         return clusters
 
-    ch = RecordingCH().on("GROUP BY namespace, memory_id", [{"mid": readable}])
+    ch = RecordingCH().on(
+        "AS head_status",
+        [
+            {
+                "id": mid,
+                "namespace": NS,
+                "deleted_at": None,
+                "head_status": "active",
+                "redacted": False,
+                "reach_removed": [ENTRY] if mid == MID else [],
+            }
+            for mid in (MID, readable, dup.memory_id)
+        ],
+    )
     ch.on(
         "LIMIT 1 BY memory_id",
-        [{"mid": readable, "memory_key": "canon", "agent": "bot", "version": 1}],
+        [
+            {
+                "mid": readable,
+                "org": ORG,
+                "namespace": NS,
+                "user_id": "-",
+                "session_id": "-",
+                "memory_key": "canon",
+                "agent": "bot",
+                "version": 1,
+            }
+        ],
     )
     monkeypatch.setattr(memory_repo, "find_duplicate_clusters", found)
     monkeypatch.setattr(ch_module, "get_client", lambda: ch)
@@ -550,9 +628,10 @@ async def test_a_duplicate_names_no_canonical_the_scope_hides(
         (readable, "canon", 1),
     ]
     assert not any(c.bulk_revision for c in out.clusters)
-    statement, refs = ch.calls
-    assert TESTS in statement.sql and statement.params["ids"] == [MID, readable]
-    assert TESTS in refs.sql and refs.params["ids"] == [readable]
+    holders, refs = ch.calls
+    assert holders.params["ids"] == sorted([MID, readable, dup.memory_id])
+    assert "argMax" in holders.sql and "reach_removed" in holders.sql
+    assert refs.params["ids"] == [readable] and "reach_removed" in refs.sql
 
 
 def test_every_peer_statement_carries_the_condition_where_versions_are_resolved() -> None:
@@ -561,15 +640,18 @@ def test_every_peer_statement_carries_the_condition_where_versions_are_resolved(
     params: dict[str, Any] = {}
     stage_a = label_scope.fill(conflict_candidates._peer_candidates_sql(32), HIDING, params)
     stage_b = label_scope.fill(conflict_candidates._PEER_ROWS_SQL, HIDING, params)
-    pinned = label_scope.fill(conflict_candidates.pinned_peers_sql(), HIDING, params)
+    pinned = conflict_candidates.fill_pinned_peers(
+        conflict_candidates.pinned_peers_sql(), HIDING, params
+    )
     for sql in (stage_a, stage_b, pinned):
         assert "/*" not in sql and "{ns:String}" not in sql
     assert TESTS in stage_a
     before, after = stage_b.split("PREWHERE", 1)[1].split("WHERE", 1)
     assert NAMES in before and "reach_removed" not in before and TESTS in after
     assert pinned.count("NOT hasAny(m.reach_removed, {ls_u0:Array(String)})") == 2
-    assert TESTS in pinned  # the pinned rows' vectors
-    assert params["ls_u0"] == [ENTRY] and params["lk_n"] == [NS]
+    # The pinned rows' vectors, under their own table's condition.
+    assert "NOT hasAny(reach_removed, {lv_u0:Array(String)})" in pinned
+    assert params["ls_u0"] == params["lv_u0"] == [ENTRY] and params["lk_n"] == [NS]
 
 
 async def test_a_shared_copy_check_prunes_by_names_and_tests_the_vectors(
@@ -1088,9 +1170,9 @@ async def test_a_bulk_entry_of_a_hidden_heads_own_value_restates_nothing(
     cols = {**_OWN, "pinned": int(pinned)}
     shown = _hydrate(_hidden_head(**cols) | {"reach_removed": []})
     readable = await _bulk_over(monkeypatch, shown, pinned=pinned)
-    assert readable.skipped_unchanged == 1 and readable.restated_ids == [MID]
+    assert readable.skipped_unchanged == 1 and readable.restated == [(NS, MID)]
     state = await _bulk_over(monkeypatch, _hydrate(_hidden_head(**cols)), pinned=pinned)
-    assert state.skipped_unchanged == 0 and state.restated_ids == []
+    assert state.skipped_unchanged == 0 and state.restated == []
     (step,) = state.steps
     assert step.outcome is StepOutcome.LAND and step.row["memory_id"] == MID
 
@@ -1131,20 +1213,102 @@ async def test_an_update_by_key_reads_its_candidates_under_the_condition(
     assert "namespace = $" not in sql.replace("namespace = ANY", "")
 
 
+# A reader of `NS` that reads set 8 of its shadow on its own rows alone.
+OWN_ROWS = LabelScope(
+    targets=(NS,), own_only={naming.shadow_of(NS): frozenset({8})}, own_actor="sa:x"
+)
+
+
+async def test_a_bulk_id_read_serves_only_the_writers_own_row_of_an_own_only_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shadow = naming.shadow_of(NS)
+    other = "00000000-0000-0000-0000-000000000002"
+    digest = "a" * 64
+    requested = label_scope.RequestedRow(other, 8, digest, NS)
+    scope = replace(OWN_ROWS, requested={shadow: (requested,)})
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scope
+
+    async def resolved(
+        org: str, ids: list[str], names: str, params: dict[str, Any], **kwargs: Any
+    ) -> list[Any]:
+        assert shadow in params["lk_n"]
+        assert "actor = {ls_o:String}" in names and params["ls_o"] == "sa:x"
+        return [
+            SimpleNamespace(
+                namespace=shadow,
+                actor=actor,
+                label_set_id=8,
+                memory_id=mid,
+                version=1,
+                content_sha256=digest,
+            )
+            for mid, actor in ((MID, "sa:x"), (other, "sa:y"))
+        ]
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(memory_reads, "_clickhouse_rows_by_ids", resolved)
+    assert list(await memory_reads.heads_by_ids(ORG, NS, [MID, other])) == [MID]
+
+
 async def test_a_plain_scope_selects_no_label_column() -> None:
     """Fails when a read that resolves versions with argMax selects the label columns for a
-    scope that tests none of them, or leaves them out for one that does."""
-    for label, selected in ((LabelScope(targets=(NS,)), False), (HIDING, True)):
+    scope that tests none of them, or leaves them out for one that does, or selects the
+    newest version's writer for a scope whose condition tests no writer, or leaves it out
+    for one whose own-row term tests it."""
+    for label, labels, writer in (
+        (LabelScope(targets=(NS,)), False, False),
+        (HIDING, True, False),
+        (OWN_ROWS, True, True),
+    ):
         for sql in (
             memory_reads._STATUSES_SQL,
             memory_reads._LIVE_VERSIONS_SQL,
         ):
-            rendered = label_scope.fill(sql, label, {})
-            assert ("argMax(reach_removed" in rendered) is selected
+            rendered = label_scope.fill(sql, label, {}, table="loom.memory")
+            assert ("argMax(reach_removed" in rendered) is labels
+            assert ("argMax(actor, version) AS actor" in rendered) is writer
+            assert ("actor = {ls_o:String}" in rendered) is writer
             assert "/*newest_label*/" not in rendered and "/*key*/" not in rendered
         for scope in (label, replace(label, targets=None)):
             rendered = memory_reads._live_heads_sql(scope, {})
-            assert ("argMax(reach_removed" in rendered) is selected
+            assert ("argMax(reach_removed" in rendered) is labels
+
+
+def test_a_grouped_read_on_a_table_that_names_its_writer_selects_the_writer() -> None:
+    """Fails when `fill` renders an argMax read whose HAVING tests the condition on a table
+    that names its writer and selects no `/*newest_writer*/`: its own-row term would test a
+    column the group does not hold. A read of a table that names no writer, or one that
+    tests the condition on each row, needs none."""
+    grouped = (
+        "SELECT memory_key/*newest_label*/ FROM loom.memory WHERE /*key*/"
+        " GROUP BY namespace, memory_key HAVING count() > 0 AND /*label*/"
+    )
+    for table in ("loom.memory", "loom.memory_versions"):
+        with pytest.raises(ValueError, match="newest_writer"):
+            label_scope.fill(grouped, OWN_ROWS, {}, table=table)
+    label_scope.fill(grouped, OWN_ROWS, {}, table="loom.memory_records")
+    label_scope.fill(
+        grouped.replace("/*newest_label*/", "/*newest_writer*/"), OWN_ROWS, {}, table="loom.memory"
+    )
+    row_wise = "SELECT 1 FROM (SELECT 1 FROM t GROUP BY x HAVING count() > 0) WHERE /*label*/"
+    label_scope.fill(row_wise, OWN_ROWS, {}, table="loom.memory")
+
+
+def test_each_grouped_read_of_a_statement_selects_the_writer() -> None:
+    """Two argMax reads joined in one statement each test the condition in their HAVING:
+    each selects the newest version's writer. Fails when `fill` takes one
+    `/*newest_writer*/` of the statement for both."""
+    one = (
+        "SELECT memory_key/*newest_label*//*newest_writer*/ FROM loom.memory WHERE /*key*/"
+        " GROUP BY namespace, memory_key HAVING /*label*/"
+    )
+    other = one.replace("/*newest_writer*/", "")
+    with pytest.raises(ValueError, match="newest_writer"):
+        label_scope.fill(f"{one} UNION ALL {other}", OWN_ROWS, {}, table="loom.memory")
+    label_scope.fill(f"{one} UNION ALL {one}", OWN_ROWS, {}, table="loom.memory")
 
 
 async def test_with_nothing_left_out_a_key_read_is_the_plain_filter() -> None:
