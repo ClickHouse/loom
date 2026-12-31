@@ -30,6 +30,7 @@ from bench import beir_knowledge as beir
 from bench import content_scale_corpus as corpus
 from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
+from bench import content_scale_rig as rig
 from bench import prefix_dims
 from bench.bootstrap import paired_bootstrap
 from bench.content_scale import saver
@@ -41,7 +42,6 @@ from server.core.content_directory import Entry
 from server.core.schema import content_migrate
 from server.embedding.embedder import Embedder, get_embedder
 from server.embedding.normalize import query_text
-from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import content_search
 from server.knowledge.app.search_legs import fused_rows
 from server.knowledge.domain.chunking import embedding_text
@@ -52,7 +52,6 @@ from server.settings import settings
 
 EXHAUSTIVE, LISTS = ANSWER_WAYS
 PAGE = beir.DEPTH  # passages an answer asks for, as today's harness asks knowledge.search
-LEXICAL_WEIGHT = KnowledgeSearchInput.model_fields["lexical_weight"].default
 FUSION_DEPTH = fused_rows(PAGE)  # each leg's rows knowledge.search fuses for that page
 SLICES = 16
 LIST_ROWS = 100
@@ -409,7 +408,7 @@ async def searched(s: BeirSet, p: Placed, namespaces: Sequence[str]) -> dict[str
                 text,
                 caller,
                 limit=PAGE,
-                lexical_weight=LEXICAL_WEIGHT,
+                lexical_weight=rig.LEXICAL_WEIGHT,
             )
             why = hosted.partial_of(a)
             if why is not None:
@@ -479,7 +478,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                 "embedding_model": settings.embedding_model,
                 "content_model": placed[sets[0].name].exhaustive.models[0],
                 "page": PAGE,
-                "lexical_weight": LEXICAL_WEIGHT,
+                "lexical_weight": rig.LEXICAL_WEIGHT,
                 "fusion_depth": FUSION_DEPTH,
                 "list_rows": LIST_ROWS,
                 "uncut": args.uncut,

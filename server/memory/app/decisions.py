@@ -24,7 +24,7 @@ from server.memory.domain.decision_schema import SCHEMA_FIELDS, Stage
 from server.memory.domain.decision_statement import alternatives, collapse_ws
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.files import detect_value_files
-from server.memory.domain.record_values import coerce_record_value, same_value
+from server.memory.domain.record_values import coerce_record_value
 from server.memory.domain.triples_follow_rows import named_in
 
 MAX_ALTERNATIVES = 10
@@ -135,26 +135,23 @@ def _judged(spec: Mapping[str, Any], value: Any) -> None:
     )
 
 
-def restated(
-    payload: Mapping[str, Any], stored: Mapping[str, Any] | None, sent: Collection[str] = ()
-) -> dict[str, Any]:
-    """`payload`, the record of a version written over the stored record `stored` it was
-    read from (None for none), as the version restates it: a value it keeps from `stored`
-    that its field refuses is left out (None, which the record stores `absent`). A record
-    write refuses such a value for what its caller sends; one read back from a stored
-    record is the record's, and a version restates only what its fields take. A value the
-    payload sets itself stays, for the write to judge: one under a name of `sent`, the
-    names the version's caller set, whatever `stored` holds, and any other that is not
-    the stored one. The alternatives are compared as the text the record stores."""
+def restated(payload: Mapping[str, Any], *, sent: Collection[str]) -> dict[str, Any]:
+    """`payload`, the record of a version written over a stored record, as the version
+    restates it. `sent` names the fields the version's caller set, every field for a
+    first version; a value under any other name is the stored record's, as stored or in
+    the form its composer builds from it (a text stripped, a person read back, the
+    alternatives cleaned), and one its field refuses is left out (None, which the record
+    stores `absent`). A record write refuses such a value for what its caller sends; one
+    read back from a stored record is the record's, and a version restates only what its
+    fields take. A value under a name of `sent` stays, for the write to judge, also when
+    it equals the stored one. The two are told by the name alone, never by comparing the
+    values, so each composer names in `sent` every field its caller can set. The
+    alternatives are judged as the text the record stores."""
     out = dict(payload)
-    if not stored:
-        return out
     for spec in SCHEMA_FIELDS:
         name = spec["name"]
         value = _as_stored(name, out.get(name))
-        if name in sent or name not in stored or not same_value(value, stored[name]):
-            continue
-        if not isinstance(value, (str, int, float)) or value == "":
+        if name in sent or not isinstance(value, (str, int, float)) or value == "":
             continue
         try:
             _judged(spec, value)
