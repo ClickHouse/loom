@@ -38,6 +38,9 @@ namespace committed (`pg_validation.published_reads`); past that wait, or with P
 down, the call answers that 503. No model is called and nothing is written. A process
 computes `CALLS_AT_ONCE` calls at once, one of an org under a tenant reserve, so the
 calls together hold a part of its ClickHouse pool and a call past them waits its turn.
+Before its first read a call decides its store figures by its label scope of the
+namespace and the org (`request_work.scope_and_withhold`), whichever sections it asks
+for.
 The transport admits a namespace admin with a whole-namespace read scope before any read
 here (docs/architecture/curator.md)."""
 
@@ -53,6 +56,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core import request_work
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.tenant_pool import TenantPool, current_key
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
@@ -193,6 +197,9 @@ async def _turn() -> AsyncIterator[None]:
 
 
 async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutput:
+    # Several sections read labelled rows by the names and hold nothing on their own: the
+    # scope and the org decide the store figures once, before the first read.
+    await request_work.scope_and_withhold(input.org, [input.namespace])
     # The barrier is taken before a turn: a call waiting for ClickHouse to publish holds
     # no part of the pool.
     async with pg_validation.published_reads(input.org, [input.namespace]), _turn():

@@ -29344,11 +29344,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the shadow, and the key's typed records stay in the namespace; it revises and
       restores such a row there. So during the upgrade the same write lands on N-1 and is
       refused on N, by the replica that answers; a client that reads the refusal saves the
-      text under a type of no kind and without the `decision` tag, or from a call that
-      reads none of the label and is served no labelled version of the key. A held
-      restatement keeps the protected row's type whatever type it sends, so the client
-      writes it from such a call; a held `memory.move` of a row stored apart keeps its
-      label whatever the call reads, so the client moves it to another key. A row N-1
+      text under a type of no kind and without the `decision` tag, at a key that holds no
+      such row, or from a call that reads none of the label and is served no labelled
+      version of the key. A held restatement keeps the protected row's type whatever type
+      it sends, so the client writes it from such a call, or, where that row is stored
+      apart, saves the text under a type of no kind at another key, one that holds no such
+      row; a held `memory.move` of a row stored apart keeps its label whatever the call
+      reads, so the client moves it to another key, one that holds no such row. A row N-1
       stored in the shadow stays: N serves, deletes and redacts it and refuses to revise
       or restore it. A `memory.consolidate` summary stores one there on both builds, and
       `memory.move` and `namespace.restore` do on N-1, while N refuses the move as it
@@ -33813,6 +33815,139 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       identity. A rollback needs no step.
       `tests/unit/test_code_link_heads_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
+
+1285. **The held list's pages and `held_now` leave out the held values of a document the
+      caller's labels hide** (no migration, no stored form, no wire field;
+      `held_items.listed` and `held_items.held_counts` take the caller's scope, and
+      `sources._count_held` calls `documents.judged_scope` before its count). Where the
+      caller's scope leaves rows of the namespace out, N reads a page of
+      `knowledge.source.held`'s list and the count of `knowledge.source.list` with a term
+      that keeps a held row only where the condition admits the newest `loom.documents` row
+      of its document, a deleted one included, each statement under the live setting
+      `knowledge_source_held_max_rows_to_read`, which N-1 does not read. Past it N refuses
+      the list (422 `SCOPE_TOO_LARGE`, `held_list_too_large`) and answers `held_now` null,
+      where N-1 answers both. N-1 reads every held row of the source: its
+      list counts a hidden document's rows toward the five pages a call reads, so it can
+      answer fewer items, or none, with a `next_cursor`, where N lists the values after
+      them, and its `held_now` counts them, up to 201. N also holds back the statement
+      count, rows and bytes read of `knowledge.source.list` by the caller's scope and the
+      org: no `ch` or `pg` part in `Server-Timing` and no `out_ch_*` or `out_pg_*` on the
+      ledger row, where the org may hold a labelled row. N-1 keeps them. While both builds
+      serve, a caller whose labels hide a document of the namespace gets either answer, and
+      a cursor either build issued reads on in the other, since both seal the same position
+      of the same key order. Both builds write the same rows. No operator step is needed,
+      and a rollback needs no step: N-1 answers as before and leaves nothing for N to read
+      again. `tests/unit/test_held_rows_label_aware.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1286. **`namespace.rollback` answers 503 `label_state_unavailable` while its caller's label
+      scope hides rows the caller may read** (no migration, no setting, no wire field; no
+      stored row changes shape). On N, a rollback, a dry run as an applied one, answers 503
+      `label_state_unavailable` (`retry_after_s` 5) before it reads a memory row, and plans,
+      writes, audits and spawns nothing, while the caller's scope of the namespace was read
+      short by a failure a read again may clear (`removals_unverified`, `shadows_unread` or
+      `items_unchecked`) or is past a bound (`summary_unread` past `label_removals_max`, a
+      `capped` shadow or `items_past_bound`), which refuses again until the org holds less.
+      N-1 plans such a rollback by the rows the scope admits: its dry run answers that plan,
+      and its apply can tombstone a key whose version then is a row the caller may read, as
+      a key with no version then the caller reads, where a whole read sets that key back.
+      While both builds serve, the same rollback can answer 503 by one replica and plan or
+      write by another. A rollback whose label state was read whole is answered alike by
+      both. The rows of either build are rows of the other's shape. No operator step is
+      needed and a rollback needs none; a rollback refused with that 503 is sent again, and
+      past a bound once the org holds fewer removal entries, label sets or item rows, or
+      `label_removals_max` is raised. `tests/unit/test_rollback_unread_label_state.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
+1287. **The link worker rules a labelled memory by its target's `code_change_policy`** (no
+      migration, no setting, no stored form, no wire field;
+      `code_link_policy.revised_namespaces` and `apply_policies` look the policy up through
+      `code_change.policy_for`). Under a target's `revise`, N marks a labelled memory's
+      edited links due, judges its changed claims and stores a correction as the
+      `suggestion` of the memory's own links in `<namespace>~derived`. N-1 looks the policy
+      up under the shadow's name, reads the default and clears those marks unjudged. While
+      both builds run the link worker, the replica that takes a repository's lease decides:
+      a labelled memory's changed link that N-1 clears stays flagged with no suggestion
+      until its code changes again, and N takes up no link that N-1 or an earlier build
+      cleared. Both builds serve a suggestion N wrote the same way: beside a row that holds
+      its memory id and was linked from the same text, files, repository and user. A
+      rollback needs no step: the suggestions N wrote stay on their links until the code
+      changes again. `tests/unit/test_memory_code_links.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1288. **A `put_batch` call of a turn whose claim listed `batch_past_refusals` goes on past
+      an entry refused for its own document** (no migration, no setting, no stored column,
+      no op field; `source_worker_turns.PAST_REFUSALS_FEATURE`,
+      `ingest_lane.ALONE_CODES`). N's worker lists the word among a claim's `features`,
+      and N's claim records it for its own turn in the sync state
+      (`batch_past_refusals_turn`, naming the claim's holder), which the source's next
+      claim drops: one more sync-state write for a claim that recorded nothing else. N
+      answers each `put_batch` call of that turn past an entry its plan, the screen, its
+      address, its label or a thread's own write refuses with `VALIDATION_FAILED`,
+      `SOURCE_ADDRESS_TAKEN` or `CHECKS_REQUIRED` and no wait: the entry answers its
+      `failed` code, nothing of it is written, and every other entry is decided and
+      written as in a call without it. A refusal of the bulk write's own checks still ends
+      the call on both builds. N counts a new copy against the source's cap once its label
+      admits it, where N-1 counts it before the label; a call that stops at the label
+      decides nothing after it, so both builds answer such a call the same. N-1 ignores the
+      word, records nothing and ends every call at its first failure, so a call of the
+      turn that N-1 serves gets that answer, and N reads the record only for the turn
+      whose claim wrote it, so a turn N-1 claimed gets it from N too. N's worker reads
+      both answers: an entry answered `failed` for its own document is counted, and a call
+      that stops at one has the rest sent again, whole after the first stop and then
+      halving and doubling, which costs up to about four times as many calls as refused
+      entries. An N-1 worker lists no word and sends the rest whole after every stop, a
+      call more for each refused entry, each carrying every entry left. The
+      claim's `features` description is the only wire change. A rollback leaves the
+      record in the sync state, which N-1 reads nowhere and keeps; it names a holder no
+      later turn has, and N's next claim drops it.
+      `tests/unit/test_source_worker_put_batch.py`,
+      `source_worker/tests/test_sync_batches.py` and
+      `source_worker/tests/test_sync_qualify_turn.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1289. **A `curator.status` call decides its store figures before its first read, whichever
+      sections it asks for** (no migration, no setting, no stored form, no wire field;
+      `request_work.scope_and_withhold` in `curator_status.handle_curator_status`). N holds
+      back the statement count, rows and bytes read of every call under a scope whose
+      condition reads a label column, and of every call in an org that may hold a labelled
+      row, under either memory authority: its `Server-Timing` carries no `ch` or `pg` part
+      and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms`. N-1 holds them back only where a section it computes holds them, so
+      a call for the `primer`, `unpin`, `proposals`, `stale`, `opinions`, `budget` or
+      `drafts` section alone can report figures that grow with rows the caller is not
+      served. While both builds serve, the same call reports figures or none by the build
+      that serves it. Where the request's label scope cannot be loaded, such as a grant
+      read that fails in an org with a lapsed removal on the namespace, N fails every call
+      before its first read, as `memory.inspect` does: it fails closed. N-1 still answers a
+      call for the `budget`, `stewardship` or `drafts` section alone there, or for
+      `opinions` alone in a namespace outside `assist` mode, since those reads load no
+      scope or catch the failure. Both builds write the same rows. A rollback
+      needs no step. `tests/unit/test_curator_usage_rows.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1290. **A write stored apart over a kind row of the namespace is refused** (no migration,
+      setting or wire field; `labels.retires_kind_row`). The refusals differ by build for
+      every op that stores a keyed row through `memory.set` (`memory.set`, `memory.pin`,
+      `memory.move`, a labelled `memory.bulk_set`, `memory.import` or
+      `memory.set_from_messages` entry, a section of `memory.import_curated`, an accepted
+      user correction) and for `memory.copy_to` and `memory.cross_promote`. On N such a
+      write whose label would store its row in the derived shadow and supersede a
+      decision's, requirement's, hypothesis's or experiment's row, or a row tagged
+      `decision`, of the namespace at its key that the caller reads is refused 422
+      `label_too_wide` with `cause` `record`, whatever type and tags it stores, with
+      nothing stored. N-1 refuses only a write that is itself such a row: beside N, a fact
+      or a copy N-1 serves over one stores its row in the shadow and tombstones the kind
+      row, whose record stays paired with that version, as before the upgrade. A client
+      that reads N's refusal writes at a key that holds no such row (`memory.set` under a
+      type of no kind and without the `decision` tag, `memory.move` to another key,
+      `memory.copy_to` or `memory.cross_promote` under another `target_key`) or, for an
+      op other than a copy, or a move of a row stored apart, from a call that reads none of
+      the label and is served no labelled version of the key. Neither build stores
+      anything new, and each reads the rows the other stores, so a rollback needs no step.
+      `tests/unit/test_label_one_version.py`, `tests/unit/test_labelled_row_rewrites.py`
+      and `tests/unit/test_copy_labels.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 1285. **The audit row of a `memory.bulk_set` or `knowledge.bulk_add` batch carries the
       label of every row it counts** (no migration, no setting, no stored form, no wire
