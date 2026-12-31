@@ -19,6 +19,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._eventually import acl_change_adopted_async, eventually
 from tests.integration._resources import past_rate_limit, unique_org
 from tests.integration.test_sdk_example_knowledge_factory import (
@@ -297,20 +298,28 @@ async def test_cleanup_after_two_source_leaves_nothing(
     assert all((e["status"], e["residue_count"]) == ("completed", None) for e in deleted)
     erased = [entry for entry in record["erasures"] if "kind" not in entry]
     assert [entry["namespace"] for entry in erased] == [TEAM, OWN]
-    assert all((e["status"], e["residue_count"]) == ("completed", 0) for e in erased)
+    assert all(
+        (e["status"], e["counts_withheld"], e["residue_count"]) == ("completed", True, None)
+        for e in erased
+    )
+    for e in erased:
+        assert await asyncio.to_thread(erasure_counts.nothing_left, None, e["erasure_id"]), e
 
     # The reviewer's list holds none of the run's names, and neither does the reader's.
     for role in ("reviewer", "reporter"):
         listed = (await second.call(role, "collection.list", limit=10_000))["collections"]
         assert not {entry["namespace"] for entry in listed} & set(names), role
-    # An org administrator reads each collection's erasure: completed, with no residue.
+    # An org administrator reads each collection's erasure completed, without its counts
+    # (a namespace erasure's); its ledger row holds a census that found nothing.
     admin = token(second.org, "kf-org-admin", [TEAM], "org_admin", human=True)
     second.keys["org_admin"] = admin
     for entry in deleted:
         status = await second.call("org_admin", "erasure.status", erasure_id=entry["erasure_id"])
         # The scope of a collection's erasure names the collection among its namespaces.
         assert status["found"] is True and entry["namespace"] in status["scope_value"]
-        assert (status["status"], status["residue_count"]) == ("completed", 0)
+        assert status["status"] == "completed", status
+        erasure_counts.withheld(status)
+        assert await asyncio.to_thread(erasure_counts.nothing_left, None, entry["erasure_id"])
     # A deleted collection is reached by nobody: its creator's grant went with it.
     for source, held in zip(sources, case["collections"], strict=True):
         named = {"namespace": source["namespace"], "source_uri": held["documents"][0]["source_uri"]}

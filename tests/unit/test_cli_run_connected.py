@@ -5,13 +5,13 @@ from __future__ import annotations
 
 import argparse
 import os
-import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
 from server.cli import _ch, maintenance, reports
+from tests._inner_run import run_inner
 
 pytestmark = pytest.mark.usefixtures("stub_model_command")
 
@@ -327,7 +327,7 @@ def test_ctrl_c_ends_a_command_whose_selector_it_did_not_interrupt(runner: str) 
     """Python runs the Ctrl-C handler of `asyncio.run` once the main thread is back in
     bytecode. A signal that arrives as the loop goes to sleep interrupts nothing: the
     signal has to wake the selector itself, or the command waits for another event."""
-    child = subprocess.run(
+    child = run_inner(
         [
             sys.executable,
             "-B",
@@ -338,8 +338,5 @@ def test_ctrl_c_ends_a_command_whose_selector_it_did_not_interrupt(runner: str) 
         ],
         cwd=ROOT,
         env={**os.environ, "OTEL_SDK_DISABLED": "true"},
-        capture_output=True,
-        text=True,
-        timeout=120,
     )
     assert child.returncode == 0, child.stdout + child.stderr

@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._resources import auth_on_sync, unique_org
 from tests.integration.fixtures.access import READER as LISTED
 from tests.integration.fixtures.access import (
@@ -561,6 +562,7 @@ async def test_erasing_the_namespace_leaves_no_copy_in_its_mirror(
             "/v1/erasure.request", json=asked, headers={"Authorization": f"Bearer {admin}"}
         )
     assert erased.status_code == 200 and erased.json()["status"] == "completed", erased.text[:400]
-    assert erased.json()["residue_count"] == 0, erased.json()["residue"]
+    erasure_counts.withheld(erased.json())
+    assert erasure_counts.nothing_left(ch_client, erased.json()["erasure_id"]), erased.json()
     assert _rows(ch_client, org, uri=put["source_uri"]) == []
     assert _live_chunk_versions(ch_client, org, mirror, put["source_uri"]) == []
