@@ -143,6 +143,33 @@ async def test_the_startup_lines_of_a_plan_whose_rules_are_all_a_shadows_go_to_t
     assert endpoint.calls == [(ORG, [RULE])]
 
 
+@pytest.mark.parametrize("q_first", [False, True])
+async def test_a_plans_startup_lines_go_in_its_first_namespaces_call_whichever_rule_ranks_first(
+    shadow: World, endpoint: _Endpoint, q_first: bool
+) -> None:
+    """Q is outside the route's scope. Fails when the startup lines go in the call of the
+    namespace whose rule ranks first: as usage lifts Q's rule, the repository's lines move
+    from the route to the deployment's embedder."""
+    shadow.readable.add("Q")
+    shadow.memory(1, "Run the checks before you push code.")
+    shadow.memory(2, "Keep migrations additive.", ns="Q", reinforcement=5 if q_first else 0)
+    out = await plan({"AGENTS.md": f"- {RULE}\n"}, namespaces=["P", "Q"])
+    assert out.unavailable == []
+    assert endpoint.calls == [(ORG, ["Run the checks before you push code.", RULE])]
+
+
+async def test_a_plans_startup_lines_go_to_its_first_namespaces_route_when_it_holds_no_rule(
+    shadow: World, endpoint: _Endpoint
+) -> None:
+    """Fails when the startup lines ride the call of the only namespace holding a rule, Q,
+    which goes to the deployment's embedder though the route serves the plan's first."""
+    shadow.readable.add("Q")
+    shadow.memory(2, "Keep migrations additive.", ns="Q")
+    out = await plan({"AGENTS.md": f"- {RULE}\n"}, namespaces=["P", "Q"])
+    assert out.unavailable == []
+    assert endpoint.calls == [(ORG, [RULE])]
+
+
 class _Together(FakeNGramEmbedder):
     """The deployment's embedder, which answers a call only once two are in flight."""
 

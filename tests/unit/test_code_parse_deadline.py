@@ -18,6 +18,7 @@ import pytest
 from server.code.app.index.ingest_chunks import _chunks_for
 from server.code.app.index.ingest_parse import parse_for_ingest, parse_with_outcome
 from server.settings import settings
+from tests._inner_run import run_inner
 
 _SERVER = pathlib.Path(__file__).resolve().parents[2] / "server"
 _EXTRACT = _SERVER / "code" / "domain" / "extract"
@@ -77,10 +78,12 @@ def test_a_slow_parse_stops_at_the_deadline_and_the_file_is_chunked(
 # from another thread, as the event loop reads a tree a worker thread parsed.
 _READ_AFTER_DEADLINE = """
 import faulthandler, threading, time
-faulthandler.dump_traceback_later(30, exit=True)  # a read that spins: dump where, and fail
 import tree_sitter_python
 from tree_sitter import Language, Parser
 from server.code.domain.extract.bounded_parse import parse
+# A read that spins: dump where, and fail. Armed below the imports, which alone take
+# longer than this on a loaded host.
+faulthandler.dump_traceback_later(30, exit=True)
 tree = parse(Parser(Language(tree_sitter_python.language())), b"x = 'a'.format(1)\\n")
 time.thread_time = lambda: float("inf")
 texts = []
@@ -93,13 +96,7 @@ print(texts[0].decode())
 
 def test_a_node_reads_its_text_after_the_deadline_has_passed() -> None:
     # In a child process: a read that spins is killed with it, not left running here.
-    done = subprocess.run(
-        [sys.executable, "-c", _READ_AFTER_DEADLINE],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        cwd=_SERVER.parent,
-    )
+    done = run_inner([sys.executable, "-c", _READ_AFTER_DEADLINE], cwd=_SERVER.parent)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "x = 'a'.format(1)"
 
@@ -515,13 +512,7 @@ assert err == "" and pf is not None and pf.symbols, err
 print("refused")
 """
     )
-    done = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=_SERVER.parent,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
+    done = run_inner([sys.executable, "-c", script], cwd=_SERVER.parent)
     assert done.returncode == 0 and "refused" in done.stdout, done.stderr[-2000:]
     assert "ended by signal" in done.stderr  # logged: the limit ended its process
 
@@ -600,9 +591,7 @@ from server.code.app.index.ingest_parse import parse_for_ingest
 pf, err = parse_for_ingest("a.go", b"package x\\nfunc f() {}\\n")
 assert err == "" and pf is not None and len(pf.symbols) == 1, err
 """
-    done = subprocess.run(
-        [sys.executable, "-c", script], cwd=_SERVER.parent, capture_output=True, timeout=60
-    )
+    done = run_inner([sys.executable, "-c", script], cwd=_SERVER.parent)
     assert done.returncode == 0, done.stderr[-2000:]
 
 
@@ -646,9 +635,7 @@ settings.code_parse_memory_mb = 2048  # past the inherited guard: lowered to it
 assert parse_for_ingest("b.cpp", b"int f();\\n")[1] == ""
 """
     )
-    done = subprocess.run(
-        [sys.executable, "-c", script], cwd=_SERVER.parent, capture_output=True, timeout=60
-    )
+    done = run_inner([sys.executable, "-c", script], cwd=_SERVER.parent)
     assert done.returncode == 0, done.stderr[-2000:]
 
 
@@ -697,9 +684,7 @@ assert "ParseTimeout" in parse_for_ingest("C.java", more)[1]
 assert parse_for_ingest("B.java", b"class B { void f() {} }")[1] == ""
 """
     )
-    done = subprocess.run(
-        [sys.executable, "-c", script], cwd=_SERVER.parent, capture_output=True, timeout=60
-    )
+    done = run_inner([sys.executable, "-c", script], cwd=_SERVER.parent)
     assert done.returncode == 0, done.stderr[-2000:]
 
 

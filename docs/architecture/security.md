@@ -705,13 +705,13 @@ that org's admins gave it, audited in the org.
   (`namespace.resolve_subject`), and an op that matches its caller against a subject a row
   names, such as a task's poster or the subject that assigned a source, matches it, never
   the member (`tasks.common._caller_subject`). The keys a call is held to name it as it is
-  there too: its rate-limit actor bucket (`gates.rate_limit`), a report cursor bound to its
-  caller (`vector_search_report.paged`) and its replay row (`gates.idempotency_check`),
-  whose key stays hashed over its own org and subject. It creates nothing there: the creator
-  of a namespace, a collection, a repository or a tracker source administers it, so
-  `namespace.register` of a new name, `namespace.restore`, `collection.create`,
-  `code.repo.add` and `tracker.source.add` refuse it before any write, and `code.repo.add`
-  before it reads the remote (`registration.refuse_platform_creator`).
+  there too: its rate-limit actor bucket (`ratelimit.bucket_actor`), a report cursor bound
+  to its caller (`vector_search_report.paged`) and its replay row
+  (`gates.idempotency_check`), whose key stays hashed over its own org and subject. It
+  creates nothing there: the creator of a namespace, a collection, a repository or a tracker
+  source administers it, so `namespace.register` of a new name, `namespace.restore`,
+  `collection.create`, `code.repo.add` and `tracker.source.add` refuse it before any write,
+  and `code.repo.add` before it reads the remote (`registration.refuse_platform_creator`).
   `tests/unit/test_subject_in_census.py` fails on a grant read passed a token's subject
   straight, an `actor_for` call fed one outside `server/core/principals.py`, an unlisted
   read of a token's subject (`auth.subject` or `getattr(auth, "subject")`) or call of a
@@ -1189,9 +1189,12 @@ send again for each spelling, and a platform admin's revocation of each spelling
 removal's answer lists in `subjects`: a release of the person's account unties their email
 from them, so a removal of their handle that still finds them, by a shared namespace they
 own, revokes the handle alone, and one of the email answers 404. A 404 alone does not call
-for the platform admin, whose revocation is outright: while the email still ties the person,
-the removal of their handle revokes the email too, and its release of their account can
-leave the email's own removal a 404.
+for the platform admin: while the email still ties the person, the removal of their handle
+revokes the email too, and its release of their account can make the email's own removal
+answer 404. The platform admin revokes up to the current time, as the removal does, with
+`/v1/admin/revoke_subject` and `issued_before`: the host command
+`loom revoke-token --subject` revokes outright without `--issued-before`, and with it ends
+neither the service accounts the person created nor their connected accounts.
 
 After the second revocation the person's grants are revoked again and their namespaces read
 again: a token they got after the first cutoff, by signing in before the release or from an
@@ -2535,10 +2538,15 @@ and in every scope.
   `memory.set`, `memory.copy_to` and `memory.cross_promote` judge a labelled row before they
   store its label state (`protection_gate.refuse_row`). A delete names in its record no
   version the caller is not served and may not delete, and leaves it.
-- **One read a pass.** `memory.set`, `memory.update` and `memory.bulk_set` hand a rule they
-  read before their commit to it (`review_policy.known`), so one answer judges the write.
-  Under Postgres they take the policy generations before that read, so a rule changed after
-  it stops the commit.
+- **One read a pass.** `memory.set`, `memory.update`, `memory.bulk_set`, `memory.copy_to`
+  and `memory.cross_promote` hand a rule they read before their commit to it
+  (`review_policy.known`), so one answer judges the write. Under Postgres they take the
+  policy generations before that read, so a rule changed after it stops the commit. A copy
+  takes them only where its commit reads a rule, as the commit would, and only once its
+  search document is embedded. A generation that moved by its commit, its own label
+  state's where that is new to the namespace (`grant_cache.changed`) included, runs its
+  pass again over the generations as they are, as a `memory.set` pass does, at most
+  `LOOM_PG_ADMISSION_ROUNDS` passes in all (`copy_ops._committed_copy`).
 - **Skip and count.** An operation or a worker over many memories asks once
   (`protection_gate.skipper`) and leaves each protected row, counted in
   `loom.memory.protected` and, where the operation answers, in `skipped_protected`. The
@@ -4508,7 +4516,7 @@ downloads everything else, PDF and SVG included.
 
 ## Rate limiting
 
-`server/core/ratelimit.py` keeps token buckets per (namespace, op class), per (org, op
+`server/core/ratelimit.py` keeps token buckets per (org, namespace, op class), per (org, op
 class) and per (org, credential, op class), plus an optional per-actor tier
 (`LOOM_RATELIMIT_ACTOR_FRACTION`) and, for a draw that names no namespace, a slot per
 (org, kind of call, the token's org and subject, op class), which no call that names
@@ -5411,9 +5419,13 @@ no search leg returns it. The other reads that could serve its value follow thre
 - Listed without the value: `memory.list` (no value or hash, `value_truncated: true`, and
   `contains` does not search it), `conflicts.list`, `memory.proposals`, `memory.suggestions`
   (an empty excerpt for a `high` end, and an empty reason and quote when either end is
-  `high`), and the preview of a `memory.move` dry run. A `high` decision that a read serves
-  without its value carries no people field and no check flag either
-  ([who decided, who owns it](../features/tasks-and-decisions.md#who-decided-who-owns-it)).
+  `high`), the preview of a `memory.move` dry run, and `erasure.speaker_preview` (an empty
+  `outcome` for a `high` decision it lists). A `high` decision that a read serves without
+  its value carries no people field and no check flag either, and the reads, filters and
+  tag counts that
+  [who decided, who owns it](../features/tasks-and-decisions.md#who-decided-who-owns-it)
+  lists serve none of its people tags (`decision:owner:<key>`, `decision:maker:<key>`),
+  keep it under no person and count it under no people tag.
 - Read by key and audited: `memory.get`, `memory.get_by_id`, `memory.bulk_get`,
   `memory.history` (one row per version it serves of a row with any `high` version, since
   the version before a sweep labelled the row holds the same value unlabelled; a redacted

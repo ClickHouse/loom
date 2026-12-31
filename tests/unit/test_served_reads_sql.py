@@ -81,6 +81,24 @@ def test_the_key_counts_every_live_row_and_a_narrowed_reader_its_own(ch: KeptCH)
     assert _by_agent(ch, OWN_U1) == [("mine", 1)]
 
 
+def _read_sum(db: KeptCH) -> int:
+    """The worklist's served total of `n` over the last 30 days (`served.read_sum`)."""
+    since = naive_utc_now().date() - timedelta(days=30)
+    return asyncio.run(served.read_sum("o", "n", since, ch=db))  # type: ignore[arg-type]
+
+
+def test_the_worklists_served_total_under_a_plain_scope_sums_the_namespaces_ledger(
+    ch: KeptCH,
+) -> None:
+    """Two reads landed on u2's copy of `k` and one on u1's: a reader of every row of `n`
+    and none of its shadow (a plain label scope) sums all three from the ledger alone.
+    Fails when the plain sum leaves out the reads of a copy."""
+    _record(ch, "wide")
+    _record(ch, "wide")
+    _record(ch, "mine", OWN_U1)
+    assert _read_sum(ch) == 3
+
+
 S1 = "00000000-0000-0000-0000-0000000000b1"
 S2 = "00000000-0000-0000-0000-0000000000b2"
 S3 = "00000000-0000-0000-0000-0000000000b3"
@@ -165,11 +183,24 @@ def _labelled_by_agent(db: KeptCH, namespace: str) -> list[tuple[str, int]]:
     return sorted((r["agent"], int(r["n"])) for r in rows)
 
 
-def _worklist_served(db: KeptCH) -> tuple[str, int, int]:
-    """The key's served reads and their agents as the worklist's served order counts them
-    (`by_key_sql`), read through the whole ranking statement of `n` (`worklist.ranked`),
-    whose own namespace condition binds its values beside the served order's. Only the
-    target copy of M1 needs review, even when the shadow is readable."""
+# Key `k`'s copies of M1 and S1 as changed evidence names them: the target's row of M1,
+# then the kept version of M1 and S1 in the shadow.
+_TARGET_M1 = (M1, "n", "w", "-", "-", "k")
+_EVERY_COPY = [
+    _TARGET_M1,
+    (M1, shadow_of("n"), "w", "-", "-", "k"),
+    (S1, shadow_of("n"), "a", "-", "-", "k"),
+]
+
+
+def _worklist_served(
+    db: KeptCH, evidence: list[tuple[str, ...]] = _EVERY_COPY
+) -> list[tuple[str, int, int]]:
+    """The served reads and their agents of key `k` as the worklist's served order counts
+    them (`by_key_sql`), one per name its copies are stored under, read through the whole
+    ranking statement of `n` (`worklist.ranked`), whose own namespace condition binds its
+    values beside the served order's: the copies `evidence` names are changed evidence, so
+    each of them the request reads is a row."""
     rows = asyncio.run(
         worklist.ranked(
             "o",
@@ -177,13 +208,12 @@ def _worklist_served(db: KeptCH) -> tuple[str, int, int]:
             naive_utc_now().date() - timedelta(days=30),
             10,
             scope=WHOLE_NAMESPACE,
-            evidence_rows=[(M1, "n", "w", "-", "-", "k")],
+            evidence_rows=evidence,  # type: ignore[arg-type]
             ch=db,  # type: ignore[arg-type]
         )
     )
-    assert [r["namespace"] for r in rows] == ["n"]
-    (key,) = {(r["memory_key"], int(r["served_count"]), int(r["served_agents"])) for r in rows}
-    return key
+    assert {r["memory_key"] for r in rows} == {"k"}
+    return sorted({(r["namespace"], int(r["served_count"]), int(r["served_agents"])) for r in rows})
 
 
 def test_a_labelled_rows_breakdown_counts_only_the_copies_its_labels_admit(
@@ -196,38 +226,62 @@ def test_a_labelled_rows_breakdown_counts_only_the_copies_its_labels_admit(
     assert _labelled_by_agent(labelled, shadow_of("n")) == [("own", 1), ("readable", 2)]
 
 
-def test_a_target_rows_breakdown_counts_its_readable_shadow_copy_as_the_worklist_does(
+def test_a_target_rows_breakdown_counts_its_readable_shadow_copy_and_the_worklist_each_name(
     labelled: KeptCH,
 ) -> None:
     """Fails when memory.get of the target's own row leaves out the reads of the key's
-    readable shadow copy, which the worklist's served order counts (`by_key_sql`), or
-    either counts the reads of a hidden copy, the kept version that shares the target
-    row's id among them."""
+    readable shadow copy, or counts the reads of a hidden copy, the kept version that
+    shares the target row's id among them; or when the worklist's served order
+    (`by_key_sql` with `by_name`) does not count each name's copies apart: the target's
+    row its own read alone, the shadow's readable copy its two."""
     assert _labelled_by_agent(labelled, "n") == [("own", 1), ("readable", 2)]
-    assert _worklist_served(labelled) == ("k", 3, 2)
+    assert _worklist_served(labelled) == [("n", 1, 1), (shadow_of("n"), 2, 1)]
 
 
 def test_a_reader_of_both_copies_of_one_id_counts_each_read_once(
     labelled: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a read of a key whose id is live under the target and in the shadow is
-    counted once for each of them: the worklist joins its reads to the copies by id."""
+    counted once for each of them, or on the other name's row: the worklist joins its
+    reads to the copies by name and id, and the target's row and the kept version in the
+    shadow, which shares its id, count their own."""
     _reading(monkeypatch, READ_SET, HIDDEN_SET)
     expected = [("hidden", 5), ("kept", 4), ("own", 1), ("readable", 2)]
     assert _labelled_by_agent(labelled, "n") == expected
-    assert _worklist_served(labelled) == ("k", 12, 4)
+    assert _worklist_served(labelled) == [("n", 1, 1), (shadow_of("n"), 11, 3)]
+    # Evidence of the target's row lists that row alone, though its id's kept version is read.
+    assert _worklist_served(labelled, [_TARGET_M1]) == [("n", 1, 1)]
 
 
 def test_the_breakdown_counts_the_rows_the_point_lookup_serves(
     labelled: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the breakdown or the worklist's served order leaves out the reads of a
-    row memory.get serves the request: its writer's own row of a set it reads on its own
-    rows alone, and the version an open publication request lets it read."""
+    """Fails when the breakdown leaves out the reads of a row memory.get serves the
+    request: its writer's own row of a set it reads on its own rows alone, and the version
+    an open publication request lets it read; or when the worklist's served order, which
+    reports on the namespace's rows, leaves out the first or counts the second."""
     _reading(monkeypatch, READ_SET, own_and_asked=True)
     expected = [("asked", 6), ("mine", 3), ("own", 1), ("readable", 2)]
     assert _labelled_by_agent(labelled, "n") == expected
-    assert _worklist_served(labelled) == ("k", 12, 4)
+    assert _worklist_served(labelled) == [("n", 1, 1), (shadow_of("n"), 5, 2)]
+
+
+def test_the_worklists_served_total_counts_a_deleted_row_the_caller_may_read(
+    labelled: KeptCH,
+) -> None:
+    """Under a label scope that is not plain the worklist's served total matches each read
+    to a row of `n` or its shadow the caller may read, deleted ones included: the target's
+    row M1, deleted since its read, keeps its read beside the readable shadow copy's two,
+    and the reads of the copies the caller may not read, the kept version of M1 among them,
+    are not summed. Fails when the matched sum keeps live rows alone, or sums a read of a
+    hidden copy."""
+    assert _read_sum(labelled) == 3
+    labelled.create(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_id, value, version, updated_at, tombstoned_at) VALUES ('o', 'n', 'w', '-',"
+        f" '-', 'k', '{M1}', 'v', 2, '2026-01-02 00:00:00', '2026-01-02 00:00:00')"
+    )
+    assert _read_sum(labelled) == 3
 
 
 def _two_copies(tmp_path: Path, *setup: str) -> KeptCH:

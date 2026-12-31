@@ -73,7 +73,7 @@ from server.memory.domain.conflicts import (
     pinned_peer_text,
 )
 from server.memory.domain.embed_text import embedding_texts
-from server.memory.domain.labels import LabelSet, Pair
+from server.memory.domain.labels import LabelSet, Pair, set_id_of
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.provenance import copied_of
 from server.memory.domain.record_kinds import carry_state
@@ -163,6 +163,12 @@ def count_write(outcome: str) -> None:
     which is all `loom.requests` does — makes all four look like the same
     successful POST, so a namespace that has stopped learning anything new
     is indistinguishable from one that is ingesting steadily.
+
+    Those are the shapes of a write that waits for its verdict. One that
+    answers before it (`set_after_answer.judge_after_answer`) has stored
+    its row and counts `created` or `updated`, unless its verdict lands a
+    status on that row: a canonical-form match then counts `duplicate`, not
+    `merged`, and a row close to a pinned one `conflicted`, not `rejected`.
 
     `error` also counts a bulk entry never sent, since an earlier entry of its
     key or the batch before it failed (`bulk_labels`), and one of a batch whose
@@ -506,24 +512,22 @@ async def _store_label_state(w: _SetWrite) -> None:
     """Store the label set and removal entries of the label the write's row stores
     (`_SetWrite.label`, `labels.record_write`), right before the row, so a write refused
     before then leaves none: one over a memory only a person may change, under either name,
-    is refused here as its commit would refuse it, and so is one that repeats a version its
-    request is not served (`early_admission.refuse_hidden_text`). A row stored in the
-    shadow that drops the kept entry of a version it is written over there under its id,
-    the one it is served or the head it lands on, a deleted one too, or that lands where the
-    version it is served is not, on a deleted head at its identity there or a live one it
-    reads the links wider than, or, with none there, wider than every live head of its id
-    under its key at the others, or finds none, first retires the links it would read to the
-    turns stored beside them (`labels.retire_narrowed_links`), and keeps that judgement for
-    the retirement once the row is sent (`_SetWrite.retiring`); a retirement, or a read it
-    is judged by, that fails refuses the write with nothing stored. A dry run stores
-    none."""
+    is refused here as its commit would refuse it, a version its request is not served
+    judged as one of another text, as the pass's commit judges it (`admission.unserved`). A
+    row stored in the shadow that drops the kept entry of a version it is written over
+    there under its id, the one it is served or the head it lands on, a deleted one too, or
+    that lands where the version it is served is not, on a deleted head at its identity
+    there or a live one it reads the links wider than, or, with none there, wider than every
+    live head of its id under its key at the others, or finds none, first retires the links
+    it would read to the turns stored beside them (`labels.retire_narrowed_links`), and
+    keeps that judgement for the retirement once the row is sent (`_SetWrite.retiring`); a
+    retirement, or a read it is judged by, that fails refuses the write with nothing stored.
+    A dry run stores none."""
     input = w.input
     if input.dry_run:
         return
-    if w.pair is not None:
-        if w.label is not None and labels.carries_label(w.label):
-            await protection_gate.refuse_row(w.memory_row, w.pair.live)
-        await early_admission.refuse_hidden_text(w.memory_row, w.pair)
+    if w.pair is not None and w.label is not None and labels.carries_label(w.label):
+        await protection_gate.refuse_row(w.memory_row, w.pair.live)
     w.retiring = await labels.retire_narrowed_links(
         w.memory_row, w.existing, w.head, items=stored_items(w)
     )
@@ -1298,7 +1302,7 @@ async def conflict_check(
             write_tags=input.tags or (),
             undecided=memory_stage.row_stage(w.memory_row) == "undecided",
             ended=memory_stage.row_ended(w.memory_row),
-            label_set_id=_label_set_id(input),
+            label_set_id=_label_set_id(w),
             inserted=inserted,
             per_item=_dry_run_per_item(input),
             **check_kwargs,
@@ -1362,7 +1366,7 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
                         user_id=input.user_id,
                         write_scope=_write_scope(input),
                         from_heads=True,
-                        label_set_id=_label_set_id(input),
+                        label_set_id=_label_set_id(w),
                         per_item=_dry_run_per_item(input),
                     )
     return str(policy)
@@ -1385,10 +1389,11 @@ def _within_shadow(result: ConflictResult, shadow: str) -> ConflictResult:
     return replace(result, verdict="clear", peers=[], refined_peers=[])
 
 
-def _label_set_id(input: MemorySetInput) -> int:
-    """The label set the write's row is stored with, 0 for an unlabelled one: its peers are
-    the rows of the same readers (`conflicts.check_on_commit`)."""
-    return input._label.label_set_id if input._label is not None else 0
+def _label_set_id(w: _SetWrite) -> int:
+    """The label set the write's row is stored with (`_SetWrite.label`, the computed label
+    with the served version's added), 0 for an unlabelled one: its peers are the rows of
+    the same readers (`conflicts.check_on_commit`)."""
+    return set_id_of(w.label)
 
 
 def _dry_run_per_item(input: MemorySetInput) -> Rows | None:

@@ -1517,6 +1517,22 @@ def test_each_version_is_stamped_with_the_token_that_wrote_it(
     ]
 
 
+def test_an_update_answers_a_caller_in_process_the_version_its_write_stamped(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`updated_report` answers the version it stored. Fails when it answers the version
+    as built from the head it read, whose `actor` and `written_by` are those of the
+    head's writer: the reporter's, on a version the maintainer wrote."""
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    body = KnowledgeReportsUpdateInput(org=ORG, namespace=NS, report_id=rid, action="take")
+    stored = asyncio.run(reports_app.updated_report(body))
+    assert stored == store.inserts[-1] == store.rows[rid]
+    assert (stored["version"], stored["actor"], stored["written_by"]) == (2, "human:maria", "maria")
+
+
 def test_a_service_account_s_version_names_the_person_behind_it(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1839,6 +1855,53 @@ def test_a_failed_read_of_the_report_phase_ends_the_accept_and_a_repeat_settles(
         ("resolved", "8"),
         ("", "", ""),
     )
+
+
+def test_a_read_that_fails_after_a_resolve_ends_the_accept_and_a_repeat_resolves_the_rest(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One item fixes two reports on its row, and the store answers no read once the
+    first report is resolved. Fails when the read's error does not end the accept, when
+    a line is stored for either report, or when the repeat of the accept resolves the
+    first report a second time: it reads that report as resolved, keeps the revision
+    the report holds, and writes and audits the second alone."""
+    plan = _planned(store, monkeypatch, added=False)
+    read_target = reports_app._target_now
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    second = _submit(problem="Also the currency.").report_id
+    monkeypatch.setattr(reports_app, "_target_now", read_target)
+    _as(monkeypatch, "maria", Role.ADMIN)
+    plan.item["resolves"] = [plan.report_id, second]
+    plan.at["head"] = _row_at(8)
+    down: list[str] = []
+
+    async def insert(row: dict[str, Any], **_: Any) -> None:
+        await store.insert_version(row)
+        down.append("head")
+
+    async def head(_: Any, *, exact: bool = False) -> ReadableRow | None:
+        if down:
+            raise ConnectionError("the store did not answer")
+        return plan.at["head"]
+
+    monkeypatch.setattr(reports_store, "insert_version", insert)
+    monkeypatch.setattr("server.memory.app.handlers.readable_version", head)
+    with pytest.raises(ConnectionError):
+        _accepted_again(plan, monkeypatch)
+    assert (plan.versions, plan.audited) == ([], ["knowledge.reports.update"])
+    states = [store.rows[rid]["state"] for rid in plan.item["resolves"]]
+    assert (states, len(store.inserts)) == (["resolved", "open"], 3)
+    monkeypatch.setattr(reports_store, "insert_version", store.insert_version)
+    down.clear()
+    lines, state = _accepted_again(plan, monkeypatch)
+    assert (state, plan.versions) == ("applied", [5])
+    settled = [(line["report_id"], line["state"], line["resolution_revision"]) for line in lines]
+    assert settled == [(plan.report_id, "resolved", "8"), (second, "resolved", "8")]
+    # One report version and one audit row a report: the first is resolved once.
+    written = [(r["report_id"], r["version"], r["state"]) for r in store.inserts[2:]]
+    assert written == [(plan.report_id, 2, "resolved"), (second, 2, "resolved")]
+    assert plan.audited == ["knowledge.reports.update"] * 2
 
 
 @pytest.mark.parametrize("added", [False, True], ids=["revise", "add"])

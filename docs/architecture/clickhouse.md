@@ -30,7 +30,7 @@ Retention is in [Partitioning and TTL](#partitioning-and-ttl).
 | Family                       | Main tables                                                                                                                                                                                                                                                                                                     | Written by                                                                                                                                     |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | Memory facts                 | `memory`, `memory_versions`, `shared`, `shared_versions`, `working_memory`                                                                                                                                                                                                                                      | `memory.set`, `memory.bulk_set`, lifecycle ops, `working_memory.*`; `memory_versions_mv` fills the history                                     |
-| Memory embeddings            | `memory_embeddings`, `memory_reinforcement`, `memory_term_freq`, `memory_doc_stats`, `memory_spelling_freq`                                                                                                                                                                                                     | The same write paths (`build_embedding_row`); `embedding_worker` fills stubs; `usage_fold`; refreshable views for BM25 and the spelling counts |
+| Memory embeddings            | `memory_embeddings`, `memory_folds`, `memory_term_freq`, `memory_doc_stats`, `memory_spelling_freq`                                                                                                                                                                                                             | The same write paths (`build_embedding_row`); `embedding_worker` fills stubs; `usage_fold`; refreshable views for BM25 and the spelling counts |
 | Evidence and chunks          | `memory_evidence`, `memory_chunks`, `memory_chunk_sources`, `memory_belief_sources`, `session_summaries`, `derived_facts`                                                                                                                                                                                       | `set_from_messages` projections, consolidation                                                                                                 |
 | Records and taxonomy         | `memory_records`, `memory_record_versions`, `memory_record_fields`, `memory_record_conflicts`, `memory_schemas`, `memory_schema_fields`, `categories`, `memory_categories`                                                                                                                                      | `memory.record.*`, `namespace.*`, category assignment                                                                                          |
 | Write-path state             | `memory_extraction_queue`, `memory_projection_failures`, `memory_drops`, `blacklist`, `blacklist_version`, `conflict_allowlist`, `learnings_queue`, `consolidation_runs`, `memory_ask_precedents`                                                                                                               | Deferred extraction, fail-open projections, `blacklist.*`, `conflicts.resolve`, `memory.consolidate`, `memory.ask`                             |
@@ -869,7 +869,7 @@ flowchart LR
   G -- "entity_degree_mv" --> DEG[(entity_degree)]
   U[(memory_usage_events)] -- "memory_usage_totals_mv" --> UT[(memory_usage_totals)]
   UT --> UF[usage_fold]
-  UF --> R[(memory_reinforcement)]
+  UF --> R[(memory_folds)]
   UT -. "read with memory" .-> M
 ```
 
@@ -1053,7 +1053,7 @@ flush never fails a request; a crash loses the queue.
   `embedding_dim > 0`. A minmax index on `embedding_dim` lets the `embedding_worker`'s
   scan for stubs skip every granule without a stub.
 - **No in-place updates on vector tables.** Write, fold, reject and tombstone paths write
-  new versions; reinforcement lives in `memory_reinforcement`. A lightweight `UPDATE` on
+  new versions; reinforcement lives in `memory_folds`. A lightweight `UPDATE` on
   `memory_embeddings` would leave a patch part, and the patch-parts probe keeps
   codes-first reads off for the whole table until it merges.
 - **One model per row.** `embedding_model` is in the sort key, so a search compares only
@@ -4444,7 +4444,7 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
 
 - **Usage counters** never mutate `loom.memory`. A reader takes the greater of the row's
   counters and its `memory_usage_totals` sums (`server/core/usage_counters.py`), and the
-  usage fold only inserts `memory_reinforcement` rows
+  usage fold only inserts `memory_folds` rows
   (`server/memory/workers/usage_fold.py`). The totals' `bumped_at` is the time an event
   reached ClickHouse, so an event that lands late is still folded on the next pass.
 
@@ -4484,18 +4484,20 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   The totals are keyed by `memory_id`, so one writer's memories spread over every granule of
   the namespace's totals. A statement that orders one writer's rows by how much they helped
   (`memory.list` by score, the stack's recent section) joins the count the fold last wrote
-  into the writer's `memory_reinforcement` rows instead, a read of that writer's prefix of
-  the table's key. Its order follows the fold, and it raises only the rows it serves to the
-  totals by id. That table holds one row per `(agent, user_id, memory_key)`: of a key one
-  writer holds in two sessions, only the memory the fold wrote last takes the folded count.
-  The other is ordered by its own row's, its write's value. Under the Postgres authority the
+  into the writer's `memory_folds` rows instead, a read of that writer's prefix of the
+  table's key under the statement's namespace and its derived shadow. Its order follows the
+  fold, and it raises only the rows it serves to the totals by id. That table holds one row
+  per memory, keyed by `(namespace, agent, user_id, memory_key, memory_id)`, with no session
+  and no label column, and the join matches a row by its stored name and memory id: each
+  copy of a key, in another session or in the shadow, takes its own folded count, and a
+  copy the reader is not served changes no count it is. Under the Postgres authority the
   score list serves its heads' counter rows, which the same fold writes by memory, in the
   same order.
 
-  A build that counts differently from the one that wrote the rows folds every total once
-  more. The first pass that finds every replica on migration `366_usage_formula_gate.sql`
-  starts from the first total, and the cursors it saves from then on end with the count's
-  name, so no later leader starts over
+  A build whose fold writes a different table, or counts differently, from the build that
+  wrote the rows folds every total once more. The first pass that finds every replica on
+  migration `550_memory_folds.sql` starts from the first total, and the cursors it saves
+  from then on end with the fold's name, so no later leader starts over
   ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
   A row's counters are those of its last write, so a full-version insert cannot undo a
@@ -4859,7 +4861,7 @@ links read's pages and the reads that find its starting items, `knowledge.links.
 `code.bisect.causes`, and the op itself for a tracker's edges, the decision chain, the
 code plane's closing read, the pages built from a document that `knowledge.inspect` lists
 and the documents that rest on a decision, `knowledge.links.audit` for an extractor audit's walk, its read
-and check of a sample to label and its label counts, and `knowledge.source.update` for a
+and check of a sample to label and the reads and checks of its counts, and `knowledge.source.update` for a
 source profile preview's sample and its checks, of which the tags reads of a native
 withhold send `copy_withheld_tags`), it sends no `query_id` of Loom's (ClickHouse assigns
 one), and it records no span. A refusal's write of its pattern's hit
@@ -5369,7 +5371,19 @@ token or a reader a row's access list leaves out, or passes an erasure with rows
 live. Such a statement runs inside `ch.decision_reads()`, which adds
 `use_query_condition_cache = 0` over a caller's own value as each statement in the block
 is built, tasks spawned inside it included, or sends `ch.decision_settings()` itself. The
-funnels that do are the erasure residue census, the speaker erasure's census, its copy of
+funnels that do are the erasure residue census, the erasure ledger's fences, each at
+sequential consistency (`server/erasure/store/ledger.py`: the erasures unfinished since a
+reader started, of an org or that may reach a namespace, which decide what the reader keeps
+or serves, and the namespace and user erasures and session sagas that will still run, which
+a source add waits for, a user erasure's steps judge another user's rows by and a session
+delete reuses), the statement of a past-time memory read that reads that fence beside its
+refusal sizes (`past_time.ledger_and_sizes`), the other reads of the ledger an erasure's
+outcome rests on (the users a content restore leaves out, `content_restores.erasures_since`;
+whether the conflict resolver may write in an org, read again before each write, and the
+orgs its pass and a projection repair leave out, both at sequential consistency,
+`conflict_resolver.under_erasure` and `erasing_orgs`; and the orgs whose just-written link
+rows of gone memories are dropped, `code_links.erasing_orgs`), the speaker erasure's
+census, its copy of
 the preview record under the erasure's id, which every step erases by, and the reads of the
 record's marker and the copy's that say whether it copies a namespace or fails
 `preview_stale` (`_copy_preview`, `_preview_held`) and whether a journal replay lists the
@@ -5473,8 +5487,20 @@ a live org admin row, which grants org admin authority and which JIT reads too
 one is written over a revoked one (`agents._granted`, `jit._ever_granted`), an org's own
 row, which decides its create, update, delete and claim (`local_orgs`), the listing of
 idle bench namespaces, whose names the collector erases without a recheck
-(`namespace_census.bench_gc_candidates`), the idempotency replay read, the keyed revision
-lookup of a memory update resend, the read of the instance transfers' org index a
+(`namespace_census.bench_gc_candidates`), the idempotency replay read, the refusal
+policy's probes (`server/memory/store/refusals.py`: the policy read of a write, of the
+intake and of landing captures, with its legs of the erasures that hold intake back or
+erase a capture, the digest, anchor and passage lookups after it, a read's sizes read and
+its lookups in every probe's scopes, and a restore's whole-value lookup, each at the
+sequential consistency its caller reads at), which decide whether a value its writer
+deleted is written or served, the reads an erasure records its scope's refusals from
+(`server/erasure/store/refusals.py`: the pages of the scope's rows, the summaries other
+users hold of a user's rows and, under the Postgres authority, a native delete's raw
+dependents), the pages that copy an erasure's refusals into a restored Postgres
+(`copy_twin`), the blacklist's reads (the watermark and the patterns a replica's
+refusal cache loads, the pattern a remove or a sweep finds by id and the regexes of the
+scope an add is capped by, `server/memory/store/blacklist.py`), the keyed revision lookup
+of a memory update resend, the read of the instance transfers' org index a
 reconcile after a Postgres restore ends a transfer by, the byte step of a user's erasure
 (`steps_memory.erase_blobs_by_user`, `own_uploaded_originals`), whose reads of the user's
 own originals and whose counts decide which originals and rows are deleted, and the reads

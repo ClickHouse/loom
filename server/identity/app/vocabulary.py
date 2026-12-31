@@ -300,6 +300,8 @@ async def reader_view(org: str, namespace: str, v: CompiledVocabulary) -> render
     reads as not an admin and leaves the answer verified; it is asked only when an entry
     is possibly stale."""
     readable = await readable_repo_ids(org, v.repo_ids) if v.repo_ids else frozenset()
+    # Not kept through private work: the stale count hides nothing, and the pack's own
+    # gate read the labels of `namespace` first.
     admin = bool(v.stale_count) and await authz.row_in_scope(
         org, namespace, Role.ADMIN, hides_answer=False
     )

@@ -296,18 +296,18 @@ async def _gated(org: str, code_namespace: str, ns: str, *, hides_answer: bool) 
 
     try:
         from server.auth.authz import row_reach
-        from server.auth.fail_closed import note_answered_unverified
+        from server.auth.fail_closed import keeping_unverified, note_answered_unverified
         from server.core.ch import shared_work
         from server.operations.base import Role
         from server.tracker.domain.namespaces import tracker_namespace
 
         target = tracker_namespace(org, ns)
         standard = target is not None and not target.restricted
-        with shared_work():
+        with keeping_unverified(shared_work()):
             verdict = await row_reach(org, code_namespace if standard else ns, Role.VIEWER)
-        if verdict is None and hides_answer:
-            note_answered_unverified()
-        elif verdict is None:
+            if verdict is None and hides_answer:
+                note_answered_unverified()
+        if verdict is None and not hides_answer:
             degradations.partial("identity", "tracker_unverified")
         return bool(verdict)
     except Exception as e:  # noqa: BLE001 — the binding gate fails closed on any error

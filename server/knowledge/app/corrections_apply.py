@@ -20,12 +20,15 @@ edited source stores the plan `stale`, which is final.
 
 After the items, under the same claim, each report the plan resolves gets its line. A
 report every listing item of which is applied is resolved by the report record's own
-update, as the reviewer, on the revision its item published, or on a later copy of that
-row with the plan's text and trace (`_report_line`); the record decides whether that
-revision is the one readers are served, and a resolve it refuses leaves the report open
-with the record's code. Nothing here writes a report. The plan is `applied` once
-every item is applied and every line is resolved or dismissed; a repeat of the accept
-settles the lines still open. Rules live in `server.knowledge.domain.correction_plan`
+update, as the reviewer (`_report_line`): a report on a procedure on the version of its
+row read once no revision is under test; a report about any other memory row on the
+revision its item published, or on a later copy of that row with the plan's text and
+trace; a report with no target by a reference to the row its item added, whose revision
+the record reads itself. The record decides whether a revision named is the one readers
+are served, and a resolve it refuses leaves the report open with the record's code.
+Nothing here writes a report. The plan is `applied` once every item is applied and every
+line is resolved or dismissed; a repeat of the accept settles the lines still open.
+Rules live in `server.knowledge.domain.correction_plan`
 (docs/architecture/corrections.md).
 """
 
@@ -485,17 +488,18 @@ def _open(report_id: str, reason: str, item: str = "") -> dict[str, Any]:
 async def _resolve(
     row: dict[str, Any],
     report: Mapping[str, Any],
-    revision: int,
+    *,
+    revision: int | None = None,
     added: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The line of one resolve, made by the report record's own update as the reviewer,
     on the report version read: `resolved` on the revision the record stored when it
     made it; `open` with the record's reason code when it refused the resolution with
-    one; `open` as `resolve_failed`, logged, for anything else. A report about a target
-    names `revision`. A report with no target names `added`, the target of the row its
-    item added, and no revision: the record reads it, after the read that found
-    `revision`, so the line holds the record's. No failure leaves this function: the
-    publication stands whatever its report's resolve does."""
+    one; `open` as `resolve_failed`, logged, for anything else. The caller names one of
+    two: `revision` for a report about a target, or `added`, the target of the row its
+    item added, for a report with no target, whose revision the record reads itself. No
+    failure leaves this function: the publication stands whatever its report's resolve
+    does."""
     from server.knowledge.app.reports import updated_report
 
     ident = str(report["report_id"])
@@ -505,7 +509,7 @@ async def _resolve(
         report_id=ident,
         action="resolve",
         expected_version=int(report["version"]),
-        resolution_revision="" if added else str(revision),
+        resolution_revision="" if revision is None else str(revision),
         resolution_kind="memory" if added else "",
         resolution_key=added["memory_key"] if added else "",
         resolution_agent=added["agent"] if added else "",
@@ -550,14 +554,15 @@ async def _report_line(
     still be what readers are served: a procedure serves the item's graph with no
     revision under test, from a row a procedure write goes over (`plans.in_loom_shape`),
     and is named at the row version read here, since each evaluation rewrites the row. A
-    memory row is named at the version of the head at its key while that head is the
-    plan's own write (`plans.own_head`): the version the write answered, or the version
-    of a later copy of the row with the plan's text and trace, such as the flagged copy
-    a write that finds a conflicting peer stores of its own row and of each peer
-    (`conflicts.mark_peers_conflicted`). Over any other head a report about a target is
-    named at the published version, which the report record refuses with its own
-    reason, and a report with no target stays open. Then the report record resolves
-    it."""
+    memory row a report is about is named at the version of the head at its key while
+    that head is the plan's own write (`plans.own_head`): the version the write
+    answered, or the version of a later copy of the row with the plan's text and trace,
+    such as the flagged copy a write that finds a conflicting peer stores of its own row
+    and of each peer (`conflicts.mark_peers_conflicted`). Over any other head it is
+    named at the published version, which the report record refuses with its own reason.
+    A report with no target names the row its item added and no version, since the
+    report record reads the row's revision itself: it stays open over a head that is not
+    the plan's own write. Then the report record resolves it."""
     from server.memory.app.procedure_evolve import pending_revision
 
     if report is None:
@@ -596,11 +601,15 @@ async def _report_line(
         # Read here, not carried from the write: a later item of the plan may have
         # stored the row again since.
         own = await plans.own_head(row, item)
+        if not report["target_kind"]:
+            # The record reads the added row's revision itself: this read decides only
+            # whether the report stays open.
+            if own is None:
+                return _open(ident, "not_served_revision")
+            return await _resolve(row, report, added=item["target"])
         if own is not None:
             revision = own.version
-        elif not report["target_kind"]:
-            return _open(ident, "not_served_revision")
-    return await _resolve(row, report, revision, None if report["target_kind"] else item["target"])
+    return await _resolve(row, report, revision=revision)
 
 
 async def _settle_reports(
@@ -613,9 +622,9 @@ async def _settle_reports(
     unread. The rest are read as the reviewer in one statement and settled one at a
     time. A read of this phase that fails (the reports, a procedure's row, the head at
     an item's key) is not caught: it is a failure of the store, not a refusal of a
-    resolve, so it ends the accept with its error and no line records it. A call
-    stopped before the lines are stored loses nothing: the next accept reads each
-    report's own state first, so none is resolved twice."""
+    resolve, so it ends the accept with its error and no line records it. A call stopped
+    before the lines are stored loses nothing: the next accept reads each report's own
+    state first, so none is resolved twice."""
     items = plan_rules.stored_items(row["plan"])
     named = plan_rules.named_reports(items)
     if not named:

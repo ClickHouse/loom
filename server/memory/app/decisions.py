@@ -20,6 +20,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from server.memory.domain.decision_people import BESIDE_NAME
 from server.memory.domain.decision_schema import SCHEMA_FIELDS, Stage
 from server.memory.domain.decision_statement import alternatives, collapse_ws
 from server.memory.domain.entity_sentinels import public_entities
@@ -146,7 +147,9 @@ def restated(payload: Mapping[str, Any], *, sent: Collection[str]) -> dict[str, 
     fields take. A value under a name of `sent` stays, for the write to judge, also when
     it equals the stored one. The two are told by the name alone, never by comparing the
     values, so each composer names in `sent` every field its caller can set. The
-    alternatives are judged as the text the record stores."""
+    alternatives are judged as the text the record stores. A person's name left out takes
+    the reference and basis beside it: the reference names the person too, and a read
+    takes the person from it first."""
     out = dict(payload)
     for spec in SCHEMA_FIELDS:
         name = spec["name"]
@@ -157,6 +160,7 @@ def restated(payload: Mapping[str, Any], *, sent: Collection[str]) -> dict[str, 
             _judged(spec, value)
         except HTTPException:
             out[name] = None
+            out.update({key: None for key in BESIDE_NAME.get(name, ()) if key in out})
     return out
 
 

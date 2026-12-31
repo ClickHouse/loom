@@ -766,18 +766,18 @@ async def _complete_facets(run: _AskRun) -> None:
 
 
 def _measured_rows(rows: list[Any]) -> list[Any]:
-    """The rows the similarity cut and the tier router measure: a hit of a plane whose
-    `similarity` is the cosine a search of the ask scored it with, that is no governed
+    """The rows the similarity cut and the tier router measure: a hit whose `similarity`
+    is the cosine a search scored it with (`verdict._has_cosine`), that is no governed
     definition (served for its term, whatever it scores) and that no leg of the ask read
     by an identifier, a key, its words or the date of its session (`_unmeasured`). The
     cut holds these against the best of them and the router reads the first as its top
     hit; every other row carries the place its leg gave it."""
-    from server.memory.app.search.verdict import _FLAG_COSINE_PLANES
+    from server.memory.app.search.verdict import _has_cosine
 
     return [
         m
         for m in rows
-        if str(getattr(m, "source", "") or "fact") in _FLAG_COSINE_PLANES
+        if _has_cosine(m)
         and not getattr(m, "governed", None)
         and not getattr(m, "_unmeasured", False)
     ]

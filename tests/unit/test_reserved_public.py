@@ -575,7 +575,7 @@ def reads(directory: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> I
         monkeypatch.setattr(f"{module}.get_client", lambda: ch)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(registry, "resolve_subject", lambda *_a, **_k: _ADDRESS)
-    monkeypatch.setattr(me_callers, "caller_identity", caller)
+    monkeypatch.setattr(me_callers, "whole_namespace_caller", caller)
     monkeypatch.setattr(me_callers, "require_authed_caller", caller)
     monkeypatch.setattr(service_accounts, "inheriting_creator", creator)
     monkeypatch.setattr(service_accounts, "read_inheriting_creator", creator)

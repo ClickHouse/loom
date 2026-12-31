@@ -6,6 +6,7 @@ The lexical leg's plan and the term statistics are in test_content_term_stats.py
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -388,10 +389,10 @@ def test_the_recount_runs_on_its_interval_within_its_own_deadline(
     ("marked", "broken", "refused", "due", "read"),
     [
         ({}, set(), [], False, [1, 1, 2, 2, 3, 3]),
-        ({(2, store.UNEMBEDDED)}, set(), [], True, [1, 1, 2, 2]),
-        ({(2, store.RECOUNT)}, set(), [], True, [1, 1, 2]),
+        ({(2, store.UNEMBEDDED)}, set(), [], True, [1, 1, 2, 2, 3, 3]),
+        ({(2, store.RECOUNT)}, set(), [], True, [1, 1, 2, 3, 3]),
         ({(2, store.RECOUNT), (2, store.UNEMBEDDED)}, set(), ["acme"], False, [1, 1, 2, 2, 3, 3]),
-        ({(2, store.RECOUNT)}, {1}, [], True, [1, 2]),
+        ({(2, store.RECOUNT)}, {1}, [], True, [1, 2, 3, 3]),
         ({(2, store.RECOUNT)}, set(), None, False, []),
     ],
     ids=["none", "unembedded", "recount", "org-takes-no-work", "shard-down", "no-org-picked"],
@@ -407,9 +408,9 @@ async def test_the_recount_runs_at_start_only_when_a_namespace_is_marked(
 ) -> None:
     """Fails when a start with no mark of an org that takes work on any serving shard still
     runs a pass, ahead of the due time its last pass set, when a mark a writer left on
-    recovering waits for that due time, when the check reads past the first mark, when a
-    shard that does not answer stops it or is skipped without a warning naming it, or when
-    a process that may pick no org reads a shard."""
+    recovering waits for that due time, when a shard is read past its own first mark, when a
+    shard that does not answer stops it or is skipped without a warning naming it, or when a
+    process that may pick no org reads a shard."""
     from server.knowledge.workers import content_recount as worker
 
     caplog.set_level(logging.WARNING, logger=content_recount.__name__)
@@ -438,11 +439,74 @@ async def test_the_recount_runs_at_start_only_when_a_namespace_is_marked(
         content_recount.org_registry, "takes_work", lambda org, refused: org not in refused
     )
     assert await worker.first_pass_due() is due
-    assert sent == read
+    assert sorted(sent) == read
     warned = [r.getMessage() for r in caplog.records if "start check" in r.getMessage()]
     assert warned == [
         f"content_recount: shard {s} did not answer the start check: ConnectionError('shard down')"
         for s in sorted(broken)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("hung", "due"),
+    [
+        ({1: "connect"}, True),
+        ({1: "read"}, True),
+        ({1: "read", 2: "connect", 3: "read"}, False),
+    ],
+    ids=["connect", "read", "every-shard"],
+)
+async def test_a_shard_that_hangs_leaves_the_start_check_to_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    hung: dict[int, str],
+    due: bool,
+) -> None:
+    """Fails when a shard that accepts and never answers, at the connect or at a read, holds
+    the start check to the supervisor's bound, which reads "not due" and leaves the mark on
+    shard 3 for the daily pass, or when a shard cut at its own bound is skipped without a
+    warning naming it. The supervisor's bound never fires: no "first_pass_due failed"."""
+    from server.knowledge.workers import content_recount as worker
+    from server.workers import registry, supervisor
+
+    monkeypatch.setattr(supervisor, "FIRST_PASS_DUE_TIMEOUT_SECONDS", 0.4)
+    monkeypatch.setattr(worker, "FIRST_PASS_DUE_TIMEOUT_SECONDS", 0.4)
+    caplog.set_level(logging.WARNING)
+    never = asyncio.Event()
+    read: set[int] = set()
+
+    async def writer_client(shard: int) -> int:
+        if hung.get(shard) == "connect":
+            await never.wait()
+        return shard
+
+    async def marks(c: int, pass_name: str = store.RECOUNT) -> list[store.Mark]:
+        if hung.get(c) == "read":
+            await never.wait()
+        read.add(c)
+        return [_mark()] if (c, pass_name) == (3, store.RECOUNT) else []
+
+    async def serving_shards() -> list[int]:
+        return [1, 2, 3]
+
+    async def work_refused() -> list[str]:
+        return []
+
+    monkeypatch.setattr(store, "marks", marks)
+    monkeypatch.setattr(content_recount.content_directory, "serving_shards", serving_shards)
+    monkeypatch.setattr(content_recount.content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_recount.org_registry, "work_refused", work_refused)
+    monkeypatch.setattr(content_recount.org_registry, "takes_work", lambda org, refused: True)
+    assert await supervisor.first_pass_is_due(registry.worker_spec("content_recount")) is due
+    assert read == {1, 2, 3} - hung.keys()
+    warned = sorted(
+        r.getMessage()
+        for r in caplog.records
+        if "start check" in r.getMessage() or "first_pass_due" in r.getMessage()
+    )
+    assert warned == [
+        f"content_recount: shard {s} did not answer the start check: TimeoutError()"
+        for s in sorted(hung)
     ]
 
 
