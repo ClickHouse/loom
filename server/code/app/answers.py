@@ -328,7 +328,7 @@ async def _grounded_answer(
     # but NEVER memoized: a cached junk answer is served forever. An answer grounded in
     # a non-public memory namespace is served to this caller and never memoized for the
     # next one. A memoized one names the memory it quoted, for the erasure saga.
-    answer, coverage = _split_coverage(answer)
+    answer, coverage = _split_coverage(answer, question=question)
     result = AskResult(
         answer=answer,
         citations=citations,
@@ -987,15 +987,35 @@ async def _memory_context_cacheable(org: str, memory: MemoryContext) -> bool:
         return False
 
 
-def _split_coverage(answer: str) -> tuple[str, str]:
-    """Strip the trailing self-grade line; default to 'partial' when the
-    model forgot it (cache rather than lose a probably-fine answer)."""
+def _split_coverage(answer: str, *, question: str = "") -> tuple[str, str]:
+    """Only the requested final line can establish full coverage."""
     lines = answer.rstrip().splitlines()
     if lines and lines[-1].strip().upper().startswith("COVERAGE:"):
         grade = lines[-1].split(":", 1)[1].strip().lower()
         body = "\n".join(lines[:-1]).rstrip()
         return body, grade if grade in ("full", "partial", "none") else "partial"
-    return answer, "partial"
+
+    # A model can put the label first or join it to the last sentence.
+    # Leave examples, code blocks and ambiguous repeated labels alone.
+    if (
+        "coverage" in question.casefold()
+        or answer.count("COVERAGE:") != 1
+        or "```" in answer
+        or "~~~" in answer
+    ):
+        return answer, "partial"
+    first = re.match(r"COVERAGE: (full|partial|none)\r?\n", answer)
+    if first:
+        body = answer[first.end() :].lstrip("\r\n")
+        grade = first[1]
+    else:
+        last = re.search(r"(?<=[.?!]) COVERAGE: (full|partial|none)\Z", answer)
+        if not last:
+            return answer, "partial"
+        body = answer[: last.start()]
+        grade = last[1]
+    # A misplaced declaration of missing evidence still bars shared reuse.
+    return body, "none" if grade == "none" else "partial"
 
 
 _CITE_MARKER_RE = re.compile(r"\[([^\[\]:]+):(\d+)")
