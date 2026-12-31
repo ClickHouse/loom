@@ -2117,7 +2117,8 @@ def _refused(out: Refusal, limit: int) -> ValidationError:
 
 
 # Why a kind's or a decision's row is never stored apart, the first sentence of each
-# refusal of one (`write._KIND_ROW_APART`, `KIND_ROW_SHADOW_TEXT`, `KIND_COPY_APART_TEXT`).
+# refusal of one (`write._KIND_ROW_APART` and its held forms, `KIND_ROW_SHADOW_TEXT`,
+# `KIND_COPY_APART_TEXT`).
 KIND_ROW_STORED: Final = (
     "A decision's, requirement's, hypothesis's or experiment's row is stored in its "
     "namespace, beside the typed record written with it, which a redaction pairs with the "

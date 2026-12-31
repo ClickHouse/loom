@@ -2737,31 +2737,86 @@ async def test_a_kind_rows_move_beside_a_kept_version_is_refused_as_a_kind_row_a
     assert _live(store, OLD) == {NS: source, SHADOW: kept}
 
 
+# What a held move's refusal says to do: write from a call that reads none of the label
+# when only what the call read stores the row apart, and move the row to another key when
+# the moved row's own label does, which the move keeps whatever the call reads.
+HELD_REMEDY = (
+    "Nothing was written. Write the key from a call that reads none of the label and is "
+    "served no labelled version of the key."
+)
+HELD_MOVE_REMEDY = (
+    "Nothing was written. The row you move is stored apart under its own label, which a "
+    "move keeps whatever the call reads, so move it to another key."
+)
+ELSEWHERE = "deploy/elsewhere"
+# What a restatement changes of the row it reinforces.
+RESTATED_CHANGES = {
+    "version",
+    "updated_at",
+    "reinforcement_count",
+    "last_reinforced_at",
+    "mentioned_at",
+}
+
+
+@pytest.mark.parametrize("apart_by", ["read", "source"])
 async def test_a_moves_value_restating_a_held_decision_apart_is_refused_as_a_kind_row(
-    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, apart_by: str
 ) -> None:
     """A person stands behind a decision of the namespace at the new key. A move of a
-    semantic row whose value restates it, after a read of `s`, keeps the held head's type
-    (`write._as_held`), after the write was judged by its own: it is judged again
-    (`write._judge_kind_again`) and refused 422 `label_too_wide`, cause `record`, with
-    nothing stored. Fails when the decision is stored in the shadow under `s`, apart from
-    its record in the namespace."""
+    semantic row whose value restates it keeps the held head's type (`write._as_held`),
+    after the write was judged by its own: it is judged again (`write._judge_kind_again`)
+    and refused 422 `label_too_wide`, cause `record`, with nothing stored. Where only what
+    the call read (`s`) stores it apart, the refusal says to write from a call that reads
+    none of the label, and such a move restates the decision at the new key and leaves a
+    redirect at the old one. Where the source's own label (`r1`) does, which the move
+    keeps from a call that reads nothing, it says to move the row to another key, and the
+    move there stores the row in the shadow under its label. Fails when the decision is
+    stored in the shadow, apart from its record in the namespace, or when the text gives a
+    remedy that is refused again."""
     from server.memory.store import protection_gate
 
     value = "we chose the queue"
-    await _set(value, key=NEW, label=None, memory_type="decision")
-    await _set("Deploys freeze on Friday.", key=OLD, label=None)
-    live = {key: _live(store, key) for key in (OLD, NEW)}
     _signed_in(monkeypatch, BOT)
-    _run_read(monkeypatch, READ_S)
-    monkeypatch.setattr(protection_gate, "holds", lambda head: True)
+    await _set(value, key=NEW, label=None, memory_type="decision")
+    source_label = LABELLED if apart_by == "source" else None
+    await _set("Deploys freeze on Friday.", key=OLD, label=source_label)
+    live = {key: _live(store, key) for key in (OLD, NEW)}
+    ((name, source),) = live[OLD].items()
+    (held,) = live[NEW].values()
+    _run_read(monkeypatch, *((READ_S,) if apart_by == "read" else ()))
+    monkeypatch.setattr(protection_gate, "holds", lambda head: head.memory_key == NEW)
     before = list(store.versions)
     with pytest.raises(LabelTooWideError) as refused:
         await mv.handle_memory_move(_move(value=value))
     detail = refused.value.to_detail()
-    assert (detail["cause"], detail["limit"], detail["namespaces"]) == ("record", 0, ["s"])
+    names = ["s"] if apart_by == "read" else ["r1"]
+    assert (detail["cause"], detail["limit"], detail["namespaces"]) == ("record", 0, names)
+    remedy = HELD_REMEDY if apart_by == "read" else HELD_MOVE_REMEDY
+    assert detail["message"].endswith(remedy)
     assert store.versions == before
     assert {key: _live(store, key) for key in (OLD, NEW)} == live
+    # The way out the text gives.
+    if apart_by == "read":
+        _run_read(monkeypatch)
+        out = await mv.handle_memory_move(_move(value=value))
+        (dest,) = _live(store, NEW).values()
+        assert (dest["namespace"], dest["memory_id"]) == (NS, out.memory_id)
+        assert dest["version"] > held["version"]
+        assert dest["reinforcement_count"] == 2
+        assert _changed(held, dest) == RESTATED_CHANGES
+    else:
+        out = await mv.handle_memory_move(
+            MemoryMoveInput(
+                org=ORG, namespace=NS, agent="a", from_key=OLD, to_key=ELSEWHERE, value=value
+            )
+        )
+        (dest,) = _live(store, ELSEWHERE).values()
+        assert (dest["namespace"], dest["memory_id"]) == (SHADOW, out.memory_id)
+        assert _changed(source, dest) == REWRITE_CHANGES
+        assert _live(store, NEW) == live[NEW]
+    redirect = _live(store, OLD)[name]
+    assert (redirect["status"], redirect["duplicate_of"]) == ("duplicate", out.memory_id)
 
 
 async def test_under_postgres_a_moves_value_for_one_person_is_refused_before_its_commit(
