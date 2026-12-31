@@ -580,8 +580,8 @@ def transitions(results: Results, model: Model) -> GateResult:
 
 def write_chain(results: Results, model: Model) -> GateResult:
     """The writers' whole chain, Postgres's read and the lease re-check included, within the
-    write p99, with the batch log before any shard insert; each step's p50 and p99 and each
-    kind's p99 recorded beside it."""
+    write p99 over all writes and over each kind's, at least one of each timed, with the
+    batch log before any shard insert; each step's p50 and p99 recorded beside it."""
     section = results.get("write_chain")
     if not section:
         return outcome("write_chain", [_missing("the write chain")])
@@ -596,16 +596,23 @@ def write_chain(results: Results, model: Model) -> GateResult:
         checks.append(
             _check("the log first", log < steps.index("rows") and log < steps.index("heads"))
         )
-    p99 = float(section["p99_ms"])
-    detail = f"{p99:.0f} ms against {WRITE_P99_MS:.0f} over {section['count']} batches"
-    checks.append(_check("chain p99", p99 <= WRITE_P99_MS, detail))
-    for kind, found in (section.get("kinds") or {}).items():
-        checks.append(
-            Check(f"{kind} p99", "recorded", f"{found['p99_ms']:.0f} ms over {found['count']}")
-        )
+    checks.append(_write_p99("chain p99", section))
+    kinds = section.get("kinds") or {}
+    for kind in WRITE_KINDS:
+        found = kinds.get(kind)
+        if found and found["count"]:
+            checks.append(_write_p99(f"{kind} p99", found))
+        else:
+            checks.append(_check(f"{kind} p99", False, "none timed"))
     return outcome(
         "write_chain", checks, ["the log stays first and the step past its share is fixed"]
     )
+
+
+def _write_p99(name: str, timed: Mapping[str, Any]) -> Check:
+    p99 = float(timed["p99_ms"])
+    detail = f"{p99:.0f} ms against {WRITE_P99_MS:.0f} over {timed['count']} writes"
+    return _check(name, p99 <= WRITE_P99_MS, detail)
 
 
 def _times(row: Mapping[str, Any]) -> str:

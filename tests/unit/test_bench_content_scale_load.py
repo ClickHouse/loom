@@ -1,13 +1,13 @@
 """bench/content_scale_load.py: a document's write and its vectors as the writers' batch
 takes them, each by its writer bucket, a new version written over the live head read before
-it, namespace-wide documents in the namespace's group,
-the load's writes of one namespace each and no more of them in flight than it is given, a
-resumed load writing only what did not land, the loader's leases and pool wait, the wait for
-each slice's training and the path it leaves, the refusal of a shared directory and of a
-stack whose tables are not on an object store behind a cache, a chunk's key, the cache drops
-of each state, a search's reads summed from the query log under its own tag and tried again
-on a busy server, and the generator's query vectors served in place of an embed. No server:
-the writers' batch, the shards and Postgres are fakes."""
+it, namespace-wide documents in the namespace's group, the load's writes of one namespace
+each and no more of them in flight than it is given, a resumed load writing only what did
+not land, the loader's leases and pool wait, the wait for each slice's training and the path
+it leaves, the refusal of a shared directory and of a stack whose tables are not on an
+object store behind a cache, a chunk's key, the cache drops of each state, a search's reads
+summed from the query log under its own tag and tried again on a busy server, and the
+generator's query vectors served in place of an embed. No server: the writers' batch, the
+shards and Postgres are fakes."""
 
 from __future__ import annotations
 

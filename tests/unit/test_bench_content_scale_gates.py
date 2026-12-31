@@ -652,20 +652,35 @@ def test_write_chain_needs_the_log_first_and_the_p99() -> None:
 
     assert checks["the log first"].verdict == "fail"
     assert checks["chain p99"].verdict == "fail"
-    assert checks["chain p99"].detail == "601 ms against 600 over 400 batches"
+    assert checks["chain p99"].detail == "601 ms against 600 over 400 writes"
     results["write_chain"]["steps"] = [{"step": "rows", "p50_ms": 20.0, "p99_ms": 60.0}]
     checks = {c.name: c for c in _line("write_chain", results).checks}
     assert checks["step lease re-check"].detail == "not timed"
     assert checks["step rows"].detail == "p50 20 ms, p99 60 ms"
 
 
-def test_write_chain_records_each_kinds_p99_beside_the_chains() -> None:
-    found = _line("write_chain", passing_results())
+def test_write_chain_judges_each_kinds_p99_beside_the_chains() -> None:
+    results = passing_results()
+    found = _line("write_chain", results)
 
     assert found.verdict == "pass"
     checks = {c.name: c for c in found.checks}
-    assert (checks["add p99"].verdict, checks["add p99"].detail) == ("recorded", "480 ms over 300")
-    assert checks["upsert p99"].detail == "500 ms over 100"
+    assert (checks["add p99"].verdict, checks["add p99"].detail) == (
+        "pass",
+        "480 ms against 600 over 300 writes",
+    )
+    assert checks["upsert p99"].detail == "500 ms against 600 over 100 writes"
+    # Slow upserts fail the gate though the chain's p99 over every write is within it.
+    results["write_chain"]["kinds"]["upsert"]["p99_ms"] = 900.0
+    checks = {c.name: c for c in _line("write_chain", results).checks}
+    assert (checks["chain p99"].verdict, checks["upsert p99"].verdict) == ("pass", "fail")
+    # So does a kind with no write timed.
+    del results["write_chain"]["kinds"]["upsert"]
+    results["write_chain"]["kinds"]["add"]["count"] = 0
+    found = _line("write_chain", results)
+    assert found.verdict == "fail"
+    checks = {c.name: c for c in found.checks}
+    assert {checks[f"{k} p99"].detail for k in gates.WRITE_KINDS} == {"none timed"}
 
 
 def test_the_get_gate_passes_at_the_catalogs_budget_and_fails_above_it(monkeypatch) -> None:
