@@ -1107,14 +1107,14 @@ def test_a_bulk_delete_answers_an_address_whose_deleted_head_its_caller_is_not_s
     assert shelf.rows[(NS, URI)] == deleted and shelf.chunks[(NS, URI)] == 2
 
 
-def test_a_bulk_delete_counts_and_retires_no_chunk_under_heads_its_caller_is_not_served(
+def test_a_bulk_delete_answers_and_retires_no_chunk_under_heads_its_caller_is_not_served(
     shelf: Shelf, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Under the Postgres authority OTHER holds a live document the caller is served, and
     URI and THIRD hold no row ClickHouse has but chunks under a head it does not hold,
     each under a removal the caller does not hold: at URI a live head edited without new
     text, whose older chunks it still serves, and at THIRD a deleted head over the
-    leftovers below its tombstone. Fails when the call counts or retires any of those
+    leftovers below its tombstone. Fails when the call answers or retires any of those
     chunks, which also writes the governance record on its own before OTHER's commit
     instead of in it. The answer, the record and what carried it, the chunk counts and
     retirements, the head checks, the sweep, the commits and the effects, and so the

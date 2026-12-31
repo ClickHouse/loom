@@ -3582,7 +3582,7 @@ it where the same two reads around a read of the document find the head, and the
 a moved head where a write committed while the delete read. `knowledge.bulk_delete`
 answers neither over a head of the target its caller is not served, judged by the removals
 the head read returns, at an address where the caller is served no live document: it
-answers that address as it does without that head, but neither counts nor retires a chunk
+answers that address as it does without that head, but neither answers nor retires a chunk
 there ([labels](labels.md#one-current-version-per-key)). A single delete of an older live
 row is refused at the commit of its tombstone and answers the same 409 with the
 reason, or that of a moved head, by the same reads. The one case: a `knowledge.delete`

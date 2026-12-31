@@ -6801,7 +6801,7 @@ async def handle_knowledge_bulk_delete_op(
     deleted head of the namespace's that the caller is not served is not deleted again
     (its leftover chunks and datasets stay), and no chunk of the namespace's at an
     address whose newest head there, live or deleted, the caller is not served is
-    counted, retired or taken for an orphan: those chunks are left for whoever is served
+    answered, retired or taken for an orphan: those chunks are left for whoever is served
     that head. Under the Postgres authority such a head ClickHouse does not hold refuses
     nothing at an address where the caller is served no live document, which goes as it
     goes without that head but for its chunks (`_bulk_delete_served`). In an org that may
@@ -6899,13 +6899,11 @@ async def _bulk_delete_served(
     # goes with no head above it, but its chunks are neither answered nor retired: they are
     # left for whoever is served that head.
     unseen = {
-        u
-        for u, head in above.items()
-        if not (u in served and served[u].namespace == ns) and not _may_serve_head(head, ns, scope)
+        u for u, head in above.items() if u not in served and not _may_serve_head(head, ns, scope)
     }
     if kept := min(above.keys() - unseen, default=None):
         raise await head_refusal(org, ns, kept)
-    counted = sorted(hidden.keys() | unseen)
+    unserved = sorted(hidden.keys() | unseen)
     stored_apart = apart[0].namespace if apart else ""
     if apart and (
         kept := await unpublished_head(org, stored_apart, {d.source_uri: d.version for d in apart})
@@ -6933,8 +6931,8 @@ async def _bulk_delete_served(
                 counts |= await _delete_stored(org, stored_apart, uris_apart, apart)
             except PublicationPending as e:  # committed: the lanes publish it
                 pending = e
-        if here or counted:
-            counts |= await _delete_stored(org, ns, here, rows, counted=counted)
+        if here or unserved:
+            counts |= await _delete_stored(org, ns, here, rows, unserved=unserved)
     if pending is not None:
         raise pending
     return _bulk_delete_answer(input, counts)
@@ -6999,22 +6997,22 @@ async def _delete_stored(
     latest: list[DocumentRow],
     *,
     route: str = "knowledge.bulk_delete",
-    counted: Sequence[str] = (),
+    unserved: Sequence[str] = (),
 ) -> dict[str, int]:
     """The delete of the sources `uris` of `namespace`, whose latest rows are `latest`,
     the live ones tombstoned, once judged, inside its removal, its effects under `route`:
-    the chunks each one retired, by source_uri. `counted`: addresses of `namespace` whose
+    the chunks each one retired, by source_uri. `unserved`: addresses of `namespace` whose
     newest head, live or deleted, its caller is not served: their chunks are counted with
-    the rest's, in one address order, and the figures dropped, and none is retired, so
-    the statements it sends do not depend on those heads. Such an address among `uris`,
-    under a head ClickHouse does not hold, goes otherwise as named: a deleted row the
-    caller is served there is deleted again, its datasets forgotten."""
+    the rest's, in one address order, and the figures dropped, so none is answered or
+    retired, and its counts and retirements do not depend on those heads. Such an address
+    among `uris`, under a head ClickHouse does not hold, goes otherwise as named: a
+    deleted row the caller is served there is deleted again, its datasets forgotten."""
     # not served: a write's prior row; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     existing_docs = [d for d in latest if d.superseded_at is None]
     retired = {d.source_uri: d.version for d in latest}
-    counts = await knowledge_repo.count_active_by_uri(org, namespace, sorted({*uris, *counted}))
-    for u in counted:
+    counts = await knowledge_repo.count_active_by_uri(org, namespace, sorted({*uris, *unserved}))
+    for u in unserved:
         counts.pop(u, None)
     live_uris = {d.source_uri for d in existing_docs}
     orphans = [u for u in uris if counts.get(u, 0) and u not in retired]

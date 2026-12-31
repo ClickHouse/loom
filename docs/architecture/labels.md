@@ -5088,19 +5088,18 @@ tombstoned one included.
   judged by the request's scope too, and one the caller is not served reads as no
   document: the call does not delete it again, so the chunks left below its tombstone are
   neither retired nor answered, its datasets stay, and its governance record goes as for
-  an empty address. The target's chunks there are no orphans when a hidden head, live or
-  deleted, holds them. Under the Postgres authority a head of the target above the row
-  the call's read of the address answered, one ClickHouse does not hold, is judged by the
+  an empty address. Under the Postgres authority a head of the target above the row the
+  call's read of the address answered, one ClickHouse does not hold, is judged by the
   removals its head read returns. At an address where the caller is served no live
   document under the target, one it is not served refuses nothing: the address goes as it
   goes without that head, left as it is where the read answered a hidden head, and deleted
   again where it answered a deleted head the caller is served. One it is served refuses
   the call 409. The chunks at an address under a head the caller is not served, live or
-  deleted, are neither counted nor retired, so the address answers as one that holds none,
-  and they stay for whoever is served that head. Two residuals stay. Any such head over a
-  live document the caller is served refuses the call 409, served or not, as the commit of
-  that document's tombstone would, where the same call without the head deletes the
-  document.
+  deleted, are neither answered nor retired, so the address answers as one that holds
+  none, and they stay for whoever is served that head. Two residuals stay. Any such head
+  over a live document the caller is served refuses the call 409, served or not, as the
+  commit of that document's tombstone would, where the same call without the head deletes
+  the document.
   And a served deleted head deleted again below a head the caller is not served has its
   datasets cleared by a read of every dataset id at the address with no version bound
   (`datasets._ids`), so where ClickHouse holds the hidden head's catalog row the call
