@@ -163,6 +163,12 @@ def count_write(outcome: str) -> None:
     successful POST, so a namespace that has stopped learning anything new
     is indistinguishable from one that is ingesting steadily.
 
+    Those are the shapes of a write that waits for its verdict. One that
+    answers before it (`set_after_answer.judge_after_answer`) has stored
+    its row and counts `created` or `updated`, unless its verdict lands a
+    status on that row: a canonical-form match then counts `duplicate`, not
+    `merged`, and a row close to a pinned one `conflicted`, not `rejected`.
+
     `error` also counts a bulk entry never sent, since an earlier entry of its
     key or the batch before it failed (`bulk_labels`), and one of a batch whose
     commit's answer was lost, which may be stored.
@@ -498,15 +504,14 @@ async def _store_label_state(w: _SetWrite) -> None:
     """Store the label set and removal entries of the label the write's row stores
     (`_SetWrite.label`, `labels.record_write`), right before the row, so a write refused
     before then leaves none: one over a memory only a person may change, under either name,
-    is refused here as its commit would refuse it, and so is one that repeats a version its
-    request is not served (`early_admission.refuse_hidden_text`). A dry run stores none."""
+    is refused here as its commit would refuse it, a version its request is not served
+    judged as one of another text, as the pass's commit judges it (`admission.unserved`).
+    A dry run stores none."""
     input = w.input
     if input.dry_run:
         return
-    if w.pair is not None:
-        if w.label is not None and labels.carries_label(w.label):
-            await protection_gate.refuse_row(w.memory_row, w.pair.live)
-        await early_admission.refuse_hidden_text(w.memory_row, w.pair)
+    if w.pair is not None and w.label is not None and labels.carries_label(w.label):
+        await protection_gate.refuse_row(w.memory_row, w.pair.live)
     if w.label is not None:
         # A rename's carried label counts no per-item outcome: no read of the move settled it.
         record = labels.record_carried if input._label_carried else labels.record_write

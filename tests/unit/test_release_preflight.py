@@ -588,7 +588,7 @@ def test_npm_latest_follows_the_github_releases_latest(
     assert result.returncode == 0, result.stderr
     (call,) = (tmp_path / "calls").read_text().splitlines()
     if job == "npm-lite":
-        assert call.startswith(f"publish dist/clickhouse-loom-lite-{version}.tgz --provenance ")
+        assert call.startswith(f"publish ./dist/clickhouse-loom-lite-{version}.tgz --provenance ")
     assert call.endswith(f"--tag {tag}")
 
 

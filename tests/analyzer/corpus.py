@@ -302,6 +302,21 @@ def _auth_context(claim: str = "listed") -> Iterator[None]:
         current_auth_var.reset(token)
 
 
+@contextlib.contextmanager
+def _label_scope_kept() -> Iterator[None]:
+    """The label scope loader and the check of an org's labelled rows as they were before
+    the combination. A drive that installs a loader (`label_scope.install`) also sets the
+    check that every org may hold labelled rows, which would otherwise reach every later
+    combination, case and test in the process."""
+    from server.core import label_scope
+
+    kept = label_scope._loader, label_scope._labels_possible
+    try:
+        yield
+    finally:
+        label_scope._loader, label_scope._labels_possible = kept
+
+
 @dataclasses.dataclass
 class CaseRun:
     case: Case
@@ -358,7 +373,12 @@ async def run_case(case: Case) -> CaseRun:
         ch = RecordingCH(case.rows)
         setting_values = {k: v for k, v in combo.items() if k in fields}
         claim = combo.get("claim", "listed")
-        with _settings_applied(setting_values), _client_patched(ch), _auth_context(claim):
+        with (
+            _settings_applied(setting_values),
+            _client_patched(ch),
+            _auth_context(claim),
+            _label_scope_kept(),
+        ):
             try:
                 await case.drive(ch, combo)
             except Exception as exc:  # noqa: BLE001 — a builder that stops after its first statement still rendered it

@@ -2538,10 +2538,15 @@ and in every scope.
   `memory.set`, `memory.copy_to` and `memory.cross_promote` judge a labelled row before they
   store its label state (`protection_gate.refuse_row`). A delete names in its record no
   version the caller is not served and may not delete, and leaves it.
-- **One read a pass.** `memory.set`, `memory.update` and `memory.bulk_set` hand a rule they
-  read before their commit to it (`review_policy.known`), so one answer judges the write.
-  Under Postgres they take the policy generations before that read, so a rule changed after
-  it stops the commit.
+- **One read a pass.** `memory.set`, `memory.update`, `memory.bulk_set`, `memory.copy_to`
+  and `memory.cross_promote` hand a rule they read before their commit to it
+  (`review_policy.known`), so one answer judges the write. Under Postgres they take the
+  policy generations before that read, so a rule changed after it stops the commit. A copy
+  takes them only where its commit reads a rule, as the commit would, and only once its
+  search document is embedded. A generation that moved by its commit, its own label
+  state's where that is new to the namespace (`grant_cache.changed`) included, runs its
+  pass again over the generations as they are, as a `memory.set` pass does, at most
+  `LOOM_PG_ADMISSION_ROUNDS` passes in all (`copy_ops._committed_copy`).
 - **Skip and count.** An operation or a worker over many memories asks once
   (`protection_gate.skipper`) and leaves each protected row, counted in
   `loom.memory.protected` and, where the operation answers, in `skipped_protected`. The
@@ -5415,8 +5420,11 @@ no search leg returns it. The other reads that could serve its value follow thre
   `contains` does not search it), `conflicts.list`, `memory.proposals`, `memory.suggestions`
   (an empty excerpt for a `high` end, and an empty reason and quote when either end is
   `high`), and the preview of a `memory.move` dry run. A `high` decision that a read serves
-  without its value carries no people field and no check flag either
-  ([who decided, who owns it](../features/tasks-and-decisions.md#who-decided-who-owns-it)).
+  without its value carries no people field and no check flag either, and the reads,
+  filters and tag counts that
+  [who decided, who owns it](../features/tasks-and-decisions.md#who-decided-who-owns-it)
+  lists serve none of its people tags (`decision:owner:<key>`, `decision:maker:<key>`),
+  keep it under no person and count it under no people tag.
 - Read by key and audited: `memory.get`, `memory.get_by_id`, `memory.bulk_get`,
   `memory.history` (one row per version it serves of a row with any `high` version, since
   the version before a sweep labelled the row holds the same value unlabelled; a redacted

@@ -93,12 +93,9 @@ def _ref(state: str, sha8: str = "aaaaaaaa", declined: str = "") -> MemoryRef:
 
 
 @pytest.fixture
-def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
-    """The list's reads, stubbed: two rows on the page, `IN_FILE` with a present ref."""
-    Q.reset_list_counts_cache()
-    # The key of a list's remembered counts ends in the UTC day: the lists of a case fall
-    # on one day.
-    monkeypatch.setattr(Q, "naive_utc_now", lambda: datetime(2031, 5, 1, 12))
+def reads(monkeypatch: pytest.MonkeyPatch, list_counts_day: datetime) -> dict[str, list[Any]]:
+    """The list's reads, stubbed, on one UTC day (`list_counts_day`): two rows on the
+    page, `IN_FILE` with a present ref."""
     seen: dict[str, list[Any]] = {"version": [], "list": [], "count": [], "states": [], "refs": []}
 
     async def namespace_version(org: str, ns: str, **kw: Any) -> int:

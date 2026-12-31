@@ -1,6 +1,6 @@
 """The bound of a Python process a test starts that imports the server: an inner pytest run
-(`pytester.runpytest_subprocess(..., timeout=INNER_TIMEOUT_S)`) or a child of
-`subprocess.run` (`run_inner`).
+(`pytester.runpytest_subprocess(..., timeout=INNER_TIMEOUT_S)`), a child of
+`subprocess.run` (`run_inner`), or a child the case acts on while it runs (`start_inner`).
 
 The import takes seconds on an idle host and minutes on a loaded one, and the bound is far
 above both. A child that hangs fails its own case at the bound, and a child of `run_inner`
@@ -10,14 +10,21 @@ limit, with no output of the child.
 A case with parameters starts one child for all of them (`run_inner_cases`, with `run_each`
 as the last statement of the child's program): the import is paid once a case, and a child
 that hangs costs the bound once, with the parameter it hangs on at the end of its output.
+
+A case that acts on its child while it runs, such as one that sends it a signal, starts it
+with `start_inner` and reads its exit code with `wait_inner`: the wait for the child to be
+ready and the wait for its end are both bounded, and a child the case leaves running is
+killed.
 """
 
 from __future__ import annotations
 
+import contextlib
 import subprocess
 import sys
+import time
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 import pytest
@@ -77,3 +84,45 @@ def run_each(one: Callable[..., None], cases: Sequence[str]) -> None:
             traceback.print_exc()
         else:
             print("ok", flush=True)
+
+
+@contextlib.contextmanager
+def start_inner(
+    argv: list[str], ready: Callable[[], object], **kwargs: Any
+) -> Iterator[subprocess.Popen[Any]]:
+    """`argv` started as a child process for a case that acts on it while it runs, such as
+    one that sends it a signal. The block runs once `ready()` holds, which the child's
+    program brings about (a file it writes). A child that ends before that fails the case,
+    as does one that is not ready within `INNER_TIMEOUT_S`, and a child that runs when the
+    block ends is killed. `wait_inner` reads the child's exit code under the same bound."""
+    child = subprocess.Popen(argv, **kwargs)
+    try:
+        bound = time.monotonic() + INNER_TIMEOUT_S
+        while True:
+            # Read before the condition: a child that got ready and then ended is ready.
+            ended = child.poll()
+            if ready():
+                break
+            if ended is not None:
+                pytest.fail(f"the child process ended with exit code {ended} before it was ready")
+            if time.monotonic() > bound:
+                pytest.fail(
+                    f"the child process was not ready within its bound of {INNER_TIMEOUT_S} s"
+                )
+            time.sleep(0.05)
+        yield child
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+
+def wait_inner(child: subprocess.Popen[Any]) -> int:
+    """The exit code of a child of `start_inner`, waited for to its end. A child that runs
+    past `INNER_TIMEOUT_S` fails the case, and `start_inner` kills it."""
+    try:
+        return child.wait(timeout=INNER_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        pass
+    # After the handler, as in `run_inner`: the expired wait's text is the whole command line.
+    pytest.fail(f"the child process ran past its bound of {INNER_TIMEOUT_S} s")

@@ -58,10 +58,11 @@ from server.memory.app.update import (
     enforce_char_limit,
     live_rows_for_key,
     refuse_blacklisted,
-    refuse_hidden_text,
+    unserved_over,
     update_sensitivity,
 )
 from server.memory.app.write import StoredApart, revised_label, revision_label
+from server.memory.domain import admission
 from server.memory.domain import lock as _lock
 from server.memory.domain.delete_marks import amend_trace
 from server.memory.domain.labels import LabelSet
@@ -281,16 +282,17 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
         label=label,
     )
     copy, moved = _head_copy(head, version=head_version, end=end)
-    await refuse_hidden_text(head, correction, copy, ch=ch)
+    unserved = await unserved_over(head, correction)
     if label is not None:
         # Its set and removal entries before the row that carries them.
         actor = writer_actor() or ""
         await labels.record_write(input.org, target_of(head.namespace), label, actor=actor)
     # One insert of both rows over the head read above: a head that moved since answers
     # 503 with nothing written, so no correction lands without the copy above it.
-    await memory_repo.insert_versions_over_heads(
-        [correction, copy], [head, head], exact=True, policy=policy, ch=ch
-    )
+    with admission.unserved(unserved):
+        await memory_repo.insert_versions_over_heads(
+            [correction, copy], [head, head], exact=True, policy=policy, ch=ch
+        )
     labels.count_stored(_OP, computed)
     if moved:
         await _mirror_start(head, version=head_version, end=end, ch=ch)

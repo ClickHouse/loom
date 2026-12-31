@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +16,8 @@ from typing import Any
 
 import pytest
 
-from server.core import ch_params
+from server.core import ch_params, label_scope
+from server.core.label_scope import LabelScope
 from server.knowledge.domain import legal_holds as d
 from server.knowledge.domain.legal_holds import Target, target_key
 from server.knowledge.store import legal_holds as store
@@ -116,7 +118,10 @@ async def _observe(ch: clickhouse_local.KeptCH) -> dict[str, Any]:
         "covered_only_by_let_go": _pairs(
             await ch.query_all(covered_only_by_let_go, team | _LET_GO_A)
         ),
-        "by_source": await store.on_hold_by_source(ORG, ["team", "other"], ch=ch),  # type: ignore[arg-type]
+        "by_source": {
+            ns: await store.on_hold_by_source(ORG, ns, ch=ch)  # type: ignore[arg-type]
+            for ns in ("team", "other")
+        },
         "page": [r["source_uri"] for r in page],
     }
 
@@ -145,10 +150,8 @@ EXPECTED = {
     # A record covered by the let-go target alone, by head tag or by the source recorded.
     "covered_only_by_let_go": {("team", "docs://gone"), ("team", "docs://purged")},
     "by_source": {
-        ("team", "source:a"): 4,
-        ("team", "source:b"): 1,
-        ("other", "source:a"): 1,
-        ("other", "source:b"): 1,
+        "team": {"source:a": 4, "source:b": 1},
+        "other": {"source:a": 1, "source:b": 1},
     },
     "page": ["docs://ab"],
 }
@@ -166,6 +169,64 @@ def test_coverage_reads_the_head_before_and_after_the_versions_fold(
     asyncio.run(ch.execute("OPTIMIZE TABLE loom.documents FINAL"))
     assert _rows(ch) == _ADDRESSES
     assert asyncio.run(_observe(ch)) == EXPECTED
+
+
+# A caller who does not hold a lapsed removal of team, and the hold that names an address
+# where a head carrying it may be stored.
+PARTIAL = LabelScope(targets=("team",), unheld={"team": ("hr#1:everyone",)})
+_NAMES_HIDDEN = """
+INSERT INTO loom.legal_holds
+  (org, namespace, hold_no, state, reason, targets, placed_by, placed_at, version)
+VALUES ('acme', 'team', 15, 'active', 'M', [('document', 'docs://hidden', '')],
+        'human:ana@acme.com', '2026-12-03 09:30:00', 1)
+"""
+# The second world: a head of source b at that address, carrying the removal, and an
+# older version of it that does not.
+_HIDDEN = """
+INSERT INTO loom.documents
+  (org, namespace, source_uri, title, tags, reach_removed, version, superseded_at, ingested_at)
+SETTINGS optimize_on_insert = 0 VALUES
+  ('acme', 'team', 'docs://hidden', 'Old', ['source:b'], [], 1, NULL, '2026-12-01 10:00:00'),
+  ('acme', 'team', 'docs://hidden', 'Hidden', ['source:b'], ['hr#1:everyone'], 2, NULL,
+   '2026-12-02 10:00:00')
+"""
+
+
+async def _served(ch: clickhouse_local.KeptCH) -> dict[str, Any]:
+    """What the reads that judge heads by the caller's label scope answer under
+    PARTIAL: H-9's page (source b), the held documents per source, and the titles of
+    H-15's document target."""
+    page = await store.documents_page(ORG, "team", 9, after="", limit=10, scope=PARTIAL, ch=ch)  # type: ignore[arg-type]
+    return {
+        "page": [r["source_uri"] for r in page],
+        "by_source": await store.on_hold_by_source(ORG, "team", scope=PARTIAL, ch=ch),  # type: ignore[arg-type]
+        "presence": await store.page_document_presence(
+            ORG,
+            [("team", 15)],
+            admits=functools.partial(label_scope.admits, scope=PARTIAL),
+            ch=ch,  # type: ignore[arg-type]
+        ),
+    }
+
+
+def test_a_head_the_caller_is_not_served_is_counted_and_listed_nowhere(
+    ch: clickhouse_local.KeptCH,
+) -> None:
+    """Fails when a held head carrying a removal the caller does not hold moves the page,
+    the per-source count or a target's title read under the caller's label scope, before
+    or after its versions fold; a read with no scope still counts it."""
+    asyncio.run(ch.execute(_NAMES_HIDDEN))
+    without = asyncio.run(_served(ch))
+    assert without == {
+        "page": ["docs://ab"],
+        "by_source": {"source:a": 4, "source:b": 1},
+        "presence": {},
+    }
+    asyncio.run(ch.execute(_HIDDEN))
+    assert asyncio.run(_served(ch)) == without
+    asyncio.run(ch.execute("OPTIMIZE TABLE loom.documents FINAL"))
+    assert asyncio.run(_served(ch)) == without
+    assert asyncio.run(store.on_hold_by_source(ORG, "team", ch=ch))["source:b"] == 2  # type: ignore[arg-type]
 
 
 def test_a_target_of_an_unknown_kind_fails_the_statement(ch: clickhouse_local.KeptCH) -> None:
@@ -434,7 +495,7 @@ def test_waiting_rows_in_a_held_repositorys_document_set_are_counted_by_the_repo
     )
     for rows in (_HOLDS, _ELSEWHERE[2], _WAITS):
         asyncio.run(ch.execute(rows))
-    got = asyncio.run(store.waiting_erasure_counts(ORG, ["team"], ch=ch))  # type: ignore[arg-type]
+    got = asyncio.run(store.waiting_erasure_counts(ORG, ["team"], scope=None, ch=ch))  # type: ignore[arg-type]
     assert sorted(got) == sorted(
         [
             ("team", ERASURE, "R-1", "", "", RID, 2, 2),
@@ -1296,10 +1357,12 @@ def test_a_hold_names_a_users_erasure_that_waits_on_it_by_its_reference(
 
     (hold,) = asyncio.run(legal_holds._active_holds(ORG, "team"))
     waiting = WaitingErasure(erasure_id=ERASURE, reference="req-made-up-1", documents=3, turns=0)
-    assert asyncio.run(legal_holds.waiting_by_hold(ORG, [hold])) == {("team", 1): [waiting]}
+    assert asyncio.run(legal_holds.waiting_by_hold(ORG, [hold], None)) == {("team", 1): [waiting]}
     # A release of the hold: the erasure it lets finish, by its id, reference and documents.
     gone = [target_key(t) for t in hold.targets]
-    ((eid, reference, documents, _),) = asyncio.run(store.would_run_erasures(ORG, "team", 1, gone))
+    ((eid, reference, documents, _),) = asyncio.run(
+        store.would_run_erasures(ORG, "team", 1, gone, scope=None)
+    )
     assert (eid, reference, documents) == (ERASURE, "req-made-up-1", 3)
     assert asyncio.run(store.waiting_erasure_of(ORG, ["team"], ["docs://listed"])) == {
         "docs://listed": "req-made-up-1"
@@ -2106,10 +2169,10 @@ def test_a_shadows_waiting_documents_count_on_its_namespaces_holds(
     namespace's document at the same address."""
     for rows in (_SHADOW_DOCUMENTS, clickhouse_local.ddl("erasure_hold_waits"), _SHADOW_WAITS):
         asyncio.run(ch.execute(rows))
-    got = asyncio.run(store.waiting_erasure_counts(ORG, ["team"], ch=ch))  # type: ignore[arg-type]
+    got = asyncio.run(store.waiting_erasure_counts(ORG, ["team"], scope=None, ch=ch))  # type: ignore[arg-type]
     assert got == [("team", ERASURE, "", "", "docs://u2", "", 1, 0)] * 2
     gone = [target_key(t) for t in (Target("source", "a"), Target("document", "docs://u2"))]
-    erasures = asyncio.run(store.would_run_erasures(ORG, "team", 7, gone, ch=ch))  # type: ignore[arg-type]
+    erasures = asyncio.run(store.would_run_erasures(ORG, "team", 7, gone, scope=None, ch=ch))  # type: ignore[arg-type]
     (x,) = asyncio.run(
         ch.query_all(
             "SELECT bitXor(cityHash64('docs://u2'), cityHash64({s:String}, 'docs://u2')) AS x",
@@ -2117,3 +2180,57 @@ def test_a_shadows_waiting_documents_count_on_its_namespaces_holds(
         )
     )
     assert erasures == [(ERASURE, "", 2, int(x["x"]))]
+
+
+# The shadow's documents under two label sets, and one erasure waiting on each and on the
+# namespace's document at the first one's address.
+_LABELLED_SHADOW = f"""
+INSERT INTO loom.documents
+  (org, namespace, source_uri, title, tags, label_set_id, version, superseded_at, ingested_at)
+VALUES
+  ('acme', '{SHADOW}', 'docs://u2', 'U2', ['source:a'], 7, 1, NULL, '2026-12-01 10:00:00'),
+  ('acme', '{SHADOW}', 'docs://u3', 'U3', ['source:a'], 9, 1, NULL, '2026-12-01 10:00:00')
+"""
+_LABELLED_WAITS = f"""
+INSERT INTO loom.erasure_hold_waits
+  (org, namespace, erasure_id, source_uri, source_name, scope_type, reference, hold_ids,
+   turns, state, version)
+VALUES
+  ('acme', 'team', '{ERASURE}', 'docs://u2', 'a', 'namespace', '', [7], 0, 'waiting', 1),
+  ('acme', '{SHADOW}', '{ERASURE}', 'docs://u2', 'a', 'namespace', '', [7], 0, 'waiting', 1),
+  ('acme', '{SHADOW}', '{ERASURE}', 'docs://u3', 'a', 'namespace', '', [7], 0, 'waiting', 1)
+"""
+
+
+@pytest.mark.legal_holds  # the store's own hold reads, not the suite's stand-ins
+def test_a_shadows_waiting_document_counts_only_where_the_caller_is_served_its_head(
+    ch: clickhouse_local.KeptCH,
+) -> None:
+    """Fails when the waiting erasures of a caller's scope count a shadow document whose
+    label set the scope does not read, though its label state hides nothing (set 9 is
+    one this process has not loaded), or leave out one whose set it reads."""
+    for rows in (_LABELLED_SHADOW, clickhouse_local.ddl("erasure_hold_waits"), _LABELLED_WAITS):
+        asyncio.run(ch.execute(rows))
+    whole = LabelScope(targets=("team",), shadows={SHADOW: (7,)}, loaded={SHADOW: frozenset({7})})
+    assert label_scope.keeps_every_row(whole, "team")
+    none = LabelScope(targets=("team",))
+
+    def waiting(scope: LabelScope | None) -> int:
+        got = asyncio.run(store.waiting_erasure_counts(ORG, ["team"], scope=scope, ch=ch))  # type: ignore[arg-type]
+        return sum(n for *_, n, _turns in got)
+
+    assert (waiting(None), waiting(whole), waiting(none)) == (3, 2, 1)
+    gone = [target_key(t) for t in (Target("source", "a"), Target("document", "docs://u2"))]
+
+    def finishing(scope: LabelScope | None) -> list[tuple[str, str, int, int]]:
+        return asyncio.run(store.would_run_erasures(ORG, "team", 7, gone, scope=scope, ch=ch))  # type: ignore[arg-type]
+
+    (x,) = asyncio.run(
+        ch.query_all(
+            "SELECT bitXor(cityHash64('docs://u2'), cityHash64({s:String}, 'docs://u2')) AS x",
+            {"s": SHADOW},
+        )
+    )
+    assert finishing(whole) == [(ERASURE, "", 2, int(x["x"]))]
+    assert [n for _, _, n, _ in finishing(None)] == [3]
+    assert [n for _, _, n, _ in finishing(none)] == [1]

@@ -450,6 +450,20 @@ def _refuse_deleted_copies(
             raise SourceDeletedError("the memory was deleted while it was read")
 
 
+def _recheck_first(
+    admission: Admission | None,
+    keys: Sequence[IdentityKey],
+    current: Mapping[IdentityKey, dict[str, Any]],
+) -> None:
+    """With `Admission.heads_first`, hold each checked key to the head its write read
+    before the admission judges the batch: a moved head refuses the commit whatever the
+    review rule, a protection or a required suite would make of it."""
+    if admission is None or admission.recheck is None or not admission.heads_first:
+        return
+    for k in keys:
+        admission.recheck(k, current.get(k))
+
+
 def write_recheck(
     read: Any, row: Mapping[str, Any], *, compare: bool = False, restates: bool = False
 ) -> Callable[[dict[str, Any] | None], None]:
@@ -547,6 +561,14 @@ class SourceDeletedError(AdmissionContendedError):
     there."""
 
 
+class HeadChangedError(AdmissionContendedError):
+    """503 — a head the write read changed before its commit: the Postgres commit's head
+    recheck (`heads_unchanged`) or its check of a copied revision redacted since the copy
+    read it (`_refuse_moved_sources`), or `write_fence.checked_write`'s compare of a
+    checked head on ClickHouse. Nothing was written; one that reads its heads again finds
+    the new head or the redacted revision."""
+
+
 class ContendedBeforeCommitError(AdmissionContendedError):
     """503 — a write that stored no version: a `memory.set` that gave up before its
     commit, at its rounds or its verdict deadline, a `memory.set` or `memory.bulk_set`
@@ -619,6 +641,10 @@ class Admission:
     # row, and its deletion may refuse the copied value too (`memory.delete`), and either
     # would fail the rest of the batch.
     copies: Mapping[IdentityKey, Any] = field(default_factory=dict)
+    # `recheck` runs before the admission too, after the copies' check: a moved head then
+    # refuses the commit whatever the review rule, a protection or a required suite would
+    # make of it, and none of them judges it (`namespace.rollback`'s exact batches).
+    heads_first: bool = False
 
 
 @dataclass
@@ -1771,7 +1797,8 @@ async def commit_versions(
     before this call, which the admission judges under each head's lock
     (`review_policy.enforce_policy`, `protection.enforce_protection`). What the
     refused-value check answers is raised after the admission (`_held_refusal`), and a
-    copy's deleted memory before both (`_refuse_deleted_copies`)."""
+    copy's deleted memory before both (`_refuse_deleted_copies`), followed, with
+    `Admission.heads_first`, by the heads' recheck."""
     started = time.monotonic()
     stored = _encoded_commit_rows(rows)
     per_row = _version_delivery_targets(stored, targets)
@@ -1814,6 +1841,7 @@ async def commit_versions(
             judged = {s: generation or 0 for s, generation in read.items()}
             # First: the admission would judge the copy over a head its writer reads again.
             _refuse_deleted_copies(admission, current)
+            _recheck_first(admission, check_keys, current)
             admit(
                 stored,
                 current,
@@ -3301,8 +3329,8 @@ async def key_heads_across_sessions(
 ) -> list[dict[str, Any]]:
     """`reads.key_heads_across_sessions` from the authority: the newest head of each key
     across the identity's sessions in `scope`, tombstones and every status included, with
-    its version and label fields (`head_version`, `head_input_namespaces`,
-    `head_label_set_id`, `head_reach_removed`)."""
+    its version, writer and label fields (`head_version`, `head_actor`,
+    `head_input_namespaces`, `head_label_set_id`, `head_reach_removed`)."""
     keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
     if (
         not keys
@@ -3318,7 +3346,8 @@ async def key_heads_across_sessions(
         "coalesce(row->>'status', 'active') AS head_status, content_sha256 AS head_sha256, "
         "coalesce(row->>'sensitivity', '') AS head_sensitivity, "
         "(row->>'valid_to')::timestamp AS head_valid_to, "
-        f"version AS head_version, {_label_fields('head_')} "
+        "version AS head_version, coalesce(row->>'actor', '') AS head_actor, "
+        f"{_label_fields('head_')} "
         "FROM loom.memory_current WHERE org = $1 AND namespace = $2 AND agent = $3 "
         f"AND user_id = $4 AND memory_key = ANY($5::text[]){pg_scope_and(scope, args)} "
         "ORDER BY memory_key, version DESC",
@@ -5802,7 +5831,7 @@ async def live_key_heads(
 
 
 # A served head has neither expired (a demoted one still serves) nor passed its validity:
-# `reads._CURRENT_SQL` over a head's `row`.
+# `reads._KIND_HEADS_SQL`'s condition over a head's `row`.
 _CURRENT = (
     f" AND (NOT {_EXPIRED} OR row->>'on_expire' = 'demote')"
     " AND coalesce((row->>'valid_to')::timestamp > (now() AT TIME ZONE 'UTC'), true)"
@@ -5815,22 +5844,20 @@ async def readable_key_heads(
     *,
     label: LabelScope,
     scope: ReadFilters,
-    statuses: Iterable[str],
-    current: bool,
     first: tuple[str, str, str] | None,
     per: int,
 ) -> list[dict[str, Any]]:
     """`reads.kind_heads` from the authority, as its ClickHouse statement reads it: the
-    live heads of `keys` in `statuses` in the names `label` reads, kept by its condition
-    rendered on `loom.memory`, of every identity `scope` may read, so a key's kept version
-    and its shared one are two heads. With `current`, only the served ones
-    (`reads._CURRENT_SQL`). At most `per` a key, by (agent, user_id, session_id), the
-    identity `first` names leading its key, so a key held in many sessions fetches only
-    the rows kept; in key order, each key's rows in that order."""
+    live, served heads of `keys` (`SERVED_STATUSES`, `reads._KIND_HEADS_SQL`) in the names
+    `label` reads, kept by its condition rendered on `loom.memory`, of every identity
+    `scope` may read, so a key's kept version and its shared one are two heads. At most
+    `per` a key, by (agent, user_id, session_id), the identity `first` names leading its
+    key, so a key held in many sessions fetches only the rows kept; in key order, each
+    key's rows in that order."""
     wanted = sorted({k for k in keys if not pg.unstorable(k)})
     if not wanted or pg.unstorable((org, *(label.targets or ()))):
         return []  # no head holds what Postgres cannot store
-    args: list[Any] = [org, wanted, sorted(statuses), per]
+    args: list[Any] = [org, wanted, sorted(SERVED_STATUSES), per]
     # With the keys, the names make the read a lookup in `memory_current_by_key` per name.
     condition = label_scope.pg_namespaces_with_key(
         label, label_scope.binder(args), table="loom.memory"
@@ -5846,7 +5873,7 @@ async def readable_key_heads(
         f"FROM loom.memory_current WHERE org = $1 AND {condition} "
         "AND memory_key = ANY($2::text[]) AND row->>'tombstoned_at' IS NULL "
         "AND coalesce(row->>'status', 'active') = ANY($3::text[])"
-        f"{_CURRENT if current else ''}{pg_scope_and(scope, args)}"
+        f"{_CURRENT}{pg_scope_and(scope, args)}"
     )
     rows = await pg.fetch(
         _counted_pick(ranked) + "WHERE c.key_rank <= $4 ORDER BY c.memory_key, c.key_rank",

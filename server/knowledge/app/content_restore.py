@@ -95,7 +95,6 @@ from server.clients import clickhouse_cloud
 from server.core import ch, ch_errors, content_backups, content_directory, content_placement, pg
 from server.core.content_directory import Entry, Shard, ShardRefused
 from server.core.datetimes import iso_utc_ms
-from server.core.errors import BackendUnavailableError
 from server.core.listed_names import quoted_name
 from server.core.schema import content_migrate
 from server.erasure.app import content_masking
@@ -925,9 +924,8 @@ async def _set_back(move: content_moves.Move) -> bool:
         placed = (await content_placement.rows(c, entry.org_id, [entry.ns_id])).get(entry.ns_id)
     except Exception as e:
         # Only a source that does not answer is refused: one that answered with an error
-        # is not lost, and the error fails the run as it is. A failed connect comes
-        # wrapped (`ch.ContentShardClient.connect_once`), its cause being what failed.
-        cause = e.__cause__ if isinstance(e, BackendUnavailableError) and e.__cause__ else e
+        # is not lost, and the error fails the run as it is.
+        cause = ch_errors.shard_cause(e)
         if not ch_errors.no_answer(cause):
             raise
         # A whole restore of a lost source ends the move once its run row is written. It

@@ -2122,12 +2122,19 @@ and shared duplicate selection by phrase completion.
    trust) from `_fact_rank_tail`. `rrf` mode fuses the lexical and semantic orders by
    reciprocal rank instead. Reinforcement is read from `memory_reinforcement` after the
    fetch, and is not read at all for a query that takes no priors
-   (`personalization="none"`, or `semantic` mode). The rows' pins, locks and
-   attestations are read beside it when the pool has a free slot, for at most 0.25 s;
-   without them every row is boosted and decays, and `degraded` names
-   `reinforcement_unread`. A configured reranker reorders the pool and fails open:
-   identifier-pinned rows keep their slots and are not sent to it, and a changed order
-   hands out the pool's own scores in the new order.
+   (`personalization="none"`, or `semantic` mode). The rows' pins, locks and attestations,
+   and the memory each row holds, are read beside it, as one read with it. The table keeps
+   one row an agent, user and key, with no session and no label column. A row of the
+   namespace takes the folded row written for the memory it holds, so a copy of the key in
+   another session lends it none. A row of the derived shadow takes none and ranks by its
+   write-time base, so a pool stored in the shadow alone sends the holds read alone, and
+   the fold read it does not send names no degradation. Neither is read unless the
+   ClickHouse pool has a free slot for each read sent, and the holds read takes at most
+   0.25 s. When the pool has no slot for them, either read fails, or the holds read takes
+   longer, every row keeps its write-time base, a pinned row is boosted and a locked one
+   decays, and `degraded` names `reinforcement_unread`. A configured reranker reorders the
+   pool and fails open: identifier-pinned rows keep their slots and are not sent to it,
+   and a changed order hands out the pool's own scores in the new order.
 7. **Verdict** (`verdict.py`, `_finalize_abstain`): empty is `no_match`, a weak top hit
    is `below_threshold`, then the calibrator's `low_calibrated_confidence`. After a
    reranker, these gates read the served rows in fused order (`gate_order`), not the
@@ -2870,10 +2877,12 @@ same check on the head they read, with or without `if_match_sha256`, and under P
 their commit makes it: a revision carries every column it does not set from that head,
 so over another head it would sit below a later version or overwrite what that head
 changed. A refused revision writes no version row and no search document, and its
-caller reads the row again to decide whether the edit still applies. Any other live copy
-of a row (a touch, an unpin, a status) is refused there when the row was deleted since it
-was read, so none of them brings a deleted memory back, and, as every write, when a head
-with a capture timer moved ([storage authority](storage-authority.md)). A
+caller reads the row again to decide whether the edit still applies. Every live copy of a
+row (a lock, a touch, an unpin, a status) is refused there when the row was deleted since
+it was read, before the check of any head it is held to, as the Postgres commit refuses it
+first: none of them brings a deleted memory back, and a batch reads its rows again on
+either authority. As every write, a copy is refused there too when a head with a capture
+timer moved ([storage authority](storage-authority.md)). A
 `namespace.rollback` refused so reads the deletion and writes the version it reinstates over
 it, unless the deletion refuses that text.
 `memory.verify` first compares `if_match_sha256`, when
@@ -3383,41 +3392,47 @@ pipeline's) or a restore (`memory.restore`, an Undo) of such a row stored in the
 kind's row whose own label is stored apart is refused the same way, naming the label's
 namespaces (`labels.label_for_copy`), judged by the source row the caller is served and the
 copy's label before the destination is read; a copy rule's run reports the row `refused`
-with `kind_row_apart`. A disclosure's preview and confirm refuse such a row they would store
-apart, a kept row's copy and a labelled row rewritten in place alike
-(`disclosure.kind_disclosure_refusal`), and so does a request for a kept row's publication.
-Which applies turns on whether the caller reads the row: a write it makes to publish a row
-it reads (a share, a disclosure, a request) is refused, since the refusal tells it nothing
-it does not read, while a maintenance write and `governance.declassify`, whose caller may
-not read the row, rewrite it in place with its text unchanged, where a refusal would tell
-the caller the type of a row it may not read. The record is not filtered by its row's label
-alone either: a record read judges it by its writer's memory row at the key
-(`record_query.hidden_records`), so the reason is the pairing, which reads the namespace's
-versions. `memory.consolidate` stores a summary under its last member's type and its
-members' tags, in the shadow when a member is labelled, `namespace.restore` writes a
-snapshot's rows under the names they were stored under, and the maintenance writes keep such
-a row where it is: an in-process copy of a stored row (a touch, a tombstone), a verify, an
-unpin, an item re-point (`labels._repoint_rows`) and `governance.declassify`, which rewrites
-one whose new label still names a namespace in the shadow. A curator draft's promotion and
-rewrite store a `semantic` row only where the reviewer is served no live row, so they store
-no kind's row. Such a row pairs with no record: the key's records stay paired with its
-target versions, so a redaction of the target version a record was written with purges the
-record even while the row in the shadow states its text. A rename of a row of another type,
-or a labelled `memory.set` of another type over a kind's key, stores that row in the shadow,
-where it pairs with no record, and the target's records stay paired with the target's
-versions. So a record is paired with the key's versions under the target alone. One call
-stamps the row and then the record, and only a live version stamps one: a tombstone, a pin,
-a touch or an entity pass copies a head without a record. A record goes with the newest live
-version at or before its first stamp whose `content_sha256` its statement has (built as
-`decision.record` builds the row's text from the same fields), or whose row has no content
-hash, so a record that lands late, after the other call's row of two overlapping writes,
-still names its version. When a live version of other text lies between that version and the
-record and a later version holds the record's text, the record could be either's: it landed
-after another call's row, or its row was stamped above a head from a faster clock. A record
-that no version before it states goes with the earliest later version that does. A record
-whose text no version holds is paired with none: a previous build wrote it beside a version
-it stored in the shadow, and it goes only when that version is redacted, which names its
-text. A record that states no text goes with the newest live version at or before its
+with `kind_row_apart`. A `namespace.restore` leaves out each kind's row of its payload whose
+planned label stores it apart, or that matches a stored version the caller is not served,
+counted in `skipped_kind_row_apart` (`labels.kind_row_apart`), and restores the rest. A
+disclosure's preview and confirm refuse such a row they would store apart, a kept row's copy
+and a labelled row rewritten in place alike (`disclosure.kind_disclosure_refusal`), and so
+does a request for a kept row's publication. Which applies turns on whether the caller reads
+the row: a write it makes to publish a row it reads (a share, a disclosure, a request) is
+refused, since the refusal tells it nothing it does not read, while a maintenance write and
+`governance.declassify`, whose caller may not read the row, rewrite it in place with its
+text unchanged, where a refusal would tell the caller the type of a row it may not read. The
+record is not filtered by its row's label alone either: a record read judges it by its
+writer's memory row at the key (`record_query.hidden_records`), so the reason is the
+pairing, which reads the namespace's versions. `memory.consolidate` stores a summary under
+its last member's type and its members' tags, in the shadow when a member is labelled, and
+the maintenance writes keep such a row where it is: an in-process copy of a stored row (a
+touch, a tombstone), a verify, an unpin, an item re-point (`labels._repoint_rows`) and
+`governance.declassify`, which rewrites one whose new label still names a namespace in the
+shadow. A curator draft's promotion and rewrite store a `semantic` row only where the
+reviewer is served no live row, so they store no kind's row. Such a row pairs with no
+record: the key's records stay paired with its target versions, so a redaction of the target
+version a record was written with purges the record even while the row in the shadow states
+its text. A write of a row of another type through a `memory.set` path, a rename and a
+copy (`memory.copy_to`, `memory.cross_promote`) included, whose label is stored apart
+and that would supersede a kind's row of the namespace at its key that the caller
+reads is refused the same, naming the label's namespaces (`labels.retires_kind_row`);
+a kept row supersedes none. A kind's row the caller does not read is not judged,
+so the refusal says nothing of it: such a write stores its row in the shadow, where
+it pairs with no record, and supersedes that row, whose records stay paired with
+the target's versions. So a record is paired with the key's versions under the
+target alone. One call stamps the row and then the record, and only a live version
+stamps one: a tombstone, a pin, a touch or an entity pass copies a head without
+a record. A record goes with the newest live version at or before its first stamp whose
+`content_sha256` its statement has (built as `decision.record` builds the row's text from
+the same fields), or whose row has no content hash, so a record that lands late, after the
+other call's row of two overlapping writes, still names its version. When a live version of
+other text lies between that version and the record and a later version holds the record's
+text, the record could be either's: it landed after another call's row, or its row was
+stamped above a head from a faster clock. A record that no version before it states goes
+with the earliest later version that does. A record whose text no version holds is paired
+with none: a previous build wrote it beside a version it stored in the shadow, and it goes
+only when that version is redacted, which names its text. A record that states no text goes with the newest live version at or before its
 stamp, and so does a record an erasure scrubbed, whose texts are emptied. The erasure
 writes such a record again above every version then written and deletes its lower rows,
 but keeps a copy of the new row in the record-time history at the version the record was
@@ -3703,6 +3718,23 @@ none of the second group: a speaker erasure's `speaker.rewrite` writes documents
 `knowledge.upsert`'s path, and no namespace, list or session step writes through those
 paths, so no saga waits for itself.
 
+While a saga is unfinished, or has finished since a read started, the reads of stored
+history (`server/memory/app/past_time.py`, `server/memory/app/past_time_records.py`,
+`memory.record.history`) and `memory.record.conflicts` read its ledger row after their
+statements and leave out what it may reach (`past_time.Fence`): every row under an erasure
+that may cover the namespace, the rows of a user erasure's user, and under a speaker
+erasure whose decision reach covers the namespace the rows the decision extractor wrote
+under its agent with no user and no session (`Fence.drops_writer`), its memory keys and its
+typed records alike. A record's versions all carry its writer, so `memory.record.history`
+drops them all, and what it counts for an audience, by that writer. A conflict row is
+served only when neither record it quotes is left out. The conflict read and a record
+query at a past time leave those records out in their statement, before its `LIMIT`, and
+send it again when the ledger read after it names an erasure it did not leave out
+(`past_time.unfenced_read`), so their page and `truncated` hold none of them. The speaker
+saga purges the extractor's decisions that quote the person, with their records and
+conflict rows (`speaker.decisions`), and the fence names no person, so it leaves out every
+row the extractor wrote in the namespace until the saga ends.
+
 The last step is a residue census over every table the read paths touch and, with a
 document bucket configured, the bucket objects left under the erased namespaces
 (`objects.document_originals`, up to one listing page of the scope's own keys per
@@ -3735,6 +3767,22 @@ row's writer as `user_id`, so a user's erasure finds them after the row itself i
 The copy of a triple or pair link the relink worker writes with its row's key carries the
 same `user_id`: one that lands after the erasure's delete is counted by the residue
 census, which runs the step again.
+
+A user's typed records are found by the `user_id` they are filed under: `records.tombstone`
+deletes the rows of `loom.memory_records` and `loom.memory_record_versions` that carry it,
+and the field and conflict rows of those records by their ids, and under the Postgres
+authority `pg_records.delete` deletes the user's heads first. A record write keeps values
+of the record it supersedes (a field it leaves empty, a list it joins) only when that
+record is filed under the write's own user (`records._kept_from`); over another user's it
+stores the fields it sends, as a kind's record does. So no record such a write files under
+another user holds a value of the erased user's, and the step needs no read of what a
+record kept. A record that an earlier build, or the previous build during a rolling
+upgrade, wrote over another user's record can hold that user's values, and so can each
+later version of the key its own user writes, which keeps them. So can the conflict rows
+that quote such a value: they name that record, not the erased user's. No column tells
+which values a record kept, so the step leaves them and the residue census does not count
+them; a `namespace` erasure deletes them
+([rolling upgrades](rolling-upgrades.md#the-rules)).
 
 The `chunk_terms.erase` step follows `chunks.supersede` in both sagas. It deletes the
 scope's postings from `loom.chunk_terms`, the words of each chunk's text and their
@@ -3822,7 +3870,14 @@ it reads for re-exports is the one exception, since its module is part of the ex
 stamp), and the mirrors reached. The record is stamped with the run's terminal time, and
 `erasure.status` serves it only when that time is the row's `completed_at`: a build N-1
 run that resumes and ends the saga keeps the `detail` it read, and its row answers no
-record rather than the earlier run's. An abandoned row keeps its last run's record,
+record rather than the earlier run's. A caller with a principal reads a namespace,
+namespace-list or user erasure's receipt without these counts, and every reader a session
+erasure's (`receipts.counts_withheld`, [counts
+withheld](../features/memory/retention-and-erasure.md#counts-withheld)): they count rows
+not every reader is served. A completed namespace or namespace-list erasure still tells an
+org admin the counts of the erased namespaces' own rows where the state its run recorded
+shows none of them could be hidden from the admin ([erasure
+receipts](labels.md#erasure-receipts)). An abandoned row keeps its last run's record,
 restamped, when the record carries that run's end; a record a build N-1 run kept is
 dropped. A resumed saga re-runs the owning step of any table the last census found rows
 in, and always re-runs `verify.residue` and, for a user, `document_people.scrub`, which
@@ -3849,9 +3904,12 @@ stored free text (a triple, an edge, a community's entity or label, a document's
 `source_uri`) is bound as its `cityHash64`, computed by ClickHouse on both sides: nothing
 bounds a stored name, and one name can be longer than the form field a bound value travels
 in. A slice's mutation tag carries the saga ID and a SHA-256 digest of the step, table,
-statement and bound values. The digest excludes the timestamp the step writes. Two steps
-that submit the same statement wait for their own mutations, and a step that resumes
-after a crash can find its pending mutations even when it binds a later timestamp.
+statement and bound values, and each send of the statement adds 32 hexadecimal digits of
+its own after the digest. The digest excludes the timestamp the step writes. Two steps
+that submit the same statement wait for their own mutations, a step that sends a statement
+again waits for the mutation that send started, and a step that resumes after a crash
+finds its pending mutations by the tag without those digits, even when it binds a later
+timestamp.
 
 The user-scope steps read the user's memory keys from `loom.memory`, so a user erasure
 stamps those rows in `memory.tombstone`, which hides them from every read, and deletes
@@ -4485,13 +4543,19 @@ person. Tags match as stored, case-sensitively.
   review rule, the audit row), conditional on the version of the head it read (a
   revision since answers 409 `PRECONDITION_FAILED`, one of the tags alone included, which
   keeps the content hash), and keeps the row's `char_limit` and its provenance tags
-  (`fact_scope.kept_tags`).
+  (`fact_scope.kept_tags`). The version keeps the row's label where the row is stored: it
+  adds no text of its own, so the applier's run is not read
+  ([revisions](./labels.md#revisions)).
   `undo` reads the two newest versions with the head's reach, not through
   `memory.history` (it serves no text), and writes the older one's tags back only while
   both are live versions of one memory that differ in scope tags alone (the history of a
-  key also lists a deleted memory's versions). A row named by id is found through
-  `namespace_for_id` with the writer role and by key through `row_reach`; a row the
-  caller cannot write answers `not_found`, as a missing one does.
+  key also lists a deleted memory's versions). A head in a derived shadow reads that
+  shadow's versions alone; a head in the target reads the target's versions and the
+  shadow's versions the caller reads. Each is judged by the target's label scope
+  (`list_history`): a version the caller may not read is read as one never stored, so
+  neither the answer nor the tags written back come from it. A row named by id is found
+  through `namespace_for_id` with the writer role and by key through `row_reach`; a row
+  the caller cannot write answers `not_found`, as a missing one does.
 - **Ending.** A session row ends once its lineage has had no run open for
   `memory_session_scope_idle_seconds` (default a day): its runs in `loom.agent_runs`,
   those of the lineage's own id and of each session of the lineage that wrote a row

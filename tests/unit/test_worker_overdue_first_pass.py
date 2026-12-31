@@ -260,6 +260,36 @@ async def test_the_first_pass_waits_the_wait_the_last_pass_chose(
             500.0,
             "interval",
         ),
+        # A behind wait lowered from 600 to 300 that is still longer than the interval
+        # bounds a wait longer than the interval on a worker with no idle interval.
+        (
+            WorkerSpec("w", 60.0, AsyncMock(), behind_interval_seconds=300.0),
+            60.0,
+            600.0,
+            100.0,
+            200.0,
+            "interval",
+        ),
+        # A behind wait lowered from 600 to 30, below the interval, leaves the interval as
+        # the bound, so the pass waits the rest of the interval.
+        (
+            WorkerSpec("w", 60.0, AsyncMock(), behind_interval_seconds=30.0),
+            60.0,
+            600.0,
+            40.0,
+            20.0,
+            "interval",
+        ),
+        # An idle wait under an idle interval shorter than the interval is within the
+        # interval, so the interval bounds it, not the idle interval lowered from 30 to 10.
+        (
+            WorkerSpec("w", 60.0, AsyncMock(), idle_interval_seconds=10.0),
+            60.0,
+            30.0,
+            5.0,
+            25.0,
+            "interval",
+        ),
     ],
     ids=[
         "interval-lowered-overdue",
@@ -269,6 +299,9 @@ async def test_the_first_pass_waits_the_wait_the_last_pass_chose(
         "idle-lowered",
         "behind-kept",
         "behind-lowered",
+        "behind-lowered-longer-than-the-interval",
+        "behind-lowered-below-the-interval",
+        "idle-below-the-interval-lowered",
     ],
 )
 @pytest.mark.asyncio
@@ -281,10 +314,10 @@ async def test_a_setting_lowered_before_the_restart_bounds_the_wait(
     left: float,
     trigger: str,
 ) -> None:
-    """The last pass ran with `interval`. Fails when the first pass waits a wait its last
-    pass chose under a longer interval or idle interval than the current settings give: an
+    """The last pass ran with `interval`. Fails when the first pass waits past the bound the
+    current settings give, or less than the wait its last pass chose within that bound: an
     interval lowered from a day to an hour would hold the first pass up to a day after the
-    restart, also on a worker whose idle wait is longer than its interval."""
+    restart."""
     finished = datetime.fromtimestamp(NOW - seconds_ago, UTC)
     delay, got = await _begin(monkeypatch, spec, finished, wait=wait, interval=interval)
     assert got == trigger and delay == pytest.approx(left + _phase(spec))
