@@ -27,6 +27,7 @@ from server.core import ch, pg
 from server.core.ch_writes import mirrored_insert_settings
 from server.core.content_directory import ShardRange, ShardRefused
 from server.core.datetimes import as_aware_utc, iso_utc_ms
+from server.core.listed_names import quoted_scope
 
 # A move's steps, each recorded once finished: its row written with the namespace set
 # `moving`, the bulk copy up to its first watermark (`t0`), the copy again up to its second
@@ -153,7 +154,7 @@ async def finish(
     else:
         row = await conn.fetchrow(_FINISH, *args)
     if row is None:
-        raise MoveEnded(f"the move of {move.org}/{move.namespace} ended meanwhile")
+        raise MoveEnded(f"the move of {quoted_scope(move.org, move.namespace)} ended meanwhile")
     return _move(row)
 
 
@@ -172,7 +173,7 @@ async def sending(move: Move, until: datetime) -> None:
         until,
     )
     if row is None:
-        raise MoveEnded(f"the move of {move.org}/{move.namespace} ended meanwhile")
+        raise MoveEnded(f"the move of {quoted_scope(move.org, move.namespace)} ended meanwhile")
 
 
 async def sent(move: Move) -> None:
@@ -206,7 +207,7 @@ async def check_open(move: Move) -> None:
         )
         is not True
     ):
-        raise MoveEnded(f"the move of {move.org}/{move.namespace} ended meanwhile")
+        raise MoveEnded(f"the move of {quoted_scope(move.org, move.namespace)} ended meanwhile")
 
 
 async def abort(conn: Any, org: str, namespace: str, ns_id: int) -> None:
@@ -248,7 +249,7 @@ async def claim_drop(conn: Any, move: Move) -> Move:
         move.move_id,
     )
     if row is None:
-        raise MoveEnded(f"the move of {move.org}/{move.namespace} ended meanwhile")
+        raise MoveEnded(f"the move of {quoted_scope(move.org, move.namespace)} ended meanwhile")
     return _move(row)
 
 
@@ -362,9 +363,9 @@ async def check_backup(conn: Any, shard: int, org: str, backup: str, started: da
     if row is not None:
         move = _move(row)
         raise ShardRefused(
-            f"backup {backup} started before the move of {move.org}/{move.namespace} flipped "
-            f"onto shard {shard} ({iso_utc_ms(move.flipped_at)}), whose source copy is not "
-            "kept: restore from a backup taken since"
+            f"backup {backup} started before the move of {quoted_scope(move.org, move.namespace)} "
+            f"flipped onto shard {shard} ({iso_utc_ms(move.flipped_at)}), whose source copy is "
+            "not kept: restore from a backup taken since"
         )
 
 
