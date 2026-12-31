@@ -27986,10 +27986,10 @@ class RemovalEffect(TypedDict, total=False):
 
 
 class CascadeCounts(TypedDict, total=False):
-    "Decisions of the namespace the cascade handled after their documents were removed."
+    "Decisions the cascade handled after their documents were removed, one per edge."
 
     retired: NotRequired[int]
-    deleted: NotRequired[int]
+    deleted: NotRequired[Optional[int]]
     kept: NotRequired[int]
 
 

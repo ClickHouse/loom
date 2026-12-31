@@ -33,6 +33,7 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.domain.decision_filters import edge_rows_sql
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import (
     DECIDABLE_STATUSES,
     ERASURE_CAUSE,
@@ -1249,69 +1250,92 @@ async def candidates(
 
 
 _COUNTED_STATES: Final = ("retired", "deleted", "kept")
-# The edges a cascade count takes where a row of the org may be hidden from a reader of the
-# namespace: those of a decision with a head at the edge's id, whatever its status (a
-# retired decision's head is its tombstone), that the request's label condition admits.
+# What a count that judges each decision by its head takes: a purged decision has none.
+_JUDGED_STATES: Final = ("retired", "kept")
+# The edges a judged count takes: those of a decision with a head at the edge's id,
+# whatever its status (a retired decision's head is its tombstone), that the request's
+# label condition admits, among the keys with an edge in a counted state, which the sort
+# key's `memory_key` prunes the heads to up to `_JUDGED_INDEX_KEYS` keys (`_JUDGED_CAP`).
+# The tombstone a move leaves under the other name (`labels.SUPERSEDED_TRACE`) carries no
+# label whatever label the moved row carries, so it admits nothing: the key lives on under
+# the name the move stored, judged there. The edges' prefix is spelled out beside their
+# table, which holds no label column, so its namespace term reads as the edges' own.
 _ADMITTED_HEADS: Final = f"""(memory_key, memory_id) IN (
-              SELECT memory_key, memory_id FROM loom.memory FINAL WHERE {_SERVED_PREFIX})"""
+              SELECT memory_key, memory_id FROM loom.memory FINAL
+              WHERE {_SERVED_PREFIX}
+                AND memory_key IN (SELECT memory_key FROM loom.decision_sources
+                                   WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                                     AND {EXTRACTOR_ROWS_SQL}
+                                     AND state IN {{states:Array(String)}})
+                AND NOT (tombstoned_at IS NOT NULL AND source_trace = {{moved:String}}))"""
+# The cascade's keys a judged count hands the primary index. A few prune the heads to
+# their granules; past this many the index set costs more than the heads it skips (at
+# 10,000 keys of 50,000 decisions: 50 MB and 0.2 s, against 5 MB and 0.05 s unpruned), and
+# the keys filter the heads unpruned.
+# not a setting: follows the cost of ClickHouse's index set, not a deployment's load
+_JUDGED_INDEX_KEYS: Final = 1_000
+_JUDGED_CAP: Final = (
+    f"\n        SETTINGS use_index_for_in_with_subqueries_max_values = {_JUDGED_INDEX_KEYS}"
+)
 
 
-async def _counted(org: str, namespace: str, params: dict[str, Any]) -> str:
-    """The term a cascade count adds to its edges of `namespace`, its values bound in
-    `params`. An edge holds no label column, and a decision's edges stay under its
-    namespace's name whichever name holds its row, so in an org that may hold a labelled
-    row, or under a scope whose condition reads a label column, an edge counts only where
-    the request's condition admits the head of its decision (`_ADMITTED_HEADS`). A purged
-    decision has no head left to judge, nor has an earlier incarnation's edge, so neither
-    counts there for any reader. Elsewhere no reader is left out of a row and every edge
-    counts as stored. The store figures are held back by the scope (`_held_scope`); a
-    request with no caller (a worker, auth off) reads the plain filter."""
+async def _counted(org: str, namespace: str, params: dict[str, Any]) -> tuple[str, bool]:
+    """The term a cascade count adds to its edges of `namespace`, and whether it counts the
+    edges of purged decisions, its values (`states` among them) bound in `params`. An edge
+    holds no label column, and a decision's edges stay under its namespace's name whichever
+    name holds its row, so in an org that may hold a labelled row, or under a scope whose
+    condition reads a label column, an edge counts only where the request's condition
+    admits the head of its decision (`_ADMITTED_HEADS`). A purged decision has no head left
+    to judge, nor has an earlier incarnation's edge, so neither counts there, and the
+    purged ones go uncounted rather than counted as none. Elsewhere no reader is left out
+    of a row and every edge counts as stored. The store figures are held back by the scope
+    (`_held_scope`); a request with no caller (a worker, auth off) reads the plain filter."""
     scope = await _held_scope(org, namespace)
     if not scope.reads_labels and not await label_scope.may_hold_labelled_rows(org):
-        return ""
-    return " AND " + label_scope.fill(_ADMITTED_HEADS, scope, params, table="loom.memory")
+        params["states"] = list(_COUNTED_STATES)
+        return "", True
+    params["states"], params["moved"] = list(_JUDGED_STATES), SUPERSEDED_TRACE
+    term = label_scope.fill(_ADMITTED_HEADS, scope, params, table="loom.memory")
+    return f" AND {term}", False
 
 
 async def cascade_counts(
     org: str, namespace: str, *, source_name: str | None = None, ch: _CHClient | None = None
-) -> dict[str, int]:
-    """state → edges of the namespace's decisions the cascade retired, deleted or kept, as
-    the request is served those decisions (`_counted`); with `source_name`, only those
-    citing that source's documents of the namespace."""
+) -> tuple[dict[str, int], bool]:
+    """(state → edges of the namespace's decisions the cascade retired, deleted or kept, as
+    the request is served those decisions, whether the edges of purged decisions were
+    counted: `_counted`); with `source_name`, only those citing that source's documents of
+    the namespace."""
     by_source = (
         " AND doc_namespace = {ns:String} AND source_name = {name:String}"
         if source_name is not None
         else ""
     )
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "name": source_name,
-        "states": list(_COUNTED_STATES),
-    }
-    counted = await _counted(org, namespace, params)
+    params: dict[str, Any] = {"org": org, "ns": namespace, "name": source_name}
+    counted, purged = await _counted(org, namespace, params)
     rows = await (ch or _default_client()).query_all(
         f"""SELECT state, count() AS n FROM loom.decision_sources FINAL
         WHERE {_PREFIX}{by_source} AND state IN {{states:Array(String)}}{counted}
         GROUP BY state
-        LIMIT 3""",
+        LIMIT 3{"" if purged else _JUDGED_CAP}""",
         params,
     )
-    return {str(r["state"]): int(r["n"]) for r in rows}
+    return {str(r["state"]): int(r["n"]) for r in rows}, purged
 
 
 async def cascade_by_sources(
     org: str, namespace: str, names: Sequence[str], *, ch: _CHClient | None = None
-) -> dict[str, dict[str, int]]:
-    """name → state → edges of the decisions the cascade retired, deleted or kept, citing
-    each named source's documents of the namespace, as `cascade_counts` counts them: one
-    statement for each list of names one parameter carries."""
+) -> tuple[dict[str, dict[str, int]], bool]:
+    """(name → state → edges of the decisions the cascade retired, deleted or kept, citing
+    each named source's documents of the namespace, whether the edges of purged decisions
+    were counted), as `cascade_counts` counts them: one statement for each list of names
+    one parameter carries; no statement and no scope for no name."""
     out: dict[str, dict[str, int]] = {}
     if not names:
-        return out
+        return out, True
     client = ch or _default_client()
-    base: dict[str, Any] = {"org": org, "ns": namespace, "states": list(_COUNTED_STATES)}
-    counted = await _counted(org, namespace, base)
+    base: dict[str, Any] = {"org": org, "ns": namespace}
+    counted, purged = await _counted(org, namespace, base)
     for part in ch_params.chunks(sorted(set(names))):
         rows = await client.query_all(
             f"""SELECT source_name, state, count() AS n FROM loom.decision_sources FINAL
@@ -1319,12 +1343,12 @@ async def cascade_by_sources(
               AND source_name IN {{names:Array(String)}}
               AND state IN {{states:Array(String)}}{counted}
             GROUP BY source_name, state
-            LIMIT {{limit:UInt32}}""",
-            {**base, "names": part, "limit": len(part) * len(_COUNTED_STATES)},
+            LIMIT {{limit:UInt32}}{"" if purged else _JUDGED_CAP}""",
+            {**base, "names": part, "limit": len(part) * len(base["states"])},
         )
         for r in rows:
             out.setdefault(str(r["source_name"]), {})[str(r["state"])] = int(r["n"])
-    return out
+    return out, purged
 
 
 async def source_decisions(

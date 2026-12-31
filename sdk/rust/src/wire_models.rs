@@ -70343,7 +70343,7 @@ pub struct CascadeCounts {
     #[serde(default = "default_cascade_counts_retired")]
     pub retired: Integer,
     #[serde(default = "default_cascade_counts_deleted")]
-    pub deleted: Integer,
+    pub deleted: Option<Integer>,
     #[serde(default = "default_cascade_counts_kept")]
     pub kept: Integer,
 }

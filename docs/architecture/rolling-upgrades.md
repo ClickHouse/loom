@@ -30278,15 +30278,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       mixed-version gate does not check this rule.
 
 1158. **The decision cascade's counts take an edge only where the caller is served its
-      decision** (no migration, no setting, no wire field, no stored form;
-      `decision_sources.cascade_counts`, `cascade_by_sources`, `source_decisions`,
+      decision** (no migration, no setting, no stored form; `CascadeCounts.deleted` may be
+      null; `decision_sources.cascade_counts`, `cascade_by_sources`, `source_decisions`,
       `kept_edges`). In an org that may hold a labelled row, or for a caller whose label
       condition reads a label column, N's `cascade` of the namespace report,
       `knowledge.source.list` and `knowledge.source.inspect` counts an edge only where
-      that condition admits its decision's head, so a decision stored in a shadow set the
-      caller does not read, one carrying a removal it does not hold, a purged decision and
-      an earlier incarnation's edge count nowhere, and `deleted` reads 0. N-1 counts every
-      edge of the namespace. While both serve, one caller can get either count. N also
+      that condition admits its decision's head, never the tombstone a move leaves, so a
+      decision a move stored in a shadow set the caller does not read, one carrying a
+      removal it does not hold and an earlier incarnation's edge count nowhere, and
+      `deleted` is null, since a purged decision has no head (`CascadeCounts.deleted` is
+      nullable). N-1 counts every edge of the namespace and answers `deleted` with a
+      number. While both serve, one caller can get either answer. N's dashboard shows a
+      null `deleted` as not counted; N-1's reads it as a number, so its decision line on
+      the source page and the namespace inspection fails to render an answer N gave in
+      such an org until the tab reloads onto N's build. N also
       holds back the store figures of a request that reads those counts, `decisions` or
       the curator's citing check under such a scope or in such an org, so its
       `Server-Timing` carries no `ch` part and its ledger row no `out_ch_*`; N-1 reports

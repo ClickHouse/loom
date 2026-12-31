@@ -12106,7 +12106,7 @@ fn default_knowledge_inspect_output_removal_effects() -> Vec<RemovalEffect> {
 fn default_cascade_counts_retired() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_cascade_counts_deleted() -> Integer {
+fn default_cascade_counts_deleted() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_cascade_counts_kept() -> Integer {

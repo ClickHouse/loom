@@ -5686,9 +5686,9 @@ def test_the_list_counts_each_source_s_cascade_in_one_read(
         asyncio.run(app.handle_knowledge_source_add(_add(name=name)))
     reads: list[list[str]] = []
 
-    async def cascade_by_sources(org: str, ns: str, names: Any, **_: Any) -> dict[str, Any]:
+    async def cascade_by_sources(org: str, ns: str, names: Any, **_: Any) -> Any:
         reads.append(list(names))
-        return {"calls": {"retired": 2, "deleted": 1}}
+        return {"calls": {"retired": 2, "deleted": 1}}, True
 
     monkeypatch.setattr(decision_sources, "cascade_by_sources", cascade_by_sources)
     listed = asyncio.run(

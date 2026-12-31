@@ -12854,7 +12854,7 @@ export interface RemovalEffect {
 
 export interface CascadeCounts {
   retired?: number;
-  deleted?: number;
+  deleted?: number | null;
   kept?: number;
 }
 
@@ -16490,7 +16490,7 @@ export interface KnowledgeSourceEntry {
   excluded_items?: Record<string, number>;
   /** The source's active exclusion rules with their values and notes; namespace admins only, null otherwise. */
   rules?: RuleOut[] | null;
-  /** Decisions mined from this source's documents that were retired, deleted for good or kept after their document was removed; null when the counts could not be… */
+  /** Decisions mined from this source's documents that were retired, deleted for good or kept after their document was removed, of those you are served (`deleted`… */
   cascade?: CascadeCounts | null;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin the lint findings on its description; null when it could not be read. */
   card?: SourceCardSummary | null;

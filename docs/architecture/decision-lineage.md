@@ -760,11 +760,17 @@ served decisions with a live edge to the source. An edge holds no label column a
 under the namespace's name whichever name holds its decision's row. So in an org that may
 hold a labelled row (`label_scope.may_hold_labelled_rows`), or for a caller whose label
 condition reads a label column, an edge counts only where the caller's condition admits
-the head of its decision at the edge's id, a tombstone included. A decision stored in a
-shadow set the caller does not read, or whose head carries a removal it does not hold,
-counts nowhere. A purged decision has no head left to judge, nor has an earlier
-incarnation's edge, so neither counts there for any reader, and `deleted` reads 0.
-Elsewhere no reader is left out of a row, and every edge counts as stored. These reads,
+the head of its decision at the edge's id, a tombstone included except the one a move
+leaves (`labels.SUPERSEDED_TRACE`). That tombstone carries no label whatever label the
+moved row carries; the key lives on under the name the move stored, whose head is judged
+there. A decision a move stored in a shadow set the caller does not read, or whose head
+carries a removal it does not hold, counts nowhere. An earlier incarnation's edge has no
+head to judge, and counts there for no reader. Nor has a purged decision, so `deleted` is
+null there: not counted, rather than counted as none. Only the heads of keys with an
+edge in a counted state are judged: up to 1,000 such keys prune the heads read by the sort
+key's `memory_key`, and more filter them unpruned, since past that the index set costs
+more than the heads it skips. Elsewhere no reader is left out of a row, and every edge
+counts as stored. These reads,
 and `kept_edges` behind the curator's citing check, judge the heads after their merge, so
 each holds the request's store figures back by the caller's scope
 (`request_work.withhold_store_parts_under`).

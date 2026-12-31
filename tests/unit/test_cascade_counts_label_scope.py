@@ -2,13 +2,15 @@
 which the namespace report's `cascade` and `knowledge.source.list`'s and
 `knowledge.source.inspect`'s `cascade` show, count an edge in an org that may hold a
 labelled row only where the caller's label condition admits the head of its decision. A
-decision stored in a shadow set the caller does not read, one whose head carries a removal
-the caller does not hold, and a purged one, whose row is gone, count nowhere, and the
-request's `Server-Timing` and ledger figures are those of a namespace without them. In an
-org that holds no labelled row no reader is left out of a row, and every edge counts as
-stored, with the figures kept. The edge store's other reads that judge decisions by the
-label condition (`source_decisions`, behind `knowledge.source.inspect`'s `decisions`, and
-`kept_edges`) hold the figures back too.
+decision a move stored in a shadow set the caller does not read (the move leaves a plain
+tombstone under the namespace, which admits nothing), one whose head carries a removal the
+caller does not hold, and an earlier incarnation's edge count nowhere. A purged decision,
+whose row is gone, has no head to judge: `deleted` is null there rather than a count of
+none. The request's `Server-Timing` and ledger figures are those of a namespace without
+the hidden decisions. In an org that holds no labelled row no reader is left out of a row,
+and every edge counts as stored, with the figures kept. The edge store's other reads that
+judge decisions by the label condition (`source_decisions`, behind
+`knowledge.source.inspect`'s `decisions`, and `kept_edges`) hold the figures back too.
 
 Real SQL over clickhouse-local (schema.sql); each statement folds the rows it read into
 the request, as the client folds a response's summary.
@@ -29,6 +31,7 @@ from server.core.naming import shadow_of
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.app import inspect as knowledge_inspect
 from server.memory.app import decision_lineage
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge
 from server.memory.store import decision_sources as store
 from server.observability.event_args import request_work_columns
@@ -47,7 +50,9 @@ CALLER = LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, unheld={NS: (LAPSED,)
 @dataclasses.dataclass(frozen=True)
 class _Decision:
     """A mined decision: its edge's state and source, and its head (`stored` None for a
-    purged decision, whose row is gone)."""
+    purged decision, whose row is gone; SHADOW for one a move stored there, which leaves
+    the namespace's version tombstoned with `SUPERSEDED_TRACE`). `head_id` names the id of
+    a later incarnation the key's head holds, which makes the edge an earlier one's."""
 
     key: str
     memory_id: str
@@ -57,6 +62,7 @@ class _Decision:
     label_set_id: int = 0
     removed: tuple[str, ...] = ()
     tombstoned: bool = False
+    head_id: str | None = None
 
 
 SERVED = (
@@ -66,6 +72,9 @@ SERVED = (
     _Decision("decision:mine", "00000000-0000-0000-0000-0000000000a3", "retired", "calls",
               stored=SHADOW, label_set_id=1, tombstoned=True),
     _Decision("decision:live", "00000000-0000-0000-0000-0000000000a4", "live", "calls"),
+    # An earlier incarnation's edge: the key was mined again under another id.
+    _Decision("decision:again", "00000000-0000-0000-0000-0000000000a5", "retired", "calls",
+              head_id="00000000-0000-0000-0000-0000000000a6"),
 )  # fmt: skip
 HIDDEN = (
     _Decision("decision:shadowed", "00000000-0000-0000-0000-0000000000b1", "kept", "decks",
@@ -116,21 +125,45 @@ def _edge(d: _Decision) -> LineageEdge:
     )
 
 
+async def _head(ch: _CountedCH, d: _Decision, namespace: str, version: int, **over: Any) -> None:
+    row: dict[str, Any] = {
+        "org": ORG,
+        "namespace": namespace,
+        "agent": EXTRACTOR_AGENT,
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": d.key,
+        "memory_id": d.head_id or d.memory_id,
+        "memory_type": "decision",
+        "value": "x",
+        "version": version,
+        "status": "active",
+        "tombstoned_at": "2026-01-02 00:00:00" if d.tombstoned else None,
+        "source_trace": "",
+        "label_set_id": d.label_set_id,
+        "input_namespaces": [NS] if d.label_set_id else [],
+        "reach_removed": list(d.removed),
+    }
+    await ch.insert("loom.memory", [row | over])
+
+
 async def _world(tmp_path: Path, decisions: tuple[_Decision, ...]) -> _CountedCH:
     ch = _CountedCH(tmp_path, ddl("decision_sources"), ddl("memory"))
     for d in decisions:
         await ch.insert(store.TABLE, [store._row(_edge(d), 1)])
-        if d.stored is None:
-            continue
-        gone = "now()" if d.tombstoned else "NULL"
-        await ch.execute(
-            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-            " memory_id, memory_type, value, version, status, tombstoned_at, label_set_id,"
-            " input_namespaces, reach_removed) VALUES"
-            f" ('{ORG}', '{d.stored}', '{EXTRACTOR_AGENT}', '-', '-', '{d.key}',"
-            f" '{d.memory_id}', 'decision', 'x', 1, 'active', {gone}, {d.label_set_id},"
-            f" {[NS] if d.label_set_id else []}, {list(d.removed)})"
-        )
+        if d.stored == SHADOW:
+            # The move: the namespace's plain version, then its tombstone at the same id,
+            # beside the labelled row in the shadow.
+            plain: dict[str, Any] = {
+                "tombstoned_at": None,
+                "label_set_id": 0,
+                "input_namespaces": [],
+            }
+            await _head(ch, d, NS, 1, **plain)
+            gone = {"tombstoned_at": "2026-01-01 00:00:00", "source_trace": SUPERSEDED_TRACE}
+            await _head(ch, d, NS, 2, **(plain | gone))
+        if d.stored is not None:
+            await _head(ch, d, d.stored, 2)
     return ch
 
 
@@ -200,24 +233,28 @@ async def test_a_decision_the_caller_is_not_served_counts_nowhere_and_moves_no_f
     labels: Callable[[LabelScope, bool], None],
     name: str,
 ) -> None:
-    """Fails when an edge of a decision stored in a shadow set the caller does not read,
-    of one whose head carries a removal the caller does not hold, or of a purged one is
-    counted, or when the request keeps its store figures, which grow with those rows: the
-    answer, `Server-Timing` and the ledger row are the same with and without them."""
+    """Fails when an edge of a decision a move stored in a shadow set the caller does not
+    read, of one whose head carries a removal the caller does not hold, of a purged one or
+    an earlier incarnation's is counted, when `deleted` answers a count, or when the
+    request keeps its store figures, which grow with those rows: the answer,
+    `Server-Timing` and the ledger row are the same with and without them."""
     labels(CALLER, True)
     alone = await _in(tmp_path, monkeypatch, "alone", READS[name])
     beside = await _in(tmp_path, monkeypatch, "hidden", READS[name])
     assert beside == alone
     assert alone[1:] == ("app;dur=5", {})
-    counts = {
-        "namespace report": CascadeCounts(retired=2, kept=1),
-        "source inspect": decision_lineage.CascadeTally(retired=2, kept=1),
-        "source list": {
-            "calls": decision_lineage.CascadeTally(retired=2, kept=1),
-            "decks": decision_lineage.CascadeTally(),
-        },
-    }
-    assert alone[0] == counts[name]
+    assert alone[0] == _judged(name, retired=2, kept=1)
+
+
+def _judged(name: str, *, retired: int, kept: int, decks: int = 0) -> Any:
+    """What `name` answers where the counts judge each decision by its head: `deleted`
+    uncounted, `decks` its kept decisions."""
+    calls = decision_lineage.CascadeTally(retired=retired, deleted=None, kept=kept)
+    if name == "namespace report":
+        return CascadeCounts(retired=retired, deleted=None, kept=kept + decks)
+    if name == "source inspect":
+        return calls
+    return {"calls": calls, "decks": decision_lineage.CascadeTally(deleted=None, kept=decks)}
 
 
 @pytest.mark.parametrize("name", sorted(JUDGED))
@@ -237,19 +274,38 @@ async def test_the_other_judged_reads_hold_their_figures_back(
     assert beside == alone == (served, "app;dur=5", {})
 
 
+@pytest.mark.parametrize("name", sorted(READS))
 async def test_a_reader_of_the_set_counts_its_decision(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, labels: Callable[[LabelScope, bool], None]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    labels: Callable[[LabelScope, bool], None],
+    name: str,
 ) -> None:
     """Fails when the head of a decision stored in a shadow set the caller reads, or one
-    whose removal the caller holds, does not admit its edge. A purged decision has no head
-    to judge and counts for no reader where the org may hold a labelled row."""
+    whose removal the caller holds, does not admit its edge. A purged decision and an
+    earlier incarnation's edge have no head to judge, for this reader too."""
     labels(LabelScope(targets=(NS,), shadows={SHADOW: (1, 2)}), True)
-    answer, timing, _ = await _in(tmp_path, monkeypatch, "hidden", READS["source list"])
-    assert answer == {
-        "calls": decision_lineage.CascadeTally(retired=3, kept=1),
-        "decks": decision_lineage.CascadeTally(kept=1),
-    }
+    answer, timing, _ = await _in(tmp_path, monkeypatch, "hidden", READS[name])
+    assert answer == _judged(name, retired=3, kept=1, decks=1)
     assert timing == "app;dur=5"
+
+
+@pytest.mark.parametrize("name", sorted(READS))
+async def test_a_plain_reader_where_labels_may_be_counts_the_namespace_s_own_heads(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    labels: Callable[[LabelScope, bool], None],
+    name: str,
+) -> None:
+    """Fails when a caller whose condition reads no label column, in an org that may hold
+    a labelled row, counts as stored: a decision moved into the shadow counts for it by
+    the plain tombstone its move left, and a purged one, with no head to judge, as a
+    count. It reads the namespace's own heads, the one carrying a removal included, as no
+    removal lapsed for it, and holds its figures back."""
+    labels(LabelScope(targets=(NS,)), True)
+    answer, timing, ledger = await _in(tmp_path, monkeypatch, "hidden", READS[name])
+    assert answer == _judged(name, retired=2, kept=1)
+    assert (timing, ledger) == ("app;dur=5", {})
 
 
 @pytest.mark.parametrize("name", sorted(READS))
@@ -260,17 +316,18 @@ async def test_an_org_that_holds_no_labelled_row_counts_every_edge_and_keeps_its
     name: str,
 ) -> None:
     """Fails when the counts of an org whose every reader reads every row leave an edge
-    out, a purged decision's included, or when its request loses its store figures."""
+    out, a purged decision's or an earlier incarnation's included, or when its request
+    loses its store figures."""
     labels(LabelScope(targets=(NS,)), False)
     world = tuple(d for d in SERVED + HIDDEN if d.stored != SHADOW and not d.removed)
     ch = await _world(tmp_path, world)
     monkeypatch.setattr(store, "_default_client", lambda: ch)
     answer, timing, ledger = await _figures(READS[name])
     counts = {
-        "namespace report": CascadeCounts(retired=1, deleted=1, kept=1),
-        "source inspect": decision_lineage.CascadeTally(retired=1, deleted=1, kept=1),
+        "namespace report": CascadeCounts(retired=2, deleted=1, kept=1),
+        "source inspect": decision_lineage.CascadeTally(retired=2, deleted=1, kept=1),
         "source list": {
-            "calls": decision_lineage.CascadeTally(retired=1, deleted=1, kept=1),
+            "calls": decision_lineage.CascadeTally(retired=2, deleted=1, kept=1),
             "decks": decision_lineage.CascadeTally(),
         },
     }

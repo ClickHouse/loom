@@ -120,11 +120,14 @@ export function retireEffects(decisions: Effects | undefined): string {
   }.`;
 }
 
-/** "Decisions after removals: 3 retired · 1 deleted for good · 2 kept by a person"; '' when
- *  every count is zero or none was sent. */
+/** "Decisions after removals: 3 retired · 1 deleted for good · 2 kept by a person", with
+ *  "deleted for good not counted" when the server did not count them (never shown as 0);
+ *  '' when every count is zero or uncounted, or none was sent. */
 export function cascadeLine(c: CascadeCounts | null | undefined): string {
-  if (!c || (c.retired === 0 && c.deleted === 0 && c.kept === 0)) return "";
-  return `Decisions after removals: ${c.retired.toLocaleString()} retired · ${c.deleted.toLocaleString()} deleted for good · ${c.kept.toLocaleString()} kept by a person`;
+  if (!c || (c.retired === 0 && !c.deleted && c.kept === 0)) return "";
+  const deleted =
+    c.deleted === null ? "deleted for good not counted" : `${c.deleted.toLocaleString()} deleted for good`;
+  return `Decisions after removals: ${c.retired.toLocaleString()} retired · ${deleted} · ${c.kept.toLocaleString()} kept by a person`;
 }
 
 /** What a restore brings back of a deleted document's decisions, beside its Restore: "· 4

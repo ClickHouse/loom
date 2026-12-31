@@ -405,10 +405,12 @@ async def _live_elsewhere(
 
 @dataclass(frozen=True, slots=True)
 class CascadeTally:
-    """Decisions the cascade retired, deleted or kept after their document was removed."""
+    """Decisions the cascade retired, deleted or kept after their document was removed;
+    `deleted` None where the counts judge each decision by its head, which a purged one no
+    longer has (`store.cascade_counts`)."""
 
     retired: int = 0
-    deleted: int = 0
+    deleted: int | None = 0
     kept: int = 0
 
 
@@ -432,32 +434,32 @@ class RestorableCounts:
     ids: tuple[str, ...] = ()
 
 
-def _tally(counts: Mapping[str, int]) -> CascadeTally:
+def _tally(counts: Mapping[str, int], purged: bool) -> CascadeTally:
     return CascadeTally(
         retired=counts.get("retired", 0),
-        deleted=counts.get("deleted", 0),
+        deleted=counts.get("deleted", 0) if purged else None,
         kept=counts.get("kept", 0),
     )
 
 
 async def cascade_counts(org: str, namespace: str) -> CascadeTally:
     """Extractor decisions of `namespace` retired, deleted or kept, from their edges (one
-    per edge)."""
-    return _tally(await store.cascade_counts(org, namespace))
+    per edge), as the caller is served them."""
+    return _tally(*await store.cascade_counts(org, namespace))
 
 
 async def cascade_by_source(org: str, namespace: str, source_name: str) -> CascadeTally:
     """The same, for edges to that source's documents in `namespace`."""
-    return _tally(await store.cascade_counts(org, namespace, source_name=source_name))
+    return _tally(*await store.cascade_counts(org, namespace, source_name=source_name))
 
 
 async def cascade_by_sources(
     org: str, namespace: str, names: Sequence[str]
 ) -> dict[str, CascadeTally]:
-    """`cascade_by_source` for several sources at once; a name with no edge answers
-    CascadeTally()."""
-    found = await store.cascade_by_sources(org, namespace, names)
-    return {name: _tally(found.get(name, {})) for name in names}
+    """`cascade_by_source` for several sources at once; a name with no edge counted
+    answers zeros, with `deleted` None where purged decisions go uncounted."""
+    found, purged = await store.cascade_by_sources(org, namespace, names)
+    return {name: _tally(found.get(name, {}), purged) for name in names}
 
 
 async def source_decisions(org: str, namespace: str, source_name: str) -> SourceTally:
