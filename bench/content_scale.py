@@ -554,15 +554,18 @@ def _refused(args: argparse.Namespace) -> str | None:
     why = gates.hosted_refusal(rung, endpoints, args.approve_spend)
     if why is None and rung.name == "H3":
         why = generator_refusal(args)
+    if why is None and rung.hosted and rung.name not in gates.LEGS:
+        why = f"rung {rung.name}'s legs are not in this harness yet"
+    if why is None and not rung.hosted and not args.rig:
+        why = "rung L draws its corpus from the generator a rig calibrated: --rig"
+    # The build's capabilities refuse before a hosted run's own checks, which read its
+    # corpus whole.
+    why = why or gates.refusal(rung)
     if why is None and rung.hosted:
-        if rung.name not in gates.LEGS:
-            return f"rung {rung.name}'s legs are not in this harness yet"
         from bench import content_scale_hosted
 
         why = content_scale_hosted.refusal(args)
-    if why is None and not rung.hosted and not args.rig:
-        why = "rung L draws its corpus from the generator a rig calibrated: --rig"
-    return why or gates.refusal(rung)
+    return why
 
 
 def saver(path: Path) -> Callable[[dict[str, Any]], None]:

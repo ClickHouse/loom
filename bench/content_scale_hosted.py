@@ -148,8 +148,9 @@ REPLICAS_POLL_S = 5.0
 # fixed count, which it reads whole.
 GRANTED = (DIRECTORY, PROPORTIONAL)
 WHOLE_READ = tuple(ns for ns in load.NAMESPACES if ns not in GRANTED)
-# The directory namespace's first groups, whose documents are counted by directory: a sample
-# as uniform as the digest that deals directories to groups (`directory_deal`).
+# How many of the directory namespace's groups have their documents counted by directory:
+# the first to take a document, so a namespace of a few large directories is recorded too
+# (`directory_deal`).
 DEAL_SAMPLE = 4096
 FAILED_PAUSE_S = 1.0  # a neighbour's wait after a failed search
 NEIGHBOUR_POLL_S = 0.5  # how often the victim checks its neighbours have started
@@ -207,16 +208,8 @@ def refusal(args: argparse.Namespace) -> str | None:
         return why
     if not args.hourly_usd:
         return "its spend is logged at the services' price: --hourly-usd"
-    if args.corpus == "real":
-        if not args.texts:
-            return "a real corpus is read from --texts"
-        # The load deals the directory namespace for every leg, by each document's path: one
-        # with none, read here, refuses the run rather than stopping its load partway.
-        try:
-            for _ in texts(Path(args.texts)):
-                pass
-        except (OSError, ValueError) as e:
-            return str(e)
+    if args.corpus == "real" and not args.texts:
+        return "a real corpus is read from --texts"
     if args.corpus == "generator":
         if not args.rig:
             return "the generator runs at the spec the rig calibrated: --rig"
@@ -230,6 +223,15 @@ def refusal(args: argparse.Namespace) -> str | None:
             return "the generator is load: at H1 it runs the growth leg alone (--leg growth)"
     if "filtered" in legs(args) and model_of(args).narrowest_draws is None:
         return "the filtered leg draws rung L's count at f = 0.001 from the model file: --model"
+    # Last, as it reads the whole corpus. The load deals the directory namespace for every
+    # leg, by each document's path: a line it cannot read refuses the run here rather than
+    # stopping its load partway.
+    if args.corpus == "real":
+        try:
+            for _ in texts(Path(args.texts)):
+                pass
+        except (OSError, ValueError) as e:
+            return str(e)
     return None
 
 
@@ -308,11 +310,19 @@ def generator_source(spec: corpus.Spec, total: int, count: int, batch: int) -> S
 
 def texts(path: Path) -> Iterator[tuple[int, str, str]]:
     """Each document of a JSONL file with its line's index and the directory of its path,
-    those with no text left out. ValueError at a document that names no path: the directory
-    layout deals it by that directory."""
+    blank lines and documents with no text left out. ValueError at a line that is not a
+    JSON object, or a document that names no path: the directory layout deals it by that
+    directory."""
     with path.open() as f:
         for i, line in enumerate(f):
-            row = json.loads(line)
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as e:
+                raise ValueError(f"{path}, line {i + 1}: not a JSON object") from e
+            if not isinstance(row, dict):
+                raise ValueError(f"{path}, line {i + 1}: not a JSON object")
             text = str(row.get("text") or "")
             if not text.strip():
                 continue
@@ -413,8 +423,8 @@ class Run:
     # as loaded; and its rows that landed.
     group_rows: dict[str, Counter[int]] = field(default_factory=lambda: defaultdict(Counter))
     wide_rows: Counter[str] = field(default_factory=Counter)
-    # The directory namespace's documents by directory, in each of its first `DEAL_SAMPLE`
-    # groups.
+    # The directory namespace's documents by directory, in each of the first `DEAL_SAMPLE`
+    # of its groups to take a document.
     directories: dict[int, Counter[str | None]] = field(
         default_factory=lambda: defaultdict(Counter)
     )
@@ -685,7 +695,9 @@ async def load_corpus(
                     run.wide_rows[ns] += len(d.texts)
                 else:
                     run.group_rows[ns][g] += len(d.texts)
-                    if ns == DIRECTORY and g < DEAL_SAMPLE:
+                    if ns == DIRECTORY and (
+                        g in run.directories or len(run.directories) < DEAL_SAMPLE
+                    ):
                         run.directories[g][d.directory] += 1
         run.chunks = done.chunks
         await mirror(run, docs[:copies])
@@ -825,10 +837,11 @@ def reader_scope(entry: content_directory.Entry, groups: Sequence[int]) -> Acces
 
 
 def directory_deal(run: Run) -> dict[str, float]:
-    """How far the directory namespace's groups follow topic, over its first `DEAL_SAMPLE`
-    groups: its documents a directory, its directories a group, and the share of a group's
-    documents its largest directory holds. A group of one directory follows topic as far as
-    the directory does; one of many single-document directories is near the index deal's."""
+    """How far the directory namespace's groups follow topic, over the first `DEAL_SAMPLE`
+    of them to take a document: its documents a directory, its directories a group, and the
+    share of a group's documents its largest directory holds. A group of one directory
+    follows topic as far as the directory does; one of many single-document directories is
+    near the index deal's."""
     groups = [found for found in run.directories.values() if found]
     documents = sum(sum(found.values()) for found in groups)
     if not documents:

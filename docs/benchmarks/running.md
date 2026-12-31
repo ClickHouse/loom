@@ -2526,11 +2526,12 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   of each directory, so where most directories hold a few files, as in code, a group
   gathers several directories and the deal comes near the index deal. The filtered leg
   records how far it went. The load deals the directory namespace for every leg, so `run`
-  first reads every document of `--texts` and refuses a file with one that names no path,
-  rather than stopping the load partway: a pass of one core over the file, an hour or more
-  at rung `H2`'s 10^9 documents. The load writes `--in-flight` batches at once, each
-  batch's namespaces at once, and embeds the next batches while those write, in
-  `--embed-concurrency` calls a batch.
+  reads every line of `--texts` and refuses a file at a line that is not a JSON object or a
+  document that names no path, rather than stopping the load partway. Blank lines are
+  skipped. The read is a pass of one core over the file, an hour or more at rung `H2`'s
+  10^9 documents, so it comes after every other refusal. The load writes `--in-flight`
+  batches at once, each batch's namespaces at once, and embeds the next batches while those
+  write, in `--embed-concurrency` calls a batch.
 - `growth`: as the first namespace passes each checkpoint (`--checkpoints`, 10^5 to 10^8
   rows by default), and once more when the whole corpus is in, the load's writes drain, the
   slice is trained on the rows it holds, as the rig trains its lists at each size, and its
@@ -2560,14 +2561,14 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   draw's readable share as the server counts it, and the rows its records scan for recall
   0.95. A share that no grant of whole groups reaches is recorded as such and the leg goes
   on; each share's draws are saved as they are measured. Beside them it records how far
-  the directory deal follows topic, over its first 4,096 groups: documents a directory,
-  directories a group, and the share of a group's documents its largest directory holds,
-  which the judge shows beside the cells. The judge holds every cell of each deal to the
-  same lines: a grant that reaches f, enough draws, each draw's share within 5% of f, and
-  the mean rows at most 25% over the model's. The rows feed upper limits, the price,
-  latency and the narrow reader's budget, so a mean more than 25% under the model's passes
-  and says the model is pessimistic there. A miss of the directory deal amends the design
-  before the next hosted run; no probe count is chosen from its result.
+  the directory deal follows topic, over the first 4,096 groups to take a document:
+  documents a directory, directories a group, and the share of a group's documents its
+  largest directory holds, which the judge shows beside the cells. The judge holds every
+  cell of each deal to the same lines: a grant that reaches f, enough draws, each draw's
+  share within 5% of f, and the mean rows at most 25% over the model's. The rows feed upper
+  limits, the price, latency and the narrow reader's budget, so a mean more than 25% under
+  the model's passes and says the model is pessimistic there. A miss of the directory deal
+  amends the design before the next hosted run; no probe count is chosen from its result.
 - `latency`: whole-org searches at 1 to 32 candidate threads; each keyed round's GETs and
   times with the shards' caches dropped and warm, read from every replica's query log by
   the tables each statement reads; a replica's GET rate over rounds of cold searches as
