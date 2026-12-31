@@ -235,6 +235,26 @@ async def test_the_key_counts_the_links_of_its_live_memories(
     assert await _evidence_count(monkeypatch, RecordedCH(*TABLES, *rows)) == links
 
 
+@pytest.mark.parametrize("merged", [False, True])
+async def test_a_link_written_again_after_its_tombstone_counts_before_and_after_a_merge(
+    monkeypatch: pytest.MonkeyPatch, merged: bool
+) -> None:
+    """A link of alice's row is tombstoned and then written again to the same turn in a later
+    second: its latest row is live, and the key counts it beside the row's two other links,
+    as the merged table holds it. Fails when a link is judged by its latest tombstone rather
+    than its latest row, which drops it until a merge."""
+    _labels(monkeypatch)
+    merge = ("OPTIMIZE TABLE loom.memory_belief_sources FINAL",) if merged else ()
+    ch = RecordedCH(
+        *TABLES,
+        *LINKED,
+        _link(NS, "home", HOME, 7, tombstoned=True),
+        _link(NS, "home", HOME, 7, created="2024-10-03 08:00:00"),
+        *merge,
+    )
+    assert await _evidence_count(monkeypatch, ch) == 3
+
+
 # Two people keep a version of dave's row of `home`, each under a set of their own: dave's
 # own is stored in the shadow under the row's identity and keeps its id, and erin's is filed
 # under her own user. Each version has a link of its own.

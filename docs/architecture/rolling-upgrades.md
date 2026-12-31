@@ -29877,10 +29877,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       judges it. N-1 counts every live link stored at the namespace and key: those of a
       row that carries a removal the caller does not hold, of a deleted memory, of a memory
       whose head a revision under a set the caller does not read moved to the shadow, and
-      of the memory an identity held before its key was set again after a delete; and it
-      counts none stored in the shadow. While both serve, one `memory.backlinks` can answer
-      a larger `evidence_count` from N-1 where the key holds such a row, and a larger one
-      from N where the caller reads a labelled row or a kept version of the key. N also
+      of the memory an identity held before its key was set again after a delete; it
+      counts none stored in the shadow; and it reads a link written again in a later
+      second than its tombstone as deleted until a merge drops the tombstone, since its
+      `argMax(tombstoned_at, created_at)` skips the later row's NULL. While both serve, one
+      `memory.backlinks` can answer a larger `evidence_count` from N-1 where the key holds
+      such a row, and a larger one from N where the caller reads a labelled row or a kept
+      version of the key or a link of it was written again after its tombstone. N also
       holds the request's store figures back for this read by its scope, as rule 1142
       holds them for the key check. The count writes nothing, so a rollback needs no step,
       and no operator step is needed. `tests/unit/test_backlinks_evidence_count.py` and

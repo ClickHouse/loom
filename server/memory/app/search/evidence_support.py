@@ -46,17 +46,26 @@ def _served_sql(
                     ARRAY JOIN [name[1], {target_sql("name[1]")}] AS link_name{where}"""
 
 
-def _count_sql(served: Sequence[str]) -> str:
+# How each link's memory is tested against `served`: a scan of the array, for a page of
+# hits, whose array holds a few entries per hit; or a set built once, for every identity of
+# a key, whose array grows with them, so a scan, one pass over the array per link, grows
+# with the square of the identities.
+_SCANNED = "has(served, (namespace, memory_key, link_memory))"
+_SET = "(namespace, memory_key, link_memory) IN (SELECT arrayJoin(served))"
+
+
+def _count_sql(served: Sequence[str], member: str = _SCANNED) -> str:
     """The count of the live links of the memories `served` selects as `(link_name,
-    memory_key, mid)`, the statements of `served` joined. A key repeats across writers and
-    versions and the link table has no identity or label column, so a link is followed by
-    the memory's id, and a link of another row of a key counts for no memory `served` does
-    not select. The link table keeps one row per key and turn, so each link is judged by its
-    latest row, as a merge keeps it: the memory that row names, and whether that row is a
-    tombstone, which ends the link, read over the flag since `argMax` skips NULLs.
-    `created_at` is whole seconds, and a tie goes to the tombstone, which a merge keeps when
-    it is written last: `stamp` orders by `created_at` and then the flag in one integer,
-    since a tuple key nearly doubles the aggregation's memory on a key many rows link."""
+    memory_key, mid)`, the statements of `served` joined, each link's memory tested by
+    `member`. A key repeats across writers and versions and the link table has no identity
+    or label column, so a link is followed by the memory's id, and a link of another row of
+    a key counts for no memory `served` does not select. The link table keeps one row per
+    key and turn, so each link is judged by its latest row, as a merge keeps it: the memory
+    that row names, and whether that row is a tombstone, which ends the link, read over the
+    flag since `argMax` skips NULLs. `created_at` is whole seconds, and a tie goes to the
+    tombstone, which a merge keeps when it is written last: `stamp` orders by `created_at`
+    and then the flag in one integer, since a tuple key nearly doubles the aggregation's
+    memory on a key many rows link."""
     return f"""
         WITH (
             SELECT groupUniqArray((link_name, memory_key, mid))
@@ -76,7 +85,7 @@ def _count_sql(served: Sequence[str]) -> str:
                 SELECT arrayJoin(arrayMap(link -> (link.1, link.2), served))
               )
             GROUP BY namespace, memory_key, evidence_id
-            HAVING NOT deleted AND has(served, (namespace, memory_key, link_memory))
+            HAVING NOT deleted AND {member}
         )
     """
 
@@ -111,8 +120,9 @@ def _key_support_sql(term: MemoryTerm, in_scope: str) -> str:
     which a delete and a revision under a label leave (`memories_sql`'s `live`). A shadow
     memory's links are read under the shadow and the target (`_served_sql`), where the
     earlier versions of a memory revised under a label keep theirs. The statement is
-    filled by `fill_terms`."""
-    return _count_sql([_served_sql([term], in_scope, live=True)])
+    filled by `fill_terms`. Every identity of the key is served, so the links' memories
+    are tested against a set (`_SET`)."""
+    return _count_sql([_served_sql([term], in_scope, live=True)], _SET)
 
 
 async def _evidence_support_count(input: MemorySearchInput, hits: Sequence[Any]) -> int:
