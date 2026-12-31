@@ -32212,7 +32212,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_correction_list_work.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1224. **A narrowing reads a writer's own edit before a mirror removal or its own copy's
+1226. **A narrowing reads a writer's own edit before a mirror removal or its own copy's
       wait gives the reason** (no migration, no setting, no wire field; no stored row
       changes shape; `decision_narrowing._narrow_one`). N reads the edit first and leaves
       a decision whose split would lose it `edited`. Only one with no such edit is left
