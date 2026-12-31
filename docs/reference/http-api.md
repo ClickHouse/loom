@@ -584,6 +584,8 @@ Loom omits the database details from `Server-Timing` if the request:
   outside a private check;
 - clears a row's namespace on a miss, as `memory.get_by_id` does;
 - calls `audit.list` with filters that allow `memory.sensitive_read`;
+- calls `memory.change_requests`, `namespace.worklist`, `memory.change_request_decide` or
+  `memory.suggest_change`, which read asks the caller may not be shown;
 - calls `memory.list` with `instruction_state`, `memory.instructions_sync` or
   `memory.instructions_plan`;
 - calls `memory.delete_version` on a key that moved on after the caller's read, whose
