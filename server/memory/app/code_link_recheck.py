@@ -33,7 +33,7 @@ from server.memory.app import code_links as links
 from server.memory.app.code_link_reads import SERVED, memory_inputs
 from server.memory.domain import code_change, fix_record
 from server.memory.store import code_links as store
-from server.memory.store.code_links import LinkRow, PendingLink
+from server.memory.store.code_links import LinkedMemory, LinkRow, PendingLink
 from server.memory.store.key_write_lock import LeaseBusy
 from server.settings import settings
 
@@ -247,22 +247,25 @@ async def _recheck_pending(
 
 async def _file_links_beside(org: str, cns: str, moves: list[Move[LinkRow]]) -> list[Move[LinkRow]]:
     """The drops of the file links beside the definitions `moves` link: a memory's link
-    to a file goes once it has one to a definition in that file."""
-    at = {(m.row["memory_id"], m.link.path) for m in moves if m.link and m.link.qualified_name}
+    to a file goes once it has one to a definition in that file. Another row of the id
+    keeps its own."""
+    at = {
+        (store.linked_memory(m.row), m.link.path) for m in moves if m.link and m.link.qualified_name
+    }
     if not at:
         return []
-    rows = await store.for_memories(org, sorted({mid for mid, _ in at}))
+    rows = await store.for_memories(org, sorted({memory[-1] for memory, _ in at}))
     return [
         Move(a, None)
         for a in rows
         if a["code_namespace"] == cns
         and not a["qualified_name"]
-        and (a["memory_id"], a["path"]) in at
+        and (store.linked_memory(a), a["path"]) in at
     ]
 
 
 def _pending_definitions(
-    rows: list[PendingLink], defs: list[Definition], named: dict[str, list[str]]
+    rows: list[PendingLink], defs: list[Definition], named: dict[LinkedMemory, list[str]]
 ) -> list[Definition | None]:
     by_name: dict[str, list[Definition]] = defaultdict(list)
     for definition in defs:
@@ -272,7 +275,10 @@ def _pending_definitions(
     def choose(mention: str, files: tuple[str, ...]) -> Definition | None:
         return resolve(mention, by_name.get(bare_name(mention), []), files)
 
-    return [choose(row["qualified_name"], tuple(named.get(row["memory_id"]) or ())) for row in rows]
+    return [
+        choose(row["qualified_name"], tuple(named.get(store.linked_memory(row)) or ()))
+        for row in rows
+    ]
 
 
 async def _resolve_pending(
@@ -305,14 +311,16 @@ async def _resolve_pending(
         return []
     wanted = sorted({bare_name(r["qualified_name"]) for r in names})
     defs = await code.candidates(org, cns, names=wanted)
-    # the files each memory names pick between namesakes, as when it was first linked
+    # the files each memory names pick between namesakes, as when it was first linked; each
+    # waiting name is of the row of its own identity and id
     heads = {
-        h["mid"]: h for h in await store.memory_heads(org, sorted({r["memory_id"] for r in names}))
+        store.head_memory(h): h
+        for h in await store.memory_heads(org, sorted({r["memory_id"] for r in names}))
     }
-    named = {mid: [str(f) for f in h.get("files") or []] for mid, h in heads.items()}
+    named = {m: [str(f) for f in h.get("files") or []] for m, h in heads.items()}
     held = {
-        mid: fix_record.waiting_names(h.get("tags") or [], link_pass.text_of(h["value"]))
-        for mid, h in heads.items()
+        m: fix_record.waiting_names(h.get("tags") or [], link_pass.text_of(h["value"]))
+        for m, h in heads.items()
     }
     # A common name can have thousands of definitions. Keep the pure matching
     # work off the event loop so lease renewal can run even during a large page.
@@ -324,13 +332,17 @@ async def _resolve_pending(
         except code.ParseFailed:
             continue  # Keep the row pending for the next scan.
         read.append((r, here, target is None))
-    back = [(r, here) for r, here, _ in read if r["qualified_name"] in held.get(r["memory_id"], ())]
+    back = [
+        (r, here)
+        for r, here, _ in read
+        if r["qualified_name"] in held.get(store.linked_memory(r), ())
+    ]
     before, now = await _shown(org, cns, head, files, back, heads, held)
     moves: list[Move[LinkRow]] = []
     unnamed: list[PendingLink] = []
     for r, here, no_target in read:
-        held_back = r["qualified_name"] in held.get(r["memory_id"], ())
-        if held_back and r["memory_id"] not in before | now:
+        held_back = r["qualified_name"] in held.get(store.linked_memory(r), ())
+        if held_back and store.linked_memory(r) not in before | now:
             continue  # trunk still has the code from before the record's change
         if here is not None:
             moves.append(anchor_follow.anchored(r, here, head))
@@ -351,9 +363,9 @@ async def _shown(
     head: str,
     files: RepoReads,
     back: list[tuple[PendingLink, Definition | None]],
-    heads: dict[str, dict[str, Any]],
-    held: dict[str, frozenset[str]],
-) -> tuple[set[str], set[str]]:
+    heads: dict[LinkedMemory, dict[str, Any]],
+    held: dict[LinkedMemory, frozenset[str]],
+) -> tuple[set[LinkedMemory], set[LinkedMemory]]:
     """The fix records, among those of the held-back names `back` (each with its
     definition at the head), whose change trunk has shown: (before this pass, at this
     head). Before: one of the record's names is linked already (`links.change_shown`).
@@ -362,25 +374,28 @@ async def _shown(
     (`links.holds_change`). The change is one event for the record: a name of it whose
     own text did not change, or that the session's commit did not touch, is linked at
     the same head, never at a later unrelated edit."""
-    ids = sorted({r["memory_id"] for r, _ in back})
-    existing: dict[str, list[LinkRow]] = defaultdict(list)
-    for a in await store.for_memories(org, ids):
-        if a["code_namespace"] == cns:
-            existing[a["memory_id"]].append(a)
-    before = {mid for mid in ids if links.change_shown(held[mid], existing[mid])}
-    now: set[str] = set()
+    memories = sorted({store.linked_memory(r) for r, _ in back})
+    existing = store.by_memory(
+        [
+            a
+            for a in await store.for_memories(org, sorted({m[-1] for m in memories}))
+            if a["code_namespace"] == cns
+        ]
+    )
+    before = {m for m in memories if links.change_shown(held[m], existing.get(m, []))}
+    now: set[LinkedMemory] = set()
     for r, here in back:
-        mid = r["memory_id"]
-        if mid in before or mid in now or here is None:
+        m = store.linked_memory(r)
+        if m in before or m in now or here is None:
             continue
         try:
             if not await _as_first_read(files, r, here):
-                now.add(mid)
+                now.add(m)
         except code.ParseFailed:
             continue  # the text it was first read against is not read: it waits on
-    for mid in ids:
-        if mid not in before | now and await links.holds_change(org, cns, head, heads[mid]):
-            now.add(mid)
+    for m in memories:
+        if m not in before | now and await links.holds_change(org, cns, head, heads[m]):
+            now.add(m)
     return before, now
 
 
@@ -401,16 +416,20 @@ async def _clause_files(
     names is linked is shown by its commit at every later head."""
     if not memories:
         return []
-    by_id = {m["mid"]: m for m in memories}
-    finer = {(m.row["memory_id"], m.link.path) for m in moves if m.link}
-    cited = await links.cited(org, sorted(by_id))
+    # each link is read against the record of its own identity and id; another row of the
+    # id is no record of this change
+    by_memory = {store.head_memory(m): m for m in memories}
+    finer = {(store.linked_memory(m.row), m.link.path) for m in moves if m.link}
+    ids = sorted({m[-1] for m in by_memory})
+    cited = await links.cited(org, ids)
     out: list[Move[LinkRow]] = []
-    for a in await store.for_memories(org, sorted(by_id)):
+    for a in await store.for_memories(org, ids):
         if a["code_namespace"] != cns or a["qualified_name"] or not a["path"]:
             continue
-        if (a["memory_id"], a["path"]) in finer or a["anchored_commit"] == head:
+        mine = store.linked_memory(a)
+        memory = by_memory.get(mine)
+        if memory is None or (mine, a["path"]) in finer or a["anchored_commit"] == head:
             continue
-        memory = by_id[a["memory_id"]]
         clause = fix_record.waiting_files(
             memory.get("tags") or [], link_pass.text_of(memory["value"])
         )
@@ -420,7 +439,7 @@ async def _clause_files(
             continue
         try:
             here = await links.at_head(
-                files, head, Definition(a["path"], "", ""), cited.get(a["memory_id"], [])
+                files, head, Definition(a["path"], "", ""), cited.get(mine, [])
             )
         except code.ParseFailed:
             continue
@@ -451,23 +470,31 @@ async def _relink(
     first index, or while it could not be read), dropping the links of their earlier
     values; their markers go in the same insert. Every row follows its marker's version:
     a relink the queue wrote since the marker was read is newer and stays."""
-    ids = [m["memory_id"] for m in markers]
-    memories = await store.memory_heads(org, ids)
-    served = [m for m in memories if m["status"] in SERVED and m.get("tombstoned_at") is None]
+    ids = sorted({m["memory_id"] for m in markers})
+    # the version of each marker, by the memory it waits for: another row of its id, with
+    # no marker of its own, is linked by its own write
+    read = {store.linked_memory(m): m["version"] for m in markers}
+    served = [
+        m
+        for m in await store.memory_heads(org, ids)
+        if store.head_memory(m) in read and m["status"] in SERVED and m.get("tombstoned_at") is None
+    ]
     for m in served:
         m["inputs"] = memory_inputs(m, cns)
-    existing: dict[str, list[LinkRow]] = defaultdict(list)
-    for a in await store.for_memories(org, ids):
-        if a["code_namespace"] == cns and a["qualified_name"] != links.AWAITING_INDEX:
-            existing[a["memory_id"]].append(a)
+    existing = store.by_memory(
+        [
+            a
+            for a in await store.for_memories(org, ids)
+            if a["code_namespace"] == cns and a["qualified_name"] != links.AWAITING_INDEX
+        ]
+    )
     rows, gone, unparsed = (
         await links.link_each(org, cns, served, existing, files) if served else ([], [], [])
     )
-    waiting = {m["mid"] for m, _ in unparsed}  # their markers stay
-    read = {m["memory_id"]: m["version"] for m in markers}
+    waiting = {store.head_memory(m) for m, _ in unparsed}  # their markers stay
     for r in rows:
-        r["version"] = read[r["memory_id"]] + 1
-    done: list[LinkRow] = [m for m in markers if m["memory_id"] not in waiting]
+        r["version"] = read[store.linked_memory(r)] + 1
+    done: list[LinkRow] = [m for m in markers if store.linked_memory(m) not in waiting]
     await store.insert(store.tombstones(done + gone) + rows)
     result.linked += len(rows)
     result.unlinked += len(gone)
@@ -487,14 +514,18 @@ async def _current_moves(org: str, moves: Sequence[Move[LinkRow]]) -> list[Move[
 def _moves_for_current_heads(
     org: str, moves: Sequence[Move[LinkRow]], heads: list[dict[str, Any]]
 ) -> list[Move[LinkRow]]:
+    # each link takes the inputs and clear times of the row of its own identity and id
     served = {
-        head["mid"]: (code_link_reads.inputs_now(org, head), code_change.clear_times(head))
+        store.head_memory(head): (
+            code_link_reads.inputs_now(org, head),
+            code_change.clear_times(head),
+        )
         for head in heads
         if head["tombstoned_at"] is None and head["status"] in SERVED
     }
     out = []
     for m in moves:
-        now = served.get(m.row["memory_id"])
+        now = served.get(store.linked_memory(m.row))
         if now is not None and m.row["inputs_hash"] == now[0]:
             out.append(_marked_anew(m, *now[1]))
     return out

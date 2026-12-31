@@ -159,9 +159,11 @@ async def lessons_for_symbol(
     )
     served, _dropped = await current_file_rows(org, served, requested=False)
     _note_lessons(served)
-    rows = {str(r["mid"]): r for r in served}
+    # each served row by the memory it holds: a link names the row of its own identity and
+    # id, never another row of its id (a person's kept version, a restored copy)
+    rows = {links_store.head_memory(r): r for r in served}
     # a link of a row the read left out (another writer's in a shadow) names nothing
-    matched = [(a, state, hint) for a, state, hint in matched if a["memory_id"] in rows]
+    matched = [(a, s, hint) for a, s, hint in matched if links_store.linked_memory(a) in rows]
     # a place in the trunk repository is named only to a caller who may read it
     names_trunk = any(
         (on_trunk and a["deps_changed"]) or relocation(_on_branch(a, state))
@@ -170,7 +172,7 @@ async def lessons_for_symbol(
     out: dict[str, tuple[tuple[Any, ...], dict[str, Any], dict[str, Any]]] = {}
     local_code_changes: set[str] = set()
     for a, state, suggestion in matched:
-        row = rows[a["memory_id"]]
+        row = rows[links_store.linked_memory(a)]
         if row["mid"] in out:
             continue
         if inputs_now(org, row | {"sha": hash_text(row["content_sha256"])}) != a["inputs_hash"]:

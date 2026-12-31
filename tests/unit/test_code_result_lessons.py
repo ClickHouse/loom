@@ -61,6 +61,9 @@ def _hit(
         "memory_type": "semantic",
         "tags": list(tags),
         "namespace": ns,
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
         "value": json.dumps(value or f"Note on {key}"),
         "value_truncated": value_truncated,
         "code_state": state,
@@ -161,11 +164,17 @@ async def test_code_matches_preserve_lessons_with_uncertain_or_nested_links(
     async def linked(*_args: Any) -> dict[str, list[dict[str, Any]]]:
         return links
 
+    def made_from(mid: str) -> dict[str, str]:
+        """The identity of the row `_hit` gives memory `mid`: a link is of that row."""
+        ns, key = mid.split("/", 1)
+        return {"namespace": ns, "agent": "a", "user_id": "-", "session_id": "-", "memory_key": key}
+
     async def all_links(_org: str, ids: list[str]) -> list[dict[str, Any]]:
         assert ids == ["mem-home/other", "mem-home/pending"]
         return [
             {
                 **link,
+                **made_from(mid),
                 "code_namespace": "code-repo",
                 "memory_id": mid,
                 "path": "a.py",
@@ -178,6 +187,7 @@ async def test_code_matches_preserve_lessons_with_uncertain_or_nested_links(
             for link in links[mid]
         ] + [
             {
+                **made_from("mem-home/pending"),
                 "code_namespace": "code-repo",
                 "memory_id": "mem-home/pending",
                 "path": "",

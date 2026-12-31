@@ -72,12 +72,9 @@ _Index = tuple[dict[str, list[Definition]], set[str]]
 
 
 def belongs_to(head: dict[str, Any], link: LinkRow) -> bool:
-    """Equal text and file inputs do not identify a restored copy."""
-    return (
-        head["mid"] == link["memory_id"]
-        and head["namespace"] == link["namespace"]
-        and key_in_namespace(head) == key_in_namespace(link)
-    )
+    """Equal text and file inputs do not identify a restored copy or a kept version: a
+    link is of the row that holds its identity and id (`store.head_memory`)."""
+    return store.head_memory(head) == store.linked_memory(link)
 
 
 async def planned(
@@ -255,7 +252,7 @@ async def _relinked(
     cns = links[0]["code_namespace"]
     revised["inputs"] = code_link_reads.memory_inputs(revised, cns)
     made, gone, unparsed = await code_links.link_each(
-        org, cns, [revised], {str(revised["mid"]): list(links)}, files
+        org, cns, [revised], {store.head_memory(revised): list(links)}, files
     )
     if unparsed:
         raise code.ParseFailed(unparsed[0][1], "did not parse")

@@ -1790,8 +1790,16 @@ async def _live_link_inputs(org: str, head: MemoryRow | None) -> str:
     from server.memory.app.code_link_reads import inputs_now
     from server.memory.store import code_links
 
-    # in the head shape the link worker hashes, so the two can only agree
-    rows = await code_links.memory_heads(org, [head.memory_id]) if head is not None else []
+    if head is None:
+        return ""
+    # in the head shape the link worker hashes, so the two can only agree; of the head's
+    # own identity, never another row of its id (a kept version, a restored copy)
+    mine = (head.namespace, head.agent, head.user_id, head.session_id, head.memory_key)
+    rows = [
+        h
+        for h in await code_links.memory_heads(org, [str(head.memory_id)])
+        if code_links.head_memory(h) == (*mine, str(head.memory_id))
+    ]
     return inputs_now(org, rows[0]) if rows else ""
 
 

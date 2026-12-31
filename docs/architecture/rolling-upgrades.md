@@ -31189,6 +31189,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_label_blind_scan_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1186. **A memory's code links are joined to the stored row of their identity and id
+      alone** (no migration, no setting, no stored form, no wire field;
+      `store.code_links.head_memory` and `linked_memory`). N matches a link to a memory head
+      by the namespace, agent, user, session and key it stores as well as its memory id,
+      wherever links meet heads: the code state of `memory.get`, `memory.list`,
+      `memory.bulk_get` and `memory.get_by_id`, a symbol's lessons, the path lessons, the
+      linking pass and the rechecks. N-1 matches by the id within a namespace for the code
+      state, and by the id alone elsewhere, so a copy restored into the namespace under
+      another agent lends its links to the row of that id it reads, a symbol's lesson can be
+      read from the link of a person's kept version the reader is not served, and a
+      pass that deletes or rewrites one row tombstones every live link of the id, the kept
+      version's and the restored copy's included. A row moved between the target and its
+      derived shadow keeps no link on N-1; N tombstones the links of its old name and links
+      it under the new one, so that pass makes one link build more. While both builds
+      serve, one read of such a row can answer the other row's code state on N-1 and its
+      own on N, and a link N-1's pass tombstoned for another row of the id stays tombstoned
+      until a write of that row links it again. Both builds read and write rows of the same
+      shapes, so a rollback needs no step, and no operator step is needed.
+      `tests/unit/test_code_links_own_row.py` and `tests/unit/test_code_state_page.py` check
+      N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

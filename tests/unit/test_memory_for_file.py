@@ -1809,7 +1809,10 @@ async def test_the_block_and_the_hit_name_moved_code_only_from_current_readable_
     head = {
         "mid": "id-rules/moved",
         "namespace": "code-a",
+        "agent": "claude-code",
         "user_id": "-",
+        "session_id": "-",
+        "memory_key": "rules/moved",
         "tags": [],
         "files": [],
         # the memory was rewritten after the link was made from its earlier text
@@ -2406,7 +2409,10 @@ async def test_the_served_block_names_the_definition_a_fix_record_is_linked_to(
     head = {
         "mid": row["memory_id"],
         "namespace": "code-a",
+        "agent": row["agent"],
         "user_id": "-",
+        "session_id": "-",
+        "memory_key": row["memory_key"],
         "tags": row["tags"],
         "files": [],
         "sha": "s1",

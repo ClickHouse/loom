@@ -54,7 +54,7 @@ from server.memory.domain import fix_record, session_change
 from server.memory.domain.code_link_keys import IDENTITY, QueuePosition
 from server.memory.store import code_links as store
 from server.memory.store import event_refs as refs_store
-from server.memory.store.code_links import LinkRow
+from server.memory.store.code_links import LinkedMemory, LinkRow
 from server.memory.store.key_write_lock import LeaseBusy
 from server.settings import settings
 
@@ -143,9 +143,7 @@ async def _link_org(
 ) -> None:
     """Link one org's memories, parking those of an unreadable repository behind the `*`
     marker; relink, up to `rereads` times, the ones rewritten while they were linked."""
-    existing: dict[str, list[LinkRow]] = defaultdict(list)
-    for a in await store.for_memories(org, [r["mid"] for r in rows]):
-        existing[a["memory_id"]].append(a)
+    existing = store.by_memory(await store.for_memories(org, [r["mid"] for r in rows]))
     todo, stale = _sort_out(org, rows, existing)
     out = store.tombstones(stale)
     result.unlinked += len(stale)
@@ -156,20 +154,26 @@ async def _link_org(
         linked += made
     await store.insert(out)
     if linked and rereads:
-        read = {r["mid"]: r["inputs"] for memories in todo.values() for r in memories}
+        read = {store.head_memory(r): r["inputs"] for ms in todo.values() for r in ms}
         await _relink_rewritten(org, linked, read, result, rereads - 1)
 
 
 def _sort_out(
-    org: str, rows: list[dict[str, Any]], existing: Mapping[str, list[LinkRow]]
+    org: str, rows: list[dict[str, Any]], existing: Mapping[LinkedMemory, list[LinkRow]]
 ) -> tuple[dict[str, list[dict[str, Any]]], list[LinkRow]]:
-    """Of one org's memories, whose live links `existing` holds by memory id: those to
-    link, by code namespace, each with its inputs hash; and the links that no longer
-    hold."""
+    """Of one org's memories, whose live links `existing` holds by the memory they were
+    made from (`store.linked_memory`): those to link, by code namespace, each with its
+    inputs hash; and the links that no longer hold. Each memory is judged by the links of
+    its own identity and id alone, so a write or delete of one row never touches the links
+    of another row of its id: a person's kept version beside the shared row, or a copy
+    restored under another agent. A row moved to its other name with its id (a write that
+    stores the key under the derived shadow, or a label that names nothing any more) has no
+    link under the name it moved to, so it is linked there, and the links under the name it
+    left go with the version left there."""
     todo: dict[str, list[dict[str, Any]]] = defaultdict(list)
     stale: list[LinkRow] = []
     for r in rows:
-        links = existing.get(r["mid"], [])
+        links = existing.get(store.head_memory(r), [])
         if r.get("tombstoned_at") is not None or link_pass.is_observation(r):
             # tombstoned with the pass's other links; the sweep deletes them a page at a time
             stale.extend(links)
@@ -213,7 +217,7 @@ async def _build(
     org: str,
     cns: str,
     memories: list[dict[str, Any]],
-    existing: dict[str, list[LinkRow]],
+    existing: Mapping[LinkedMemory, list[LinkRow]],
     result: link_pass.PassResult,
     head: str | None = None,
 ) -> _Built:
@@ -233,8 +237,8 @@ async def _build(
     if unparsed:
         paths = ", ".join(sorted({path for _, path in unparsed}))
         result.errors.append(f"link {org}/{cns}: did not parse: {paths}")
-        parked = {r["mid"] for r, _ in unparsed}
-        memories = [r for r in memories if r["mid"] not in parked]
+        parked = {store.head_memory(r) for r, _ in unparsed}
+        memories = [r for r in memories if store.head_memory(r) not in parked]
     return _Built(org, cns, waiting, memories, made + store.tombstones(gone), len(made), len(gone))
 
 
@@ -242,7 +246,7 @@ async def _link_repository(
     org: str,
     cns: str,
     memories: list[dict[str, Any]],
-    existing: dict[str, list[LinkRow]],
+    existing: Mapping[LinkedMemory, list[LinkRow]],
     result: link_pass.PassResult,
 ) -> tuple[list[LinkRow], list[str]]:
     """Link one repository's `memories` (`_build`): the `*` markers of those that must
@@ -295,12 +299,20 @@ async def _insert_at_head(org: str, cns: str, inserted: list[LinkRow]) -> bool:
 
 
 async def _relink_rewritten(
-    org: str, linked: list[str], read: dict[str, str], result: link_pass.PassResult, rereads: int
+    org: str,
+    linked: list[str],
+    read: dict[LinkedMemory, str],
+    result: link_pass.PassResult,
+    rereads: int,
 ) -> None:
-    """Relink those of `linked` rewritten since they were read with inputs `read`: a
-    writer of the newer value may have linked it before this one replaced its links."""
+    """Relink those of `linked` rewritten since they were read with inputs `read`, by the
+    memory each row holds: a writer of the newer value may have linked it before this one
+    replaced its links. Another row of the id, which this pass did not link, is left to
+    its own write."""
     heads = await store.memory_heads(org, linked)
-    newer = [h for h in heads if inputs_now(org, h) != read.get(h["mid"])]
+    newer = [
+        h for h in heads if (m := store.head_memory(h)) in read and inputs_now(org, h) != read[m]
+    ]
     if newer:
         await _link_org(org, newer, result, rereads=rereads)
 
@@ -355,9 +367,9 @@ async def _link_page(
 ) -> None:
     """The links of `link_page`, given the live `links` of the heads' memories; relink, up
     to `rereads` times, the memories rewritten while they were linked."""
-    existing: dict[str, dict[str, list[LinkRow]]] = defaultdict(lambda: defaultdict(list))
+    existing: dict[str, dict[LinkedMemory, list[LinkRow]]] = defaultdict(lambda: defaultdict(list))
     for a in links:
-        existing[a["org"]][a["memory_id"]].append(a)
+        existing[a["org"]][store.linked_memory(a)].append(a)
     by_org: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for h in heads:
         by_org[str(h["org"])].append(h)
@@ -379,7 +391,9 @@ async def _link_page(
     )
     linked = await _insert_page(built, tombstones, result)
     if linked and rereads:
-        read = {(org, r["mid"]): r["inputs"] for (org, _), ms in todo.items() for r in ms}
+        read: dict[tuple[str, ...], str] = {
+            (org, *store.head_memory(r)): r["inputs"] for (org, _), ms in todo.items() for r in ms
+        }
         await _relink_page(linked, read, result, rereads - 1)
 
 
@@ -449,7 +463,7 @@ async def _leases(repositories: list[tuple[str, str]]) -> AsyncIterator[set[tupl
 
 async def _relink_page(
     linked: list[dict[str, Any]],
-    read: dict[tuple[str, str], str],
+    read: dict[tuple[str, ...], str],
     result: link_pass.PassResult,
     rereads: int,
 ) -> None:
@@ -458,7 +472,12 @@ async def _relink_page(
     heads = await store.memory_heads_in(
         [(str(m["org"]), str(m["namespace"]), str(m["mid"])) for m in linked]
     )
-    newer = [h for h in heads if inputs_now(h["org"], h) != read.get((h["org"], h["mid"]))]
+    newer = [
+        h
+        for h in heads
+        if (m := (str(h["org"]), *store.head_memory(h))) in read
+        and inputs_now(h["org"], h) != read[m]
+    ]
     if newer:
         links = await store.for_memories_in([(str(h["org"]), str(h["mid"])) for h in newer])
         await _link_page(newer, links, result, rereads=rereads)
@@ -475,7 +494,7 @@ async def link_each(
     org: str,
     cns: str,
     memories: list[dict[str, Any]],
-    existing: dict[str, list[LinkRow]],
+    existing: Mapping[LinkedMemory, list[LinkRow]],
     files: RepoReads,
     head: str | None = None,
 ) -> tuple[list[LinkRow], list[LinkRow], list[tuple[dict[str, Any], str]]]:
@@ -506,17 +525,18 @@ async def _link(
     org: str,
     cns: str,
     memories: list[dict[str, Any]],
-    existing: dict[str, list[LinkRow]],
+    existing: Mapping[LinkedMemory, list[LinkRow]],
     files: RepoReads,
     head: str | None = None,
 ) -> tuple[list[LinkRow], list[LinkRow]]:
     """The link rows of `memories` (one repository's) at its indexed head, and their
-    existing links that no longer hold. Before the repository's first index each memory
-    gets a `*` marker instead, resolved once the index exists."""
+    existing links (`existing`, by the memory each was made from) that no longer hold.
+    Before the repository's first index each memory gets a `*` marker instead, resolved
+    once the index exists."""
     head = await code.indexed_head(org, cns) if head is None else head
     if not head:
         markers = [_awaiting(r, cns) for r in memories]
-        old = [a for r in memories for a in existing.get(r["mid"], [])]
+        old = [a for r in memories for a in existing.get(store.head_memory(r), [])]
         return markers, [a for a in old if a["qualified_name"] != AWAITING_INDEX]
     named = await asyncio.to_thread(_memory_mentions, memories)
     # a word of the prose links only inside the memory's files
@@ -524,7 +544,7 @@ async def _link(
         {
             bare_name(m.name)
             for r in memories
-            for m in named[r["mid"]]
+            for m in named[store.head_memory(r)]
             if not m.in_prose or r.get("files")
         }
     )
@@ -534,7 +554,9 @@ async def _link(
         by_name[d.name].append(d)
     refs = sorted({str(f) for r in memories for f in r.get("files") or []})
     paths = await code.live_paths(org, cns, refs) if refs else {}
-    landed = frozenset([r["mid"] for r in memories if await holds_change(org, cns, head, r)])
+    landed = frozenset(
+        [store.head_memory(r) for r in memories if await holds_change(org, cns, head, r)]
+    )
     # Name matching also runs here when a pending pre-index marker is relinked.
     plans = await asyncio.to_thread(
         _memory_plans, memories, named, by_name, paths, existing, landed
@@ -543,7 +565,7 @@ async def _link(
     gone: list[LinkRow] = []
     for r, (links, waiting, complete) in zip(memories, plans, strict=True):
         keep = set()
-        cited = cited_names(named[r["mid"]][:_MAX_MENTIONS])
+        cited = cited_names(named[store.head_memory(r)][:_MAX_MENTIONS])
         for d in links:
             here = await at_head(files, head, d, cited)
             if here is None:
@@ -559,7 +581,7 @@ async def _link(
             rows.append(_link_row(r, cns, "", m, head, state="pending", complete=complete))
         gone.extend(
             a
-            for a in existing.get(r["mid"], [])
+            for a in existing.get(store.head_memory(r), [])
             if (a["code_namespace"], a["path"], a["qualified_name"]) not in keep
         )
     return rows, gone
@@ -601,14 +623,17 @@ async def file_links(
     mine = [(a, path) for a, path in links if not a["qualified_name"] and path]
     if not mine:
         return [None] * len(links)
+    # each link is read with the row of its own identity and id: another row of the id
+    # can hold another text
     memories = {
-        h["mid"]: h for h in await store.memory_heads(org, [a["memory_id"] for a, _ in mine])
+        store.head_memory(h): h
+        for h in await store.memory_heads(org, [a["memory_id"] for a, _ in mine])
     }
     # reading names, matching them and the lines that hold them is CPU work: off the loop
     named = await asyncio.to_thread(
         lambda: {
-            mid: mentions(link_pass.text_of(h["value"]), cap=_MAX_MENTIONS)
-            for mid, h in memories.items()
+            m: mentions(link_pass.text_of(h["value"]), cap=_MAX_MENTIONS)
+            for m, h in memories.items()
         }
     )
     names = sorted({bare_name(m.name) for found in named.values() for m in found})
@@ -617,7 +642,7 @@ async def file_links(
         by_name[d.name].append(d)
     read: list[tuple[dict[str, Definition], str] | None] = []
     for a, path in links:
-        memory = memories.get(a["memory_id"]) if not a["qualified_name"] else None
+        memory = memories.get(store.linked_memory(a)) if not a["qualified_name"] else None
         file = await files.at(head, path) if memory and path else None
         if memory is None or file is None:
             read.append(None)
@@ -626,15 +651,20 @@ async def file_links(
         # path they name
         refs = [*(str(f) for f in memory.get("files") or []), path]
         read.append(
-            await asyncio.to_thread(_file_link, named[a["memory_id"]], by_name, refs, file, path)
+            await asyncio.to_thread(
+                _file_link, named[store.linked_memory(a)], by_name, refs, file, path
+            )
         )
     naming = [a["memory_id"] for (a, _), f in zip(links, read, strict=True) if f and f[0]]
-    held: dict[str, list[LinkRow]] = defaultdict(list)
-    for a in await store.for_memories(org, naming):
-        if a["code_namespace"] == cns and a["qualified_name"]:
-            held[a["memory_id"]].append(a)
+    held = store.by_memory(
+        [
+            a
+            for a in await store.for_memories(org, naming)
+            if a["code_namespace"] == cns and a["qualified_name"]
+        ]
+    )
     return [
-        _beside(*f, held[a["memory_id"]]) if f else None
+        _beside(*f, held.get(store.linked_memory(a), [])) if f else None
         for (a, _), f in zip(links, read, strict=True)
     ]
 
@@ -678,45 +708,48 @@ def _beside(named: dict[str, Definition], cited: str, held: list[LinkRow]) -> Fi
     return FileRead(cited, replaced=bool(new) or linked, defined=list(new.values()))
 
 
-async def cited(org: str, memory_ids: Sequence[str]) -> dict[str, list[str]]:
-    """The names each of these memories cites in a file it is linked to, by memory id."""
+async def cited(org: str, memory_ids: Sequence[str]) -> dict[LinkedMemory, list[str]]:
+    """The names each row that holds one of these ids cites in a file it is linked to, by
+    the memory it holds (`store.head_memory`): two rows of one id can hold two texts."""
     if not memory_ids:
         return {}
     heads = await store.memory_heads(org, list(memory_ids))
     # reading names is CPU work: off the loop
     return await asyncio.to_thread(
         lambda: {
-            h["mid"]: cited_names(mentions(link_pass.text_of(h["value"]), cap=_MAX_MENTIONS))
+            store.head_memory(h): cited_names(
+                mentions(link_pass.text_of(h["value"]), cap=_MAX_MENTIONS)
+            )
             for h in heads
         }
     )
 
 
-def _memory_mentions(memories: list[dict[str, Any]]) -> dict[str, list[Mention]]:
+def _memory_mentions(memories: list[dict[str, Any]]) -> dict[LinkedMemory, list[Mention]]:
+    """The names each of `memories` mentions, by the memory it holds: two rows of one id
+    can hold two texts."""
     # A memory with exactly the cap's mentions fits.
     return {
-        r["mid"]: mentions(link_pass.text_of(r["value"]), cap=_MAX_MENTIONS + 1) for r in memories
+        store.head_memory(r): mentions(link_pass.text_of(r["value"]), cap=_MAX_MENTIONS + 1)
+        for r in memories
     }
 
 
 def _memory_plans(
     memories: list[dict[str, Any]],
-    named: dict[str, list[Mention]],
+    named: dict[LinkedMemory, list[Mention]],
     by_name: dict[str, list[Definition]],
     paths: dict[str, str],
-    existing: dict[str, list[LinkRow]],
-    landed: frozenset[str] = frozenset(),
+    existing: Mapping[LinkedMemory, list[LinkRow]],
+    landed: frozenset[LinkedMemory] = frozenset(),
 ) -> list[tuple[list[Definition], list[str], bool]]:
-    return [
-        _plan(
-            named[r["mid"]],
-            by_name,
-            [str(f) for f in r.get("files") or []],
-            paths,
-            waits=_waits(r, existing.get(r["mid"], []), landed=r["mid"] in landed),
-        )
-        for r in memories
-    ]
+    plans = []
+    for r in memories:
+        memory = store.head_memory(r)
+        files = [str(f) for f in r.get("files") or []]
+        waits = _waits(r, existing.get(memory, []), landed=memory in landed)
+        plans.append(_plan(named[memory], by_name, files, paths, waits=waits))
+    return plans
 
 
 def _waits(memory: dict[str, Any], links: list[LinkRow], *, landed: bool = False) -> frozenset[str]:

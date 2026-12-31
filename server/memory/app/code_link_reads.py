@@ -94,17 +94,14 @@ def _judged_here(link: LinkRow) -> bool:
 
 async def current_links(org: str, links: list[LinkRow]) -> list[LinkRow]:
     """The links among `links` made from their stored memory as it is now, as they stand
-    for it (`standing`)."""
-    by_mid: dict[str, list[LinkRow]] = defaultdict(list)
-    for a in links:
-        by_mid[a["memory_id"]].append(a)
+    for it (`standing`): each head takes the links of its own identity and id alone, so a
+    row the request does not read lends no link to another row of its id."""
+    mine = store.by_memory(links)
     # The links handed in name their memories. The heads only decide which of those
     # links are current and none is served, so they are read whatever the request's scope.
-    heads = await store.heads_by_identity(
-        org, [store.linked_memory(a) for a in links], scope=WHOLE_NAMESPACE
-    )
+    heads = await store.heads_by_identity(org, list(mine), scope=WHOLE_NAMESPACE)
     with derived_once():  # each memory is asked for its trunk
-        return [a for h in heads for a in standing(org, h, by_mid.get(str(h["mid"]), []))]
+        return [a for h in heads for a in standing(org, h, mine.get(store.head_memory(h), []))]
 
 
 async def stale_links(
@@ -328,13 +325,16 @@ async def guidance_code_states(
     for link in links:
         key = (link["memory_id"], link["namespace"], link["code_namespace"], link["inputs_hash"])
         by_revision[key].append(link)
+    mine = {
+        index: _of_row(rows[index], by_revision.get(key, [])) for index, key in candidates.items()
+    }
     states_by_index = {
         index: guidance_link_state(
-            code_change.standing(by_revision.get(key, []), *code_change.clear_times(rows[index])),
+            code_change.standing(mine[index], *code_change.clear_times(rows[index])),
             readable,
             require_stable_dependencies=verified_at is not None,
         )
-        for index, key in candidates.items()
+        for index in candidates
     }
     # Only a memory that could still earn positive guidance costs a git read: a fresh or
     # moved state, a checkpoint that is the indexed head, and no link owed a recheck.
@@ -350,10 +350,10 @@ async def guidance_code_states(
         indexed = await _guidance_indexed_heads(org, sorted({key[2] for key in served.values()}))
     eligible = [
         a
-        for key in served.values()
+        for index, key in served.items()
         if indexed.get(key[2]) == proofs[key[2]][0]
-        and not any(a["path"] in proofs[key[2]][1] for a in by_revision.get(key, []))
-        for a in by_revision.get(key, [])
+        and not any(a["path"] in proofs[key[2]][1] for a in mine[index])
+        for a in mine[index]
     ]
     kept = await _on_history(org, proofs, eligible)
     if eligible:
@@ -368,11 +368,19 @@ async def guidance_code_states(
                 states[index] = state
             continue
         proof = proofs[key[2]]
-        if indexed.get(key[2]) == proof[0] and all(
-            _current(a, proof, kept) for a in by_revision.get(key, [])
-        ):
+        if indexed.get(key[2]) == proof[0] and all(_current(a, proof, kept) for a in mine[index]):
             states[index] = state
     return states
+
+
+def _of_row(row: Mapping[str, Any], links: list[LinkRow]) -> list[LinkRow]:
+    """Of `links`, made from a revision of `row`'s id in its namespace, those of the row's
+    own writer, session and key where the row names them: a copy restored into the
+    namespace under another agent keeps the id, and its links say nothing of this row."""
+    named = [
+        (c, str(v)) for c in ("agent", "session_id", "memory_key") if (v := row.get(c)) is not None
+    ]
+    return [a for a in links if all(cast(Mapping[str, Any], a)[c] == v for c, v in named)]
 
 
 # ---- reads ----------------------------------------------------------------------------
@@ -388,7 +396,10 @@ def head_of(row: Any) -> dict[str, Any]:
     return {
         "mid": str(get("memory_id")),
         "namespace": get("namespace"),
+        "agent": get("agent"),
         "user_id": get("user_id"),
+        "session_id": get("session_id"),
+        "memory_key": get("memory_key"),
         "tags": list(get("tags", [])),
         "files": list(get("files", [])),
         "sha": hash_text(get("content_sha256")),

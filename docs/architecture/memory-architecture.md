@@ -2547,6 +2547,20 @@ names, re-hashes links after a rules change, records the [called code that
 changed](#called-code-that-changed) and runs the policies
 ([following code](living-documents.md#following-code)).
 
+A link stores the identity of the row it was made from, its namespace, agent, user,
+session and key, beside the memory id, and every read and pass that joins links to memory
+heads matches them on all of these (`store.code_links.head_memory` and `linked_memory`).
+A person's kept version in the derived shadow, or a copy restored into the namespace under
+another agent, holds the shared row's id and, with the same text, files, repository and
+user, the same inputs hash, and keeps links of its own. `memory.get`, `memory.list`,
+`memory.bulk_get` and `memory.get_by_id` serve the code state of each row they read from
+that row's links alone, a symbol's lessons take each served row's confirmation times from
+its own links, and a pass over a rewritten or deleted row writes or tombstones that row's
+links and leaves the other row's as they are. A relabel in place keeps the row's identity,
+so its links stay. A row moved to the target's other name (a write into the derived
+shadow, or a declassification back to the target) holds no link under its new name: the
+pass links it there and tombstones the links its old name held.
+
 `memory_code_links` calls the model only under a namespace's `revise` policy. It is the
 one worker that revises a memory's text unasked: when a link follows a definition
 renamed or moved, with its code unchanged or edited, the pass swaps the old name or path

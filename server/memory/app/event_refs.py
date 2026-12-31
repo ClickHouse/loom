@@ -133,9 +133,9 @@ async def extract_org(org: str, heads: list[dict[str, Any]], result: link_pass.P
     left alone, and so are refs a newer build wrote."""
     with query_tag(_QUERY_TAG):
         keys = [(str(h["namespace"]), str(h["mid"])) for h in heads]
-        existing: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        existing: dict[link_store.LinkedMemory, list[dict[str, Any]]] = defaultdict(list)
         for r in await store.refs_for_memories(org, keys):
-            existing[r["memory_id"]].append(r)
+            existing[_ref_memory(r)].append(r)
         out, plans, unknown_written = _plan_org(org, heads, existing)
         firsts = await store.first_written(org, unknown_written) if unknown_written else {}
         out += _planned_rows(org, plans, firsts, unknown_written, result)
@@ -148,11 +148,11 @@ async def extract_page(
     """`extract_org` over the heads of many orgs, given their live `refs`: one history read
     and one insert for the page, whatever the number of orgs."""
     with query_tag(_QUERY_TAG):
-        existing: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(
+        existing: dict[str, dict[link_store.LinkedMemory, list[dict[str, Any]]]] = defaultdict(
             lambda: defaultdict(list)
         )
         for r in refs:
-            existing[str(r["org"])][r["memory_id"]].append(r)
+            existing[str(r["org"])][_ref_memory(r)].append(r)
         by_org: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for h in heads:
             by_org[str(h["org"])].append(h)
@@ -169,18 +169,27 @@ async def extract_page(
         await store.insert(out)
 
 
+def _ref_memory(ref: Mapping[str, Any]) -> link_store.LinkedMemory:
+    """The memory a ref was made from, as `link_store.head_memory` names a head's."""
+    return link_store.head_memory({**ref, "mid": ref["memory_id"]})
+
+
 def _plan_org(
-    org: str, heads: list[dict[str, Any]], existing: Mapping[str, list[dict[str, Any]]]
+    org: str,
+    heads: list[dict[str, Any]],
+    existing: Mapping[link_store.LinkedMemory, list[dict[str, Any]]],
 ) -> tuple[list[dict[str, Any]], list[_Plan], list[dict[str, Any]]]:
-    """For one org's `heads`, whose live refs `existing` holds by memory id: the
-    tombstones of the refs of memories that lose them, the plans of the memories whose
-    refs change, and the heads whose text's first write the history must date."""
+    """For one org's `heads`, whose live refs `existing` holds by the memory they were
+    made from: the tombstones of the refs of memories that lose them, the plans of the
+    memories whose refs change, and the heads whose text's first write the history must
+    date. Each head is judged by the refs of its own identity and id alone: a write or
+    delete of one row never touches another row's refs of its id."""
     out: list[dict[str, Any]] = []
     plans: list[_Plan] = []
     unknown_written: list[dict[str, Any]] = []
     with derived_once():  # each head asks for its trunk
         for h in heads:
-            old = existing.get(str(h["mid"]), [])
+            old = existing.get(link_store.head_memory(h), [])
             if not _reads_text(h):
                 out += store.ref_tombstones(old)
                 continue

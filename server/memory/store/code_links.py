@@ -1029,7 +1029,10 @@ async def revision_page(shares: Sequence[pg_memory.LinkShare]) -> pg_memory.Link
     return replace(page, heads=[_pg_head(h) for h in page.heads])
 
 
-# A memory as a link names it: its identity without the org, then its memory_id.
+# A memory as a link names it: its identity without the org, then its memory_id. A link
+# is of the stored row that holds both, never of every row that holds the id: a person's
+# kept version in the derived shadow, or a copy restored under another agent, keeps the
+# id of the row beside it, and can share its text, files, repository and user.
 LinkedMemory = tuple[str, str, str, str, str, str]
 
 
@@ -1043,6 +1046,27 @@ def linked_memory(a: LinkRow) -> LinkedMemory:
         a["memory_key"],
         a["memory_id"],
     )
+
+
+def head_memory(head: Mapping[str, Any]) -> LinkedMemory:
+    """The memory a stored row holds (a head in `_HEADS`' columns, or any row with its
+    identity and its id as `mid`), as `linked_memory` names a link's."""
+    return (
+        str(head["namespace"]),
+        str(head["agent"]),
+        str(head["user_id"]),
+        str(head["session_id"]),
+        str(head["memory_key"]),
+        str(head["mid"]),
+    )
+
+
+def by_memory(links: Sequence[LinkRow]) -> dict[LinkedMemory, list[LinkRow]]:
+    """`links` by the memory each was made from (`linked_memory`)."""
+    out: dict[LinkedMemory, list[LinkRow]] = defaultdict(list)
+    for a in links:
+        out[linked_memory(a)].append(a)
+    return out
 
 
 async def heads_by_identity(

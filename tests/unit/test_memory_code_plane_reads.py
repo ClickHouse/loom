@@ -209,6 +209,8 @@ def _link(mid: str, *, qn: str = "src.a::Reader::read", state: str = "fresh", **
     return LINK_COLS | {
         "memory_id": mid,
         "namespace": "agent-a",
+        "agent": "a",
+        "user_id": "user",
         "code_namespace": "code-a",
         "inputs_hash": inputs_hash("a" * 64, [], "code-a", "user"),
         "qualified_name": qn,
@@ -229,7 +231,9 @@ def _excerpt(mid: str, key: str, *, pinned: int = 0) -> dict:
         "mid": mid,
         "memory_id": mid,
         "content_sha256": b"a" * 64,
+        "agent": "a",
         "user_id": "user",
+        "session_id": "-",
         "files": [],
         "tags": [],
         "memory_key": key,
@@ -241,6 +245,19 @@ def _excerpt(mid: str, key: str, *, pinned: int = 0) -> dict:
         # as `served_excerpts` reads it for a row written in Loom
         "source_class": "asserted",
     }
+
+
+_WHO = ("namespace", "agent", "user_id", "session_id", "memory_key")
+
+
+def _made_from(links: list[dict], rows: list[dict]) -> list[dict]:
+    """Each link as made from the row of its id among `rows`: a link names the identity
+    of the row it was made from, and is of that row alone."""
+    by_id = {r["mid"]: r for r in rows}
+    return [
+        a | {c: by_id[a["memory_id"]][c] for c in _WHO} if a["memory_id"] in by_id else a
+        for a in links
+    ]
 
 
 async def _lessons(
@@ -263,6 +280,8 @@ async def _lessons(
     from server.code.domain.anchor import Definition
     from server.memory.store import code_links
     from server.memory.store import code_plane_reads as store
+
+    links = _made_from(links, excerpts)
 
     async def for_paths(org, cns, paths, *, include_former, namespaces):
         assert cns == ["code-a"] and paths == [path] and include_former
@@ -473,7 +492,7 @@ async def test_code_guidance_reads_only_authorized_repository_bindings(monkeypat
 
     async def links(org, ids):
         assert ids == ["m1"]
-        return [visible, stale]
+        return _made_from([visible, stale], [allowed])
 
     async def checked_head(org, ns):
         assert ns == "code-a"
@@ -520,7 +539,8 @@ async def test_positive_code_guidance_waits_for_the_indexed_head(monkeypatch, st
         nonlocal checked
         if complete_during_read:
             checked = indexed
-        return [_link("m1", state=state, checked=indexed if at_head else "c" * 40, covered=covered)]
+        link = _link("m1", state=state, checked=indexed if at_head else "c" * 40, covered=covered)
+        return _made_from([link], [row])
 
     async def all_state_many(pairs):
         assert pairs == [("o", "code-a")]
@@ -652,7 +672,8 @@ async def test_guidance_reads_the_checkpoint_and_the_links_under_sequential_read
     async def links(org, ids):
         seen_active.append(sequential_reads_active())
         lagging = not sequential_reads_active()
-        return [_link("m1", checked="c" * 40, covered=0 if lagging else 1)]
+        link = _link("m1", checked="c" * 40, covered=0 if lagging else 1)
+        return _made_from([link], [_excerpt("m1", "allowed")])
 
     async def checked_head(org, ns):
         seen_active.append(sequential_reads_active())
@@ -690,6 +711,8 @@ async def test_guidance_reads_the_checkpoint_and_the_links_under_sequential_read
 
 
 def _two_memories(monkeypatch, links, *, owed: str = "", descends=None) -> None:
+    """The links of memories m1 and m2, made from the rows `_excerpt` gives them under
+    the keys "one" and "two"."""
     from server.memory.app import code_link_reads
 
     head = "a" * 40
@@ -698,7 +721,7 @@ def _two_memories(monkeypatch, links, *, owed: str = "", descends=None) -> None:
         return namespaces
 
     async def for_memories(org, ids):
-        return links
+        return _made_from(links, [_excerpt("m1", "one"), _excerpt("m2", "two")])
 
     async def checked_head(org, ns):
         return head
