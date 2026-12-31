@@ -31087,7 +31087,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_memory_record_write_validation.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1146. **`knowledge.dataset_approve` answers a document its caller is not served as a missing
+1182. **`knowledge.dataset_approve` answers a document its caller is not served as a missing
       one, and holds the request's store figures back** (no migration, no setting, no stored
       form, no wire field; `datasets._approve` and `datasets._switch`). On N an approval of a
       document of the target that the caller's label scope leaves out (one that carries a
