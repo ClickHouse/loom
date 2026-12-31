@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from server.embedding._provider import MalformedEmbedding
+from server.llm.embedding_route import Stored
 from server.memory.app import chunk_projection, set_chunks, set_commit, update
 from server.memory.app.reused_vectors import ReusedVectors
 
@@ -37,9 +38,11 @@ async def test_memory_set_embeds_document_axes(
     raw = "  preserve\n  document whitespace  "
     monkeypatch.setattr(set_commit, "embedding_texts", lambda *a: (raw, raw, key_text))
     write = SimpleNamespace(
-        input=SimpleNamespace(memory_type="fact", value=raw, memory_key="key"),
+        input=SimpleNamespace(org="o", memory_type="fact", value=raw, memory_key="key"),
         serialized_value=raw,
         existing=None,
+        stored_in="ns",
+        label=None,
     )
     embedder = PurposeEmbedder()
     await set_commit._set_embed(write, embedder)
@@ -53,7 +56,9 @@ async def test_memory_set_embeds_document_axes(
 @pytest.mark.parametrize("key_text", ["", "configuration key"], ids=["value-only", "value-and-key"])
 async def test_memory_update_embeds_document_axes(key_text: str) -> None:
     embedder = PurposeEmbedder()
-    value, key, _ = await update._embed_value_and_key(embedder, "value", key_text)
+    value, key, _ = await update._embed_value_and_key(
+        embedder, "value", key_text, stored=Stored("o", "ns")
+    )
     assert value == [0.0, 2.0]
     assert key == ([0.0, 2.0] if key_text else [])
     assert embedder.queries == []
@@ -85,7 +90,7 @@ async def test_serial_write_recovery_preserves_document_purpose(target: Any) -> 
             return await super().embed_many(texts)
 
     embedder = SingleDocumentOnly()
-    values = await target._embed_chunks(embedder, ["first", "second"])
+    values = await target._embed_chunks(embedder, ["first", "second"], Stored("o", "ns"))
     assert values == [[0.0, 2.0], [0.0, 2.0]]
     assert embedder.queries == []
 
@@ -98,5 +103,5 @@ async def test_wrong_batch_cardinality_never_falls_back_to_query_vectors() -> No
 
     embedder = WrongCount()
     with pytest.raises(MalformedEmbedding):
-        await update._embed_value_and_key(embedder, "value", "key")
+        await update._embed_value_and_key(embedder, "value", "key", stored=Stored("o", "ns"))
     assert embedder.queries == []

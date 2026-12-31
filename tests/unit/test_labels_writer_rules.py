@@ -19,6 +19,7 @@ from server.auth.bot_flags import BotFlags
 from server.auth.namespace_labels import NamespaceLabelFacts
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
+    BackendUnavailableError,
     DerivationPendingError,
     DerivationRequiredError,
     LabelTooWideError,
@@ -359,6 +360,47 @@ async def test_a_write_for_one_person_is_that_persons_row(
     gone = LabelSet(("user:p3/sa:x",), (), "bot", "agent")
     assert await labels.person_user(_ctx(), gone, "") == "p3"
     assert await labels.person_user(_ctx(), LabelSet(("r1#0",), (), "bot", "agent"), "p2") == ""
+
+
+async def test_a_write_for_a_person_whose_handle_read_ends_at_its_bound_stores_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a write for a person is filed under a user of its own choosing where the
+    directory's read of the person's handle ended at its bound with none that is the name
+    (`aliases.TooManySpellings`): the account's handle may be stored past the bound, and it
+    is the user id an erasure under that handle matches exactly. The write answers 503
+    `BACKEND_UNAVAILABLE` before it reads who the person's address is tied to, and its body
+    keeps the user it was sent with. A write whose audience names the person reads no
+    directory and is stored under that handle."""
+    tied: list[str] = []
+
+    async def account_handle(org: str, name: str) -> str | None:
+        raise aliases.TooManySpellings
+
+    async def canonical_subject(org: str, subject: str, **_: Any) -> str:
+        tied.append(subject)
+        return subject
+
+    monkeypatch.setattr(aliases, "account_handle", account_handle)
+    monkeypatch.setattr(aliases, "canonical_subject", canonical_subject)
+    for entry in ("user:lee/sa:x", "user:lee@example.com"):
+        label = LabelSet((entry,), (), "bot", "agent")
+        with pytest.raises(BackendUnavailableError) as e:
+            await labels.person_user(_ctx(), label, "")
+        assert e.value.to_detail() == {
+            "code": "BACKEND_UNAVAILABLE",
+            "message": labels.HANDLE_UNREAD_TEXT,
+            "operation": "",
+            "outcome_unknown": False,
+            "retry_after_s": 1,
+        }
+        body = MemorySetInput(org=ORG, namespace="c", agent="a", memory_key="k", value="v")
+        with pytest.raises(BackendUnavailableError):
+            await labels.file_under_person(_ctx(), label, body)
+        assert body.user_id == "-", entry
+    assert tied == []
+    lee = LabelSet(("user:lee/sa:x",), (), "bot", "agent")
+    assert await labels.person_user(_ctx(audience="user:Lee"), lee, "") == "Lee"
 
 
 async def test_a_person_entry_declared_by_address_names_the_persons_handle(

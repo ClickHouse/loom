@@ -207,8 +207,9 @@ WAITED = pg_memory.MEMORY_ROW | AUDIT_ROW | pg_memory.SEARCH_DOC | pg_memory.OLD
 # not a setting: a fraction of the lane pass that `LOOM_PG_PUBLISH_INTERVAL_MS` sets
 POLL_S = 0.025
 
-# The commit this request answered before its publication, and its lease's end.
-_own_write: contextvars.ContextVar[tuple[list[tuple[str, str, int]], float] | None] = (
+# The commit this request answered before its publication, its lease's end and the time
+# its deliveries come due (`Committed.due`).
+_own_write: contextvars.ContextVar[tuple[list[tuple[str, str, int]], float, float] | None] = (
     contextvars.ContextVar("pg_publish_own_write", default=None)
 )
 
@@ -249,7 +250,7 @@ async def publish(committed: Committed, *, wait: bool = True) -> None:
     False: return at once, at the commit; the request's graph fences that read
     `loom.memory`, and its entity projection, wait for it (`own_write_published`)."""
     if not wait:
-        _own_write.set((list(committed.seqs), committed.deadline))
+        _own_write.set((list(committed.seqs), committed.deadline, committed.due))
         return
     # A lane claims a delivery once it is due, DUE_AFTER_S after its transaction began,
     # and only then sends it, so a read at the due time finds it still owed: the first
@@ -264,13 +265,16 @@ async def own_write_published(targets: int = WAITED) -> None:
     runs out: what a read of ClickHouse that must see that write (a graph fence), or an
     insert that must follow it (its edges), waits for. `targets`: wait for these alone, such
     as the memory row a writer that inserts the row's search document itself waits for. With
-    none pending, returns at once; never raises."""
+    none pending, returns at once; never raises. The first read comes `POLL_S` after the
+    deliveries come due, as a writer's at its commit does (`publish`), or at once when that
+    time has passed: a read before it finds them owed."""
     own = _own_write.get()
     if own is None:
         return
-    seqs, deadline = own
+    seqs, deadline, due = own
     try:
-        published = await _published(seqs, deadline, targets=targets)
+        after_s = max(due + POLL_S - time.monotonic(), 0.0)
+        published = await _published(seqs, deadline, after_s=after_s, targets=targets)
         # A wait for some targets leaves the write pending for a full wait.
         if published and targets == WAITED:
             _own_write.set(None)

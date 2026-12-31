@@ -156,6 +156,12 @@ def carrying(scopes: Iterable[str | tuple[str, str]]) -> Iterator[None]:
         _carried.reset(token)
 
 
+def carried() -> frozenset[tuple[str, str]]:
+    """The (org, namespace) pairs `carrying` names for the current call; an org of "" is
+    the call's own."""
+    return _carried.get()
+
+
 @contextlib.contextmanager
 def watch_quotes() -> Iterator[Quotes]:
     """What the answers of the requests made inside may hold of other namespaces' stored

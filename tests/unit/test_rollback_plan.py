@@ -157,6 +157,47 @@ def test_a_key_only_a_person_may_change_is_counted_and_planned_for_nothing() -> 
     assert (plan.remove, plan.skipped_protected) == ([], 7)
 
 
+def test_a_shadow_key_is_planned_by_the_rows_the_caller_reads_of_it() -> None:
+    """Change rows of a derived shadow. The call's plan: a key whose head the caller reads
+    and whose version then it does not is removed, as a key created since is, and gone
+    already when that head is a delete; one whose version then alone it reads comes into
+    its reads. The pass's plan, of keys whose head the caller does not read: each by its
+    history, but one whose version then is a delete the caller reads, whose head is
+    removed. Fails when a version the caller does not read is planned over a head it reads,
+    or a delete it reads over a head it does not."""
+
+    def seen(key: str, *, head: bool, version: bool, tomb: int = 0, then: int = 0) -> dict:
+        return {
+            **_r(key, 300, 200, tomb=tomb),
+            "seen_now": int(head),
+            "seen_at": int(version),
+            "tombstoned_then": then,
+        }
+
+    call = plan_rollback(
+        [
+            seen("out", head=True, version=False),
+            seen("gone", head=True, version=False, tomb=1),
+            seen("back", head=False, version=True),
+        ]
+    )
+    assert [(a.memory_key, a.version_from, a.version_to) for a in call.remove] == [("out", 300, 0)]
+    assert [(a.memory_key, a.version_from, a.version_to) for a in call.seen] == [("back", 0, 200)]
+    assert (call.reinstate, call.skipped_already_gone) == ([], 1)
+    apart = plan_rollback(
+        [
+            seen("back", head=False, version=True),
+            seen("dead", head=False, version=True, then=1),
+            seen("theirs", head=False, version=False, then=1),
+        ],
+        as_seen=False,
+    )
+    assert [a.memory_key for a in apart.reinstate] == ["back", "theirs"]
+    assert [(a.memory_key, a.version_from, a.version_to) for a in apart.remove] == [
+        ("dead", 300, 0)
+    ]
+
+
 def test_plan_orders_reinstate_before_remove_in_sample_order() -> None:
     plan = plan_rollback([_r("b", 300, 0), _r("a", 300, 200), _r("c", 0, 100)])
     assert [a.memory_key for a in plan.reinstate] == ["a"]
