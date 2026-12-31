@@ -161,6 +161,28 @@ def _add_content_parser(sub: Any) -> None:
     )
     buckets.set_defaults(func=_cmd_buckets)
 
+    _add_shard_parser(csub)
+
+    # The first sentence names every list: the CLI reference prints it alone, cut at 200.
+    text = (
+        "Print each shard's load, the orgs past a tenth of a shard's chunks, the namespaces "
+        "past a shard's chunks, the full sets, the shards placement leaves out as stale and "
+        "the shards that did not answer. A load is as placement reads it: stored bytes "
+        "against the shard's target, bytes written and search CPU of its newest metered "
+        "hour. An org is listed while it holds chunks on pooled shards: it takes dedicated "
+        "shards. A namespace is listed when it holds more chunks on one shard than a shard "
+        "holds: it spreads over shards by a split (loom content move --buckets). A set is "
+        "the pooled shards or an org's dedicated ones, and is full when no shard placement "
+        "draws from is under its target. Placement leaves a shard out as stale for totals "
+        "more than an hour behind the newest in its set. The chunks of a shard that did not "
+        "answer are not counted."
+    )
+    status = csub.add_parser("status", help=text, description=text)
+    status.set_defaults(func=_cmd_status)
+
+
+def _add_shard_parser(csub: Any) -> None:
+    """`loom content shard` and its `add`."""
     text = "Register content shards."
     shard = csub.add_parser("shard", help=text, description=text)
     ssub = shard.add_subparsers(dest="content_shard_cmd", required=True, metavar="COMMAND")
@@ -218,23 +240,6 @@ def _add_content_parser(sub: Any) -> None:
     )
     add_apply_flags(add, writes="make the shard's tables and register it")
     add.set_defaults(func=_cmd_shard_add)
-
-    # The first sentence names every list: the CLI reference prints it alone, cut at 200.
-    text = (
-        "Print each shard's load, the orgs past a tenth of a shard's chunks, the namespaces "
-        "past a shard's chunks, the full sets, the shards placement leaves out as stale and "
-        "the shards that did not answer. A load is as placement reads it: stored bytes "
-        "against the shard's target, bytes written and search CPU of its newest metered "
-        "hour. An org is listed while it holds chunks on pooled shards: it takes dedicated "
-        "shards. A namespace is listed when it holds more chunks on one shard than a shard "
-        "holds: it spreads over shards by a split (loom content move --buckets). A set is "
-        "the pooled shards or an org's dedicated ones, and is full when no shard placement "
-        "draws from is under its target. Placement leaves a shard out as stale for totals "
-        "more than an hour behind the newest in its set. The chunks of a shard that did not "
-        "answer are not counted."
-    )
-    status = csub.add_parser("status", help=text, description=text)
-    status.set_defaults(func=_cmd_status)
 
 
 def _refusal(args: argparse.Namespace) -> str:

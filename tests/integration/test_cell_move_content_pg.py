@@ -1,17 +1,19 @@
 """The content leg of an org's move between cells (docs/architecture/cells.md#content-shards)
 on a Postgres database and content shards of the test's own (LOOM_PG_DSN, LOOM_CH_*), the
 one database standing for both cells, each cell by its number: the switch moves each
-namespace one generation on and its `placement` rows to the new cell, so a writer of the
-old cell fails the head-insert guard and one of the new cell passes it; the writer leases a
-run waits for; the backup a namespace move onto a shard asks of the new cell; removal's
-id-only `dropped` rows, which a rewound old cell's next placement on any pooled shard
-refuses; and removal under the move's fence. The take-over's copy of the old cell's whole
-shard restores runs on a second database, standing for the new cell."""
+namespace one generation on and its `placement` rows to the new cell, so a writer of the old
+cell fails the head-insert guard and one of the new cell passes it; the writer leases a run
+waits for; the backup a namespace move onto a shard asks of the new cell; the old cell's
+batch log rows of the org that name no org, which stop the move; removal's id-only `dropped`
+rows, which a rewound old cell's next placement on any pooled shard refuses; and removal
+under the move's fence. The take-over's copy of the old cell's whole shard restores runs on
+a second database, standing for the new cell."""
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -22,6 +24,7 @@ import pytest
 from server.cli import cell_move_content, cell_move_copy
 from server.core import (
     cell_triggers,
+    ch,
     content_directory,
     content_placement,
     pg,
@@ -29,8 +32,9 @@ from server.core import (
     rmt_carry,
 )
 from server.core.content_directory import ShardRefused
+from server.core.datetimes import iso_utc_ms
 from server.knowledge.app import content_backups
-from server.knowledge.store import content_restores
+from server.knowledge.store import batch_logs, content_restores
 from server.settings import settings
 from tests.integration._content_shards import Shards, own_shards
 from tests.integration._pg_database import own_database
@@ -47,15 +51,22 @@ async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
 
 @pytest.fixture
 async def cells() -> AsyncIterator[Any]:
-    """Both cells' Postgres as a move's commands open them, the test's one database, and
-    the old cell's settings, with no backup destination: no backup of a shard is taken."""
+    """Both cells' Postgres as a move's commands open them, the test's one database, the old
+    cell's ClickHouse, the test's, and its settings, with no backup destination: no backup
+    of a shard is taken."""
     conn = await pg.connect_dedicated()
     source = SimpleNamespace(
-        content_backup_destination="", cell_number=1, acl_watermark_max_stale_seconds=0.0
+        content_backup_destination="",
+        cell_number=1,
+        acl_watermark_max_stale_seconds=0.0,
+        ch_database=settings.ch_database,
     )
+    cell = ch.get_client()
+    await cell.connect()
     try:
-        yield SimpleNamespace(source_pg=conn, target_pg=conn, source=source)
+        yield SimpleNamespace(source_pg=conn, target_pg=conn, source=source, source_ch=cell)
     finally:
+        await cell.disconnect()
         await conn.close()
 
 
@@ -162,6 +173,29 @@ async def test_a_namespace_move_onto_a_shard_bounds_the_backup_the_new_cell_need
     [found] = await cell_move_content.blockers(cells, org)
     assert found.startswith(f"content shard {shards.pooled[0]} has no complete backup here since")
     assert since == {shards.pooled[0]: flipped}
+
+
+async def test_batch_logs_the_old_cell_wrote_with_no_org_stop_the_move(
+    shards: Shards, cells: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch log row of the org's content id that names no org, as a build before the
+    table's `org` column wrote it, stops the move: the move finds the table's rows by `org`.
+    A row naming the org does not."""
+    org = unique_org("move-unnamed")
+    entry = await _place(org, "team", shards.pooled[0])
+
+    async def backed_up_since(shard: int, at: datetime | None) -> bool:
+        return True
+
+    monkeypatch.setattr(content_backups, "backed_up_since", backed_up_since)
+    at = datetime.now(UTC).replace(microsecond=0)
+    named = batch_logs.Log(entry.org_id, entry.ns_id, org, 0, 1, batch_logs.BATCH, True, "", at)
+    await batch_logs.write(ch.get_client(), named)
+    assert await cell_move_content.blockers(cells, org) == []
+    await batch_logs.write(ch.get_client(), replace(named, org="", head_version=2))
+    [found] = await cell_move_content.blockers(cells, org)
+    assert found.startswith(f"content batch logs of {org!r} from before the source cell's")
+    assert found.endswith(f"(the newest was written at {iso_utc_ms(at)})")
 
 
 async def _copy_rows(source: Any, target: Any, table: str, where: str, *args: Any) -> None:

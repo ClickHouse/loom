@@ -1,6 +1,6 @@
 """The content leg of an org's move between cells (`server/cli/cell_move_content.py`), on
-fakes of both cells' Postgres, of the content shards' `placement` rows and of the backups
-at each cell's destination."""
+fakes of both cells' Postgres, of the old cell's batch logs, of the content shards'
+`placement` rows and of the backups at each cell's destination."""
 
 from __future__ import annotations
 
@@ -145,8 +145,24 @@ class _Pg:
 def _source(url: str = URL) -> SimpleNamespace:
     """C1's settings as a move reads them."""
     return SimpleNamespace(
-        content_backup_destination=url, cell_number=1, acl_watermark_max_stale_seconds=0.0
+        content_backup_destination=url,
+        cell_number=1,
+        acl_watermark_max_stale_seconds=0.0,
+        ch_database="loom_c1",
     )
+
+
+@dataclass
+class _Ch:
+    """C1's ClickHouse: how many of its batch log rows of each content org id name no org,
+    and when the newest was written."""
+
+    unnamed: dict[int, tuple[int, datetime]] = field(default_factory=dict)
+
+    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+        assert "FROM loom_c1.content_batch_logs WHERE org_id = {org_id:UInt64} AND org = ''" in sql
+        n, newest = self.unnamed.get(params["org_id"], (0, datetime(1970, 1, 1)))
+        return {"n": n, "newest": newest}
 
 
 @dataclass
@@ -154,6 +170,7 @@ class _Cells:
     source_pg: _Pg
     target_pg: _Pg
     source: SimpleNamespace = field(default_factory=_source)
+    source_ch: _Ch = field(default_factory=_Ch)
 
 
 @dataclass
@@ -380,6 +397,25 @@ async def test_an_org_id_c2_holds_for_another_org_stops_the_move(
     c2 = _c2(orgs=[{"org": "globex", "org_id": ORG_ID}, {"org": ORG, "org_id": ORG_ID}])
     found = await cell_move_content.blockers(_Cells(_c1(), c2), ORG)
     assert found == [f"content org id {ORG_ID} of {ORG!r} belongs to org 'globex' here"]
+
+
+async def test_batch_logs_of_the_org_that_name_no_org_stop_the_move_until_they_expire(
+    placed: Any, backups: _Backups
+) -> None:
+    """Fails when the move runs while C1 holds batch log rows of the org's content id that
+    an earlier build wrote with no `org`: the move finds the table's rows by `org` and would
+    leave them behind, and a restore at C2 replays them."""
+    _backed_up(backups, POOLED, DEDICATED)
+    c1 = _c1(namespaces=[_namespace("docs", 11, POOLED)])
+    ch = _Ch(unnamed={ORG_ID: (3, datetime(2026, 1, 2, 3, 4, 5)), ORG_ID + 1: (1, datetime.min)})
+    [found] = await cell_move_content.blockers(_Cells(c1, _c2(), source_ch=ch), ORG)
+    assert found == (
+        "content batch logs of 'acme' from before the source cell's upgrade name no org, and "
+        "a move leaves them behind: run this again once the logs' 9-day TTL has dropped them "
+        "(the newest was written at 2026-01-02T03:04:05.000Z)"
+    )
+    del ch.unnamed[ORG_ID]
+    assert await cell_move_content.blockers(_Cells(c1, _c2(), source_ch=ch), ORG) == []
 
 
 # -- writers --------------------------------------------------------------------------------

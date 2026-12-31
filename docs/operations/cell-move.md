@@ -50,7 +50,8 @@ that exits 4 had an unknown outcome: run the same command again.
   namespace or shard that is not ready, with the command that registers a missing shard
   ([content shards](../architecture/cells.md#content-shards)). Removal deletes C1's backups
   of the dedicated shards, at C1's `LOOM_CONTENT_BACKUP_DESTINATION`, with the credentials
-  it runs with.
+  it runs with. C1's batch logs of the org written before its upgrade to this build name no
+  org, and `plan` refuses until their 9-day TTL has dropped them.
 
 - The org is not a configured org of the first cell, which keeps them. A later cell's
   configured org moves as [below](#a-configured-org-of-a-later-cell).

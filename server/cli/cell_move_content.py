@@ -10,7 +10,8 @@ tables, and:
 - `blockers`: a namespace that is not `active`, a namespace move or a restore of the org's
   that has not ended, a shard C2 does not hold under the same id or holds `replaced`, one C2
   has no complete backup of since C1's last restore of it and the last flip of a namespace
-  move of the org onto it, or an org id C2 holds for another org, stops the run;
+  move of the org onto it, an org id C2 holds for another org, or a batch log row of the
+  org's at C1 that names no org, stops the run;
 - `writers`: the org's content writer leases C1 still holds, which `apply` waits out after
   the Postgres fence: each C1 writer releases the buckets of a fenced org once its queue is
   empty, and a row whose holder stopped unheard expires;
@@ -34,8 +35,18 @@ from typing import Any
 
 from server.cli import cell_move as move
 from server.cli import cell_move_copy
-from server.core import content_directory, content_placement, leases, pg_generations, rmt_carry
+from server.cli.copy_units import READ_SETTINGS
+from server.core import (
+    ch_names,
+    content_directory,
+    content_placement,
+    leases,
+    pg_generations,
+    rmt_carry,
+)
+from server.core.content_backups import BATCH_LOG_DAYS
 from server.core.content_directory import REPLACED, Entry, Shard, Warehouse
+from server.core.datetimes import iso_utc_ms
 from server.knowledge.app import content_backups
 from server.knowledge.store import content_restores
 from server.settings import settings
@@ -117,7 +128,8 @@ async def blockers(cells: move.Cells, org: str) -> list[str]:
     on; a namespace move or a restore of the org's that has not ended; a shard of the org's
     content that C2 does not hold as C1 does, under its id, or has no complete backup of
     since C1's last restore of it or move of a namespace of the org onto it (`_unbacked`); a
-    dedicated warehouse C2 holds other shards in; an org id C2 holds for another org."""
+    dedicated warehouse C2 holds other shards in; an org id C2 holds for another org; a
+    batch log row of the org's at C1 that names no org (`_unnamed_logs`)."""
     c1, c2 = cells.source_pg, cells.target_pg
     entries = await content_directory.org_rows(c1, org)
     found = [
@@ -159,7 +171,30 @@ async def blockers(cells: move.Cells, org: str) -> list[str]:
             f"content org id {org_id} of {org!r} belongs to org {r['org']!r} here"
             for r in await c2.fetch(_OTHER_ORG, org_id, org)
         ]
+        found += await _unnamed_logs(cells, org, org_id)
     return found
+
+
+async def _unnamed_logs(cells: move.Cells, org: str, org_id: int) -> list[str]:
+    """C1's batch log rows of `org`'s content id `org_id` that name no org: a build wrote
+    them before the table had an `org` column. The move finds the table's rows by `org` and
+    would leave them behind, while a restore at C2 from a backup that started no more than
+    an hour after one was written replays it. C2's newest backup does not bound which rows
+    that is, since a restore may name an older backup, or on a Cloud warehouse any service
+    backup: the move waits until the table's TTL has dropped them."""
+    table = f"{ch_names.quote(str(cells.source.ch_database))}.content_batch_logs"
+    row = await cells.source_ch.query_one(
+        f"SELECT count() AS n, max(written_at) AS newest FROM {table} "
+        f"WHERE org_id = {{org_id:UInt64}} AND org = '' SETTINGS {READ_SETTINGS}",
+        {"org_id": org_id, "threads": 1},
+    )
+    if not int(row["n"]):
+        return []
+    return [
+        f"content batch logs of {org!r} from before the source cell's upgrade name no org, "
+        f"and a move leaves them behind: run this again once the logs' {BATCH_LOG_DAYS}-day "
+        f"TTL has dropped them (the newest was written at {iso_utc_ms(row['newest'])})"
+    ]
 
 
 async def _unbacked(
