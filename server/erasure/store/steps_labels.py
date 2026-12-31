@@ -403,6 +403,17 @@ def _taken_ids(hit: str, target_hit: str | None) -> str:
     return f"{ids} UNION ALL SELECT arrayJoin(ids) AS memory_id FROM ({target})"
 
 
+def _staying_ids(hit: str, target_hit: str | None) -> str:
+    """Those of the memory ids `{ids}` that a row of `loom.memory` in the shadow `{ns}` or
+    its target holds, a tombstoned one too, and the step does not take (`_taken_ids`)."""
+    return (
+        "SELECT DISTINCT toString(memory_id) AS id FROM loom.memory FINAL"
+        f" WHERE org = {{org:String}} AND namespace IN ({{ns:String}}, {{{TARGET}ns:String}})"
+        " AND memory_id IN {ids:Array(UUID)}"
+        f" AND memory_id NOT IN ({_taken_ids(hit, target_hit)})"
+    )
+
+
 def _left_turns(at: str, hit: str, taken_keys: str, ids: str) -> str:
     """Those of the turns `ids` that a raw-turn chunk the step leaves copies, under the
     turn's own user and agent: one that is no hit (`hit`) and no dependent of a key it
@@ -556,7 +567,7 @@ def _uuids(ids: Iterable[str]) -> list[str]:
     return sorted(out)
 
 
-async def taken_ids(
+async def staying_ids(
     org: str,
     namespace: str,
     sets: Sequence[int],
@@ -567,17 +578,17 @@ async def taken_ids(
     ids: Iterable[str],
     ch: _CHClient | None = None,
 ) -> frozenset[str]:
-    """Those of the memory `ids` that the step takes in the derived shadow `namespace` or,
-    with `target`, its target (`_taken_ids`), read as `reached_turns` reads them, a chunk
-    of ids a statement. An id that is no UUID names no memory."""
+    """Those of the memory `ids` that stay in the derived shadow `namespace` or its target
+    under the ClickHouse authority: held by a row of `loom.memory` there, a tombstoned one
+    too, as a Postgres head holds one (`derived_erasure.live_ids`), and not taken by the
+    step, with `target` there too (`_taken_ids`), read as `reached_turns` reads them, a
+    chunk of ids a statement. An id no row holds is gone; one that is no UUID names no
+    memory."""
     asked = _uuids(ids)
     if not asked:
         return frozenset()
     params, hit, target_hit = _turn_params(org, namespace, sets, entries, admitted, target)
-    sql = (
-        "SELECT DISTINCT toString(memory_id) AS id"
-        f" FROM ({_taken_ids(hit, target_hit)}) WHERE memory_id IN {{ids:Array(UUID)}}"
-    )
+    sql = _staying_ids(hit, target_hit)
     out: set[str] = set()
     client = ch or _default_client()
     for part in chunks(asked):

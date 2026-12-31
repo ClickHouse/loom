@@ -1600,6 +1600,42 @@ async def test_a_shadows_turns_are_read_before_any_row_goes_with_its_targets_rea
     assert namespaces == ["c~derived"] * tables + ["c"] * tables
 
 
+async def test_each_shadows_rows_go_right_after_its_turns_in_a_plan_of_two_shadows(
+    erased: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With two derived shadows and their targets reached, the step reads a shadow's turns,
+    then deletes the rows of that shadow and of its target, before it reads the next
+    shadow's turns: no other namespace's deletes fall between a shadow's turns and its
+    rows."""
+
+    async def label_reached_rows(org: str, names: Any, *, before: int) -> Any:
+        return {
+            "b": Reached((), ("r#5:everyone",)),
+            "b~derived": Reached((7,), ()),
+            "a": Reached((), ("r#5:everyone",)),
+            "a~derived": Reached((7,), ()),
+        }
+
+    monkeypatch.setattr(labels, "label_reached_rows", label_reached_rows)
+    await _step("org")
+    deletes = iter(d[2]["ns"] for d in erased["deletes"])
+    seen = [
+        step if step.startswith("turns:") else f"rows:{next(deletes)}"
+        for step in erased["order"]
+        if step.startswith("turns:") or step in steps_labels.REACH_TABLES
+    ]
+    tables = len(steps_labels.REACH_TABLES)
+    assert seen == [
+        "turns:a~derived",
+        *["rows:a~derived"] * tables,
+        *["rows:a"] * tables,
+        "turns:b~derived",
+        *["rows:b~derived"] * tables,
+        *["rows:b"] * tables,
+    ]
+    assert [ns for ns, _target in erased["targets"]] == ["a~derived", "b~derived"]
+
+
 def _sort_keys() -> dict[str, list[str]]:
     """Each table's sort key columns, from the dumped schema."""
     schema = (Path(__file__).resolve().parents[2] / "schemas" / "schema.sql").read_text()

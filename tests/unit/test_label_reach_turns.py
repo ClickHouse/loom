@@ -13,11 +13,12 @@ A defect these fail on: a step that takes the facts and their chunks and leaves 
 another label, a key whose newest version stays, a memory of the target, a memory whose
 copy has not reached ClickHouse, a chunk the plan leaves or a link held for retry of a
 memory that stays still names, or a turn of the target, or of another capture that chunked
-the same text; one whose chunk of another capture at the same place keeps a turn; one that
-keeps a turn only a held link of a memory it takes names; one that leaves a turn only a
-target memory the same erasure takes links; under the Postgres authority, one that takes a
-turn a key whose head a revision moved off the reach links, or that reads the turns before
-the heads of every namespace went; a step that takes the facts before the turns, or the
+the same text; one whose chunk of another capture at the same place keeps a turn, or that
+deletes that chunk with the turn; one that keeps a turn only a held link of a memory it
+takes, or of one no row holds, names; one that leaves a turn only a target memory the same
+erasure takes links; under the Postgres authority, one that takes a turn a key whose head
+a revision moved off the reach links, or that reads the turns before the heads of every
+namespace went; a step that takes the facts before the turns, or the
 reached chunks before the turns, so a rerun no longer finds them, or the turns before the
 chunks that copy them, whose user a person erasure reads from the turn; one that binds
 every session of the turns to one parameter; a census that misses a turn beside a reached
@@ -401,11 +402,14 @@ async def test_a_link_of_a_memory_clickhouse_does_not_hold_keeps_its_turn(ch: Ke
 @pytest.mark.parametrize(
     ("namespace", "projection", "status", "memory", "kept"),
     [
-        (SHADOW, projection_failures.BELIEF_SOURCES_APART, "active", 10, True),
-        (TARGET, "memory_belief_sources", "active", 10, True),
-        (SHADOW, projection_failures.BELIEF_SOURCES_APART, "resolved", 10, False),
+        # Memory 2, k2 of another label, stays.
+        (SHADOW, projection_failures.BELIEF_SOURCES_APART, "active", 2, True),
+        (TARGET, "memory_belief_sources", "active", 2, True),
+        (SHADOW, projection_failures.BELIEF_SOURCES_APART, "resolved", 2, False),
         # The retry links memory 1 alone, which the erasure takes: it will link nothing.
         (SHADOW, projection_failures.BELIEF_SOURCES_APART, "active", 1, False),
+        # No row holds memory 10, deleted since: the retry gives it up.
+        (SHADOW, projection_failures.BELIEF_SOURCES_APART, "active", 10, False),
     ],
 )
 async def test_a_link_held_for_retry_keeps_its_turn(
@@ -415,8 +419,8 @@ async def test_a_link_held_for_retry_keeps_its_turn(
     which runs once no erasure does, of a row stored apart (recorded under the shadow),
     which links the memory the failure names while it is stored, or of one of the
     capture's own rows (under the target), which links whatever row each of its keys then
-    holds: the turns stay while the failure is active and its memory one the erasure does
-    not take, beside other active failures of the namespace."""
+    holds: the turns stay while the failure is active and its memory one that stays,
+    stored and not taken by the erasure, beside other active failures of the namespace."""
     await ch.execute(_failure(namespace, projection, status, [1], memory))
     await ch.execute(_failure(namespace, projection, status, [10], memory))
     await ch.execute(_failure(namespace, "memory_chunks", "active", [5]))
@@ -432,8 +436,9 @@ async def test_a_reached_chunk_names_only_the_turn_its_own_capture_stored(ch: Ke
     """Another capture of the session chunked the text of chunk 1 at the same place under
     another label: one under another user (turn 11) and one under another agent (turn 12).
     Their turns stay, and neither chunk row, which the step leaves, keeps turn 5, which
-    only the reached chunk of its own capture copies. The rows share a sort key, so no
-    merge may fold them into one before the step reads them."""
+    only the reached chunk of its own capture copies; nor does the delete of turn 5's
+    chunks take either. The rows share a sort key, so no merge may fold them into one
+    before the step reads them."""
     await ch.execute(
         "ALTER TABLE loom.memory_chunks MODIFY SETTING"
         " max_bytes_to_merge_at_max_space_in_pool = 1, max_bytes_to_merge_at_min_space_in_pool = 1"
@@ -444,19 +449,30 @@ async def test_a_reached_chunk_names_only_the_turn_its_own_capture_stored(ch: Ke
         f" evidence_id, content) VALUES ('o', '{SHADOW}', 'a', 'p2', 's1', '{_id(11)}', 'said'),"
         f" ('o', '{SHADOW}', 'z', 'p1', 's1', '{_id(12)}', 'said')"
     )
-    await ch.execute(
-        "INSERT INTO loom.memory_chunks (org, namespace, agent, user_id, session_id,"
-        " chunk_index, content_sha256, content, embedding, embedding_model, source_url,"
-        f" parent_memory_key, label_set_id) VALUES ('o', '{SHADOW}', 'a', 'p2', 's1', 1,"
-        f" repeat('b', 64), 'said', {VECTOR}, 'm', 'memory.set_from_messages:s1', '', {OTHER}),"
-        f" ('o', '{SHADOW}', 'z', 'p1', 's1', 1, repeat('b', 64), 'said', {VECTOR}, 'm',"
-        f" 'memory.set_from_messages:s1', '', {OTHER})"
-    )
+    # An insert apiece: one insert keeps the last of the rows of a sort key it carries.
+    for agent, user in (("a", "p2"), ("z", "p1")):
+        await ch.execute(
+            "INSERT INTO loom.memory_chunks (org, namespace, agent, user_id, session_id,"
+            " chunk_index, content_sha256, content, embedding, embedding_model, source_url,"
+            f" parent_memory_key, label_set_id) VALUES ('o', '{SHADOW}', '{agent}', '{user}',"
+            f" 's1', 1, repeat('b', 64), 'said', {VECTOR}, 'm', 'memory.set_from_messages:s1',"
+            f" '', {OTHER})"
+        )
     row = _row("org")
     await _step(row)
     turns, _chunks = await _left(ch)
     assert (SHADOW, 11) in turns and (SHADOW, 12) in turns
     assert (SHADOW, 5) not in turns
+    chunks = await ch.query_all(
+        "SELECT agent, user_id, chunk_index FROM loom.memory_chunks"
+        " ORDER BY chunk_index, agent, user_id"
+    )
+    assert [(r["agent"], r["user_id"], r["chunk_index"]) for r in chunks] == [
+        ("a", "p2", 1),
+        ("z", "p1", 1),
+        ("a", "p1", 2),
+        ("a", "p1", 3),
+    ]
     assert await _residue(row) == {}
 
 

@@ -687,7 +687,7 @@ async def _access_explanation(client: _SettingsRecorder) -> None:
 
 # A turn a capture stored apart that a label erasure's step finds in a derived shadow, and
 # the raw-turn chunk that copies it: the turn's delete reads the failed links held for
-# retry, the memory the one held names, which the step takes, the chunks and the counts of
+# retry, the memory the one held names, which does not stay, the chunks and the counts of
 # both deletes.
 _TURN = "00000000-0000-4000-8000-000000000002"
 _HELD_MEMORY = "00000000-0000-4000-8000-000000000003"
@@ -696,9 +696,16 @@ _TURN_ANSWERS: Final = {
     "FROM loom.memory_projection_failures": [
         {"eid": _TURN, "projection": "memory_belief_sources_apart", "ids": [_HELD_MEMORY]}
     ],
-    "toString(memory_id) AS id FROM": [{"id": _HELD_MEMORY}],
+    "toString(memory_id) AS id FROM": [],
     "toString(c.evidence_id) AS eid": [
-        {"session_id": "s1", "chunk_index": 0, "sha": "a" * 64, "eid": _TURN, "user_id": "p1"}
+        {
+            "session_id": "s1",
+            "chunk_index": 0,
+            "sha": "a" * 64,
+            "eid": _TURN,
+            "agent": "a",
+            "user_id": "p1",
+        }
     ],
 }
 
@@ -1350,6 +1357,7 @@ _SHADOW_TURNS: dict[str, Rows] = {
             "chunk_index": 0,
             "sha": "a" * 64,
             "eid": _SHADOW_TURN,
+            "agent": "a",
             "user_id": "p1",
         }
     ],

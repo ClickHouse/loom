@@ -9,22 +9,22 @@ since a step runs with no token (a resumed saga runs in the recovery worker): th
 stored in the request row's `detail`, which every checkpoint carries and Postgres's ledger
 row keeps for a replay after a restore (`replay.PG_STEPS`). The step erases the rows the
 plan admits with every version, a thread losing its title alone: the Postgres heads of
-every namespace first, then in each derived shadow the turns those rows name (`_turns`),
-then the ClickHouse rows of each, then the documents of each: one whose latest version it
-admits through the document steps, which take every version, and one whose latest version
-stays, or that its page finds written again, by the versions read alone, with their vector
-copies, the rows of the revisions only they hold and the originals only they name. In a
-derived shadow then go the reached episodes whose label no version left carries, each with
-its open row and every version. A document a hold covers stays, with a `WAIT_SCOPE` wait
-row naming the versions the step would take, which the release leg takes once no hold
-keeps it (`release_reached`); a derived shadow's documents are held by its target's holds,
-and so are the episodes at a held address, which the step neither takes nor counts. It
-counts the rows its plan leaves into `detail` as `label_outside`, less what the release
-takes, which the receipt answers as `derived_outside_scope`. A rerun recomputes the same
-rows, so it erases nothing twice. A row an earlier erasure left outside its requester's
-plan is reached again by a later erasure of the name, since every earlier incarnation is.
-The reads that decide what the step erases and counts are decision statements
-(`ch.decision_reads`).
+every namespace first, then a namespace at a time, in a derived shadow the turns those rows
+name (`_turns`) and the ClickHouse rows, then the documents of each: one whose latest
+version it admits through the document steps, which take every version, and one whose
+latest version stays, or that its page finds written again, by the versions read alone,
+with their vector copies, the rows of the revisions only they hold and the originals only
+they name. In a derived shadow then go the reached episodes whose label no version left
+carries, each with its open row and every version. A document a hold covers stays, with a
+`WAIT_SCOPE` wait row naming the versions the step would take, which the release leg takes
+once no hold keeps it (`release_reached`); a derived shadow's documents are held by its
+target's holds, and so are the episodes at a held address, which the step neither takes
+nor counts. It counts the rows its plan leaves into `detail` as `label_outside`, less what
+the release takes, which the receipt answers as `derived_outside_scope`. A rerun
+recomputes the same rows, so it erases nothing twice. A row an earlier erasure left
+outside its requester's plan is reached again by a later erasure of the name, since every
+earlier incarnation is. The reads that decide what the step erases and counts are
+decision statements (`ch.decision_reads`).
 """
 
 from __future__ import annotations
@@ -133,10 +133,12 @@ async def erase_label_reached(org: str, namespace: str | Sequence[str]) -> int:
     """The step: for the erased label names of the scope, each reached row the plan admits
     erased with every version, and the count of the rest written into the request row's
     `detail`. Nothing without a plan (a row an older build registered). The Postgres heads
-    of every namespace go first, then the turns of each derived shadow (`_turns`), then the
-    ClickHouse rows of each, a shadow's right after its turns, then the documents and
-    episodes of each (`_erase_documents_of`): so the turns are judged on the heads every
-    namespace keeps, before the rows that name them go. The rows erased."""
+    of every namespace go first; then, a namespace at a time, a derived shadow before its
+    target (`_by_plan`), the turns of a shadow (`_turns`) and right after them the
+    ClickHouse rows of the namespace; then the documents and episodes of each
+    (`_erase_documents_of`). So the turns are judged on the heads every namespace keeps,
+    before the rows that name them go, the shadow's and its target's alike. The rows
+    erased."""
     row = _ROW.get()
     detail: dict[str, Any] = json.loads(str(row.get("detail") or "{}")) if row else {}
     plan = detail.get(PLAN_KEY)
@@ -155,7 +157,6 @@ async def erase_label_reached(org: str, namespace: str | Sequence[str]) -> int:
             if is_shadow(n):  # a capture stores its turns apart in a shadow alone
                 turns = await _turns(org, n, r, a, target=_target_reach(passes, n), apply=True)
                 rows[n] += sum(turns.values())
-        for n, r, a in taking:
             erased += await _erase_rows(org, n, r, a, before=rows[n])
         for n, r, a in taking:
             taken, waiting[n] = await _erase_documents_of(org, erasure_id, n, r, a, reference)
@@ -224,9 +225,10 @@ async def _by_plan(
     """Each namespace the erased `names` reach (`labels.label_reached_rows`, at every
     incarnation below the one the erasure gave them) with what it holds of them and the
     label set ids `plan` (the decoded `PLAN_KEY` of the request's `detail`) admits there:
-    None for every one under an org-wide plan, empty for none. A derived shadow comes before
-    its target, so the step deletes a shadow's rows, whose keys name the turns it took,
-    right after those turns (`erase_label_reached`)."""
+    None for every one under an org-wide plan, empty for none. A derived shadow comes right
+    before its target, so the step reads a shadow's turns before it deletes a row of either,
+    and deletes the shadow's rows, whose keys name the turns it took, right after those
+    turns (`erase_label_reached`)."""
     reached = await labels.label_reached_rows(
         org, names, before=incarnation_at(recorded().timestamp())
     )
@@ -343,12 +345,14 @@ async def _kept(
     """Those of the turns the step would take in the derived shadow `n` (`named`) that a
     memory that stays still cites. A turn a link held for retry names (`held`): one of the
     target's own rows (None), whose retry links whatever row each of its keys then holds,
-    and one of rows stored apart that names a memory the step does not take, which its
-    retry links. Under the Postgres authority, whose heads are the memories, a memory
-    stays while it has a head after the step's delete of the heads of every namespace,
-    whatever its ClickHouse copy says (`derived_erasure.live_ids`): so a turn a link of
-    such a memory names stays too, one whose copy reads as a version the step takes
-    included. Without it, `steps_labels.taken_ids` reads the ids the step takes."""
+    and one of rows stored apart that names a memory that stays, which its retry links. A
+    memory stays while the authority holds it, a tombstoned one too, and the step does not
+    take it; one the authority no longer holds is gone, and its retry gives it up. Under
+    the Postgres authority, whose heads are the memories, that is a head left after the
+    step's delete of the heads of every namespace, whatever its ClickHouse copy says
+    (`derived_erasure.live_ids`): so a turn a link of such a memory names stays too, one
+    whose copy reads as a version the step takes included. Without it, a row of
+    `loom.memory` the step does not take (`steps_labels.staying_ids`)."""
     from server.memory.app import derived_erasure  # it imports the saga's steps
 
     kept = {eid for eid in named if eid in held and held[eid] is None}
@@ -363,10 +367,9 @@ async def _kept(
         kept.update(eid for eid, turn in named.items() if turn.ids & staying)
     else:
         sets, entries = r.label_set_ids, r.entries
-        took = await steps_labels.taken_ids(
+        staying = await steps_labels.staying_ids(
             org, n, sets, entries, admitted, target=target, ids=wanted
         )
-        staying = frozenset(wanted - took)
     return kept | {eid for eid, names in asked.items() if names & staying}
 
 

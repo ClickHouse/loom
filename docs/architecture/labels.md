@@ -8094,11 +8094,11 @@ again; the step marks nothing in the ledger row, since its Postgres and ClickHou
 are one step. The step `label_reached.erase`, right after `namespace_incarnations.bump`,
 first deletes the admitted Postgres heads of every namespace it reaches under its
 authority, each with every revision (`steps_pg.delete_pg_reached`), whose delete waits out
-every publisher that may still land a copy in ClickHouse. In each derived shadow it then
-deletes the turns a capture stored apart there beside the facts it takes, as told below. It
-then deletes the admitted rows of each namespace, a shadow's right after its turns, from
-every table that carries the label columns (`steps_labels.REACH_TABLES`), and the documents
-of each only after that. A key whose latest version is admitted goes whole, as the Postgres
+every publisher that may still land a copy in ClickHouse. It then takes one namespace at a
+time, a derived shadow right before its target: in a shadow it deletes the turns a capture
+stored apart there beside the facts it takes, as told below, and then, in every namespace,
+the admitted rows from every table that carries the label columns
+(`steps_labels.REACH_TABLES`). The documents of each namespace go only after that. A key whose latest version is admitted goes whole, as the Postgres
 head does: every version in its head and history, and in its dependent tables the admitted
 rows, or every row once the key also holds a version the plan does not take
 (`steps_labels.FAMILIES`). Deleting the reached version alone would serve an older one
@@ -8252,16 +8252,19 @@ memory that stays may cite. That is a link of the shadow or its target by a memo
 is not a taken id: a fact of the same capture whose label settled otherwise, a key whose
 newest version the plan leaves, a memory of the target, or a memory whose copy has not
 reached ClickHouse, which under the Postgres authority is published after the commit. The
-taken ids count the keys of the target that the plan takes, since the step reads every
-shadow's turns before it deletes a row of any namespace. It is a raw-turn chunk the step
-leaves, under the turn's own user and agent: one neither reached and admitted nor a
-dependent the step takes with its key, which it does only for a key that also holds a
+taken ids count the keys of the target that the plan takes, since the step reads a
+shadow's turns before it deletes a row of the shadow or its target. It is a raw-turn chunk
+the step leaves, under the turn's own user and agent: one neither reached and admitted nor
+a dependent the step takes with its key, which it does only for a key that also holds a
 version the plan does not take, such as a chunk of a set the plan leaves. And it is a link
 held for retry (`projection_failures.held_link_turns`), every active failure of the
 evidence links of the shadow and of its target read before the links are: one of the
 target's own rows, whose retry links whatever row each of its keys then holds, and one of
-rows stored apart that names a memory the step does not take, whose retry links that
-memory.
+rows stored apart that names a memory that stays, whose retry links that memory. A memory
+stays while the authority holds it, a tombstoned one too, and the step does not take it:
+under the ClickHouse authority a row of `loom.memory` (`steps_labels.staying_ids`), under
+the Postgres authority a head. One the authority no longer holds is gone, and the retry
+gives it up.
 
 Under the Postgres authority a memory stays while it has a head, whatever its ClickHouse
 copy says. The step deletes the heads of every namespace of the plan before it reads any
@@ -8272,17 +8275,20 @@ its copy has not landed. A write that revises a head the step deleted starts ove
 memory, with a new id. Under the ClickHouse authority the rows are the memories, and a
 version a write lands on a taken key between the step's read of the turns and its delete
 of the key's rows keeps the key while the turns only its links named are gone: the step
-deletes a shadow's rows right after its turns, and every namespace's rows before any
-document, so that span holds the turns' deletes and the rows' deletes alone.
+deletes a shadow's rows right after its turns, then its target's, before it reads another
+shadow's turns or deletes any document, so that span holds the turns' deletes and the
+rows' deletes of the shadow alone, and of its target for a target key.
 
 When in doubt the step leaves the turn. A turn that a link names by a memory id that never
 lands, or of a memory deleted since, whose links outlive it, stays, which no read serves,
-and the census does not count it. So does a turn that a held failure of the target's own
-rows names, whose retry, once the erasure ends, finds no row at its keys and gives up.
+and the census does not count it. So does a turn that a held failure names whose retry,
+once the erasure ends, gives up: one of the target's own rows that finds no row at its
+keys, and one of rows stored apart whose memory is tombstoned, which the retry does not
+link.
 
 The step deletes the turns as a person erasure deletes the turns of a fact it erases
-(`derived_erasure.shadow_turns`): the chunks that copy them first, each bound to the user
-of its turn's evidence row, then the evidence rows, a slice of the turns at a time with
+(`derived_erasure.shadow_turns`): the chunks that copy them first, each bound to the agent
+of its link to the turn and the user of the turn's evidence row, then the evidence rows, a slice of the turns at a time with
 the sessions they are in. A reached raw-turn chunk stays for the step's delete of the
 reached rows, which comes next. Every row that names a turn so goes after it: a rerun of a
 run cut off part way finds each turn left again, and a person erasure that runs in between

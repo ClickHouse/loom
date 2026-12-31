@@ -11,12 +11,12 @@ fact. It stores its turns' evidence rows and chunks under one user, the call's
 settles otherwise than the call's, as one that revises a person's kept row can. A chunk is
 keyed by its session, its place in the write and its text's hash, so captures that chunk the
 same text in one session write rows of one key, of which a merge keeps the last written: a
-chunk delete is bound to the user of the evidence row of the turn it copies, which deletes
-only the capture's own row. The chunks go before the evidence rows, here and in a session
-erasure (`scopes.SESSION_SHADOW_ONLY_TABLES`); a turn whose row is gone binds its chunks to
-the user of each fact that links it, the call's unless that fact's label settled otherwise,
-so a census still counts a chunk stored after the purge. The reads decide what goes or
-whether it is gone, so each is sequential.
+chunk delete is bound to the agent of its link to the turn it copies and the user of that
+turn's evidence row, which deletes only the capture's own row. The chunks go before the
+evidence rows, here and in a session erasure (`scopes.SESSION_SHADOW_ONLY_TABLES`); a turn
+whose row is gone binds its chunks to the user of each fact that links it, the call's
+unless that fact's label settled otherwise, so a census still counts a chunk stored after
+the purge. The reads decide what goes or whether it is gone, so each is sequential.
 """
 
 from __future__ import annotations
@@ -61,24 +61,26 @@ _LINKED = f"""
           AND (namespace, memory_key) IN (SELECT k.1, k.5 FROM (SELECT arrayJoin({_KEYS}) AS k))
     ) AS l USING (namespace, memory_key, memory_id)
 """
-# A shadow's chunks of the turns, each under the user its capture stored it under, and its
-# evidence rows of the turns, in their sessions.
+# A shadow's chunks of the turns, each under the agent and the user its capture stored it
+# under, and its evidence rows of the turns, in their sessions.
 _CHUNKS_AT = (
     "org = {org:String} AND namespace = {ns:String}"
-    " AND (session_id, chunk_index, content_sha256, user_id)"
-    " IN {chunks:Array(Tuple(String, UInt32, FixedString(64), String))}"
+    " AND (session_id, chunk_index, content_sha256, agent, user_id)"
+    " IN {chunks:Array(Tuple(String, UInt32, FixedString(64), String, String))}"
 )
 _TURNS_AT = (
     "org = {org:String} AND namespace = {ns:String} AND session_id IN {sessions:Array(String)}"
     " AND (session_id, evidence_id) IN {turns:Array(Tuple(String, UUID))}"
 )
 # The chunks that copy one of those turns, in the sessions of the rows, each with the turn
-# it copies and the user that turn's evidence row is stored under, '' once it is gone.
+# it copies, the agent of its link to it and the user that turn's evidence row is stored
+# under, '' once it is gone.
 _COPYING = f"""
     SELECT DISTINCT c.session_id AS session_id, c.chunk_index AS chunk_index,
-        toString(c.content_sha256) AS sha, toString(c.evidence_id) AS eid, e.user_id AS user_id
+        toString(c.content_sha256) AS sha, toString(c.evidence_id) AS eid, c.agent AS agent,
+        e.user_id AS user_id
     FROM (
-        SELECT session_id, chunk_index, content_sha256, evidence_id
+        SELECT session_id, chunk_index, content_sha256, evidence_id, agent
         FROM loom.memory_chunk_sources WHERE {_TURNS_AT}
     ) AS c
     LEFT JOIN (
@@ -90,11 +92,11 @@ _COPYING = f"""
 class Turns(NamedTuple):
     """The turns of the facts stored apart in one shadow: each (session, evidence id) the
     facts' links name, and the chunks that copy those turns, (session_id, chunk_index,
-    content_sha256, user_id) each, under the user of the turn's evidence row, else of each
-    fact that links the turn."""
+    content_sha256, agent, user_id) each, under the agent of the chunk's link to the turn
+    and the user of the turn's evidence row, else of each fact that links the turn."""
 
     turns: list[tuple[str, str]]
-    chunks: list[tuple[str, int, str, str]]
+    chunks: list[tuple[str, int, str, str, str]]
 
 
 def _turn_widths(turn: tuple[str, str]) -> tuple[int, int]:
@@ -140,7 +142,8 @@ async def copied(
 ) -> Turns:
     """The turns of the shadow `namespace` that `named` names (evidence id -> the session
     and user of each row that names it), with the chunks that copy them: each under the
-    user of its turn's evidence row, else under each user of the rows that name the turn.
+    agent of its link to the turn and the user of the turn's evidence row, else under each
+    user of the rows that name the turn.
     One read a slice of the turns, their sessions bound with them, sequential."""
     users: dict[str, set[str]] = {}
     pairs: set[tuple[str, str]] = set()
@@ -155,7 +158,7 @@ async def copied(
         for part in _turn_slices(turns):
             copies += await client.query_all(_COPYING, {"org": org, "ns": namespace, **part})
     copying = {
-        (str(r["session_id"]), int(r["chunk_index"]), str(r["sha"]), user)
+        (str(r["session_id"]), int(r["chunk_index"]), str(r["sha"]), str(r["agent"]), user)
         for r in copies
         for user in ((str(r["user_id"]),) if r["user_id"] else users[str(r["eid"])])
     }
