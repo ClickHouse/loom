@@ -430,7 +430,7 @@ What points at one memory: its version chain, the digests whose lineage names it
 | `links_in` | `list[_BacklinkEdge]` | Live operator links pointing at this key: the source key and relation, less those that name a row you do not read, or a session (`summary:<session>`, a key no live row holds) whose latest digest is not proved from rows you read. |
 | `links_out` | `list[_BacklinkEdge]` | Live operator links from this key: the target key and relation, left out as `links_in` are. |
 | `dependents_total` | `int` | The `depends_on` and `derived_from` links into this key, a run's reflection links aside, whose source key holds a live memory the reader can see: one per resting key and relation, however many rows that key holds. |
-| `evidence_count` | `int` | Distinct live evidence items (belief sources) that support this key. |
+| `evidence_count` | `int` | Distinct live evidence items (belief sources) of the key's live memories you read; those of a deleted memory or of a row you do not read are not counted. |
 | `related` | `list[_BacklinkRelated]` | Other memories sharing an entity with this key, most shared first (up to four shared entities listed per memory). |
 | `resting_documents` | `list[RestingDocumentOut]` | For a decision key: the documents you can read that rest on it, at most `limit`. |
 | `resting_documents_total` | `int` | How many you can read of the first 1000 documents resting on it, in (namespace, source_uri) order. |
@@ -706,10 +706,10 @@ Bulk-tombstone memories in one scope.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `cleared_at` | `datetime` | UTC time the clear ran. |
-| `rows_affected` | `dict[str, int]` | {table_name: rows_tombstoned} |
-| `total` | `int` | sum across all tables |
-| `locked_skipped` | `int` | Live rows in scope that carried a lock in force and were left alone. |
-| `skipped_protected` | `int` | Live rows in scope that were left because a person pinned or verified them and the namespace's `memory_protection` lets only a person's own call delete one. |
+| `rows_affected` | `dict[str, int]` | {table_name: rows_tombstoned}, every table named, 0 rows too; `{}` where the caller's label scope leaves out a row of the namespace, so a count could tell of a row the caller is not served. |
+| `total` | `int` | Sum across all tables; 0 where `rows_affected` is `{}`. |
+| `locked_skipped` | `int` | Live rows in scope that carried a lock in force and were left alone; 0 where `rows_affected` is `{}`. |
+| `skipped_protected` | `int` | Live rows in scope that were left because a person pinned or verified them and the namespace's `memory_protection` lets only a person's own call delete one; 0 where `rows_affected` is `{}`. |
 
 ## `memory.consolidate`
 
@@ -1532,7 +1532,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `caller_participant` | `bool \| None` | True when you took part in the item the decision was mined from: one of your verified emails or verified aliases is among its people's recorded emails, or one of your person keys among theirs or its speaker's. |
 | `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |
 | `use_guidance` | `UseGuidance \| None` | For a decision row, how to use it: follow, validate as a lead or recheck its source, with the reasons. |
-| `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
+| `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it, while the caller may read that row, live or deleted ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
 | `duplicate_of` | `str` | The row this one duplicates (status='duplicate'), and the verdict the row shows on read, derived from `status` (active → clear, conflicted → conflict, duplicate, superseded). |
 | `conflict_verdict` | `str` | clear \| conflict \| duplicate \| superseded, as described above. |
 | `canonical_key` | `str \| None` | For a `status='duplicate'` row, the memory_key of the canonical that answers for it ("" when that row is conflicted, itself a duplicate, or gone, the orphan case `memory.resolve_orphan_duplicates` repairs). |

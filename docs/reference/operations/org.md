@@ -261,7 +261,8 @@ The org's route: its URL, whether a key is set, its verified spaces and state; n
 | `admitted_host` | `str` | The host a platform admin admitted for this org's route, "" for none; whether it is a private host reached only inside its admitted address ranges. |
 | `admitted_private` | `bool` |  |
 | `note` | `str` | What the route moves: embedding calls only. |
-| `updated_by` | `str` |  |
+| `generation` | `int` | Moves when the route's URL, key or verified spaces change, when it is cleared and when a recheck stores a new failure: a save sends it back as `expected_generation`. |
+| `updated_by` | `str` | The org admin who last set or cleared the route, and when; a call's failure, a recheck and a platform admin's change move neither. |
 | `updated_at` | `datetime \| None` |  |
 
 ## `org.export_ontology`
@@ -704,6 +705,7 @@ Set, replace or clear (an empty `base_url`) the org's route.
 | `api_key` | `str \| None` | `None` | The endpoint's key, sent as a bearer token; sealed at rest and never returned. |
 | `fallback_to_deployment` | `bool` | `False` | True lets a call the route does not serve go to the deployment's embedding provider; false (the default) holds it instead, so the org's stored text never goes there. |
 | `concurrency` | `int` | `4` | Calls at once one Loom process sends the endpoint, 1 to the deployment's embedding_route_max_concurrency. |
+| `expected_generation` | `int \| None` | `None` | The route's `generation` as `org.embedding_endpoint` read it: the save answers 409 PRECONDITION_FAILED with nothing stored when the route changed since. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -723,7 +725,8 @@ Set, replace or clear (an empty `base_url`) the org's route.
 | `admitted_host` | `str` | The host a platform admin admitted for this org's route, "" for none; whether it is a private host reached only inside its admitted address ranges. |
 | `admitted_private` | `bool` |  |
 | `note` | `str` | What the route moves: embedding calls only. |
-| `updated_by` | `str` |  |
+| `generation` | `int` | Moves when the route's URL, key or verified spaces change, when it is cleared and when a recheck stores a new failure: a save sends it back as `expected_generation`. |
+| `updated_by` | `str` | The org admin who last set or cleared the route, and when; a call's failure, a recheck and a platform admin's change move neither. |
 | `updated_at` | `datetime \| None` |  |
 
 ## `org.set_identity_source`

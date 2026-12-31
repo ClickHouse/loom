@@ -605,7 +605,9 @@ async def tags_of(
     """{address: tags} of `source_uris`: every tag any stored row of the address carries,
     of any version, a deleted one included, as `held_addresses_sql` reads them, so a read
     that holds addresses alone leaves out what a statement leaves out. An address with no
-    row is absent. One statement for each list of addresses a parameter carries."""
+    row is absent. One statement for each list of addresses a parameter carries, which
+    takes every row whatever label columns it carries: its caller holds the request's store
+    figures back first (`copy_freshness.kept`)."""
     client = ch or _default_client()
     out: dict[str, list[str]] = {}
     for part in ch_params.chunks(sorted(set(source_uris))):
