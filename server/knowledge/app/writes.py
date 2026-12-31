@@ -53,9 +53,8 @@ from server.core import (
     rmt_carry,
 )
 from server.core.background import bounded_gather
-from server.core.ch import WriteAttempts, op_named, own_write_reads, write_attempts
+from server.core.ch import WriteAttempts, own_write_reads, write_attempts
 from server.core.datetimes import naive_utc_now_ms
-from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
@@ -196,7 +195,7 @@ from server.memory.domain.provenance import (
     kept_text_class,
     stricter_class,
 )
-from server.observability import audit, degradations, metrics
+from server.observability import audit, metrics
 from server.observability.event_args import validation_error_text
 from server.observability.otel import traced
 from server.settings import settings
@@ -2238,24 +2237,17 @@ async def _head_after_removing_unserved(
     undone: one refused after `head` went leaves `head` removed, and so does a failure
     storing the row once both went (`commit_text`). Under a hold the retry is refused
     before its claim (`_labelled`, `_other_name_held`), so the removed `head` stays gone
-    while the hold stands. The removals and the read after them run as private work, under
-    the op's name (`ch.op_named`): a write at an address that holds nothing sends none of
-    them, so the request's counted statements, spans and metrics leave them out. They read
-    and fill copies of the request's memos (`request_work.memos_apart`), their notes reach
-    no `degraded`, and what they log is logged once they end from no request (`private_work`
-    with `logs_apart`), so no line with the request id tells such a document from none."""
+    while the hold stands. The removals and the read after them run as private work apart
+    from the request, under the op's name (`labels.unserved_apart`): a write at an address
+    that holds nothing sends none of them, so the request's counted statements, spans and
+    metrics leave them out. They read and fill copies of the request's memos, their notes
+    reach no `degraded`, and what they log is logged once they end from no request, so no
+    line with the request id tells such a document from none."""
     if any(_covers(held, doc) for doc in unserved):
         raise _row_key_held()
     await _refuse_served_held(org, served, held, scope)
     # not served: the row a write's version and revision go above; the write serves no text
-    with (
-        degradations.scoped(),
-        private_work(logs_apart=True),
-        op_named(),
-        request_work.memos_apart(),
-        own_write_reads(),
-        _unread_holds_refuse(),
-    ):
+    with write_labels.unserved_apart(), own_write_reads(), _unread_holds_refuse():
         for doc in unserved:
             await _remove_landed_over(org, ns, doc, held)
         if head is None or not any(doc is head for doc in unserved):
@@ -2685,7 +2677,7 @@ async def _after_text_row_in(
     await discussion_writes.record_turn_map(doc_row, turn_map)
     await screening.after_stored(org, ns, {uri: (p.screened, seen)})
     if hidden is not None:
-        await screening.retire_unserved(org, ns, p.screened, hidden)
+        await screening.retire_unserved(org, ns, {uri: (p.screened, hidden)})
 
 
 def _stored_context(
@@ -5013,7 +5005,7 @@ class _Bulk:
     # The rows the entries to store land over that the call is not served, deleted
     # documents by source_uri (`_left_behind`), set under the claims: none of their held
     # values is placed again, and their held rows go once the rows are in (`_rows_in`).
-    unserved: dict[str, DocumentRow] = field(default_factory=dict)
+    left_behind: dict[str, DocumentRow] = field(default_factory=dict)
 
     @property
     def now(self) -> datetime:
@@ -5707,7 +5699,7 @@ async def _store_bulk_under_claim(
     # each left ends right before the store.
     stored_at = {entry.source_uri for entry, _ in storing}
     left = [h for u, h in over.items() if u in stored_at and _left_behind(h, seen.get(u))]
-    b.unserved = {h.source_uri: h for h in left}
+    b.left_behind = {h.source_uri: h for h in left}
     values = await screening.held_write(
         [
             row
@@ -5722,7 +5714,7 @@ async def _store_bulk_under_claim(
                 author=b.plans[st.entry.source_uri].author,
                 actor=b.stamp["actor"],
                 at=b.now,
-                carried=st.entry.source_uri not in b.unserved,
+                carried=st.entry.source_uri not in b.left_behind,
             )
         ]
     )
@@ -6031,9 +6023,10 @@ async def _rows_in(
     """What follows the document rows of `pending` once they are in: their windows
     counted, their turn maps `carried`, and what follows their screens over the heads they
     replaced (`screening.after_stored`), as over none for a head the call is not served
-    (`b.unserved`), whose held rows then go as private work but those of the values the
-    entry's own screen held (`screening.retire_unserved`), as under a single write
-    (`_after_text_row_in`). Never raises."""
+    (`b.left_behind`), whose held rows then go but those of the values the entry's own
+    screen held, in one statement for every such head, as private work
+    (`screening.retire_unserved`), as under a single write (`_after_text_row_in`). Never
+    raises."""
     org, ns = b.input.org, b.input.namespace
     for s in pending:
         metrics.record_knowledge_windows(s.chunks[0].content_class, len(s.chunks))
@@ -6044,14 +6037,20 @@ async def _rows_in(
         {
             s.entry.source_uri: (
                 b.screens.get(s.entry.source_uri),
-                None if s.entry.source_uri in b.unserved else heads[s.entry.source_uri],
+                None if s.entry.source_uri in b.left_behind else heads[s.entry.source_uri],
             )
             for s in pending
         },
     )
-    for s in pending:
-        if (hidden := b.unserved.get(s.entry.source_uri)) is not None:
-            await screening.retire_unserved(org, ns, b.screens.get(s.entry.source_uri), hidden)
+    await screening.retire_unserved(
+        org,
+        ns,
+        {
+            s.entry.source_uri: (b.screens.get(s.entry.source_uri), hidden)
+            for s in pending
+            if (hidden := b.left_behind.get(s.entry.source_uri)) is not None
+        },
+    )
 
 
 def _carried_pairs(

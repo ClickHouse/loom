@@ -5156,9 +5156,10 @@ tombstoned one included.
     current. Over a hidden head under the name the write lands in, removed by the write or
     deleted before, the write then ends what that head left
     (`document_effects.end_left_behind`): a failure there refuses the write too. A
-    `knowledge.bulk_add` entry the batch writes over such a head is refused alike, alone,
-    or the whole call for holds that cannot be read or an unfinished erasure
-    (**Documents**).
+    `knowledge.bulk_add` entry over such a head whose removal cannot finish is refused
+    alike, alone, and the whole call for holds that cannot be read or an unfinished
+    erasure; a failure ending what such heads left refuses the whole call, since the batch
+    ends them all in one wave (**Documents**).
   - **A copy rule's earlier copy.** A proposal over the rule's earlier copy of the source,
     one the caller is not served, writes over that copy and keeps its id: the copy decides
     the outcome, and the answer and its audit row name the id.
@@ -5356,7 +5357,7 @@ tombstoned one included.
   stores over that its caller is not served: it removes the live ones in one commit of
   their tombstones and reads the addresses again as that private work, logs a head that
   stays from no request, places none of their held values again in its own documents, and
-  retires their held rows as a single write does.
+  retires their held rows as a single write does, in one statement for every such head.
   `knowledge.delete` deletes the served document, then the other name's; with none served it
   removes the hidden ones, as private work, and then runs as for a missing document,
   retiring the target's orphan chunks at the address unless a hidden document under the
@@ -5629,8 +5630,10 @@ tombstoned one included.
   hidden head changes a word of it. Under its claims, before it stores any draft, the
   batch removes every other such live head it stores over at once, in one commit of their
   tombstones; each row lands above what its address then holds, its revision numbered past
-  it, so the entry answers that revision and its call counts the removal's statements,
-  where a single write over such a head removes it as private work. A refusal of that
+  it, so the entry answers that revision. The removal, the read of those addresses after
+  it, and a hidden head's whole-row read under the claims when it names a person run as
+  private work apart from the request, as a single write's, so the call counts, notes and
+  logs with the request id what a call over none of them does. A refusal of that
   commit that one head can cause, which wrote nothing, has each head removed alone, and an
   entry over one that stays stores nothing and answers as a single write whose removal is
   refused (`writes._head_stayed`): 422 `row_key_held` for a hold placed since, its own 409
@@ -5648,8 +5651,11 @@ tombstoned one included.
   (`writes._hidden_lineage_ended`); each such document's parse record is stored as one no
   later parse carries on from, as under a single write, and rows known not to have landed
   write those `derived_from` edges and parse records back, except at an address
-  whose head moved, whose version holds it. A source worker's batch decides over each head
-  as read, its conflicts too.
+  whose head moved, whose version holds it. A failure of that end refuses the whole call.
+  The batch places none of those documents' held values again in its own documents, and
+  once the rows are in it retires their held rows but those of the values each entry's own
+  screen held, in one statement for every such document, as private work. A source
+  worker's batch decides over each head as read, its conflicts too.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any

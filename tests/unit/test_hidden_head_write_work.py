@@ -1742,22 +1742,28 @@ async def test_a_bulk_batch_over_a_hidden_head_answers_no_store_part(
     assert counted  # counted, and left out of the answer
 
 
-async def _upsert() -> KnowledgeUpsertOutput:
-    """The labelled write at the hidden document's address, under a scope that admits no
-    labelled document."""
-    return await writes.handle_knowledge_upsert(_body(), scope=UNSERVED)
+def _noted(what: str) -> None:
+    """Log a line, note a `degraded` note and fill a memo of the request, each named
+    `what`."""
+    writes.log.warning("%s's line", what)
+    degradations.note("documents", what, f"{what}'s note", health=False)
+    request_work.memo(what)["learned"] = True
 
 
-def _noting_in_private(monkeypatch: pytest.MonkeyPatch, module: Any, name: str, what: str) -> None:
-    """`module.name`, run as private work, first logs a line, notes a `degraded` note and
-    fills a memo of the request, each named `what`; run counted, as written."""
+def _noting_in_private(
+    monkeypatch: pytest.MonkeyPatch,
+    module: Any,
+    name: str,
+    what: str,
+    when: Callable[[dict[str, Any]], bool] = lambda k: True,
+) -> None:
+    """`module.name`, run as private work with keyword arguments `when` keeps, first logs,
+    notes and learns `what` (`_noted`); run counted, as written."""
     real = getattr(module, name)
 
     async def noted(*a: Any, **k: Any) -> Any:
-        if codes_only():
-            writes.log.warning("%s's line", what)
-            degradations.note("documents", what, f"{what}'s note", health=False)
-            request_work.memo(what)["learned"] = True
+        if codes_only() and when(k):
+            _noted(what)
         return await real(*a, **k)
 
     monkeypatch.setattr(module, name, noted)
@@ -1803,56 +1809,104 @@ async def _in_request(
     return world, _counted(seam.sent[start:]), lines.lines
 
 
+def _unheld(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The org may hold a labelled row, and the caller's scope does not hold the target's
+    removal entry `REMOVAL`."""
+    _labels_possible(monkeypatch)
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={}, unheld={NS: (REMOVAL,)})
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+
+def _unheld_head(
+    names: dict[str, dict[str, DocumentRow]], uri: str = HIDDEN[1], *, removed: bool, **over: Any
+) -> DocumentRow:
+    """A head of the target at `uri` under the removal entry the caller does not hold
+    (`_unheld`): one under the name a write stored in the target lands in, live for the
+    write to remove or else deleted before."""
+    row = _doc(
+        uri, namespace=NS, reach_removed=[REMOVAL], superseded_at=None if removed else AT, **over
+    )
+    names[NS][uri] = row
+    return row
+
+
+def _whole_reads_noted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The whole-row read under the claim (`heads_under_claim`, an own write's read by
+    argument) learns and logs, as private work."""
+    _noting_in_private(
+        monkeypatch, documents_repo, "get_many_by_uris", "whole read", lambda k: "own_write" in k
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the write's effects run
 @pytest.mark.parametrize("removed", [True, False], ids=["removed", "deleted-before"])
-async def test_the_end_and_retirement_of_a_hidden_head_log_note_and_learn_nothing_of_the_request(
+async def test_the_work_over_a_hidden_head_logs_notes_and_learns_nothing_of_the_request(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, removed: bool
 ) -> None:
-    """Fails when what a write over a document its writer is not served, under the name it
-    lands in, logs, notes or learns ending what that document left
-    (`document_effects.end_left_behind`) or retiring its held rows
+    """Fails when what a `knowledge.upsert` over a document its writer is not served, under
+    the name it lands in, logs, notes or learns reading that document whole under the
+    claim because it names a person (`source_claims.heads_under_claim`), ending what it
+    left (`document_effects.end_left_behind`) or retiring its held rows
     (`screening.retire_unserved`) reaches the request: a line with the request id, a
     `degraded` note or a memo of the request, none of which a write at an empty address
     leaves. Each line is logged for the operator once the work ends, from no request; the
-    request counts the statements a write at an empty address counts."""
-    docs, seam = _world(monkeypatch)
-    await _counting(docs, seam, monkeypatch)
+    request answers, learns and counts what a write at an empty address does."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _upsert_op)
+    _unheld(monkeypatch)
     _noting_in_private(monkeypatch, document_effects.drafts, "outdate_after", "end")
     _noting_in_private(monkeypatch, held_items, "retire_absent", "retirement")
-    _hidden(docs, removed=removed, content=f"# Theirs\n\nThe key: {HELD}\n")
-    hidden, over_hidden, _ = await _in_request(seam, _upsert, caplog)
-    _emptied(docs, seam)
-    none, at_empty, _ = await _in_request(seam, _upsert, caplog)
-    assert hidden.answer[0] == none.answer[0]
+    _whole_reads_noted(monkeypatch)
+    content = f"# Theirs\n\nThe key: {HELD}\n"
+    _unheld_head(names, removed=removed, content=content, published_by="human:hid")
+    hidden, over_hidden, _ = await _in_request(seam, _upsert_op, caplog)
+    _emptied(docs, seam, names)
+    none, at_empty, _ = await _in_request(seam, _upsert_op, caplog)
+    assert hidden.answer == none.answer  # the answer, and the memos the request filled
     assert over_hidden == at_empty
-    assert not {"end", "retirement"} & set(hidden.answer[1])  # no memo of the request
     assert (hidden.logs, hidden.notes) == (none.logs, none.notes)
     assert hidden.notes == []
-    assert {"end's line", "retirement's line"} <= set(hidden.apart)
+    assert {"whole read's line", "end's line", "retirement's line"} <= set(hidden.apart)
 
 
 def _take_back_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The take-back of what the end of a hidden document wrote fails
-    (`EndedLineage.take_back`'s wave)."""
+    """The take-back of what the end of a hidden document wrote learns and logs, then
+    fails (`EndedLineage.take_back`'s wave)."""
 
     async def fails(*_: Any, **__: Any) -> None:
+        _noted("take-back")
         raise RuntimeError("the take-back was cut off")
 
     monkeypatch.setattr(mark_writes, "write_wave", fails)
 
 
 def _retirement_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The retirement of a hidden document's held rows fails; the write's own counted
-    retirement runs."""
+    """The retirement of a hidden document's held rows learns and logs, then fails; the
+    write's own counted retirement runs."""
     real = held_items.retire_absent
 
     async def fails(*a: Any, **k: Any) -> None:
         if codes_only():
+            _noted("retirement")
             raise RuntimeError("the retirement was cut off")
         await real(*a, **k)
 
     monkeypatch.setattr(held_items, "retire_absent", fails)
+
+
+async def _their_record(names: dict[str, dict[str, DocumentRow]]) -> None:
+    """The hidden document at the address under the target, written with its parse record
+    and deleted since, under the removal entry the caller does not hold."""
+    body = KnowledgeUpsertInput(
+        org=ORG, namespace=NS, source_uri=HIDDEN[1], title="Theirs", content=THEIRS
+    )
+    await writes.handle_knowledge_upsert(body)
+    row = names[NS][HIDDEN[1]]
+    gone = {"version": row.version + 1, "superseded_at": AT, "reach_removed": [REMOVAL]}
+    names[NS][HIDDEN[1]] = row.model_copy(update=gone)
 
 
 @pytest.mark.asyncio
@@ -1867,34 +1921,35 @@ def _retirement_fails(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_a_failure_over_a_hidden_head_is_logged_from_no_request(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, fails: str, said: str
 ) -> None:
-    """Fails when the line a failed take-back of what a write ended over a hidden document
-    (`EndedLineage.take_back`, once the write's row is known not to have landed), or a
-    failed retirement of that document's held rows (`screening.retire_unserved`), logs
-    carries the request id: a write at an empty address logs no such line, so it would tell
-    the address held a document its writer cannot read. It is logged for the operator from
-    no request, and the request logs and answers as at an empty address."""
-    docs, seam = _world(monkeypatch)
-    await _counting(docs, seam, monkeypatch)
+    """Fails when what a failed take-back of what a `knowledge.upsert` ended over a hidden
+    document (`EndedLineage.take_back`, once the write's row is known not to have landed),
+    or a failed retirement of that document's held rows (`screening.retire_unserved`),
+    logs, notes or learns reaches the request: its failure line with the request id, a
+    `degraded` note or a memo of the request. A write at an empty address leaves none of
+    them, so they would tell the address held a document its writer cannot read. The
+    lines are logged for the operator from no request, and the request answers, learns,
+    notes and logs as at an empty address."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _upsert_op)
+    _unheld(monkeypatch)
     if fails == "take-back":
         _take_back_fails(monkeypatch)
-
-        async def fresh() -> None:
-            await _their_parse(docs, seam, removed=False)
+        await _their_record(names)
 
         async def cut(row: Any, **_: Any) -> None:  # refused before it was sent
             raise RuntimeError("the insert was cut off")
 
-        await fresh()
         monkeypatch.setattr(writes.documents_repo, "insert_one", cut)
     else:
         _retirement_fails(monkeypatch)
-        _hidden(docs, removed=False, content=f"# Theirs\n\nThe key: {HELD}\n")
-    hidden, _, lines = await _in_request(seam, _upsert, caplog)
-    _emptied(docs, seam)
-    none, _, _ = await _in_request(seam, _upsert, caplog)
-    assert hidden.answer[0] == none.answer[0]
+        _unheld_head(names, removed=False, content=f"# Theirs\n\nThe key: {HELD}\n")
+    hidden, _, lines = await _in_request(seam, _upsert_op, caplog)
+    _emptied(docs, seam, names)
+    none, _, _ = await _in_request(seam, _upsert_op, caplog)
+    assert hidden.answer == none.answer  # the answer, and the memos the request filled
     assert (hidden.logs, hidden.notes) == (none.logs, none.notes)
+    assert hidden.notes == []
     assert [rid for line, rid in lines if said in line] == [None]
+    assert f"{fails}'s line" in hidden.apart
 
 
 @pytest.mark.asyncio
@@ -1913,38 +1968,24 @@ async def test_a_bulk_batch_removes_a_hidden_head_as_private_work(
     real = writes._delete_stored
 
     async def noted(*a: Any, **k: Any) -> Any:
-        writes.log.warning("the removal's line")
-        degradations.note("documents", "removal", "its note", health=False)
-        request_work.memo("removal")["learned"] = True
+        _noted("removal")
         return await real(*a, **k)
 
     monkeypatch.setattr(writes, "_delete_stored", noted)
-    hidden_row = _doc(HIDDEN[1], namespace=NS, reach_removed=[REMOVAL])
-    names[NS][HIDDEN[1]] = hidden_row
+    hidden_row = _unheld_head(names, removed=True)
     hidden, over_hidden, _ = await _in_request(seam, _batch_op, caplog)
     stored = names[NS][HIDDEN[1]]
     _emptied(docs, seam, names)
     none, at_empty, _ = await _in_request(seam, _batch_op, caplog)
     outcomes = [[o["outcome"] for o in w.answer[0]["outcomes"]] for w in (hidden, none)]
     assert outcomes == [["published"], ["published"]]
+    assert hidden.answer[1] == none.answer[1]  # the memos the request filled
     assert over_hidden == at_empty
-    assert "removal" not in hidden.answer[1]  # no memo of the request
     assert (hidden.logs, hidden.notes) == (none.logs, none.notes)
     assert hidden.notes == []
-    assert hidden.apart.count("the removal's line") == 1
+    assert hidden.apart.count("removal's line") == 1
     assert (stored.superseded_at, stored.reach_removed) == (None, [])
     assert stored.version > hidden_row.version + 1  # over the removal's tombstone
-
-
-def _unheld(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The org may hold a labelled row, and the caller's scope does not hold the target's
-    removal entry `REMOVAL`."""
-    _labels_possible(monkeypatch)
-
-    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
-        return label_scope.LabelScope(targets=targets, shadows={}, unheld={NS: (REMOVAL,)})
-
-    monkeypatch.setattr(label_scope, "_loader", loader)
 
 
 @pytest.mark.asyncio
@@ -1964,7 +2005,7 @@ async def test_a_bulk_batch_logs_a_hidden_head_that_stays_from_no_request(
         raise writes.LegalHoldError("held", namespace=NS, source_uri=HIDDEN[1])
 
     monkeypatch.setattr(writes, "_delete_stored", held)
-    names[NS][HIDDEN[1]] = _doc(HIDDEN[1], namespace=NS, reach_removed=[REMOVAL])
+    _unheld_head(names, removed=True)
     hidden, _, lines = await _in_request(seam, _batch_op, caplog)
     _emptied(docs, seam, names)
     none, _, _ = await _in_request(seam, _batch_op, caplog)
@@ -1977,6 +2018,88 @@ async def test_a_bulk_batch_logs_a_hidden_head_that_stays_from_no_request(
     assert (hidden.logs, hidden.notes) == (none.logs, none.notes)
 
 
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the batch's effects run
+async def test_a_bulk_batch_builds_no_label_scope_in_its_private_work(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a `knowledge.bulk_add` whose one entry the batch writes over a live head
+    its caller is not served builds a label scope inside the private work that removes
+    that head (`writes._delete_stored` and the effects it runs) or reads it again: the
+    scope the loader builds there (`namespace_labels.request_scope`, the loader a served
+    process installs) would fill the request's scope memo (`namespace_labels.scope_memo`,
+    which no copy of the request's memos keeps apart) and note what it admits on the
+    request, which a call at an empty address does not. Every scope the call takes is
+    built outside private work, and the call's scope memo holds the same scopes whatever
+    its address holds."""
+    from server.auth import context, namespace_labels
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _batch_op)
+    _labels_possible(monkeypatch)
+    auth = AuthInfo(
+        subject="ada", org=ORG, namespaces=(NS,), roles=(Role.WRITER,), is_service_account=False
+    )
+    built: list[bool] = []  # each scope the loader built: whether it ran as private work
+    taken: list[bool] = []  # each scope the call took: whether it ran as private work
+
+    async def removals(org: str) -> Any:
+        return namespace_labels._Removals(None)
+
+    async def scope_of(auth: Any, org: str, targets: Any, removals: Any) -> label_scope.LabelScope:
+        built.append(codes_only())
+        return label_scope.LabelScope(targets=targets, unheld={NS: (REMOVAL,)})
+
+    async def with_shadows(
+        org: str, scope: label_scope.LabelScope, **_: Any
+    ) -> label_scope.LabelScope:
+        return scope
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        taken.append(codes_only())
+        return await namespace_labels.request_scope(org, targets)
+
+    monkeypatch.setattr(namespace_labels, "_removals", removals)
+    monkeypatch.setattr(namespace_labels, "_scope", scope_of)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", with_shadows)
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    real = writes._delete_stored
+    removed: list[bool] = []
+
+    async def delete_stored(*a: Any, **k: Any) -> Any:
+        removed.append(codes_only())
+        return await real(*a, **k)
+
+    monkeypatch.setattr(writes, "_delete_stored", delete_stored)
+
+    async def op() -> Any:
+        """The batch as `auth`, then the scopes its memo holds, by key."""
+        namespace_labels.scope_memo.set(None)
+        token = context.current_auth_var.set(auth)
+        try:
+            out = await _batch_op()
+            memo = namespace_labels.scope_memo.get()
+            scopes.append(sorted(map(repr, memo[1])) if memo is not None else [])
+            return out
+        finally:
+            context.current_auth_var.reset(token)
+
+    scopes: list[list[str]] = []
+    hidden_row = _unheld_head(names, removed=True)
+    hidden, _, _ = await _in_request(seam, op, caplog)
+    stored = names[NS][HIDDEN[1]]
+    _emptied(docs, seam, names)
+    none, _, _ = await _in_request(seam, op, caplog)
+    outcomes = [[o["outcome"] for o in w.answer[0]["outcomes"]] for w in (hidden, none)]
+    assert outcomes == [["published"], ["published"]]
+    assert removed == [True]  # the removal ran, as private work
+    assert stored.version > hidden_row.version + 1  # over the removal's tombstone
+    assert built and taken and not any(built) and not any(taken)
+    assert scopes[0] == scopes[1]
+    assert hidden.answer[1] == none.answer[1]  # the memos the request filled
+
+
 async def _held_batch_op(uri: str = HIDDEN[1]) -> KnowledgeBulkAddOutput:
     """`_batch_op` of a text that keeps the placeholder of the value `HELD` names."""
     entry = {"source_uri": uri, "title": "Mine", "content": f"# Mine\n\nThe key: {HELD}\n"}
@@ -1987,9 +2110,13 @@ async def _held_batch_op(uri: str = HIDDEN[1]) -> KnowledgeBulkAddOutput:
 
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the batch's effects run
-@pytest.mark.parametrize("removed", [True, False], ids=["removed", "deleted-before"])
+@pytest.mark.parametrize(
+    ("removed", "postgres"),
+    [(True, False), (False, False), (True, True)],
+    ids=["removed", "deleted-before", "removed-postgres"],
+)
 async def test_a_bulk_batch_over_a_hidden_head_places_none_of_its_held_values_again(
-    monkeypatch: pytest.MonkeyPatch, removed: bool
+    monkeypatch: pytest.MonkeyPatch, removed: bool, postgres: bool
 ) -> None:
     """Fails when a `knowledge.bulk_add` whose one entry the batch writes over a head its
     caller is not served (under a removal it does not hold), live for the batch to remove
@@ -1999,19 +2126,14 @@ async def test_a_bulk_batch_over_a_hidden_head_places_none_of_its_held_values_ag
     which its writer never read, and who held it would carry into the new document, and
     the reads and the insert into the request's counted work, where a call at an empty
     address finds no row for the placeholder. The new document holds no row of it, and
-    the head's held rows go as private work, as under a single write."""
-    docs, seam, names = await _op_world(monkeypatch, PLAIN, _held_batch_op)
+    the head's held rows go as private work, as under a single write; under the Postgres
+    authority the removal's tombstone, still to publish, is read back with the head's
+    text, whose placeholder the retirement reads."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _held_batch_op, postgres=postgres)
     _unheld(monkeypatch)
     retired = _retirements(monkeypatch)
-    hidden_row = _doc(
-        HIDDEN[1],
-        namespace=NS,
-        reach_removed=[REMOVAL],
-        superseded_at=None if removed else AT,
-        content=f"# Theirs\n\nThe key: {HELD}\n",
-    )
-    names[NS][HIDDEN[1]] = hidden_row
-    theirs = _held_row(hidden_row)
+    content = f"# Theirs\n\nThe key: {HELD}\n"
+    theirs = _held_row(_unheld_head(names, removed=removed, content=content))
     seam.tables["knowledge_held_items"].append(theirs)
     seam.on("max(version) + 1) AS v", lambda sql, params: [{"v": 2}])  # `next_version`
     out, over_hidden = await _sent(seam, _held_batch_op)
@@ -2025,34 +2147,78 @@ async def test_a_bulk_batch_over_a_hidden_head_places_none_of_its_held_values_ag
     assert retired == [({HIDDEN[1]: []}, True)]
 
 
+MANY = ("kb/a.md", "kb/b.md", "kb/c.md", "kb/d.md")  # three over hidden heads, one over none
+
+
+async def _many_op(*uris: str) -> KnowledgeBulkAddOutput:
+    """A bulk add of an entry at each of `uris` (`MANY` for none), each written with the
+    batch, whose text keeps no placeholder."""
+    entries = [{"source_uri": u, "title": "Mine", "content": MINE} for u in uris or MANY]
+    return await writes.handle_knowledge_bulk_add_op(
+        KnowledgeBulkAddInput(org=ORG, namespace=NS, entries=entries)
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the batch's effects run
+async def test_a_bulk_batch_over_several_hidden_heads_works_over_them_at_once_as_private_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `knowledge.bulk_add` whose entries the batch writes over several heads
+    its caller is not served, two live for it to remove and one deleted before, each of
+    whose texts held a value, counts what a batch at empty addresses does not, or retires
+    those heads' held rows other than in one statement: one delete per entry, sent one
+    after another under the batch's claims, would grow with the batch. The live heads go
+    in one commit of their tombstones, and every head's held rows in one delete, both as
+    private work."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _many_op)
+    _unheld(monkeypatch)
+    retired = _retirements(monkeypatch)
+    content = f"# Theirs\n\nThe key: {HELD}\n"
+    hidden = [_unheld_head(names, uri, removed=uri != MANY[1], content=content) for uri in MANY[:3]]
+    seam.tables["knowledge_held_items"] += [_held_row(h) for h in hidden]
+    out, over_hidden = await _sent(seam, _many_op)
+    stored = [names[NS][u] for u in MANY]
+    _emptied(docs, seam, names)
+    first, at_empty = await _sent(seam, _many_op)
+    assert [o.outcome for o in out.outcomes or ()] == ["published"] * 4
+    assert [o.outcome for o in first.outcomes or ()] == ["published"] * 4
+    assert _counted(over_hidden) == _counted(at_empty)
+    assert retired == [({u: [] for u in MANY[:3]}, True)]
+    assert [w for w, private in over_hidden if w == "execute knowledge_held_items"] == [
+        "execute knowledge_held_items"
+    ]
+    assert seam.tables["knowledge_held_items"] == []  # no row of a hidden head stays
+    assert all((s.superseded_at, s.reach_removed) == (None, []) for s in stored)
+    assert all(s.version > h.version for s, h in zip(stored, hidden, strict=False))
+
+
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the batch's effects run
 @pytest.mark.parametrize("removed", [True, False], ids=["removed", "deleted-before"])
 async def test_a_bulk_batch_reads_a_hidden_head_that_names_a_person_as_private_work(
-    monkeypatch: pytest.MonkeyPatch, removed: bool
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, removed: bool
 ) -> None:
     """Fails when a `knowledge.bulk_add` whose one entry the batch writes over a head its
     caller is not served (under a removal it does not hold), live for the batch to remove
     or deleted before, reads that head whole under the claim as counted work because it
-    names a person (`published_by`, `source_claims.heads_under_claim`'s `unserved`): a
-    call at an empty address sends no such read. The entry lands as at an empty address,
-    naming no person of the hidden head."""
+    names a person (`published_by`, `source_claims.heads_under_claim`'s `unserved`), or
+    when what that read logs, notes or learns reaches the request: a call at an empty
+    address sends no such read. The entry lands as at an empty address, naming no person
+    of the hidden head."""
     docs, seam, names = await _op_world(monkeypatch, PLAIN, _batch_op)
     _unheld(monkeypatch)
-    hidden_row = _doc(
-        HIDDEN[1],
-        namespace=NS,
-        reach_removed=[REMOVAL],
-        superseded_at=None if removed else AT,
-        published_by="human:hid",
-    )
-    names[NS][HIDDEN[1]] = hidden_row
-    out, over_hidden = await _sent(seam, _batch_op)
+    _whole_reads_noted(monkeypatch)
+    hidden_row = _unheld_head(names, removed=removed, published_by="human:hid")
+    hidden, over_hidden, _ = await _in_request(seam, _batch_op, caplog)
     stored = names[NS][HIDDEN[1]]
     _emptied(docs, seam, names)
-    first, at_empty = await _sent(seam, _batch_op)
-    assert [o.outcome for o in out.outcomes or ()] == ["published"]
-    assert [o.outcome for o in first.outcomes or ()] == ["published"]
-    assert _counted(over_hidden) == _counted(at_empty)
+    none, at_empty, _ = await _in_request(seam, _batch_op, caplog)
+    outcomes = [[o["outcome"] for o in w.answer[0]["outcomes"]] for w in (hidden, none)]
+    assert outcomes == [["published"], ["published"]]
+    assert hidden.answer[1] == none.answer[1]  # the memos the request filled
+    assert over_hidden == at_empty
+    assert (hidden.logs, hidden.notes) == (none.logs, none.notes)
+    assert "whole read's line" in hidden.apart
     assert (stored.published_by, stored.superseded_at) == ("", None)
     assert stored.version > hidden_row.version

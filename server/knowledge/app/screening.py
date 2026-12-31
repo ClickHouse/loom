@@ -567,22 +567,30 @@ async def _retire_absent(
             await held_items.retire_absent(org, namespace, kept)
 
 
-async def retire_unserved(org: str, namespace: str, s: Screened | None, head: Any) -> None:
-    """Once a write's row is in over `head`, a deleted document at its address that its
-    writer is not served: `retire_dropped` of `head` with the new text holding only the
-    values its own screen (`s`) held, since none of `head`'s rows was placed again in it
-    (`held_rows`' `carried`), so each of `head`'s held rows goes but one of a value the
-    screen held again, which the write's own row replaced. As private work apart from the
-    request (`labels.unserved_apart`): the request's counted statements, spans, metrics,
-    memos, `degraded` notes and the lines that carry its request id show nothing of a
-    document its caller cannot read. Never raises, as `after_stored`: a failure is logged
-    for the operator from no request (`diagnostics.log_apart`)."""
-    if s is None:
+async def retire_unserved(
+    org: str, namespace: str, replaced: Mapping[str, tuple[Screened | None, Any]]
+) -> None:
+    """Once the writes' rows are in, by source_uri (the screen of each write's text and the
+    head it went above, a deleted document at its address that its writer is not served):
+    `retire_dropped` of each head with the new text holding only the values its own screen
+    held, since none of the head's rows was placed again in it (`held_rows`' `carried`),
+    so each of the head's held rows goes but one of a value the screen held again, which
+    the write's own row replaced. One statement for every head, as `retire_dropped`, as
+    private work apart from the request (`labels.unserved_apart`): the request's counted
+    statements, spans, metrics, memos, `degraded` notes and the lines that carry its
+    request id show nothing of a document its caller cannot read. Never raises, as
+    `after_stored`: a failure is logged for the operator from no request
+    (`diagnostics.log_apart`)."""
+    held = {
+        uri: (head, tuple(span.ref for span in s.held))
+        for uri, (s, head) in replaced.items()
+        if s is not None
+    }
+    if not held:
         return
-    own = tuple(span.ref for span in s.held)
     try:
         with unserved_apart():
-            await _retire_absent(org, namespace, {head.source_uri: (head, own)})
+            await _retire_absent(org, namespace, held)
     except Exception as e:  # noqa: BLE001 — a published row's effects must run
         log_apart(
             log,

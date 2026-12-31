@@ -30291,11 +30291,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       private work, whose `log_comment` names the op alone; it logs a head that stays from
       no request, reads such a head whole as private work when it names a person, places
       none of that head's held values again in the entry's document, and retires its held
-      rows as private work once the row is in. N-1 runs the end, the take-back, the
-      retirement and the whole-row read as private work that fills the request's memos and
-      whose lines carry the request id, and its batch removes those heads as counted work
-      and places a held value of such a head again when the entry's text keeps its
-      placeholder. So while both builds serve, a request N-1 serves can log a line with its
+      rows once the row is in, in one private statement for every such head. N-1 runs the
+      end, the take-back, the retirement and the whole-row read as private work that fills
+      the request's memos and whose lines carry the request id; its batch removes those
+      heads as counted work, places a held value of such a head again when the entry's text
+      keeps its placeholder, and retires the rows of the values the entry's text dropped in
+      the batch's counted statement. So while both builds serve, a request N-1 serves can log a line with its
       id, fill a memo or count a statement that depends on a document its caller cannot
       read; in an org that may hold a labelled row both builds hold the store figures back,
       and the difference shows in the ledger row's compute, which counts the statements
