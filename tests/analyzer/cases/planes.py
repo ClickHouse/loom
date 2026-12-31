@@ -2154,6 +2154,13 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
         for s in scrubs:  # the recorder counts no rows, so the purges are sent here
             await ch.execute(s.update_sql(), params=s.params)
     await R.set_chunk_count(ORG, NS, AGENT, "u1", "k1", ch=ch)
+    # The operands stated beside a redacted text and those of no row, then those of no
+    # row alone, as for a version stored without a content hash: the count, then the
+    # delete.
+    for sha in ("a" * 64, "0"):
+        facts = R.derived_fact_scrub(key, sha)
+        await R.run_scrubs([facts], apply=False, ch=ch)
+        await ch.execute(facts.update_sql(), params=facts.params)
     # A redacted kind version's records: the two reads, then each purge and its count. The
     # records with their current fields too, as a narrowing reads them.
     await R.key_versions(key, [_UUID], ch=ch)
@@ -3865,9 +3872,15 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.content_authors(ORG, NS, [("k1", "a" * 64)], ch=ch)
     await store.document_fingerprints(ORG, [NS, "docs"], ch=ch)
     await store.candidates(ORG, NS, [NS], 2001, rotation=7, ch=ch)
-    await store.cascade_counts(ORG, NS, ch=ch)
-    await store.cascade_counts(ORG, NS, source_name="drive", ch=ch)
-    await store.source_decisions(ORG, NS, "drive", ch=ch)
+    # The cascade's counts of a caller every row is served to, and of one whose scope
+    # leaves rows of the namespace out, which judges each edge by its decision's row.
+    every = LabelScope(targets=(NS,))
+    removed = LabelScope(targets=(NS,), unheld={NS: ("acme/private#0:everyone",)})
+    for scope in (every, removed):
+        await store.cascade_counts(ORG, NS, scope=scope, ch=ch)
+        await store.cascade_counts(ORG, NS, scope=scope, source_name="drive", ch=ch)
+        await store.cascade_by_sources(ORG, NS, ["drive", "wiki"], scope=scope, ch=ch)
+    await store.source_decisions(ORG, NS, "drive", scope=every, ch=ch)
     await store.orphans(ORG, ch=ch)
     await store.last_versions(ORG, NS, ["k1"], ch=ch)
     await documents.head_facts(ORG, NS, ["a.md"], ch=ch)
@@ -4027,9 +4040,10 @@ async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of a mined decision moved between the two stores of its collection
     (`server.memory.store.decision_moves`): the read of the decisions a source's documents
-    hold edges to, the read of the keys whose copy landed, the reads of what the move
-    copies through a writer's own path, every keyed copy and the edges' copy with the
-    count each is checked against (each count answers a row, so each insert is rendered),
+    hold edges to, the read of the keys whose copy landed, the read of the keys that hold
+    a decision's ids, the reads of what the move copies through a writer's own path, every
+    keyed copy and the edges' copy with the count each is checked against (each count
+    answers a row, so each insert is rendered),
     a narrowing's read of the key's versions and its copy of the review records onto
     another decision, with its count, and the read of the record ids the extractor holds at
     the key (`records.writer_record_ids`)."""
@@ -4041,12 +4055,17 @@ async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.source_keys(ORG, NS, "drive", ("live", "kept"), ch=ch)
     await store.memory_versions(ORG, NS, "k1", ch=ch)
     await store.key_history(ORG, NS, "k1", ch=ch)
-    await store.copied_keys(ORG, ["k1"], from_namespace=NS, to_namespace="ns2", ch=ch)
+    await store.copied_keys(ORG, {"k1": "k2"}, from_namespace=NS, to_namespace="ns2", ch=ch)
+    await store.keys_of_ids(ORG, NS, [_UUID], [_UUID], ch=ch)
     await store.embedding_rows(ORG, NS, "k1", ch=ch)
     await store.chunk_rows(ORG, NS, "k1", ch=ch)
     await store.proposal_rows(ORG, NS, "k1", ch=ch)
-    await store.copy_rows(ORG, "k1", [_UUID], from_namespace=NS, to_namespace="ns2", ch=ch)
-    await store.copy_edges(ORG, "k1", from_namespace=NS, to_namespace="ns2", scope="", ch=ch)
+    await store.copy_rows(
+        ORG, "k1", [_UUID], from_namespace=NS, to_namespace="ns2", to_key="k2", ch=ch
+    )
+    await store.copy_edges(
+        ORG, "k1", from_namespace=NS, to_namespace="ns2", to_key="k2", scope="", ch=ch
+    )
     await store.copy_reviews(
         ORG,
         _UUID,

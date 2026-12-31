@@ -1,0 +1,498 @@
+"""A record rewritten in place (`records.restamp_records`) or copied
+(`records.copy_records`) whose stored record holds a value its field refuses, over
+recording stores and the decision schema's fields.
+
+A rewrite judges the values its change brings and writes a value the record already
+stores as the record stores it: the field row that holds it again as stored, and no value
+where no field row holds it. The text it stores is one ClickHouse's JSON functions read.
+
+A defect these fail on: a rewrite that refuses a key's records for one stored value its
+field refuses, in the erasure form, in a rewrite that is no erasure or in a copy; one that
+drops a value a field row holds or keeps one no field row holds; one that stores a text
+holding a number JSON has no token for; and one that takes a refused value its change
+brings.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+from fastapi import HTTPException
+
+from server.core import pg
+from server.memory.app import records as record_app
+from server.memory.app import speaker_decisions as sd
+from server.memory.domain import decision_schema
+from server.memory.store import decision_purge as purge_store
+from server.memory.store import pg_records, record_rewrites
+from server.memory.store.record_rewrites import StoredField
+
+ORG, NS, MIRROR = "acme", "team", "acl-0123456789abcdef0123abcd"
+KEY = "decision:" + "a" * 32
+DECISION = (NS, "planner", "-", "-", KEY)
+GOOD = "00000000-0000-0000-0000-0000000000a1"
+OTHER = "00000000-0000-0000-0000-0000000000a2"
+EVIDENCE = "00000000-0000-0000-0000-0000000000e1"
+PKEYS = ["pk-ana"]
+NAN, INF = float("nan"), float("inf")
+FIELDS: list[dict[str, Any]] = [
+    {
+        "field_name": f["name"],
+        "field_type": f["type"],
+        "required": bool(f.get("required")),
+        "enum_values": list(f.get("enum_values") or []),
+    }
+    for f in decision_schema.SCHEMA_FIELDS
+]
+
+
+def _ref(keys: list[str]) -> str:
+    """An owner ref as `decision_people.to_record` writes it."""
+    return json.dumps({"keys": keys, "name": "Ana Ruiz"}, separators=(",", ":"), sort_keys=True)
+
+
+# What both records of the key say, the person's key in the owner ref.
+SAID: dict[str, Any] = {
+    "category": "deploy",
+    "scenario": "rollout",
+    "reasoning": "safer",
+    "outcome": "ship",
+    "owner_ref": _ref(PKEYS),
+}
+
+
+def _field_rows(record: dict[str, Any]) -> dict[str, StoredField]:
+    """The field rows a stored write of `record` holds, by field: each value's text."""
+    return {
+        name: StoredField(str(value), "value", None, "string", 0.0, False)
+        for name, value in record.items()
+    }
+
+
+@dataclass
+class _Stores:
+    """A key's stored records (each record's text as the store holds it, and its field
+    rows), and what a rewrite sent: the values of each record written again, the field
+    rows inserted, the erasure form's deletes and the Postgres step's rows."""
+
+    texts: dict[str, str]
+    fields: dict[str, dict[str, StoredField]]
+    restamped: dict[str, record_rewrites.Restamp] = field(default_factory=dict)
+    field_rows: list[dict[str, Any]] = field(default_factory=list)
+    deleted: list[tuple[list[str], Any]] = field(default_factory=list)
+    heads: list[tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]] = field(
+        default_factory=list
+    )
+    copied: list[dict[str, Any]] = field(default_factory=list)
+
+    def record(self, rid: str) -> dict[str, Any]:
+        """The JSON a rewrite stored for `rid`, read as a parser that takes no token
+        outside JSON reads it."""
+        return _strict(self.restamped[rid].record_json)
+
+    def rows(self, rid: str) -> dict[str, tuple[str, str, float, bool]]:
+        """field -> (state, text, number, boolean) of the field rows written for `rid`."""
+        return {
+            r["field_name"]: (
+                r["value_state"],
+                r["value_string"],
+                r["value_number"],
+                r["value_bool"],
+            )
+            for r in self.field_rows
+            if r["record_id"] == rid
+        }
+
+
+def _strict(text: str) -> dict[str, Any]:
+    def refuse(token: str) -> Any:
+        raise AssertionError(f"the text holds {token}, which JSON has no token for")
+
+    read = json.loads(text, parse_constant=refuse)
+    assert isinstance(read, dict)
+    return read
+
+
+def _text(record: dict[str, Any]) -> str:
+    """A record's text as a store holds one written before a rewrite: a NaN or an
+    infinity as the token Python writes for it."""
+    return json.dumps(record, sort_keys=True)
+
+
+def _row(rid: str, text: str, status: str, namespace: str = NS) -> dict[str, Any]:
+    return {
+        "record_id": rid,
+        "org": ORG,
+        "namespace": namespace,
+        "schema_id": "00000000-0000-0000-0000-000000000007",
+        "schema_name": "decision",
+        "memory_key": KEY,
+        "memory_id": None,
+        "identity_agent": "planner",
+        "user_id": "-",
+        "session_id": "-",
+        "record_json": text,
+        "status": status,
+        "valid_at": None,
+        "valid_to": None,
+        "version": 2,
+        "tombstoned_at": None,
+        "source_class": "asserted",
+    }
+
+
+def _install(
+    monkeypatch: pytest.MonkeyPatch,
+    other: dict[str, Any],
+    other_fields: dict[str, StoredField] | None = None,
+    *,
+    postgres: bool = False,
+) -> _Stores:
+    """The key's two records: the good one, an earlier version with a field row for each
+    value, and `other`, the active one, with the field rows `other_fields` (none when
+    None: a record row a refused write left)."""
+    good = {**SAID, "confidence": 0.5}
+    held = _Stores(
+        {GOOD: _text(good), OTHER: _text(other)},
+        {GOOD: _field_rows(good), OTHER: other_fields or {}},
+    )
+    status = {GOOD: "superseded", OTHER: "active"}
+
+    async def schema(*_a: Any) -> tuple[str, list[dict[str, Any]], dict[str, Any], str]:
+        return "sid", FIELDS, {str(f["field_name"]): f for f in FIELDS}, ""
+
+    async def stored(org: str, ns: str, _schema: str, key: str, ids: Any, _names: Any) -> Any:
+        rows = {
+            rid: record_rewrites.StoredRecord(
+                status[rid], 2, _row(rid, held.texts[rid], status[rid])
+            )
+            for rid in ids
+        }
+        return rows, {OTHER}, {rid: held.fields[rid] for rid in ids}
+
+    async def restamp(*args: Any, **_k: Any) -> set[str]:
+        held.restamped |= args[4]
+        return set(args[4])
+
+    async def delete_below(*args: Any, conflict_keys: Any = None, **_k: Any) -> None:
+        held.deleted.append((sorted(args[4]), conflict_keys))
+
+    async def records_holding(*_a: Any, **_k: Any) -> list[purge_store.HeldRecord]:
+        return [purge_store.HeldRecord(rid, 2, text) for rid, text in sorted(held.texts.items())]
+
+    async def restamp_heads(*args: Any, **_k: Any) -> pg_records.HeadRestamp:
+        held.heads.append((list(args[4]), {rid: list(rows) for rid, rows in args[5].items()}))
+        return pg_records.HeadRestamp(frozenset(), [])
+
+    async def no_wait(_leases: Any) -> None:
+        return None
+
+    class _Client:
+        async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+            assert table == "loom.memory_record_fields"
+            held.field_rows += rows
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(pg, "wait_out", no_wait)
+    monkeypatch.setattr(pg_records, "restamp_heads", restamp_heads)
+    monkeypatch.setattr(record_app, "_active_schema", schema)
+    monkeypatch.setattr(record_app, "get_client", _Client)
+    monkeypatch.setattr(record_rewrites, "stored", stored)
+    monkeypatch.setattr(record_rewrites, "restamp", restamp)
+    monkeypatch.setattr(record_rewrites, "delete_below", delete_below)
+    monkeypatch.setattr(purge_store, "records_holding", records_holding)
+    return held
+
+
+# A value a refused write left in a record's text: the field, the value, and why its
+# field refuses it.
+LEFT = [
+    pytest.param("confidence", "abc", id="text-in-a-number-field"),
+    pytest.param("revision", NAN, id="nan-in-an-integer-field"),
+    pytest.param("revision", INF, id="infinity-in-an-integer-field"),
+    pytest.param("revision", -INF, id="negative-infinity-in-an-integer-field"),
+    pytest.param("owner_basis", "guess", id="text-outside-the-enumeration"),
+    pytest.param("success", "maybe", id="text-in-a-boolean-field"),
+]
+
+
+def _keys_of(ref: Any) -> list[str]:
+    return list(json.loads(ref)["keys"])
+
+
+def _holds_no_key(held: _Stores) -> None:
+    """No text a rewrite stored, a record's or a field row's, holds the person's key."""
+    for values in held.restamped.values():
+        assert PKEYS[0] not in values.record_json
+    for row in held.field_rows:
+        assert PKEYS[0] not in row["value_string"]
+
+
+@pytest.mark.parametrize(("name", "value"), LEFT)
+async def test_the_erasure_form_completes_over_a_value_a_refused_write_left(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: Any
+) -> None:
+    """A key holds a good record and a record row a refused write left: a value its field
+    refuses in the text and no field row. The erasure form rewrites both: the person's
+    keys leave each record's owner ref, the refused value is written with no value (null
+    in the text, an `absent` field row), every other value stays, and the lower rows of
+    both go. Fails when the one refused value refuses the rewrite of every record of the
+    key, or when the rewritten text keeps the value or a token JSON does not have."""
+    held = _install(monkeypatch, {**SAID, name: value})
+    assert await sd.restamp_kept(ORG, DECISION, [], person_keys=PKEYS) == 0
+    assert sorted(held.restamped) == [GOOD, OTHER]
+    _holds_no_key(held)
+    other, good = held.record(OTHER), held.record(GOOD)
+    assert other == {**SAID, name: None, "owner_ref": _ref([])}
+    assert good == {**SAID, "confidence": 0.5, "owner_ref": _ref([])}
+    rows = held.rows(OTHER)
+    assert rows[name] == ("absent", "", 0.0, False)
+    assert rows["outcome"] == ("value", "ship", 0.0, False)
+    assert rows["owner_ref"] == ("value", _ref([]), 0.0, False)
+    assert sorted(rows) == sorted({*SAID, name})
+    assert held.rows(GOOD)["confidence"] == ("value", "0.5", 0.5, True)
+    assert held.deleted == [([GOOD, OTHER], PKEYS)]
+
+
+async def test_the_erasure_form_completes_over_a_text_python_cannot_parse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key holds a good record and one whose stored text Python cannot parse, with a
+    field row for each value. The erasure form rewrites both: the unparsed record is
+    written again with no value, its text an empty JSON object and each field row it held
+    `absent`, the good one loses the person's keys alone, and the lower rows of both go.
+    Fails when the unparsed text refuses the rewrite of the key's records, or when the
+    record is stored again with the text or a field row it held."""
+    held = _install(monkeypatch, SAID, _field_rows(SAID))
+    held.texts[OTHER] = _text(SAID)[:-1]
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(held.texts[OTHER])
+    assert await sd.restamp_kept(ORG, DECISION, [], person_keys=PKEYS) == 0
+    assert sorted(held.restamped) == [GOOD, OTHER]
+    _holds_no_key(held)
+    assert held.record(OTHER) == {}
+    assert held.rows(OTHER) == {name: ("absent", "", 0.0, False) for name in SAID}
+    assert held.record(GOOD) == {**SAID, "confidence": 0.5, "owner_ref": _ref([])}
+    assert held.deleted == [([GOOD, OTHER], PKEYS)]
+
+
+@pytest.mark.parametrize("number", [NAN, INF, -INF], ids=["nan", "infinity", "negative-infinity"])
+async def test_the_erasure_form_writes_a_value_a_field_row_holds_again_as_stored(
+    monkeypatch: pytest.MonkeyPatch, number: float
+) -> None:
+    """A record stored whole with a number JSON has no token for: its field row holds the
+    number. The erasure form removes the person's keys and writes that field row again as
+    stored, with its evidence, and the text holds the number as its text, so ClickHouse
+    reads the text. Fails when the stored number refuses the rewrite, is dropped, or is
+    written into the text as a token JSON does not have."""
+    whole = {**SAID, "confidence": number}
+    stored = _field_rows(whole) | {
+        "confidence": StoredField(str(number), "value", EVIDENCE, "number", number, True)
+    }
+    held = _install(monkeypatch, whole, stored)
+    assert await sd.restamp_kept(ORG, DECISION, [], person_keys=PKEYS) == 0
+    _holds_no_key(held)
+    assert held.record(OTHER) == {**SAID, "confidence": str(number), "owner_ref": _ref([])}
+    (row,) = [
+        r for r in held.field_rows if r["record_id"] == OTHER and r["field_name"] == "confidence"
+    ]
+    assert (row["field_type"], row["value_state"], row["value_string"]) == (
+        "number",
+        "value",
+        str(number),
+    )
+    assert math.isnan(number) == math.isnan(row["value_number"])
+    assert math.isnan(number) or row["value_number"] == number
+    assert (row["value_bool"], row["evidence_id"]) == (True, EVIDENCE)
+    assert held.rows(OTHER)["owner_ref"] == ("value", _ref([]), 0.0, False)
+
+
+async def test_a_readable_record_is_rewritten_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A key whose records hold only values their fields take: the erasure form writes
+    each record's text as `json.dumps` sorts it, the person's keys out of the owner ref,
+    and a field row for each value."""
+    held = _install(
+        monkeypatch, {**SAID, "confidence": 0.9}, _field_rows({**SAID, "confidence": 0.9})
+    )
+    assert await sd.restamp_kept(ORG, DECISION, [], person_keys=PKEYS) == 0
+    cleared = {**SAID, "owner_ref": _ref([])}
+    assert held.restamped[GOOD].record_json == json.dumps(
+        {**cleared, "confidence": 0.5}, sort_keys=True
+    )
+    assert held.restamped[OTHER].record_json == json.dumps(
+        {**cleared, "confidence": 0.9}, sort_keys=True
+    )
+    assert held.rows(OTHER)["confidence"] == ("value", "0.9", 0.9, True)
+    assert sorted(held.rows(OTHER)) == sorted({*SAID, "confidence"})
+
+
+def _reviewed(held: _Stores, rid: str) -> record_app.RecordChange:
+    """A change of `rid` as a rewrite that is no erasure builds one: the stored record
+    with one field set."""
+    stored = json.loads(held.texts[rid])
+    return record_app.RecordChange({**stored, "decision_maker_basis": "reviewed"}, read_version=2)
+
+
+@pytest.mark.parametrize(("name", "value"), LEFT)
+async def test_a_rewrite_that_is_no_erasure_completes_over_a_value_a_refused_write_left(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: Any
+) -> None:
+    """A rewrite that is no erasure (a review, a backfill) of the record row a refused
+    write left sets one field: the field it sets is written, the refused value is written
+    with no value, and no lower row is deleted. Fails when the stored value refuses the
+    rewrite, as it would a write."""
+    held = _install(monkeypatch, {**SAID, name: value})
+    changes = {OTHER: _reviewed(held, OTHER)}
+    assert await record_app.restamp_records(ORG, NS, "decision", KEY, changes) == 1
+    assert held.record(OTHER) == {**SAID, name: None, "decision_maker_basis": "reviewed"}
+    rows = held.rows(OTHER)
+    assert rows[name] == ("absent", "", 0.0, False)
+    assert rows["decision_maker_basis"] == ("value", "reviewed", 0.0, False)
+    assert rows["owner_ref"] == ("value", _ref(PKEYS), 0.0, False)
+    assert held.deleted == []
+
+
+async def test_a_rewrite_that_is_no_erasure_keeps_a_value_a_field_row_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rewrite that is no erasure of a record stored whole with a NaN: the field row
+    that holds the number is written again as stored and the text holds its text. Fails
+    when the rewrite refuses the record or drops the number its writer stored."""
+    whole = {**SAID, "confidence": NAN}
+    stored = _field_rows(whole) | {
+        "confidence": StoredField("nan", "value", EVIDENCE, "number", NAN, True)
+    }
+    held = _install(monkeypatch, whole, stored)
+    changes = {OTHER: _reviewed(held, OTHER)}
+    assert await record_app.restamp_records(ORG, NS, "decision", KEY, changes) == 1
+    assert held.record(OTHER) == {**SAID, "confidence": "nan", "decision_maker_basis": "reviewed"}
+    state, text, number, flag = held.rows(OTHER)["confidence"]
+    assert (state, text, flag) == ("value", "nan", True) and math.isnan(number)
+    # The next rewrite reads the text this one stored and keeps the row again.
+    held.texts[OTHER] = held.restamped[OTHER].record_json
+    held.field_rows.clear()
+    assert await record_app.restamp_records(
+        ORG, NS, "decision", KEY, {OTHER: _reviewed(held, OTHER)}
+    )
+    state, text, number, flag = held.rows(OTHER)["confidence"]
+    assert (state, text, flag) == ("value", "nan", True) and math.isnan(number)
+
+
+@pytest.mark.parametrize("scrub", [False, True], ids=["no-erasure", "erasure-form"])
+async def test_a_refused_value_the_change_brings_is_refused_as_a_writes(
+    monkeypatch: pytest.MonkeyPatch, scrub: bool
+) -> None:
+    """A change that sets a value its field refuses, over a stored value the field takes,
+    is refused as a write of it is, in either form, with nothing written. Fails when a
+    rewrite stores a refused value because the record holds a field row for the field."""
+    held = _install(
+        monkeypatch, {**SAID, "confidence": 0.9}, _field_rows({**SAID, "confidence": 0.9})
+    )
+    brought = record_app.RecordChange({**SAID, "confidence": "abc"}, read_version=2)
+    with pytest.raises(HTTPException) as refused:
+        await record_app.restamp_records(ORG, NS, "decision", KEY, {OTHER: brought}, scrub=scrub)
+    assert refused.value.status_code == 400
+    assert refused.value.detail == {
+        "code": "BAD_FIELD_VALUE",
+        "message": "field 'confidence': expected number, got 'abc'",
+        "field": "confidence",
+    }
+    assert held.restamped == {} and held.field_rows == [] and held.deleted == []
+
+
+async def test_the_postgres_step_is_given_the_rows_of_a_rewrite_over_stored_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the head rewrite is given the same rows: a record row
+    whose text holds no token JSON does not have, the field row of a stored NaN as stored,
+    and `absent` for a value a refused write left. The head's field values and a publish
+    job's payload take the NaN. Fails when the rewrite refuses before the Postgres step,
+    or hands it a text a later read of ClickHouse's copy cannot parse."""
+    whole = {**SAID, "confidence": NAN, "revision": INF}
+    stored = _field_rows({**SAID, "confidence": NAN}) | {
+        "confidence": StoredField("nan", "value", None, "number", NAN, True)
+    }
+    held = _install(monkeypatch, whole, stored, postgres=True)
+    assert await sd.restamp_kept(ORG, DECISION, [], person_keys=PKEYS) == 0
+    ((rows, fields),) = held.heads
+    by_id = {str(r["record_id"]): r for r in rows}
+    assert _strict(by_id[OTHER]["record_json"]) == {
+        **SAID,
+        "confidence": "nan",
+        "revision": None,
+        "owner_ref": _ref([]),
+    }
+    by_name = {f["field_name"]: f for f in fields[OTHER]}
+    assert by_name["revision"]["value_state"] == "absent"
+    bound = dict(
+        zip(pg_records._FIELD, pg_records._field_values(by_name["confidence"]), strict=True)
+    )
+    assert bound["value_string"] == '"nan"' and math.isnan(bound["value_number"])
+    payload = pg_records.encode_payload([by_id[OTHER]], fields[OTHER])
+    json.dumps(payload, allow_nan=False)
+    _records, sent, _conflicts = pg_records.decode_payload(payload)
+    (number,) = [f["value_number"] for f in sent if f["field_name"] == "confidence"]
+    assert math.isnan(number)
+
+
+def _copy(monkeypatch: pytest.MonkeyPatch, held: _Stores) -> None:
+    """The reads and the insert of a copy of the key's records from `MIRROR` into `NS`,
+    which holds none of them."""
+
+    async def ids(*_a: Any) -> list[str]:
+        return sorted(held.texts)
+
+    async def versions(*_a: Any) -> tuple[dict[str, int], set[str]]:
+        return {}, set()
+
+    async def insert(records: list[dict[str, Any]], fields: list[dict[str, Any]]) -> None:
+        held.copied += records
+        held.field_rows += fields
+
+    monkeypatch.setattr(record_app.record_store, "writer_record_ids", ids)
+    monkeypatch.setattr(record_rewrites, "versions", versions)
+    monkeypatch.setattr(record_app.record_store, "insert_copies", insert)
+
+
+async def test_a_copy_completes_over_the_stored_values_a_field_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A copy of a key's records into another namespace, one of them holding a NaN a field
+    row holds and an infinity a refused write left: both records are copied, the first
+    value with its field row as stored and its text in the record's, the second with no
+    value. Fails when one stored value refuses the copy of every record of the key."""
+    whole = {**SAID, "confidence": NAN, "revision": INF}
+    stored = _field_rows({**SAID, "confidence": NAN}) | {
+        "confidence": StoredField("nan", "value", None, "number", NAN, True)
+    }
+    held = _install(monkeypatch, whole, stored)
+    _copy(monkeypatch, held)
+    copied = await record_app.copy_records(
+        ORG, KEY, from_namespace=MIRROR, to_namespace=NS, to_key=KEY, set_keys={"scope": ""}
+    )
+    assert copied == 2
+    by_id = {str(r["record_id"]): _strict(r["record_json"]) for r in held.copied}
+    assert by_id[OTHER] == {**SAID, "confidence": "nan", "revision": None, "scope": ""}
+    assert by_id[GOOD] == {**SAID, "confidence": 0.5, "scope": ""}
+    rows = held.rows(OTHER)
+    assert rows["revision"] == ("absent", "", 0.0, False)
+    state, text, number, flag = rows["confidence"]
+    assert (state, text, flag) == ("value", "nan", True) and math.isnan(number)
+
+
+def test_a_record_text_holds_a_number_json_has_no_token_for_as_its_text() -> None:
+    """Fails when a record's text holds `NaN` or `Infinity` at any depth, which
+    ClickHouse's JSON functions read no field of, or writes another value otherwise than
+    `json.dumps`."""
+    record = {"a": NAN, "b": INF, "c": -INF, "d": 1.5, "e": "x", "f": None, "g": True, "h": 3}
+    assert record_app.stored_record_json(record) == (
+        '{"a": "nan", "b": "inf", "c": "-inf", "d": 1.5, "e": "x", "f": null, "g": true, "h": 3}'
+    )
+    nested = {"a": [NAN, {"b": -INF, "c": 2}], "d": {"e": [INF]}}
+    assert record_app.stored_record_json(nested) == (
+        '{"a": ["nan", {"b": "-inf", "c": 2}], "d": {"e": ["inf"]}}'
+    )

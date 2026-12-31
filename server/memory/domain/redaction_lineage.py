@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 from bisect import bisect_right
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any, Final, NamedTuple
 
 from server.core.hashing import sha256_value
@@ -50,6 +50,8 @@ class Version(NamedTuple):
     version: int
     content_sha256: str
     actor: str = ""  # who wrote it; '' where the read takes none
+    tombstoned: bool = False  # whether it deletes the key; False where the read takes none
+    redacted: bool = False  # whether a redaction scrubbed it; False where the read takes none
 
 
 def later_copies(history: Sequence[Version], version: int, *, live: int | None) -> list[int]:
@@ -79,12 +81,14 @@ def later_copies(history: Sequence[Version], version: int, *, live: int | None) 
 
 class RecordStamp(NamedTuple):
     """A kind's record of a key and writer: its id, the first version stamp it was
-    written at, its stored fields and its schema, the kind's."""
+    written at, its stored fields, its schema, the kind's, and the removal entries a
+    reader must hold to be served it (those of every copy read)."""
 
     record_id: str
     first_version: int
     record_json: str
     schema: str
+    reach_removed: tuple[str, ...] = ()
 
 
 def records_of_versions(
@@ -93,63 +97,64 @@ def records_of_versions(
     records: Sequence[RecordStamp],
     *,
     live: int | None,
+    apart_texts: Collection[str] = (),
     stated_only: bool = False,
 ) -> list[str]:
     """The ids of the `records` that belong to the `redacted` versions of a kind's key
-    (the named version and its later copies). `history` holds every version of the key
-    and writer, in any order, and `records` that writer's records of the key. A record
-    belongs to a redacted version by either rule:
+    (the named version and its later copies) or to a version an earlier redaction
+    scrubbed. `history` holds every version of the key and writer under the name the
+    records are stored in, in any order, each with its hash, whether it deletes the key
+    and whether it is redacted; `records` holds that writer's records of the key. A record
+    carries no memory version or memory id, so it is paired with the version it was
+    written with by its stamp and its text (`_written_with`): one call stamps the row,
+    then the record, and only a live version may stamp one (a tombstone, a pin, a touch
+    or an entity pass copies a head without one).
 
-    - written with it: the record's first stamp is at or after the version's and before
-      the key's next version (no next version: no upper bound). One call stamps the row,
-      then the record, so a record sits between its row and the next write of the key.
-      A record that states the text of a version that is not redacted, and of no
-      redacted one, is that version's whatever its stamp: the other call's record of
-      two overlapping writes, or the head's when its row was stamped above a head from
-      a faster clock and its record on the writer's own.
-    - states it: the record's statement, as its record op builds the row's text from the
-      same fields, has the version's content hash. Two overlapping writes of one key
-      can land a record after the other call's row; its text still names its version.
-
-    The live head (`live`, its version, None for none) is not redacted, and neither is
-    its record. A pin, a touch or an entity pass copies the head without a new record,
-    so the head's record is one first written at or after the first version of the
-    head's unbroken run of copies. It stays, unless it states a redacted version's text
-    and not the head's: that one is an overlapping write's late record or a copy a
-    racing write left, never the head's own. With `stated_only` the second rule alone
-    counts: a person erasure judged each record by its own texts and keeps one that states
-    no redacted text, though stamped in a redacted version's span (the other of two
-    overlapping writes, or a record it emptied, whose rewrite stamps it again). The ids
-    come back in the order of `records`, each once."""
+    A record goes when its version is redacted, now or before, and is not of the live
+    head's run of copies (`live`, the head's version, None for none): the head and the
+    versions right before it with its text, whose record stays when a redaction names an
+    older version of the run. A version no redaction scrubbed keeps its record, whatever
+    text the record states. A record that could be either of two versions' (one before
+    its stamp and a later one with the same text) goes only when both are scrubbed and
+    neither is of the head's run. A version stored under the key's other name is never
+    paired with a record, and a record whose text no live version of `history` holds is
+    paired with none: a previous build wrote it beside a version stored apart, so a
+    redaction of the versions here keeps it. A record an erasure scrubbed states its texts
+    no more and is paired by its stamp. One redacted now under the other name names its
+    text in `apart_texts`, and a record that states it and no text of `history` goes with
+    it. With `stated_only` a record goes only when it also states a redacted version's
+    text: a person erasure judged each record by its own texts. The ids come back in the
+    order of `records`, each once."""
     seen: dict[int, str] = {}
+    gone: dict[int, bool] = {}
+    scrubbed = set(redacted)
     for v in history:
         seen.setdefault(v.version, v.content_sha256)
+        gone.setdefault(v.version, v.tombstoned)
+        if v.redacted:
+            scrubbed.add(v.version)
     ordered = sorted(seen)
-    named = set(redacted)
-    spans = [(v, next((s for s in ordered if s > v), None)) for v in sorted(named)]
-    hashes = {seen[v] for v in named if is_content_hash(seen.get(v, ""))}
-    kept = {seen[v] for v in ordered if v not in named and is_content_hash(seen[v])}
-    live_hash = seen.get(live, "") if live is not None else ""
-    head_from = _run_start(ordered, seen, live)
+    texts = set(seen.values())
+    apart = set(apart_texts)
+    hashes = {seen[v] for v in scrubbed if is_content_hash(seen.get(v, ""))} | apart
+    marks = [v for v in ordered if not gone[v]]
+    run: set[int] = set()
+    if live is not None:
+        start = _run_start(ordered, seen, live)
+        run = {v for v in ordered if v >= start}
     out: list[str] = []
     for r in records:
         stated = statement_hashes(r.record_json, r.schema)
-        states_redacted = bool(stated & hashes)
-        if (
-            head_from is not None
-            and r.first_version >= head_from
-            and not (states_redacted and is_content_hash(live_hash) and live_hash not in stated)
-        ):
-            continue  # the live head's record
-        written_with = (
-            not stated_only
-            and not stated & kept
-            and any(
-                low <= r.first_version and (high is None or r.first_version < high)
-                for low, high in spans
-            )
-        )
-        if (written_with or states_redacted) and r.record_id not in out:
+        if stated_only and not stated & hashes:
+            continue
+        if stated & apart and not stated & texts:
+            goes = True
+        else:
+            # An erasure emptied a scrubbed record's texts: it is paired by its stamp alone.
+            texts_of = set() if _scrubbed(r.record_json) else stated
+            written = _written_with(marks, seen, r.first_version, texts_of)
+            goes = bool(written) and all(v in scrubbed and v not in run for v in written)
+        if goes and r.record_id not in out:
             out.append(r.record_id)
     return out
 
@@ -157,16 +162,16 @@ def records_of_versions(
 def versions_of_records(
     history: Sequence[Version], records: Sequence[RecordStamp]
 ) -> dict[str, tuple[int, ...]]:
-    """The memory versions of a kind's key and writer that hold each record's text, by
-    `records_of_versions`' two rules read the other way: every version whose content hash
-    is the record's statement (a pin, a touch or a delete copies the head's text), and the
-    version a record was written with, when no record's statement is that version's text
-    (the first record stamped at or after it and before the key's next version; one call
-    stamps the row, then the record, so a record stamped later in the span, a version
-    written apart from its row, has none by this rule). A version holding a record's text
-    goes to every record that states that text, and never by its stamp to another record:
-    a copy belongs to the records whose statement it holds, not to a record stamped after
-    it. Each record's versions ascend; a record that holds none maps to ()."""
+    """The memory versions of a kind's key and writer that hold each record's text: every
+    version whose content hash is the record's statement (a pin, a touch or a delete
+    copies the head's text), and the version a record was written with, when no record's
+    statement is that version's text (the first record stamped at or after it and before
+    the key's next version; one call stamps the row, then the record, so a record
+    stamped later in the span, a version written apart from its row, has none by this
+    rule). A version holding a record's text goes to every record that states that text,
+    and never by its stamp to another record: a copy belongs to the records whose
+    statement it holds, not to a record stamped after it. Each record's versions ascend;
+    a record that holds none maps to ()."""
     seen: dict[int, str] = {}
     for held in history:
         seen.setdefault(held.version, held.content_sha256)
@@ -195,11 +200,34 @@ def versions_of_records(
     return {rid: tuple(sorted(vs)) for rid, vs in out.items()}
 
 
-def _run_start(ordered: Sequence[int], hashes: dict[int, str], live: int | None) -> int | None:
-    """The first version of the live head's unbroken run of copies: the head's own when
-    the version before it holds other text, or the head has no content hash."""
-    if live is None:
-        return None
+def _written_with(
+    marks: Sequence[int], hashes: dict[int, str], stamp: int, stated: set[str]
+) -> tuple[int, ...]:
+    """The versions a record first stamped at `stamp` and stating `stated` could have been
+    written with, of the live versions `marks` (ascending): the newest at or before the
+    stamp holding a stated text, or a text no content hash names, and, when a live
+    version of other text lies between it and the stamp and a later version holds a
+    stated text, that later version too: the record may have landed late, after another
+    call's row, or its row may have been stamped above it on a faster clock. With none
+    before it, the earliest after it holding one. Empty for a record whose text none of
+    them holds: it was written beside a version stored under the key's other name, and
+    goes only with a redaction of that version (`apart_texts`). A record that states no
+    text goes with the newest version at or before the stamp, empty with none."""
+    at = bisect_right(marks, stamp)
+    if not stated:
+        return (marks[at - 1],) if at else ()
+    later = next((v for v in marks[at:] if hashes[v] in stated), None)
+    for i in range(at - 1, -1, -1):
+        if hashes[marks[i]] in stated or not is_content_hash(hashes[marks[i]]):
+            if later is not None and i < at - 1:
+                return (marks[i], later)
+            return (marks[i],)
+    return (later,) if later is not None else ()
+
+
+def _run_start(ordered: Sequence[int], hashes: dict[int, str], live: int) -> int:
+    """The first version of the unbroken run of copies ending at `live` in `ordered`: its
+    own when the version before it holds other text, or it has no content hash."""
     start = live
     if is_content_hash(hashes.get(live, "")):
         for v in reversed([s for s in ordered if s < live]):
@@ -207,6 +235,15 @@ def _run_start(ordered: Sequence[int], hashes: dict[int, str], live: int | None)
                 break
             start = v
     return start
+
+
+def _scrubbed(record_json: str) -> bool:
+    """Whether a record's fields are marked `scrubbed`: an erasure emptied its texts."""
+    try:
+        fields: Any = json.loads(record_json or "{}")
+    except ValueError:
+        return False
+    return isinstance(fields, dict) and fields.get("scrubbed") is True
 
 
 def statement_hashes(record_json: str, schema: str) -> set[str]:
@@ -228,3 +265,10 @@ def statement_hashes(record_json: str, schema: str) -> set[str]:
 def is_content_hash(value: str) -> bool:
     """A real content hash, not the placeholder of a row written before hashes."""
     return len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def same_text(sha: str, other: str) -> bool:
+    """Whether two versions hold the same text: their content hashes are equal and real.
+    A version stored without a content hash names no text, so two that hold the same
+    placeholder for one are not the same text."""
+    return is_content_hash(sha) and sha == other

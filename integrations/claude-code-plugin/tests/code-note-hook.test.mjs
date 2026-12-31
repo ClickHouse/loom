@@ -104,13 +104,12 @@ async function session(t, serve) {
 }
 
 /** The environment of a git that runs the shell command `status` before each `git status`,
- *  `grep` before each `git grep` and `branch` before each `git symbolic-ref`, and the file
- *  that lists what it was called with. */
-function slowGit(t, { status = ":", grep = ":", branch = ":" } = {}) {
+ *  `grep` before each `git grep`, and the file that lists what it was called with. */
+function slowGit(t, { status = ":", grep = ":" } = {}) {
   const bin = temp(t, "loom-note-bin-");
   const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
   const calls = path.join(bin, "calls");
-  const script = `#!/bin/sh\necho "$*" >> "${calls}"\ncase " $* " in *" status "*) ${status} ;; *" grep "*) ${grep} ;; *" symbolic-ref "*) ${branch} ;; esac\nexec "${real}" "$@"\n`;
+  const script = `#!/bin/sh\necho "$*" >> "${calls}"\ncase " $* " in *" status "*) ${status} ;; *" grep "*) ${grep} ;; esac\nexec "${real}" "$@"\n`;
   fs.writeFileSync(path.join(bin, "git"), script, { mode: 0o755 });
   return { env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` }, calls };
 }
@@ -556,13 +555,35 @@ test("an older server, a refusal and a slow server leave the note, inside 2.5 se
 test("the git calls for a request's headers count as its time, so a slow server leaves the note", {
   skip: process.platform === "win32",
 }, async (t) => {
-  const { dir, requests, ask } = await session(t, () => new Promise(() => {}));
+  const { dir, tmp, requests, ask } = await session(t, () => new Promise(() => {}));
   git(dir, "remote", "add", "origin", "https://github.com/x/y.git");
   write(dir, "a.py", "a = 2\n");
-  // The headers alone name the branch.
-  const env = { ...SEND, ...slowGit(t, { branch: "sleep 0.6" }).env };
+  // Charge two seconds when the headers ask for the branch. A real sleep can leave
+  // a busy runner too little time even to start the request.
+  const bound = path.join(tmp, "bound");
+  const clock = path.join(tmp, "clock.cjs");
+  fs.writeFileSync(
+    clock,
+    `const fs = require("node:fs");
+const cp = require("node:child_process");
+const { execFileSync } = cp;
+let now = Date.now();
+Date.now = () => now;
+cp.execFileSync = (file, args, options) => {
+  if (file === "git" && args[0] === "symbolic-ref") now += 2000;
+  return execFileSync(file, args, options);
+};
+require("node:module").syncBuiltinESMExports();
+const timeout = AbortSignal.timeout;
+AbortSignal.timeout = (ms) => {
+  fs.writeFileSync(${JSON.stringify(bound)}, String(ms));
+  return timeout.call(AbortSignal, ms);
+};`,
+  );
+  const env = { ...SEND, NODE_OPTIONS: `--require ${JSON.stringify(clock)}` };
   assert.equal(await ask(["a.py"], { env }), NEWER("a.py"));
   assert.equal(requests.length, 1, "the server was asked");
+  assert.equal(fs.readFileSync(bound, "utf8"), "300", "the header lookup and the exit margin came out of 2400 ms");
 });
 
 test("a server slow to list what changed takes no line that git alone gives, and does not count as a slow git", {

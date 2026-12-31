@@ -1,14 +1,14 @@
 """Statement fragments and the read-your-writes switch shared by the reads
 and writes of the package: the served-value expression, the full-row projection
 over loom.memory FINAL, the reads of heads in one step or by sort key, the
-sequential-consistency suffix, and the identity-key tuple type.
+sequential-consistency suffix, the shared-version term, and the identity-key tuple type.
 """
 
 from __future__ import annotations
 
 import sys
 import unicodedata
-from typing import Any
+from typing import Any, Final
 
 from server.core import label_scope
 from server.core.label_scope import LabelScope, kept_entry
@@ -61,6 +61,8 @@ def _procedure_field(path: str, oversized: str) -> str:
 _PROCEDURE_TEMPLATE = _procedure_field(
     "'template'", "if(toFloat64OrNull({raw}) = 0, 'false', 'true')"
 )
+
+
 _PROCEDURE_TOTAL = _procedure_field(
     "'run_stats', 'total'",
     f"""if(isNotNull(toFloat64OrNull({{raw}})),
@@ -72,6 +74,9 @@ _PROCEDURE_TOTAL = _procedure_field(
             if(NOT startsWith(digits, '-') AND match(digits, '[1-9]'), '1', '0'),
             '"invalid"'), [{{string}}])[1])""",
 )
+# Any valid bounded 64-bit count fits well within PROCEDURE_FIELD_MAX_BYTES;
+# wider values (strings, bigints, objects) are never counted by `_run_counts`.
+_PROCEDURE_OK = _procedure_field("'run_stats', 'ok'", "'null'")
 _PROCEDURE_TAGS = _procedure_field("'tags'", "'true'")
 
 PROCEDURE_GUIDANCE_FIELDS = f"""
@@ -82,7 +87,7 @@ PROCEDURE_GUIDANCE_FIELDS = f"""
             ',"template":', {_PROCEDURE_TEMPLATE},
             ',"run_stats":',
                 if(JSONType({SERVED_VALUE}, 'run_stats') = 'Object',
-                   concat('{{"total":', {_PROCEDURE_TOTAL}, '}}'),
+                   concat('{{"total":', {_PROCEDURE_TOTAL}, ',"ok":', {_PROCEDURE_OK}, '}}'),
                    {_procedure_field("'run_stats'", "'true'")}),
             ',"tags":',
                 if(JSONType({SERVED_VALUE}, 'tags') IN ('Array', 'Object', 'String'),
@@ -161,6 +166,16 @@ def own_kept_read(own_kept: OwnKept | None, label: LabelScope, namespace: str) -
     entry = kept_entry(own_kept.person)
     held = entry in label.kept_person_entries.get(shadow, ()) or shadow in label.capped
     return own_kept if held else None
+
+
+# A row of a shared version: its label holds no kept entry (`label_scope.holds_kept`). A
+# person's kept version keeps the memory's id beside the shared version and is its person's
+# own, so a read that judges the version every reader is served leaves it out. The term
+# reads a label column outside the sort key: a read under FINAL applies it after the merge.
+SHARED_ROW_SQL: Final = (
+    f"NOT arrayExists(e -> startsWith(e, '{label_scope.PERSON_ENTRY_PREFIX}')"
+    f" AND endsWith(e, '{label_scope.KEPT_SUFFIX}'), input_namespaces)"
+)
 
 
 def own_kept_sql(namespace: str, own_kept: OwnKept, params: dict[str, Any]) -> str:

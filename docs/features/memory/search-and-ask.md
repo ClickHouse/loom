@@ -237,8 +237,10 @@ the refused read with an empty or partial result.
 
 A search that reads the whole namespace (scope `private`, no agent, `user_id`,
 `session_id` or `session_ids`) over a namespace past `LOOM_SEARCH_SCOPE_CEILING_ROWS`
-vector rows returns 422 `SCOPE_TOO_LARGE` with `field: read_scope`; `memory.search_trace`
-does the same. Narrow it by agent, user or session, or with `read_scope` ([search cost
+vector rows returns 422 `SCOPE_TOO_LARGE` with `field: read_scope` and `ceiling`;
+`memory.search_trace` does the same. The answer carries the namespace's count in
+`vector_rows` only when the caller's labels hide no row of the namespace. Narrow it by
+agent, user or session, or with `read_scope` ([search cost
 per tenant](../../architecture/failure-and-recovery.md#search-cost-per-tenant)).
 
 `namespace_scope: "taken_up"` answers the addressed namespace as `this` does and adds a
@@ -807,6 +809,15 @@ as "Loom does not know". Branch on `abstain_code`, never on the free-text
 `abstain_reason`. If `pending_extraction > 0`, a deferred `memory.set_from_messages` for
 this scope has not run yet, so a thin result is not evidence of absence.
 
+`calibration_explanation` names what `retrieval_confidence` weighs. Its `evidence_support`
+counts the live links from the memories the hits name to their source turns, and no link
+of another row of the same key that the caller is not served. A record hit names the
+memory it cites. A shared hit names the row its copy was promoted from and counts the
+memory of that row's newest version, only where the search reads it and while that version
+in the namespace is live: a restored memory's own links, and after the key is set again
+the new memory's alone. A copy that names no memory counts nothing. A conversation chunk
+and an observation count nothing either: no link is stored under their keys.
+
 ### Where an empty answer looked
 
 An answer that found nothing says where it looked, in one sentence in `searched`:
@@ -1123,25 +1134,32 @@ publishes one list of keys when its window is settled, and every model response 
 from then on lists it: the keys of each row of the window and of each ranked row the
 window leaves out. A model call of the ask that prints memory rows while the list is
 empty runs outside the cache. A hit is listed under its own key and under the keys of the
-memories it quotes, as its leg read them: a chunk's parent memory (`parent_memory_key`),
-the memories a session digest compressed, the memory a current-state observation repeats
-and the memories whose derived facts a derived aggregate lists (`derived_from`). A
-derived aggregate is a count, a sum or a date span over derived facts, and lists the
-object, amount and date of up to eight of them; a sum also prints the unit of the first
-fact that carries one, and names that fact's memory. The count, the total and a span's two
-dates are computed over every matching fact and add no key. A synthesis prompt stands for
-the ranked rows the window leaves out with one line (their count, a date span and some of
-their keys), the choice of the facts whose source turns to open prints them as candidates,
-and the consistency check reads an answer written from such a prompt. An entity summary
-restates memories and carries none of their keys, so a call that prints one runs outside
-the cache too. A hit that neither quotes nor restates a memory row (the interval between
-two event dates, which prints the dates alone, and a typed record or a session passage
-with no parent memory) is listed under its own key. A stored answer lists each hit of its
-window under the hit's own key alone, since the read that serves it compares that list
-with the fresh window. So an answer is not stored when its window holds an entity summary,
-or a hit that quotes a memory under another key (a chunk with a parent memory, a digest of
-memories it names, an observation, a derived aggregate) while no hit of the window has
-that memory's key.
+memories it quotes or names, as its leg read them: a chunk's parent memory
+(`parent_memory_key`), the memories a session digest compressed, the memory a
+current-state observation repeats, the memories whose derived facts a derived aggregate
+lists and the memories the note on code that moved, changed or went
+([memories linked to code](../../concepts/memory.md#memories-linked-to-code)) names
+(`derived_from`). A derived aggregate is a count, a sum or a date span over derived facts,
+and lists the object, amount and date of up to eight of them; a sum also prints the unit
+of the first fact that carries one, and names that fact's memory. The count, the total and
+a span's two dates are computed over every matching fact and add no key. A synthesis
+prompt stands for the ranked rows the window leaves out with one line (their count, a date
+span and some of their keys), the choice of the facts whose source turns to open prints
+them as candidates, and the consistency check reads an answer written from such a prompt.
+An entity summary restates memories and carries none of their keys, so a call that prints
+one runs outside the cache too. A hit that neither quotes nor restates a memory row (the
+interval between two event dates, which prints the dates alone, and a typed record or a
+session passage with no parent memory) is listed under its own key. A stored answer lists
+each hit of its window under the hit's own key alone, since the read that serves it
+compares those rows with the fresh window. So an answer is not stored when its window
+holds an entity summary, or a hit that quotes or names a memory under another key (a chunk
+with a parent memory, a digest of memories it names, an observation, a derived aggregate,
+the note on code that moved, changed or went) while no hit of the window has that memory's
+key. A stored answer also lists each ranked row its window leaves out, under the row's key
+and the keys of the memories it quotes, as a cached response lists it. The read that
+serves a stored answer compares none of those rows. A `user_id` erasure and
+`memory.redact` delete a stored answer by their keys, and a `namespace` erasure by the
+namespace such a row is stored in.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out). The synthesis prompt fences each passage's text

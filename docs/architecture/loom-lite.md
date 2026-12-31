@@ -14,13 +14,14 @@ full server. A git repository can hold its memory and restore it on another mach
 
 `loom lite` starts it, and the `clickhouse-loom-lite` package installs it with everything
 it runs, including the newest chdb-core at or above the release
-`server.core.chdb.MIN_CHDB_CORE` names. Its publication waits for the Pillow release it
-pins on PyPI. From a checkout `loom lite` needs a chdb-core at or above that release
-installed. `LOOM_STORAGE=chdb` selects the engine, and `LOOM_CHDB_PATH` (`~/.loom/lite`
-by default) names the directory that holds its data.
+`server.core.chdb.MIN_CHDB_CORE` names. A fresh install takes the newest compatible
+Pillow wheel. From a checkout `loom lite` needs a chdb-core at
+or above that release installed. The engine starts its own Keeper (`embedded_keeper=1`,
+[the engine directory](#the-engine-directory)). `LOOM_STORAGE=chdb` selects the engine,
+and `LOOM_CHDB_PATH` (`~/.loom/lite` by default) names the directory that holds its data.
 
-`@clickhouse/loom-lite` is not on npm yet. Once it is published, `npx @clickhouse/loom-lite` starts the same supervisor. The launcher in
-`lite/npm` verifies the platform's uv archive against a pinned SHA-256 digest,
+The npm package in `lite/npm` is `@clickhouse/loom-lite`. The launcher
+verifies the platform's uv archive against a pinned SHA-256 digest,
 then uses uv to install Python 3.13 and the Lite wheel at the npm package's
 version. It keeps the executable under `~/.loom/runtimes/<platform>/<version>`
 so clearing the npm cache leaves a login service working.
@@ -60,7 +61,7 @@ partial copy and starts again.
   carry no `ch.query_id`. Each statement carries Loom's id (`<request_id>:<n>:<nonce>`
   in a request, a fresh one outside) as the custom setting `loom_query_id` instead.
   `system.query_log` and `system.processes` show it quoted in `Settings`; a request's
-  statements are found by `log_comment` (`'<op> <request_id>'`), as on a server.
+  statements are found by `log_comment` (`'<op> <request_id> <call tag>'`), as on a server.
 - **Cancellation.** A caller that stops waiting (a timeout or a cancelled request) gets
   its statement killed (`KILL QUERY` by its `loom_query_id`, from a connection kept for
   kills), and a statement that has not started never runs. Its slot frees when the
@@ -666,12 +667,23 @@ Two wheels, both pure Python:
   `help.search` reads, the agent guide, the code calibration probes;
   `server.core.paths.SHIPPED_ROOT`). The build hook (`hatch_build.py`) adds them; a
   release build sets `LOOM_WHEEL_SHIPPED=require`, under which a missing one fails it.
-- **`clickhouse-loom-lite`**: metadata alone. It requires the server with its
-  `extractor`, `local-embedder`, `code` and `aws` extras, and `chdb-core` at or above
-  `server.core.chdb.MIN_CHDB_CORE`, so an install takes the newest engine release. The
-  server builds Pillow from source; Lite pins its matching release in
-  `lite/pyproject.toml` so an install needs only wheels. Every other package beneath the
-  server's extras is pinned to the version `uv.lock` holds (`lite/hatch_build.py`). The
+- **`clickhouse-loom-lite`** carries the ICU word-break dictionaries for chDB and their
+  license. The build hook (`lite/icu_build.py`) checks the SHA-256 digest of the
+  [ICU 78.3 data archive](https://github.com/unicode-org/icu/releases/tag/release-78.3)
+  before it reads the files. Some engine wheels omit the dictionaries. Before the
+  first connection, Loom points `ICU_DATA` at the installed directory unless the
+  operator set it. No dictionary download runs at startup. From a checkout, install
+  the data with `uv pip install --no-deps ./lite` alongside the server and engine.
+  The package requires the server with its
+  `extractor`, `code` and `aws` extras and `chdb-core` at or above
+  `server.core.chdb.MIN_CHDB_CORE`. The build hook reads the `local-embedder`
+  dependencies from `uv.lock` too. The server image builds Pillow from patched source.
+  Lite installs wheels only, so `lite/pyproject.toml` requires `pillow>=13.0.0` and the
+  installer selects the newest wheel FastEmbed accepts. Reusing an installed runtime
+  keeps its version. Pillow 13.0.0 is affected by an
+  [ImageMath crash](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9). Loom uses
+  FastEmbed for text and makes no ImageMath calls. The other packages beneath the
+  server's extras use the versions in `uv.lock` (`lite/hatch_build.py`). The
   `lemma` extra's pins (lemmagen3) carry a marker for macOS and Linux x86_64, the
   platforms it has wheels for; on Linux arm64 and Windows the lemma column holds plain
   lowercase tokens. Stemming works on all four platforms. Windows pins `tzdata` for the
@@ -709,29 +721,24 @@ Linux on x86_64 and arm64 with glibc 2.28 or later. On Windows x86_64 Lite uses 
 3.12.4 or later in the 3.12 or 3.13 series for private directory creation. Intel macOS
 is not among them: `cryptography` and `onnxruntime` publish macOS wheels for Apple
 silicon only. Nor is musl (Alpine), for which `chdb-core` has none, or an older glibc,
-below `pyarrow`'s. The `lite` workflow checks that PyPI has the Pillow release Lite pins
-(`scripts/gates/lite_pillow.py`). While it is missing, the workflow warns and skips the
-smoke tests, and a release publishes no Lite and its Python SDK goes out without waiting
-for one. If PyPI does not answer, the release check fails and holds the final Python SDK
-until the failed jobs run again. The workflow builds both wheels, checks what the server
+below `pyarrow`'s. A final release requires the Lite installation and smoke tests
+before tagging images. The `lite` workflow builds both wheels, checks what the server
 wheel carries, scans the pinned set for a critical CVE with a fix and writes its SBOM,
 installs binaries only on each platform with Python 3.12 and 3.13, and runs
-`scripts/gates/lite_smoke.py`. The scan names chdb-core at the release uv resolves for
-Linux x86_64 and Python 3.12. On the Linux x86_64 cell with Python 3.12 the smoke then
+`scripts/gates/lite_smoke.py`. The scan records the chdb-core and Pillow versions uv resolves
+for Linux x86_64 and Python 3.12. On the Linux x86_64 cell with Python 3.12 the smoke then
 runs `scripts/gates/no_network_smoke.py` against the installed Lite with the network
 fenced off ([what CI checks](../operations/run-with-no-network.md#what-ci-checks)). The
 workflow also packs the npx launcher and checks that it can invoke the Lite command from
 the built wheels on each platform. The release workflow calls it at the tag (`lite`). On
-a final release, `pypi-lite` publishes both wheels before `npm-lite` publishes the
-tested tarball. The Lite workflow runs on a pull request that touches anything the
+a final release, `pypi-server` publishes the server wheel, `pypi-lite` publishes the
+Lite wheel that pins it and `npm-lite` publishes the tested tarball. The Lite workflow runs on a pull request that touches anything the
 server wheel ships, the Python SDK the smoke drives or a script the smoke runs
 (`scripts/gates/lite_*.py`, `scripts/gates/no_network_*`), on every cell when Lite's own
 files change and on one cell (Linux x86_64, Python 3.12) otherwise, and on every cell on
-main and nightly. In the release workflow the preflight reports the same check as a
-warning, and once the Pillow release is on PyPI the job that publishes a final's Python
-SDK waits until `pypi-lite` published that Lite, so no tag then publishes an SDK whose
-`uvx` fallback names a Lite that is not on PyPI, while the images and the other packages
-do not wait on it. A candidate publishes no Lite, so an SDK at a candidate version runs
+main and nightly. A final waits for every Lite smoke test before it tags
+images. Once the server and Lite wheels reach PyPI, the Python SDK and the npx
+launcher can publish. A candidate publishes no Lite, so an SDK at a candidate version runs
 the newest (`@latest`, `loom.lite.command`) and does not wait on it.
 
 ## The one user

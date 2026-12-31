@@ -2,8 +2,9 @@
  * Users › Operator access: the org's live platform grants. Each lets one operator of the
  * deployment, spelled `platform:<subject>`, read or write one namespace of the org until it
  * ends, at most 30 days after it is given, and each namespace it admits writes an audit row.
- * Only the org's own admin token lists, gives and ends them: org.platform_grants refuses a
- * token of another org, and grants.create refuses a platform grant from anyone else.
+ * org.platform_grants lists them and grants.create gives one only on an org admin's own
+ * token of the org (`authz.org_reach`). With sign-in off the list reads and every grant is
+ * refused, so the panel shows no form.
  */
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -36,7 +37,7 @@ const ROLE_LABELS: Record<PlatformGrantRole, string> = {
   writer: "Writer (reads and writes)",
 };
 
-export function OperatorAccess({ org }: { org: string }) {
+export function OperatorAccess({ org, signInOff }: { org: string; signInOff: boolean }) {
   const [grants, setGrants] = useState<PlatformGrants | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reads, setReads] = useState(0);
@@ -75,7 +76,11 @@ export function OperatorAccess({ org }: { org: string }) {
         most {PLATFORM_GRANT_DAYS} days. Every namespace a grant lets the operator into is written to the audit log as a
         platform access.
       </p>
-      <GrantForm org={org} onGranted={reload} />
+      {signInOff ? (
+        <p className="m-0 text-sm text-text-muted">Giving an operator access needs a server with sign-in on.</p>
+      ) : (
+        <GrantForm org={org} onGranted={reload} />
+      )}
       <Panel>
         <SectionHeading label="Live grants" level={2} caption="Soonest to end first." />
         {!!error && <ListState kind="error" things="the operator grants" error={error} onRetry={reload} />}

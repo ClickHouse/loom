@@ -380,7 +380,8 @@ out first, then the channels read from offers (`follow_capped`, their copies kep
 before any channel the follow item reads; a later sync reads a channel read from an
 offer again once a place is free, ahead of the follow item's waiting ones. Removing the
 propose item drops its offers. The `knowledge.source.update` audit row names the
-confirmed offers by id in `proposed_channels`, beside `confirmed_channels`.
+confirmed offers its answer names by id in `proposed_channels`, beside
+`confirmed_channels`.
 
 ## Change how far back a source reads
 
@@ -397,8 +398,9 @@ loom knowledge source update --namespace eng --name eng-slack --backfill-days 40
 prints the notice and the command to run once it is posted, ending in
 `--members-notified`. Over HTTP, send `backfill_days` to `knowledge.source.update`; a wider
 one without `members_notified: true` is answered `BAD_CONFIG` `members_not_notified`, with
-`detail.notice` and each channel to post it in (`detail.channels`). The answer carries the
-stored `backfill_days` and `read_floor_days`.
+`detail.notice` and each channel to post it in (`detail.channels`; on a request narrowed to
+an audience, the ids the call sent). The answer carries the stored `backfill_days` and
+`read_floor_days`.
 
 Each channel keeps the time reading started (`read_from`), so its window moves by the
 difference. A wider window is read over the next daily reads, down to the new floor; under

@@ -33,6 +33,9 @@ QUERY_CALLS: dict[tuple[str, str], str] = {
         "paired benchmark"
     ),
     ("server/code/app/search/vector.py", "_embed_timed"): "code.search's query",
+    ("server/identity/app/embedding_route_verify.py", "_vectors"): (
+        "an org route's query canaries, compared with the deployment's and never stored"
+    ),
     ("server/identity/app/namespace_catalog.py", "handle_namespace_search_categories"): (
         "a category search's query"
     ),
@@ -51,7 +54,9 @@ QUERY_CALLS: dict[tuple[str, str], str] = {
     ("server/memory/app/reused_vectors.py", "embed"): (
         "forwards the query path; its embed_many forwards documents"
     ),
-    ("server/memory/app/stack_knowledge.py", "collect"): "the seed a document read searches by",
+    ("server/memory/app/stack_knowledge.py", "_seed_vector"): (
+        "the seed a document read searches by"
+    ),
     ("server/tracker/app/similar.py", "_vector_query"): (
         "tracker.similar's pasted text and tracker.duplicate_check's draft; an item is "
         "embedded as a document, also for the trackers linked beside the one that holds it"
@@ -73,7 +78,7 @@ SEARCH_QUERY_CALLS: frozenset[tuple[str, str]] = frozenset(
         ("server/memory/app/ask/identifiers.py", "_inject_identifier_memories"),
         ("server/memory/app/procedure.py", "_goal_similarities"),
         ("server/memory/app/profile_search.py", "_similarities"),
-        ("server/memory/app/stack_knowledge.py", "collect"),
+        ("server/memory/app/stack_knowledge.py", "_seed_vector"),
     }
 )
 

@@ -356,6 +356,44 @@ def test_an_issue_an_unfinished_erasure_holds_back_waits_as_a_dependency_s_failu
     assert _uri(1) not in world.docs
 
 
+@pytest.mark.parametrize("store_down", [False, True])
+def test_an_issue_the_object_store_fails_to_write_waits_on_the_store_check(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch, store_down: bool
+) -> None:
+    """Fails when the write records its own class (`write_failed:ObjectStoreError`), which
+    names no dependency: the issue is then charged at once as its own failure, and the
+    store is never asked."""
+    from server.core.object_store import ObjectStoreError
+    from server.knowledge.app import dependency_checks
+
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    world.sources = [_teams_source(_team(eng))]
+    asked: list[str] = []
+
+    async def down(dep: str, **_: Any) -> bool:
+        asked.append(dep)
+        return store_down
+
+    async def failed(src: KnowledgeSource, doc: Any, **kw: Any) -> str:
+        raise ObjectStoreError("object store write failed (ServiceUnavailable)", operation="write")
+
+    monkeypatch.setattr(dependency_checks, "down", down)
+    monkeypatch.setattr(source_sync_linear_teams.native_write, "write_native", failed)
+    _sync()
+    detail = _detail(world)
+    assert asked == ["store"] and _uri(1) not in world.docs
+    if store_down:
+        # Held, not charged: the issue is listed again once the store answers.
+        assert detail.get("file_waits", {}) == {}
+        assert detail["status"] == "dependency_hold"
+        assert detail["dependency_hold"]["dependency"] == "store"
+    else:
+        [[_revision, passes, reason]] = detail["file_waits"].values()
+        assert (passes, reason) == (1, "write_failed:BackendUnavailableError")
+        assert failures.reason_class(reason) == "dependency"
+
+
 @pytest.mark.parametrize("off", ["gate", "no_fields"])
 def test_no_history_is_read_before_the_gate_or_for_no_fields(
     world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch, off: str

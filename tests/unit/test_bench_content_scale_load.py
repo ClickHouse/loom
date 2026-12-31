@@ -26,6 +26,7 @@ from server.knowledge.domain import vector_lists
 from server.knowledge.domain.access_groups import namespace_group
 from server.knowledge.domain.content_batch import Refusal
 from server.knowledge.domain.content_seal import DIRECT, doc_address
+from server.llm.embedding_route import Reads
 from server.settings import settings
 
 SPEC = corpus.Spec(seed=5, dims=16, topics=8, words=6)
@@ -349,7 +350,8 @@ async def test_a_directory_holding_another_org_or_an_earlier_run_is_refused(monk
     with pytest.raises(load.SharedStack, match=load.ORG):
         await load.register(load.Stack("w:1", "s:1", "db", 1 << 40))
     assert asked == [(load.ladder_orgs(), False), (load.ladder_orgs(), True)]
-    assert load.ladder_orgs()[1:] == [load.neighbour(k) for k in range(1, 9)]
+    neighbours = [load.neighbour(k) for k in range(1, 9)]
+    assert load.ladder_orgs()[1:] == [*neighbours, load.ANSWERS_ORG]
 
 
 @pytest.mark.parametrize(("count", "databases"), [(1, ["db"]), (3, ["db_0", "db_1", "db_2"])])
@@ -640,10 +642,11 @@ async def test_a_busy_servers_query_log_is_read_again(monkeypatch) -> None:
 async def test_a_search_embeds_its_query_as_the_generators_vector() -> None:
     queries = corpus.queries(SPEC, 3)
     before = content_embedding.documents_vector
+    reads = Reads.of("t", ["docs"])
 
     with load.generator_embeds(queries):
-        got = await content_embedding.documents_vector(queries[1].text, MODEL)
-        unknown = await content_embedding.documents_vector("not a query", MODEL)
+        got = await content_embedding.documents_vector(queries[1].text, MODEL, reads=reads)
+        unknown = await content_embedding.documents_vector("not a query", MODEL, reads=reads)
 
     assert np.allclose(got, queries[1].vector)
     assert unknown is None

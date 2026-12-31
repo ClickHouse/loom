@@ -16,6 +16,7 @@ import pytest
 from pydantic import BaseModel
 
 import server.core.idempotency as idempotency
+from server.auth import reach
 from server.auth.jwt import AuthInfo
 from server.core.errors import BackendUnavailableError
 from server.core.read_envelope import AudienceInput
@@ -279,6 +280,45 @@ def _alice(**claims: str) -> AuthInfo:
     )
 
 
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+def test_an_operators_replay_row_names_it_in_the_org_it_acted_in(
+    monkeypatch: pytest.MonkeyPatch, reads: list[Any], postgres: bool
+) -> None:
+    """Fails when the replay row of an operator's call in acme names acme's member who
+    shares its handle, under either authority. The key stays hashed over the operator's
+    own org and subject, and the member's row names the member."""
+    from server.core import pg
+
+    owned: list[idempotency.Scope] = []
+
+    async def _check_owned(
+        owner: idempotency.Scope, operation: str, body_hash: str
+    ) -> idempotency.CacheResult:
+        owned.append(owner)
+        return idempotency.CacheResult(hit=None, conflict=False)
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(idempotency, "check_owned", _check_owned)
+    operator = AuthInfo(
+        subject="alice",
+        org="ops",
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+    away = _decide(_op(), operator, "k", _In(text="x")).scope
+    member = _decide(_op(), _alice(), "k", _In(text="x")).scope
+    assert away is not None and member is not None
+    assert (away.org, away.subject) == ("acme", "platform:alice")
+    assert away.key == idempotency.scoped_key(
+        "k", org="ops", subject="alice", operation="memory.test_idem_probe"
+    )
+    assert (member.org, member.subject) == ("acme", "alice")
+    # Postgres claims the row under the decided scope; ClickHouse reads by its key alone.
+    assert owned == ([away, member] if postgres else [])
+    assert [key for key, _ in reads] == ([] if postgres else [away.key, member.key])
+
+
 # What org `acme`, subject `alice`, the probe op and the client key `k` alone hash to, and
 # what they hash to with the pin `u1` after them: fixed values, not computed here.
 _ALICE_KEY = "3670ba31d9a203cde882404f20e025e451e17765c795217fc777a51768aa6f12"
@@ -423,28 +463,227 @@ class _OwnAudience(_In):
     audience: str | None = None
 
 
+def _hashed_under(bound: reach.Reach, inp: _In) -> str | None:
+    """The body hash of the keyed call `inp`, decided under the reach `bound`."""
+    with reach.bound(bound):
+        return _decide(_op(), None, "k", inp).body_hash
+
+
 def test_the_audience_a_call_reads_for_is_part_of_the_hash(reads: list[Any]) -> None:
     """An audience the header or the token's claim names is outside the input, so the
     one the call was resolved for stands in the `audience` field: a retry of the key for
     another audience is another request, and one sent by field or by header the same. A
-    call for none hashes as the same body on a model without the field, so a key sent
-    to a build before the field replays on this one and back."""
-    from server.auth import reach
+    group, `everyone` or `public` is hashed as it is sent. A call for none hashes as the
+    same body on a model without the field, so a key sent to a build before the field
+    replays on this one and back."""
 
     def _for(audience: str, inp: _In) -> str | None:
-        name = audience.partition(":")[2]
-        resolved = reach.Reach(org="acme", audience=reach.Audience("group", name, audience))
-        with reach.bound(resolved):
-            return _decide(_op(), None, "k", inp).body_hash
+        resolved = reach.Reach(org="acme", audience=reach.parse_audience(audience))
+        return _hashed_under(resolved, inp)
 
     alone = _decide(_op(), None, "k", _Read(text="x")).body_hash
     assert alone == _decide(_op(), None, "k", _In(text="x")).body_hash
     by_header = _for("group:g", _Read(text="x"))
     assert by_header not in (alone, _for("group:h", _Read(text="x")))
     assert by_header == _for("group:g", _Read(text="x", audience="Group:G"))
+    assert by_header == idempotency.request_hash(_Read(text="x"), audience="group:g")
+    everyone = idempotency.request_hash(_Read(text="x"), audience="everyone")
+    assert _for("everyone", _Read(text="x")) == everyone
+    assert _for("public", _Read(text="x")) == idempotency.request_hash(
+        _Read(text="x"), audience="public"
+    )
     # An op's own `audience` field is its input, never the audience it reads for.
     own = _OwnAudience(text="x", audience="containers")
     assert _for("group:g", own) == idempotency.request_hash(own)
+
+
+# A person audience by address, as a request sends it.
+_ADDRESS = "user:one@made-up.example"
+
+
+def _for_person(sent: str, resolved: str, mode: reach.Mode = "own") -> reach.Reach:
+    """The reach of a call read as or for the person `u1` under the person audience
+    `sent`, which resolved to the login handle `resolved`."""
+    audience = reach.Audience("user", resolved, sent)
+    return reach.Reach(org="acme", mode=mode, person="u1", audience=audience)
+
+
+def test_a_person_audience_is_hashed_as_sent_with_the_person_it_resolved_to_and_whether_it_narrows(
+    reads: list[Any],
+) -> None:
+    """A person audience stands in the `audience` field as the spelling sent, the person
+    it resolved to and whether the reach narrows: two calls of one key and body that
+    differ in one of the three are two requests, and two that agree in all three are one."""
+    reaches = {
+        "own, by address": _for_person(_ADDRESS, "u1"),
+        "own, the address of another person": _for_person(_ADDRESS, "u2"),
+        "strict": _for_person("user:u1", "u1", "strict"),
+        "attribution": _for_person("user:u1", "u1", "attribution"),
+        "own, by handle": _for_person("user:u1", "u1"),
+        "attribution, by address": _for_person(_ADDRESS, "u1", "attribution"),
+        "own, as no person, by handle": reach.Reach(
+            org="acme", audience=reach.Audience("user", "u1", "user:u1")
+        ),
+    }
+    assert [r.narrowed for r in reaches.values()] == [False, True, False, True, False, True, True]
+    own, other, strict, attribution, by_handle, attributed, no_person = (
+        _hashed_under(bound, _Read(text="x")) for bound in reaches.values()
+    )
+    assert own != other  # another person, and the reach narrows
+    assert other != attributed  # both narrow: the person alone differs
+    assert own != attributed  # one person: the narrowing alone differs
+    assert strict != attribution  # one person and spelling: the narrowing alone differs
+    assert own != by_handle  # one person, not narrowed: the spelling alone differs
+    assert attributed != attribution  # one person, both narrow: the spelling alone differs
+    assert strict == by_handle  # the three agree, whatever the mode
+    assert no_person != by_handle  # one person, spelling and mode: the narrowing alone differs
+    assert no_person == attribution  # the three agree, whatever the mode
+    alone = _decide(_op(), None, "k", _Read(text="x")).body_hash
+    assert alone not in (own, other, strict, attribution, by_handle, attributed, no_person)
+
+
+@pytest.mark.parametrize("audience", ["group:g", "everyone", "public"])
+@pytest.mark.parametrize("mode", ["own", "delegated", "strict", "attribution"])
+def test_a_group_everyone_and_public_resolve_to_themselves_and_narrow_in_every_mode(
+    audience: str, mode: reach.Mode
+) -> None:
+    """A group, `everyone` and `public` name the principal they are sent as and narrow the
+    read whatever the caller's mode, so the spelling alone decides what such a call is
+    answered for."""
+    parsed = reach.parse_audience(audience)
+    assert parsed.wire() == parsed.sent == audience
+    assert reach.Reach(org="acme", mode=mode, person="u1", audience=parsed).narrowed
+
+
+@pytest.mark.parametrize(
+    ("way", "narrows"),
+    [
+        # The address is tied to `u1`, then to `u2`, under `u1`'s own token.
+        ("the person the address names", (False, True)),
+        # The trusted caller acts for `u1` under `user:u1`: strict, then by attribution.
+        ("the mode of the caller", (False, True)),
+        # The trusted caller acts for `u1` by attribution under the address, tied to `u1`,
+        # then to `u2`: the reach narrows at both sends.
+        ("the person alone", (True, True)),
+        # `user:u1` under `u1`'s own token, then under a service account's token of the
+        # subject `u1`, which reads as no person.
+        ("the person the token reads as", (False, True)),
+        # `user:u1` under a token whose subject is the address, tied to `u1`, then to
+        # `u2`.
+        ("the person the subject of the token names", (False, True)),
+        # The address under a token whose subject is that address, tied to `u1`, then to
+        # `u2`: the reach narrows at neither send.
+        ("the person alone, not narrowed", (False, False)),
+    ],
+)
+def test_a_keyed_call_sent_again_for_a_person_audience_that_resolves_or_narrows_otherwise_is_a_conflict(
+    monkeypatch: pytest.MonkeyPatch, way: str, narrows: tuple[bool, bool]
+) -> None:
+    """A keyed call under a person audience, sent again with the same key, body and
+    audience once the audience resolves to another person or narrows the read otherwise:
+    the decision is a conflict, with no hit and no claim in progress, and it is counted as
+    one. The call sent again as it was first answered gets the stored answer."""
+    from server.auth import aliases, gateway
+    from server.auth.bot_flags import BotFlags
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "trusted_callers", "sa:ci")
+    u1 = AuthInfo(
+        subject="u1", org="acme", namespaces=("n",), roles=(Role.WRITER,), is_service_account=False
+    )
+    ci = dataclasses.replace(_alice(), subject="sa:ci")
+    strict = gateway.effective_auth(
+        dataclasses.replace(ci, bot_flags=BotFlags(acting_for="strict")), "u1"
+    )
+    attributed = gateway.effective_auth(ci, "u1")
+    service = dataclasses.replace(u1, is_service_account=True)
+    by_address = dataclasses.replace(u1, subject=_ADDRESS.removeprefix("user:"))
+    # Each send: the token, the audience and the login handle the address is tied to.
+    first, second = {
+        "the person the address names": ((u1, _ADDRESS, "u1"), (u1, _ADDRESS, "u2")),
+        "the mode of the caller": ((strict, "user:u1", "u1"), (attributed, "user:u1", "u1")),
+        "the person alone": ((attributed, _ADDRESS, "u1"), (attributed, _ADDRESS, "u2")),
+        "the person the token reads as": ((u1, "user:u1", "u1"), (service, "user:u1", "u1")),
+        "the person the subject of the token names": (
+            (by_address, "user:u1", "u1"),
+            (by_address, "user:u1", "u2"),
+        ),
+        "the person alone, not narrowed": (
+            (by_address, _ADDRESS, "u1"),
+            (by_address, _ADDRESS, "u2"),
+        ),
+    }[way]
+    tied_to = {"handle": ""}
+    stored: dict[str, tuple[str | None, Any]] = {}
+
+    async def _owner(org: str, subject: str, **_: Any) -> str | None:
+        return tied_to["handle"] if "@" in subject else subject
+
+    async def _enforced() -> str:
+        return "enforced"
+
+    async def _check(key: str, body_hash: str) -> idempotency.CacheResult:
+        row = stored.get(key)
+        if row is None:
+            return idempotency.CacheResult(hit=None, conflict=False)
+        if row[0] != body_hash:
+            return idempotency.CacheResult(hit=None, conflict=True)
+        hit = idempotency.CacheHit(status_code=200, body=row[1], headers={})
+        return idempotency.CacheResult(hit=hit, conflict=False)
+
+    async def _send(auth: AuthInfo, audience: str, handle: str) -> tuple[gates.Replay, bool]:
+        tied_to["handle"] = handle
+        resolved = await reach.resolve(
+            auth, "acme", field=audience, header=None, content=True, pinned=False
+        )
+        with reach.bound(resolved):
+            decided = await gates.idempotency_check(
+                _op(), auth, TARGET, "k", _Read(text="x", audience=audience), transport="http"
+            )
+        return decided, resolved.narrowed
+
+    monkeypatch.setattr(aliases, "verified_owner", _owner)
+    monkeypatch.setattr(aliases, "canonical_subject", _owner)
+    monkeypatch.setattr(reach, "state", _enforced)
+    monkeypatch.setattr(idempotency, "check", _check)
+    counted = ("memory.test_idem_probe", "conflict")
+    before = idempotency.outcomes().get(counted, 0)
+
+    answered, narrowed_first = asyncio.run(_send(*first))
+    assert answered.scope is not None and answered.hit is None and not answered.conflict
+    stored[answered.scope.key] = (answered.body_hash, {"ok": True})
+
+    again, narrowed_again = asyncio.run(_send(*second))
+    assert (narrowed_first, narrowed_again) == narrows
+    assert again.scope is not None and again.scope.key == answered.scope.key
+    assert (again.conflict, again.hit, again.in_progress) == (True, None, False)
+    assert idempotency.outcomes()[counted] == before + 1
+
+    as_first, _ = asyncio.run(_send(*first))
+    assert as_first.hit is not None and as_first.hit.body == {"ok": True}
+
+
+def test_under_postgres_the_claim_holds_the_person_a_call_was_answered_for(
+    monkeypatch: pytest.MonkeyPatch, reads: list[Any]
+) -> None:
+    """Under the Postgres authority the decision hands the same hash to the one
+    transaction that claims the key and reads its row, so the claim's digest holds the
+    person an audience resolved to: one spelling that resolves to two people is two
+    digests."""
+    from server.core import pg
+
+    digests: list[str] = []
+
+    async def _check_owned(owner: Any, operation: str, body_hash: str) -> idempotency.CacheResult:
+        digests.append(body_hash)
+        return idempotency.CacheResult(hit=None, conflict=False)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(idempotency, "check_owned", _check_owned)
+    for resolved in ("u1", "u2"):
+        _hashed_under(_for_person(_ADDRESS, resolved, "attribution"), _Read(text="x"))
+    assert len(digests) == 2 and digests[0] != digests[1]
+    assert reads == []
 
 
 def test_the_speaker_preview_never_replays(reads: list[Any]) -> None:
