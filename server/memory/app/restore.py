@@ -465,9 +465,11 @@ async def _supersede_other_name(
             and not label_rules.holds_kept(h)
             and not (status == PROPOSED_STATUS and review_policy.holds_fact(h))
         ]
-        served = [h for h in others if label_scope.admits(h, current)]
-        hidden = [h for h in others if not label_scope.admits(h, current)]
-        served = await protection_gate.left_to(served, "delete") if served else []
+        # As the key's own read judges a row: the caller's own version is served under the
+        # per-item mode `own` too.
+        served = [h for h in others if label_scope.admits(h, current, table="loom.memory")]
+        hidden = [h for h in others if not label_scope.admits(h, current, table="loom.memory")]
+        served = await protection_gate.left_to(served, "delete")
     except Exception as e:  # noqa: BLE001 — the restored row stands; reads resolve the pair
         log.warning(
             "memory.restore: the version under the other name was left: %s", error_summary(e)

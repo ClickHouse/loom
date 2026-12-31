@@ -5038,11 +5038,12 @@ tombstoned one included.
   a crash or failure between the two leaves two live versions, which reads resolve by the
   served one; the reverse order could remove a version without its replacement. Every
   other write or delete that removes what a key, block, record or address holds under the
-  other name removes a row there the caller is not served on the request, before its
-  answer, as private work (`labels.remove_unserved`): `memory.copy_to`,
-  `memory.cross_promote`, a copy rule's proposal, a share, `memory.restore`,
-  `memory.record.write`, the working-memory writes and deletes, `knowledge.delete` and
-  `memory.delete` (**Delete** and **Restore**, below). It runs where the removal of a served row runs, before the answer, so no row
+  other name, but `namespace.restore` (**Residuals**, below), removes a row there the
+  caller is not served on the request, before its answer, as private work
+  (`labels.remove_unserved`): `memory.copy_to`, `memory.cross_promote`, a copy rule's
+  proposal, a share, `memory.restore`, `memory.record.write`, the working-memory writes
+  and deletes, `knowledge.delete` and `memory.delete` (**Delete** and **Restore**,
+  below). It runs where the removal of a served row runs, before the answer, so no row
   written after the answer is at risk from it; a pass with no caller runs it as its own
   work. Its statements, under the Postgres authority its commits included, count in no
   `ch` or `pg` part of `Server-Timing`, no figure of the ledger row and no step of the
@@ -5171,6 +5172,10 @@ tombstoned one included.
     a row its caller cannot read keeps the old key's edges, so a live link out of the old
     key beside that answer tells the caller that such a row rests there
     ([accepted](#every-rewrite-carries-them) with the move's rule).
+  - **`namespace.restore`'s supersede.** Once a snapshot's rows are in, the restore
+    tombstones each restored key's live head under the other name on the request, as
+    statements its call counts, whether or not the caller is served that head
+    (`snapshot_rows.supersede_other_names`).
   - **A consolidation's key.** `memory.consolidate` writes its summary at the model's key
     only when no live row the merge did not read holds that key under either name, one its
     caller cannot read included (`consolidate._summary_target`). Otherwise the summary
@@ -5242,10 +5247,10 @@ tombstoned one included.
   supersedes none, nor does a row restored `superseded` (a retired row a by-id tombstone
   removed), which serves nothing; a restored proposal retires no accepted fact, and a
   version only a person may change stays when the call is not a person's, as a delete
-  leaves it; a failure to tombstone is logged and leaves the restored row, from no request
-  for a version the caller is not served. The retry of an Undo whose
-  restore landed supersedes the same way below that row's version, since the Undo's
-  record names the row. A plain restore that finds the key live with no Undo to finish
+  leaves it; a failure to tombstone is logged, from no request for a version the caller is
+  not served, and leaves the restored row. The retry of an Undo whose restore landed
+  supersedes the same way below that row's version, since the Undo's record names the
+  row. A plain restore that finds the key live with no Undo to finish
   stores no row and supersedes nothing: it cannot tell a restore's row whose answer was
   lost from a live head no restore wrote, such as one `namespace.rollback` reinstated
   beside a version under the other name. A restored duplicate or conflicted row keeps that

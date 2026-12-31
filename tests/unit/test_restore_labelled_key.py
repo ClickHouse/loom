@@ -1003,16 +1003,44 @@ async def test_a_failed_tombstone_of_a_hidden_version_is_logged_from_no_request(
     assert left["tombstoned_at"] is None
 
 
+# The caller's actor, whose own shadow version of a label set that carries items the
+# per-item mode `own` serves it.
+_ME = "agent:a"
+
+
+def _own_items(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The request's scope of the target reads the shadow's `READ_SET`, which carries items,
+    and the caller is `_ME`: under the per-item mode `own`, a version of that set is served
+    only when `_ME` wrote it."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        if targets == (TARGET,):
+            return LabelScope(
+                targets=targets,
+                shadows={SHADOW: (READ_SET,)},
+                per_item={SHADOW: frozenset({READ_SET})},
+                own_actor=_ME,
+            )
+        return LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+@pytest.mark.parametrize("mode", ["admitted", "own"])
 @pytest.mark.usefixtures("no_blacklisted_values")
 async def test_a_served_version_under_the_other_name_is_superseded_on_the_request(
     restoring: tuple[KeptCH, list[tuple[str, Any]]],
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    mode: str,
 ) -> None:
     """The Undo of the target version's retirement landed at 200 and its answer was lost;
-    the shadow holds version 180, which the caller reads. Fails when the retry tombstones
-    that version as private work: the caller is served it, so its removal is the request's
-    and counts."""
+    the shadow holds version 180, which the caller reads: one of a plain label set, or
+    under the per-item mode `own` the caller's own version of a set that carries items,
+    which the key's read serves it as its writer. Fails when the retry tombstones that
+    version as private work, as when the split judges it on no table, where `own` reads as
+    `none`: the caller is served it, so its removal is the request's and counts."""
+    from server.core.per_item_scope import Rows
     from tests.unit.test_hidden_removals_private import _call
 
     async def its_undo(*_: Any, **__: Any) -> bool:
@@ -1021,10 +1049,17 @@ async def test_a_served_version_under_the_other_name_is_superseded_on_the_reques
     monkeypatch.setattr(restore, "_an_undos_restore", its_undo)
     ch, _ = restoring
     await ch.insert("loom.memory", [_row(MEMORY_ID, KEY, TARGET, version=200)])
-    await ch.insert("loom.memory", [_labelled(180, READ_SET)])
+    await ch.insert("loom.memory", [_labelled(180, READ_SET, actor=_ME)])
     running = _in_requests(ch, monkeypatch, caplog)
+    if mode == "own":
+        _own_items(monkeypatch)
+    undo = _restore_of(KEY, if_superseded_by=ORIGINAL_ID)
 
-    world = await _call(running, _restore_of(KEY, if_superseded_by=ORIGINAL_ID), caplog)
+    async def call() -> Any:
+        with label_scope.per_item_ceiling(Rows(mode)):
+            return await undo()
+
+    world = await _call(running, call, caplog)
 
     assert (world.answer["restored"], world.answer["from_status"]) == (True, "superseded")
     assert ("insert loom.memory", True) in world.sent
