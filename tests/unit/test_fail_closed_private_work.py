@@ -100,12 +100,14 @@ async def test_a_private_answer_keeps_its_checks_marks_whether_or_not_it_hides_t
     assert work.answered_unverified
 
 
-async def test_a_private_answer_inside_an_apart_read_keeps_its_mark_to_that_read(
-    work: request_work.RequestWork,
+@pytest.mark.parametrize("apart", [True, False])
+async def test_inside_a_private_answer_only_an_apart_read_keeps_its_mark_to_itself(
+    work: request_work.RequestWork, apart: bool
 ) -> None:
-    async def read() -> None:
-        with fail_closed.private_answer():
-            await _check()
-
-    _, heard = await fail_closed.noting_unverified(read(), apart=True)
-    assert heard and not work.answered_unverified
+    """Fails when a read the answer holds apart, such as a count of rows the caller is not
+    served, marks the request through the block around it, or when private work nested in
+    the block holds a mark back: only `apart` does."""
+    with fail_closed.private_answer():
+        with private_work():
+            _, heard = await fail_closed.noting_unverified(_check(), apart=apart)
+    assert heard and work.answered_unverified is not apart

@@ -5,7 +5,7 @@ still marks the answer the server's, as it does on a request that reads no mirro
 
 from __future__ import annotations
 
-import re
+import ast
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -23,10 +23,35 @@ from server.memory.api.models_context import ContextPackInput
 from server.memory.app import context_pack, decision_targets
 
 ROOT = Path(__file__).resolve().parents[2]
-# Private work chosen by whether the request's plan binds a mirror, and private work
-# chosen by a condition at all, written the other way round.
-_MARKED_PRIVATE = re.compile(r"private_work\(\) if [^\n]*marked|else private_work\(\)")
 _DECISIONS = "decisions"
+# The functions that choose plain private work by a condition, each for its reason: none
+# runs a check whose mark a request's ledger row reads.
+_PLAIN_PRIVATE = {
+    ("server/assistant/app/runtime.py", "_admitted"): "the native assistant's answer: its "
+    "ledger row is its own (`assistant.app.routes`) and reads no mark",
+    ("server/assistant/app/runtime.py", "stream"): "the native assistant's answer, as above",
+    ("server/knowledge/app/assigned_sources.py", "_switch_preview"): "counts a mirror's "
+    "copies for the source's administrator: store reads, no check",
+    ("server/knowledge/app/facet_reads.py", "counts"): "one statement over a mirror's rows",
+    ("server/knowledge/app/facet_reads.py", "count_documents"): "one statement over a "
+    "mirror's rows",
+    ("server/knowledge/app/facet_reads.py", "query"): "one statement over a mirror's rows",
+    ("server/knowledge/app/source_locate.py", "_heads"): "store reads of a mirror namespace",
+    ("server/knowledge/app/source_locate.py", "_read_shown"): "store reads of a mirror namespace",
+    ("server/memory/app/decision_review.py", "_reviewed_row"): "a per-item decision read by "
+    "id stays private until its item's list admits the caller, so a refused one answers as "
+    "an id no namespace holds: one statement, no check",
+    ("server/memory/app/handlers.py", "_memory_get_by_id_at"): "a per-item decision read by "
+    "id, as above",
+    ("server/memory/app/handlers.py", "handle_memory_get_by_id"): "a per-item decision read "
+    "by id, as above",
+    ("server/memory/app/read_receipts.py", "holding.release"): "files a private answer's "
+    "receipts in the private store: a write, no check",
+    ("server/memory/app/read_receipts.py", "keep_part"): "files a private answer's receipts, "
+    "as above",
+    ("server/memory/app/read_receipts.py", "flush_deferred"): "files a private answer's "
+    "receipts, as above",
+}
 
 
 @pytest.fixture
@@ -51,17 +76,43 @@ async def _unverified_decision() -> None:
     assert not views[ref].readable
 
 
-def test_no_answer_of_a_marked_request_runs_private_work_that_drops_its_marks() -> None:
-    """Fails when a request's answer runs as private work because its plan binds a mirror
-    through a block of its own, which hides the request's bag from every check inside:
-    such a block goes through `fail_closed.private_answer`."""
-    found = [
-        f"{path.relative_to(ROOT)}:{number}"
+def _is_private_work(node: ast.expr) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+    return name == "private_work"
+
+
+def _conditional_private_work(tree: ast.Module) -> Iterator[str]:
+    """The enclosing function of each conditional expression with a `private_work()` arm,
+    either way round and over any number of lines."""
+
+    def walk(node: ast.AST, scope: tuple[str, ...]) -> Iterator[str]:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            scope = (*scope, node.name)
+        if isinstance(node, ast.IfExp) and (
+            _is_private_work(node.body) or _is_private_work(node.orelse)
+        ):
+            yield ".".join(scope)
+        for child in ast.iter_child_nodes(node):
+            yield from walk(child, scope)
+
+    return walk(tree, ())
+
+
+def test_no_answer_runs_conditional_private_work_that_drops_its_marks() -> None:
+    """Fails when a function chooses plain private work by a condition, such as whether the
+    request's plan binds a mirror, which hides the request's bag from every check inside:
+    such a block goes through `fail_closed.private_answer`, or is named in `_PLAIN_PRIVATE`
+    with the reason it runs no check whose mark the request reads."""
+    found = {
+        (path.relative_to(ROOT).as_posix(), function)
         for path in sorted((ROOT / "server").rglob("*.py"))
-        for number, line in enumerate(path.read_text().splitlines(), 1)
-        if _MARKED_PRIVATE.search(line)
-    ]
-    assert found == []
+        if "private_work" in (source := path.read_text())
+        for function in _conditional_private_work(ast.parse(source))
+    }
+    assert found == set(_PLAIN_PRIVATE)
 
 
 async def test_a_check_that_could_not_verify_marks_a_pack_whose_plan_binds_a_mirror(

@@ -725,9 +725,13 @@ setup, approval and authorization handlers keep the mark of their caller check
 as the server's failure. The owner and administrator checks of `knowledge.source.list` and
 `knowledge.source.inspect` and the source check of a guidance row's change marker note no
 mark (`authz.row_in_scope` with `hides_answer` False): what they decide is shown beside the
-answer, not what the caller asked for. Work that answers no one, such as ending what a
-deleted document left at an address a write takes (`document_effects.end_left_behind`),
-stays plain private work: it reads documents the writer is not served.
+answer, not what the caller asked for. Inside the block, a read over rows the caller is not
+served keeps its mark to itself only when it hears its checks apart
+(`fail_closed.noting_unverified` with `apart`): private work nested in the block does not
+hold a mark back. Ending what a deleted document left at an address a write takes
+(`document_effects.end_left_behind`) notes nothing: its check of a decision's namespace
+passes `hides_answer` False (`decision_mark_reads.reads_namespace`), and no such block
+encloses it.
 
 A leg run under private work records no metric, opens no span, sends no `traceparent`, and
 its failure and breaker log lines are dropped. Its `live.leg` audit row is its only
