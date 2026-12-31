@@ -34099,6 +34099,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_bulk_entry_labels.py` check N's side; the mixed-version
       gate does not check this rule.
 
+1296. **`knowledge.source.list` counts an admin grant it could not verify as the server's
+      failure** (no migration, no setting, no stored form, no wire field;
+      `sources._WorkerViewer.list_admin`). N checks the caller's admin grant on the
+      namespace a list names before any of its sources or pending purges asks for it,
+      whatever the namespace holds. Where a read that check needed failed, N answers the
+      list as to a caller who does not administer the namespace and counts the request as
+      the server's failure in its ledger row's `status_class` (the deployment's event
+      views), as `live.source.list` counts it. N-1 checks the grant only once a source or
+      a purge asks for it, inside private work, which drops the mark, and counts such a
+      request as answered. Neither build shows a field only an admin is shown on a grant
+      it could not verify, so both answer the same body and write the same data rows,
+      and only the ledger row's `status_class` differs by the replica while both serve. A
+      rollback needs no step. `tests/unit/test_knowledge_sources.py` and
+      `tests/unit/test_worker_source_listing.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
