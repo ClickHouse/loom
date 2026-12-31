@@ -9997,6 +9997,12 @@
       "null"
      ]
     },
+    "repository_sets[].documents_withheld": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "repository_sets[].engine": {
      "enum": [
       "native",
@@ -12229,6 +12235,12 @@
      "type": [
       "integer",
       "null"
+     ]
+    },
+    "sources[].documents_withheld": {
+     "required": false,
+     "type": [
+      "boolean"
      ]
     },
     "sources[].engine": {

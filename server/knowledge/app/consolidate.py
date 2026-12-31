@@ -16,7 +16,8 @@ Duplicates lists (`source_covering.duplicable`). The dry run answers, under one
   offers: each subject granted read where the caller may list it that admits someone
   losing reach, offered on the survivor's own collection, never a child, with the other
   sources every reader of their namespace reads that the grant opens, in the collections
-  the caller reads, their item counts, and the acknowledgement renewal grants.create takes
+  the caller reads, their item counts (of a source assigned to a worker subject, the copies
+  the caller's labels let it read), and the acknowledgement renewal grants.create takes
   with it (`collection_wide_ack.renew_for_grant`). The grants are confirmed apart, through
   grants.create; a dry run after them lists no one;
 - for each retiring registration, the items it and the survivor hold, the items only it
@@ -122,7 +123,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.domain import modes
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.source_passes import counts_shown
+from server.knowledge.domain.source_passes import copies_labelled, counts_shown
 from server.knowledge.domain.sources import MIRROR_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import documents
@@ -690,10 +691,11 @@ async def _opened(
     """The other active sources a grant on the survivor's namespace opens to each reader
     it adds: those every reader of their namespace reads (`counts_shown`), at it and in
     the collections under it that the caller reads (`authz.readable_among`), each with the
-    items it holds, at most CONSOLIDATE_OPENS_MAX, counted side by side: never the
-    survivor, nor a registration the consolidation retires (`leaving`). A source read per
-    item or by its owner alone is none: a grant opens of its copies only those an item's
-    list admits, and their count is a figure no caller is shown."""
+    items it holds as the caller is answered them (`_opened_items`), at most
+    CONSOLIDATE_OPENS_MAX, counted side by side: never the survivor, nor a registration the
+    consolidation retires (`leaving`). A source read per item or by its owner alone is
+    none: a grant opens of its copies only those an item's list admits, and their count is
+    a figure no caller is shown."""
     org = survivor.org
     under = await collection_readers.below(org, survivor.namespace)
     skipped = {survivor.source_id, *leaving}
@@ -710,15 +712,24 @@ async def _opened(
     found = [s for s in found if s.namespace in readable]
     found.sort(key=lambda s: (s.namespace, s.name))
     shown = found[:CONSOLIDATE_OPENS_MAX]
-    # A source every reader reads keeps its copies in its namespace: no mirror is named.
-    counts = await bounded_gather(
-        _AT_ONCE, [documents.held_items(org, _copies(s, {})) for s in shown]
-    )
+    counts = await bounded_gather(_AT_ONCE, [_opened_items(s) for s in shown])
     out = [
         ConsolidateOpened(namespace=s.namespace, name=s.name, items=items)
         for s, items in zip(shown, counts, strict=True)
     ]
     return out, len(found) > CONSOLIDATE_OPENS_MAX
+
+
+async def _opened_items(src: KnowledgeSource) -> int:
+    """The items `src`, a source every reader of its namespace reads, holds a live copy of,
+    as the caller is answered them. A source assigned to a worker subject stores one copy
+    to an item, each under its upload's label, which can carry a removal entry the caller
+    does not hold: its copies the caller's scope serves (`sources.served_copies`). Any
+    other, whose copies carry no label, every item. Such a source keeps its copies in its
+    namespace: no mirror is named."""
+    if copies_labelled(src):
+        return await sources.served_copies(src, src.namespace)
+    return await documents.held_items(src.org, _copies(src, {}))
 
 
 async def _blocked(survivor: KnowledgeSource, own: documents.CopySet, named: set[str]) -> None:

@@ -21,6 +21,7 @@
         "tags": ["team:platform"],
         "date_kind": "updated",
         "documents": 120,
+        "documents_withheld": false,
         "facet_prefixes": ["created:", "path:"],
         "mode": {
           "computed": {
@@ -286,6 +287,7 @@
         "tags": [],
         "date_kind": "updated",
         "documents": 4,
+        "documents_withheld": false,
         "facet_prefixes": ["channel:", "created:"],
         "mode": {
           "computed": {
@@ -454,6 +456,7 @@
         "tags": [],
         "date_kind": "updated",
         "documents": 12,
+        "documents_withheld": false,
         "facet_prefixes": [],
         "mode": null,
         "quality_tier": null,
@@ -510,6 +513,7 @@
         "tags": ["team:platform"],
         "date_kind": "updated",
         "documents": 120,
+        "documents_withheld": false,
         "facet_prefixes": ["created:", "path:"],
         "mode": {
           "computed": {
@@ -840,6 +844,7 @@
         "tags": [],
         "date_kind": "updated",
         "documents": 4,
+        "documents_withheld": false,
         "facet_prefixes": ["channel:", "created:"],
         "mode": {
           "computed": {
@@ -1057,6 +1062,7 @@
         "tags": [],
         "date_kind": "updated",
         "documents": 12,
+        "documents_withheld": false,
         "facet_prefixes": [],
         "mode": null,
         "quality_tier": null,
@@ -1104,6 +1110,7 @@
     "tags": [],
     "date_kind": "event",
     "documents": null,
+    "documents_withheld": false,
     "facet_prefixes": [],
     "mode": {
       "computed": {
@@ -1210,6 +1217,7 @@
     "tags": [],
     "date_kind": "",
     "documents": null,
+    "documents_withheld": false,
     "facet_prefixes": [],
     "mode": null,
     "quality_tier": null,

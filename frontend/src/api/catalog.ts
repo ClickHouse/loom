@@ -389,6 +389,9 @@ export interface CatalogCard {
   tags: string[];
   date_kind: string;
   documents: number | null;
+  /** `documents` and the items' counts and dates are withheld (null): some of the source's
+   *  copies may be hidden from the caller. Absent from an older server. */
+  documents_withheld?: boolean;
   facet_prefixes: string[];
   mode: ModeView | null;
   quality_tier: string | null;

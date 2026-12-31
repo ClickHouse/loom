@@ -687,6 +687,10 @@ class CatalogCard(BaseModel):
     # The source's copies the caller may read; null where none may be counted or they were
     # not counted.
     documents: int | None = None
+    # Whether `documents` and its items' counts and dates are withheld (null): of a source
+    # assigned to a worker subject whose copies in the namespace the caller's labels may
+    # hide, since its counts are of every copy.
+    documents_withheld: bool = False
     # The tag prefixes the source's copies carry, the facets a search filters on, such as
     # created: and author:; [] for a worker source.
     facet_prefixes: list[str] = Field(default_factory=list)

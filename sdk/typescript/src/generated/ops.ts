@@ -10302,6 +10302,7 @@ export interface CatalogCard {
   tags?: string[];
   date_kind?: string;
   documents?: number | null;
+  documents_withheld?: boolean;
   facet_prefixes?: string[];
   mode?: ModeView | null;
   quality_tier?: "indexed_mirrored" | "indexed_namespace" | "rolling" | "cached" | "live" | "fetch_only" | null;
@@ -15078,7 +15079,7 @@ export interface ConsolidateOpened {
   namespace: string;
   /** The source's name. */
   name: string;
-  /** Item addresses it holds a live copy of. */
+  /** Item addresses it holds a live copy of; of a source assigned to a worker subject, its copies your labels let you read. */
   items?: number;
 }
 
@@ -15807,6 +15808,8 @@ export interface KnowledgeSourceMiningView {
   not_mined?: string;
   /** Whether the source keeps its copies for a limited window, its decisions going with them unless an org admin attests the terms; left out when it does not. */
   rolling?: boolean;
+  /** Whether `pending`, `queued`, `spent_today_usd` and `discovering` are withheld at their zero values: of a source assigned to a worker subject whose copies are… */
+  counts_withheld?: boolean;
 }
 
 export interface KnowledgeSourceMiningSelected {

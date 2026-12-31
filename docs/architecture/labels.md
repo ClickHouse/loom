@@ -1239,6 +1239,19 @@ read, from the removal summary, and reads no copy; the request loads it once, an
 where the namespace holds such a source. The catalogue's card counts every copy, so its
 progress passes no admitted figure for such a source to such a caller.
 
+The same holds for what other workers kept of such a source's copies. The mining worker
+counts its documents once, for every copy (`decision_mining.keep_counts`), so the sync
+block's mining counts and the `mining` view's documents waiting and queued, the day's spend
+and the discovery state go only to a caller shown its turn's counts; anyone else is
+answered zeros, `''` and false with the view's `counts_withheld`, and the request reads
+none of them (`sources._mining_withheld`). A mirrored assignment's go to no caller, as its
+turn counts do. The catalogue's stats rows count every copy too (`catalog_stats.refresh`),
+so the card answers such a caller `documents` and each item's count and dates as null with
+`documents_withheld`; the catalogue decides it per namespace, reading the scope only where
+the namespace holds such a source. A consolidation's offered grant lists the sources it
+opens with their item counts: such a source's are the copies the caller is served
+(`sources.served_copies`), a count the request makes again.
+
 Two records of a removal for good go to readers whose scopes the request does not hold: its
 audit row, which `audit.list` serves to every reader of the namespace, and the mail to the
 namespace's administrators. Both leave out a namespace assignment's counts wherever the org

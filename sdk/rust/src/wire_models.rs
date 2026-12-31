@@ -63957,6 +63957,8 @@ pub struct CatalogCard {
     pub date_kind: String,
     #[serde(default = "default_catalog_card_documents")]
     pub documents: Option<Integer>,
+    #[serde(default = "default_catalog_card_documents_withheld")]
+    pub documents_withheld: bool,
     #[serde(default = "default_catalog_card_facet_prefixes")]
     pub facet_prefixes: Vec<String>,
     #[serde(default = "default_catalog_card_mode")]
@@ -82150,6 +82152,8 @@ pub struct KnowledgeSourceMiningView {
     pub not_mined: String,
     #[serde(default = "default_knowledge_source_mining_view_rolling")]
     pub rolling: bool,
+    #[serde(default = "default_knowledge_source_mining_view_counts_withheld")]
+    pub counts_withheld: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

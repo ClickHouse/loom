@@ -1964,7 +1964,8 @@ class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did. Of a source assigned to a worker subject whose copies live
     in the namespace, a caller whose labels may hide one of them is shown none of the last
-    turn's counts and no held file, as for a source whose copies are in a mirror."""
+    turn's counts, none of the mining counts and no held file, as for a source whose copies
+    are in a mirror."""
 
     # When `knowledge.source.sync_now` or an update asked for a sync pass that has not
     # finished yet, ISO UTC; '' = none waiting. The request worker starts the sync pass of
@@ -2608,6 +2609,8 @@ class KnowledgeSourceSync(BaseModel):
         "to its end, for one written by a build without the field, and for a source whose "
         "copies are in a mirror.",
     )
+    # The mining counts, from `pending_extract` to `extract_error`: of a source assigned to
+    # a worker subject, none (zero or '') to a caller shown none of its turn's counts.
     # Documents whose stored revision is not yet mined for decisions: waiting to be mined,
     # a thread's quiet period included, and not held for their chat channel's notice.
     pending_extract: int = 0
@@ -3481,6 +3484,13 @@ class KnowledgeSourceMiningView(BaseModel):
         exclude_if=lambda value: not value,
         description="Whether the source keeps its copies for a limited window, its decisions "
         "going with them unless an org admin attests the terms; left out when it does not.",
+    )
+    counts_withheld: bool = Field(
+        default=False,
+        exclude_if=lambda value: not value,
+        description="Whether `pending`, `queued`, `spent_today_usd` and `discovering` are "
+        "withheld at their zero values: of a source assigned to a worker subject whose copies "
+        "are in a mirror, or whose copies the caller's labels may hide; left out when not.",
     )
 
 
@@ -6677,7 +6687,12 @@ class ConsolidateOpened(BaseModel):
 
     namespace: str = Field(description="The source's namespace: the survivor's or one under it.")
     name: str = Field(description="The source's name.")
-    items: int = Field(0, ge=0, description="Item addresses it holds a live copy of.")
+    items: int = Field(
+        0,
+        ge=0,
+        description="Item addresses it holds a live copy of; of a source assigned to a worker "
+        "subject, its copies your labels let you read.",
+    )
 
 
 class ConsolidateGrantOffer(BaseModel):

@@ -24827,6 +24827,7 @@ class CatalogCard(TypedDict, total=False):
     tags: NotRequired[list[str]]
     date_kind: NotRequired[str]
     documents: NotRequired[Optional[int]]
+    documents_withheld: NotRequired[bool]
     facet_prefixes: NotRequired[list[str]]
     mode: NotRequired[Optional["ModeView"]]
     quality_tier: NotRequired[
@@ -31475,6 +31476,7 @@ class KnowledgeSourceMiningView(TypedDict, total=False):
     pending_notice: NotRequired[Optional["KnowledgeSourceMiningNotice"]]
     not_mined: NotRequired[str]
     rolling: NotRequired[bool]
+    counts_withheld: NotRequired[bool]
 
 
 class KnowledgeSourceMiningSelected(TypedDict, total=False):

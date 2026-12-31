@@ -41,6 +41,9 @@ export interface MiningView {
   /** The source keeps its copies for a limited window, and its decisions go with them
    *  unless an org admin attests the terms; absent when it does not. */
   rolling?: boolean;
+  /** `pending`, `queued`, `spent_today_usd` and `discovering` are withheld at their zero
+   *  values: some of the source's documents may be hidden from the caller. Absent when not. */
+  counts_withheld?: boolean;
 }
 
 export interface MiningPendingNotice {
@@ -78,6 +81,8 @@ export const ROLLING_MINING_QUESTION = "Turn on decision mining?";
 export const MINING_DISCOVERING =
   "Starting: finding the source's documents. Mining starts once all are found, newest first.";
 export const MINING_PAUSED = "Paused: the daily budget is $0.";
+export const MINING_COUNTS_WITHHELD =
+  "Progress and spend withheld: some of the source's documents may be hidden from you.";
 const DEFAULT = " (deployment default)";
 
 const whole = (n: unknown): number => (typeof n === "number" && Number.isInteger(n) && n > 0 ? n : 0);
@@ -95,10 +100,13 @@ export function miningReason(view: Pick<MiningView, "default_reason" | "origin">
   return words ? words(view.origin || "document") : "";
 }
 
-/** How far the documents are, while mining is on: the starting line while they are found,
- *  then the documents waiting; "" for neither. */
-export function miningProgress(view: Pick<MiningView, "mine_decisions" | "discovering" | "pending">): string {
+/** How far the documents are, while mining is on: the withheld line for a caller shown no
+ *  count, the starting line while they are found, then the documents waiting; "" for none. */
+export function miningProgress(
+  view: Pick<MiningView, "mine_decisions" | "discovering" | "pending" | "counts_withheld">,
+): string {
   if (view.mine_decisions !== true) return "";
+  if (view.counts_withheld === true) return MINING_COUNTS_WITHHELD;
   if (view.discovering === true) return MINING_DISCOVERING;
   const pending = whole(view.pending);
   return pending
@@ -133,16 +141,15 @@ export function miningSelection(view: Pick<MiningView, "select" | "exclude">): s
   return words.join("; ");
 }
 
-/** The budget's lines: the budget and today's spend, or the paused line at $0. */
+/** The budget's lines: the budget and today's spend (none when withheld), or the paused
+ *  line at $0. */
 export function miningBudget(
-  view: Pick<MiningView, "daily_budget_usd" | "daily_budget_default" | "spent_today_usd">,
+  view: Pick<MiningView, "daily_budget_usd" | "daily_budget_default" | "spent_today_usd" | "counts_withheld">,
 ): string[] {
   const budget = view.daily_budget_usd;
   if (!(typeof budget === "number" && budget > 0)) return [MINING_PAUSED];
-  return [
-    `Daily budget: ${usdWords(budget)}${view.daily_budget_default === false ? "" : DEFAULT}`,
-    `Spent today (UTC): ${usdWords(view.spent_today_usd)}`,
-  ];
+  const line = `Daily budget: ${usdWords(budget)}${view.daily_budget_default === false ? "" : DEFAULT}`;
+  return view.counts_withheld === true ? [line] : [line, `Spent today (UTC): ${usdWords(view.spent_today_usd)}`];
 }
 
 /** The documents queued for the next day's budget; "" for none. */

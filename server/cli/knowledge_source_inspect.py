@@ -620,14 +620,18 @@ MINING_DISCOVERING = (
     "Starting: finding the source's documents. Mining starts once all are found, newest first."
 )
 MINING_PAUSED = "Paused: the daily budget is $0."
+MINING_COUNTS_WITHHELD = (
+    "Progress and spend withheld: some of the source's documents may be hidden from you."
+)
 
 
 def mining_lines(view: Any) -> list[str]:
     """A source's decision mining in the lines its source card prints too
     (sdk/testdata/mining_view_lines.json): whether it is mined and why, how far its
-    documents are, how many of its channels wait for the notice that names mining, what it
-    mines, its budget and its quiet period. Nothing for an answer without the view: a
-    caller not shown the source's sync block, or an older server."""
+    documents are (or that it is withheld, with the day's spend, `counts_withheld`), how
+    many of its channels wait for the notice that names mining, what it mines, its budget
+    and its quiet period. Nothing for an answer without the view: a caller not shown the
+    source's sync block, or an older server."""
     if not isinstance(view, dict):
         return []
     if not_mined := view.get("not_mined"):
@@ -638,7 +642,10 @@ def mining_lines(view: Any) -> list[str]:
     origin = _one_line(str(view.get("origin") or "document"))
     lines = [f"{head} {reason.format(origin=origin)}" if reason else head]
     pending = _whole(view.get("pending"))
-    if on and view.get("discovering") is True:
+    withheld = view.get("counts_withheld") is True
+    if on and withheld:
+        lines.append(MINING_COUNTS_WITHHELD)
+    elif on and view.get("discovering") is True:
         lines.append(MINING_DISCOVERING)
     elif on and pending:
         lines.append(
@@ -655,7 +662,8 @@ def mining_lines(view: Any) -> list[str]:
     if isinstance(budget, int | float) and budget > 0:
         default = " (deployment default)" if view.get("daily_budget_default") is not False else ""
         lines.append(f"Daily budget: {_usd(budget)}{default}")
-        lines.append(f"Spent today (UTC): {_usd(view.get('spent_today_usd'))}")
+        if not withheld:
+            lines.append(f"Spent today (UTC): {_usd(view.get('spent_today_usd'))}")
     else:
         lines.append(MINING_PAUSED)
     if queued := _whole(view.get("queued")):

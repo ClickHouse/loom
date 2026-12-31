@@ -13,7 +13,11 @@ sync state. A source whose documents are never mined is served why, its other fi
 at their zero values; a source under a window says so (`rolling`), since its decisions
 are removed with the window, and its switch reads on only once an admin turned it on
 (`mining.switch_of`): a worker-fed source's window is its terms in force, which the
-caller reads (`source_windows.window`).
+caller reads (`source_windows.window`). The worker counts a source's documents once, for
+every copy, as a sync turn counts them: a source assigned to a worker subject whose turn
+counts the caller is not shown (its copies in a mirror, or carrying labels the caller's
+scope may hide) answers none of its counts, spend or discovery state, said withheld
+(`counts_withheld`), and costs no read of them.
 """
 
 from __future__ import annotations
@@ -58,6 +62,7 @@ async def views(
     waiting: Mapping[str, KnowledgeSourceMiningNotice],
     *,
     windows: Mapping[str, rolling.Rolling | None],
+    withheld: Collection[str] = (),
     op: str,
 ) -> dict[str, KnowledgeSourceMiningView]:
     """source name -> its view, for each of `sources` (a source with its stored mining
@@ -69,7 +74,9 @@ async def views(
     which its card's shape decides, and the default reason that names it are then left
     empty), and `waiting`, by source name, its channels waiting for the notice that names
     mining (`pending_notice`), and `windows`, by source name, the window each source is
-    under (`source_windows.window`). A failed read is noted for `op`."""
+    under (`source_windows.window`). A source `withheld` names, by name, answers none of
+    the figures the worker kept of its copies or the day's reads find (`counts_withheld`),
+    and its spend and discovery state are not read. A failed read is noted for `op`."""
     # It imports the sources module, which imports this one.
     from server.knowledge.app.decision_mining import backfilling
 
@@ -87,7 +94,11 @@ async def views(
     spent: Mapping[str, float] = {}
     starting: set[str] = set()
     if counts is not None and (
-        on := [s for s, raw in minable if mining.mines(s, raw, windowed=s.name in windowed)]
+        on := [
+            s
+            for s, raw in minable
+            if s.name not in withheld and mining.mines(s, raw, windowed=s.name in windowed)
+        ]
     ):
         spent, starting = await asyncio.gather(
             _or_empty(
@@ -105,7 +116,8 @@ async def views(
         options = MiningOptions.of(stored)
         is_rolling = src.name in windowed
         switch = mining.switch_of(src, raw, windowed=is_rolling)
-        c = (counts or {}).get(sid) or mining_store.Counts()
+        hidden = src.name in withheld
+        c = mining_store.Counts() if hidden else (counts or {}).get(sid) or mining_store.Counts()
         shown = names.get(src.name, {})
         origin = reason = ""
         # An assigned source's origin is its card's shape: unknown while the cards are unread.
@@ -147,6 +159,7 @@ async def views(
             quiet_period_default=options.quiet_period_s is None,
             pending_notice=waiting.get(src.name),
             rolling=is_rolling,
+            counts_withheld=hidden,
         )
     return out
 

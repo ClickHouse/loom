@@ -3131,7 +3131,12 @@ it to choose where to search.
   its lowest data set) and `quality_tier`, each capability word's state, its data sets,
   its `clocks`, its items and, when `fields` names it, its
   [`contract`](#a-sources-contract), from which the mode, words and data sets are read.
-  Nothing of a source's configuration or credential is in it. A namespace admin's card
+  Nothing of a source's configuration or credential is in it. A source assigned to a
+  worker subject with namespace access stores each copy under its upload's label, and its
+  counts are of every copy: a reader whose labels may hide one of them, a namespace admin
+  included, is answered `documents` and its items' counts and dates as null with
+  `documents_withheld: true`, which the Catalogue and `loom sources catalog` show as
+  withheld. A namespace admin's card
   also holds the source's `rate`, its [upstream budget](#a-sources-upstream-rate) as the
   Library row shows it, except a connected source's, and `cost_30d`, its spend over the
   last 30 days (`window_days`) in dollars: `embedding_usd`, the embedding spend, and
@@ -4898,7 +4903,8 @@ and a registration Duplicates does not list is refused (422, `not_central` or
 - `offers`: for each subject granted on a retiring copy's lineage, where you may list it,
   that holds someone in `losing_reach`, a reader grant on the survivor's own namespace,
   never a child of it, with the other sources at and under it that every reader of their
-  namespace reads, in the namespaces you read, and their item counts, those retiring left
+  namespace reads, in the namespaces you read, and their item counts (of a source
+  assigned to a worker subject, its copies your labels let you read), those retiring left
   out, and the acknowledgement renewal `grants.create` takes with it (`renewal`). Sources
   of a namespace whose grant cannot be verified are left out, and the answer says so in
   `degraded` (`identity: source_opens_unverified`): the dialog then says a grant may open
@@ -6410,7 +6416,12 @@ daily budget and whether that is the deployment's, its quiet period and, while i
 is on, what it spent in the current UTC day, the documents queued for
 the next day's budget and pending, and whether its stored documents are still being
 found (`discovering`); a source whose switch is off answers 0 and false for them, and
-costs no read. A Slack source that mines also answers `pending_notice` while some of its
+costs no read. The worker counts a source's documents once, for every copy, so a source
+assigned to a worker subject answers them, with the sync block's mining counts, only to a
+caller shown its turn's counts: none of a mirrored assignment, and of one with namespace
+access none to a caller whose labels may hide one of its copies, a namespace admin
+included. Such a caller is answered 0 and false, `counts_withheld: true`, and costs no
+read of them. A Slack source that mines also answers `pending_notice` while some of its
 read channels wait for a notice that says a language model reads them: how many
 (`count`), their ids (`channels`, each listed in the source's `channels` with status
 `mining_pending_notice`) and the SHA-256 of the source's `notice`, the one to post in
@@ -6437,6 +6448,10 @@ Daily budget: $25 (deployment default)
 Spent today (UTC): $3.10
 Quiet period: 6 h (deployment default)
 ```
+
+A view with `counts_withheld` prints "Progress and spend withheld: some of the source's
+documents may be hidden from you." in place of the documents waiting, while mining is on,
+and no spend or queued line.
 
 The source card (Library → Sources → a source's details → **Content** → **Decision
 mining**, which the place's administrator sees) shows the same lines. A namespace

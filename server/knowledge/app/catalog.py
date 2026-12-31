@@ -9,7 +9,11 @@ reader one of its copies' access lists admits, by name alone to a namespace admi
 not admit, and not at all to anyone else. A mirrored source's rows live in its namespace's
 live mirror. They are read only when the reader is an admin or the reader's mirror plan
 binds the source, after the request is marked, in its private scope, and each access list is
-judged by `ReadPlan.admits`. Every other part is computed at read from the registry: nothing
+judged by `ReadPlan.admits`. A source assigned to a worker subject with namespace access
+stores each copy under its upload's label, which can carry a removal entry a reader does not
+hold; its rows count every copy, so a reader whose scope of the namespace may hide one
+(`source_passes.every_copy_served`) is answered none of its counts or dates, said withheld
+(`documents_withheld`). Every other part is computed at read from the registry: nothing
 read here is written but a namespace's document sets, counted in the background when none
 are fresh (`catalog_sets`).
 
@@ -122,6 +126,7 @@ from server.knowledge.domain.catalog_card import (
 from server.knowledge.domain.catalog_fill import CatalogPosition, Entry, PageTooSmall
 from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.coverage_state import source_state
+from server.knowledge.domain.source_passes import copies_labelled
 from server.knowledge.domain.source_worker_schedule import parsed_time
 from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
@@ -789,6 +794,9 @@ class _Seen:
     viewer: Viewer
     admin: bool
     sets_modes: bool = False
+    # Whether the reader's scope of the namespace serves every copy stored there under
+    # its upload's label (`source_passes.every_copy_served`).
+    every_copy: bool = True
 
     def count(self, row: ShownStat, mirrored: bool) -> bool:
         """Whether the reader may see a count row (`may_count`)."""
@@ -820,16 +828,17 @@ def _items(
     visible: Sequence[ShownStat],
     clocks: modes.Clocks | None,
     *,
+    counted: bool,
     want: _Want,
     now: datetime,
 ) -> _Items:
     """The source's item rows as `seen`'s reader sees them, counted by `visible`, the
-    count rows it may see. A channel waiting for its notice is in `pending` alone, never
-    an item; a followed channel is counted, and listed only when a description names it,
-    unless the request names that source alone (`_Want.one_source`)."""
+    count rows it may see, where its copies were `counted` for the reader. A channel
+    waiting for its notice is in `pending` alone, never an item; a followed channel is
+    counted, and listed only when a description names it, unless the request names that
+    source alone (`_Want.one_source`)."""
     mirrored = src.access != NAMESPACE_ACCESS
     stats, viewer = seen.stats, seen.viewer
-    counted = stats is not None and stats.counted
     by_item: dict[str, list[ShownStat]] = {}
     for r in visible:
         by_item.setdefault(r["item_key"], []).append(r)
@@ -878,16 +887,19 @@ def _card(
     """The source's card as `seen`'s reader sees it (`_items`), its contract read from
     `stored`, its card's contract columns, None when they were not read. With
     `include_items` false the items the reader sees are counted in the summary line; a
-    follow-mode source's followed channels are counted there too."""
+    follow-mode source's followed channels are counted there too. Of a source whose
+    copies carry their uploads' labels, a reader whose scope may hide one is answered no
+    count or date of them (`documents_withheld`): its rows count every copy."""
     # Copies read per reader: a mirrored or an observed source's, and one of an `access`
     # this build does not know, the closed side.
     mirrored = src.access != NAMESPACE_ACCESS
     stats, viewer = seen.stats, seen.viewer
     read = contract_choice.UNREAD if stored is None else stored
     clocks = _judged_clocks(src, stats, now, read.deletion_lag_action)
-    counted = stats is not None and stats.counted
+    withheld = copies_labelled(src) and not seen.every_copy
+    counted = stats is not None and stats.counted and not withheld
     visible = [r for r in stats.counts if seen.count(r, mirrored)] if counted and stats else []
-    rows = _items(src, summary, seen, visible, clocks, want=want, now=now)
+    rows = _items(src, summary, seen, visible, clocks, counted=counted, want=want, now=now)
     state = source_state(
         src,
         dict(detail) if detail else None,
@@ -906,6 +918,7 @@ def _card(
         description=summary.description,
         tags=list(summary.tags),
         documents=sum(int(r["documents"]) for r in visible) if counted else None,
+        documents_withheld=withheld,
         facet_prefixes=_facet_prefixes(src),
         items=sorted(rows.items, key=_item_order),
         pending_notice=sorted(rows.pending, key=_pending_order),
@@ -1046,6 +1059,8 @@ async def _namespace_cards(
     mirrored = await _mirrored(
         auth, org, namespace, [s for s in srcs if s.access != NAMESPACE_ACCESS], viewer, want, pin
     )
+    # Decided by the reader's scope, read only where a source stores labelled copies.
+    every_copy = await source_passes.every_copy_served(org, namespace, srcs)
     if mirrored.unread:
         out.left("reach_unverified", namespace)
     if rows.cut or mirrored.cut:
@@ -1061,6 +1076,7 @@ async def _namespace_cards(
             item_viewer,
             viewer.admin,
             sets_modes=viewer.namespace_admin,
+            every_copy=every_copy,
         )
         built = _card(
             src,
