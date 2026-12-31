@@ -198,6 +198,7 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
     ),
     "correction": ("corrections show REF --namespace {ns}", ""),
     "skill_draft": ("skill show {ns}/REF --revision N", "; N: its revision"),
+    "skill_evidence_changed": ("skill show {ns}/REF --evidence", ""),
     "suite_draft": ("suites show REF --namespace {ns}", ""),
     # One entry an entity kind: its suggestions, each pair with its evidence.
     "entity_suggestion": ("call entity.suggestions kind=REF --namespace {ns}", ""),

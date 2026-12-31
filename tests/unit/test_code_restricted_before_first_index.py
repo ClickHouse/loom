@@ -167,7 +167,6 @@ async def test_set_access_restricted_sets_the_mirror_to_repo_dir_mode(
     monkeypatch.setattr(reg, "upsert_access", _noop)
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
     monkeypatch.setattr("server.core.ch.get_client", lambda: _Client(None))
-    monkeypatch.setattr(h, "current_caller", lambda: ("alice", "o"))
     # this process already holds the org's snapshot: the restriction joins it at once
     monkeypatch.setitem(nc._cache, "o", (float("inf"), frozenset()))
     try:
@@ -348,7 +347,6 @@ async def test_a_restriction_joins_the_snapshot_and_a_widening_drops_it(
         "server.code.domain.index.repos.repo_for_namespace", lambda org, ns: entry["cfg"]
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: _Client(None))
-    monkeypatch.setattr(h, "current_caller", lambda: ("alice", "o"))
     monkeypatch.setitem(nc._cache, "o", (float("inf"), frozenset({"code-other"})))
 
     def _set(classification: str, join_policy: str) -> CodeRepoSetAccessInput:

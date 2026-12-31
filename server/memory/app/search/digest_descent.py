@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from server.core import label_scope, tenant_slots
+from server.core import label_scope, request_work, tenant_slots
 from server.core.hashing import hash_text
 from server.core.vectors.private_first import each
 from server.memory.api.models_search import _MemorySearchHit
@@ -104,6 +104,7 @@ async def _run_digest_descent(ctx: SearchContext) -> None:
                 "model": ctx.embedder.model_name,
             }
             label = await label_scope.scope(input.org, [ns])
+            await request_work.withhold_store_parts_under(input.org, label)
             where = _digest_descent_where(
                 leg_input(input, ns), params, label, entity_names_for(ctx, ns)
             )

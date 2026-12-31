@@ -313,9 +313,12 @@ case's origin before it answers, in this order:
    ledger.
 3. A report entry is served when `knowledge.reports.get` would answer the caller for
    that report: the caller filed it, or administers the report's namespace. The
-   caller's person is resolved once, and the reports are read in one statement over
-   `loom.knowledge_reports` for all the report entries that passed step 1. A caller
-   whose person the directory cannot name matches no reporter and is served as an
+   caller's person is resolved once, the caller's role is asked once for each namespace
+   of those entries before any report is read, and the reports are read in one statement
+   over `loom.knowledge_reports` for all the report entries that passed step 1. Unless
+   the caller administers every one of those namespaces, that statement is private work,
+   which no figure of the request counts ([knowledge reports](knowledge-reports.md)). A
+   caller whose person the directory cannot name matches no reporter and is served as an
    administrator only.
 
 So a reporter whose grant on the report's namespace was removed is served nothing, and

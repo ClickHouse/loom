@@ -11,7 +11,7 @@ the document serves it where a field class is hidden from the request."""
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -19,7 +19,6 @@ from typing import Any
 import pytest
 
 from server.auth import namespace_labels, reach, sharing
-from server.auth.context import caller_in, current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import NamespaceLabelFacts, ReviewNames
 from server.core import label_scope, naming
@@ -50,7 +49,8 @@ DECLASSIFY = declassify.handle_governance_declassify.__wrapped__  # type: ignore
 
 
 @pytest.fixture
-def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    """A person `ana` of acme and what the list's reads answer."""
     state: dict[str, Any] = {
         "reach": {},
         "roles": {},
@@ -95,8 +95,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(labelled_list, "refuse_bots", lambda: None)
     monkeypatch.setattr(sharing, "groups_of", groups_of)
-    monkeypatch.setattr(declassify, "current_auth", lambda: type("A", (), {"subject": "ana"})())
-    monkeypatch.setattr(declassify, "caller_in", lambda _org: "ana")
     monkeypatch.setattr(store.ch, "get_client", no_client)
 
     async def hidden(org: str, namespace: str, uri: str, **kw: Any) -> bool:
@@ -108,7 +106,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(copy_freshness, "hidden", hidden)
     monkeypatch.setattr(copy_freshness, "kept_at", kept_at)
-    return state
+    with acting_as(principal(subject="ana", service_account=False)):
+        yield state
 
 
 def _list(view: str, namespace: str = "legal", **fields: Any) -> GovernanceLabelledListInput:
@@ -1129,8 +1128,6 @@ async def test_a_cited_document_is_titled_by_the_classes_every_party_of_the_requ
     world["scope"] = LabelScope(targets=("team",), shadows={"team~derived": (1,)})
     parties_world(monkeypatch, _declares("cited"))
     monkeypatch.setattr(labelled_list, "refuse_bots", declassify.refuse_bots)
-    monkeypatch.setattr(declassify, "current_auth", current_auth)
-    monkeypatch.setattr(declassify, "caller_in", caller_in)
     asked: list[list[tuple[str, str]]] = []
 
     async def item_values(org: str, items: Any, pairs: Any, **kw: Any) -> list[Any]:

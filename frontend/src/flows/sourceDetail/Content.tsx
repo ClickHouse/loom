@@ -11,9 +11,9 @@ import {
   isAssignedSource,
   isWorkerSource,
   type KnowledgeSourceDetail,
+  type SourceExtractor,
 } from "../../lib/knowledgeSources";
 import { fmtInt } from "../../lib/format";
-import { auditWords } from "../../lib/linkAudit";
 import { useAbortableEffect } from "../../lib/hooks";
 import { CopyButton } from "../../components/CopyButton";
 import { PageLink } from "../../components/PageLink";
@@ -33,6 +33,14 @@ export const EXTRACTORS_SINCE = "Since this version first ran";
 
 /** The button that opens Edit items over the details. */
 export const EDIT_ITEMS_AND_OPTIONS = "Edit items and options";
+
+/** How an extractor's links are read, as the source list answers it to a namespace admin,
+ *  with no count: the Link audits screen gives those over the samples the admin can read.
+ *  Null when the list answers none. */
+function auditWords(x: SourceExtractor): string | null {
+  if (!x.serving) return null;
+  return x.serving === "strong" ? "links are strong" : "links are leads";
+}
 
 /**
  * The place's administrator's view of what the source's copies hold: its decision mining

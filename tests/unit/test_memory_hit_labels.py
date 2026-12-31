@@ -31,6 +31,11 @@ from server.memory.app.search import handler, past_time
 from server.memory.app.search.hit_labels import label_memory_hits
 from server.memory.app.served_reads import served_hits
 
+
+async def _no_ceiling(*_args: Any) -> None:
+    """The scope ceiling's check, serving every search."""
+
+
 ORG = "acme"
 LABELS = {
     "team": "internal",
@@ -171,7 +176,7 @@ def test_the_memory_search_op_labels_its_hits_and_a_nested_search_does_not(
     asked = MemorySearchInput(org=ORG, namespace="team", query="logs")
     nested = asyncio.run(handler.handle_memory_search(asked))
     assert calls == [] and nested.results[0].audience_label == "unknown"
-    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", lambda *_a: None)
+    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", _no_ceiling)
     monkeypatch.setattr(handler.serve_line, "mark_ended", not_ended)
     served = asyncio.run(handler.handle_memory_search_op(asked))
     assert calls == [{"team", "other", "ana-home"}]
@@ -206,7 +211,7 @@ def _searched_in_a_request(
     monkeypatch.setattr(handler, "_memory_search", search)
     monkeypatch.setattr(audience_label, "_labels", labels)
     monkeypatch.setattr(label_scope, "scope", scope)
-    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", lambda *_a: None)
+    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", _no_ceiling)
     monkeypatch.setattr(handler.serve_line, "mark_ended", not_ended)
 
     async def run() -> tuple[MemorySearchOutput | TimeoutError, dict[Any, Any]]:

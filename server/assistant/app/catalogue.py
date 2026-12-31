@@ -28,7 +28,7 @@ from typing import Any, Final
 from server.assistant.app.tools import Tools
 from server.assistant.domain import corpus
 from server.core import per_item_scope
-from server.core.ch import query_tag
+from server.core.ch import query_step_tag
 from server.core.error_summary import error_summary
 from server.core.ttl_cache import TtlCache
 from server.identity.app import namespace_guide
@@ -173,7 +173,7 @@ async def guides(org: str, namespaces: Sequence[str]) -> list[str | None]:
     texts = {ns: kept for ns in namespaces if (kept := _guides.get((org, ns))) is not None}
     if unread := [ns for ns in namespaces if ns not in texts]:
         started = time.monotonic()
-        with query_tag("assistant.guide.read"):
+        with query_step_tag("assistant.guide.read"):
             try:
                 found = await namespace_guide.current_guides(org, unread)
             except Exception as e:  # noqa: BLE001 — an unread guide leaves a line in the answer, never fails it
@@ -194,7 +194,7 @@ async def facet_fields(org: str, namespaces: Sequence[str]) -> tuple[str, ...] |
     if (kept := _facets.get(key)) is not None:
         return kept
     started = time.monotonic()
-    with query_tag("assistant.facets.read"):
+    with query_step_tag("assistant.facets.read"):
         try:
             fields = tuple(sorted(await facet_reads.declared(org, namespaces)))
         except Exception as e:  # noqa: BLE001 — unread facet fields leave the answer without facet counts, never fail it
