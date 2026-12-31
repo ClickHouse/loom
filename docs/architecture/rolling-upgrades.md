@@ -32757,7 +32757,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_conversation_delete.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1246. **`memory.list`, `memory.proposals` and `memory.history` serve a `high` decision
+1246. **A record keeps no value of a record filed under another user** (no migration, no
+      setting, no wire field; no stored row changes shape; `records._kept_from`,
+      `records._fold_onto_active_record`). A record write of a schema other than the
+      decision, requirement, hypothesis and experiment schemas folds onto the key's active
+      record. On N it keeps a value of that record (a field the write leaves empty, a list
+      it joins) only when the record is filed under the write's own `user_id`; over
+      another user's record it stores the fields the write sends, and its `fold` answer
+      names no `filled_from_prior` or `unioned` field. N-1 keeps those values whichever
+      user the record is filed under. A `user_id` erasure on either build deletes the
+      records filed under the user, so a record N-1 writes over another user's, like one
+      any build wrote before the upgrade, can still hold that user's values after their
+      erasure: no column says which of a record's values were kept, so no build's erasure
+      can find them. A `namespace` erasure deletes them with the namespace. While both
+      serve, a write over another user's record stores and answers what the build that
+      served it decides. A rollback needs no step. `tests/unit/test_record_write_cas.py`
+      checks N's side under both authorities; the mixed-version gate does not check this
+      rule ([typed records](../features/memory/writing.md#typed-records)).
+
+1247. **`memory.list`, `memory.proposals` and `memory.history` serve a `high` decision
       without its people tags, and the filters, tag counts and reports named here keep it
       under no person** (`548_sql_views_high_row_tags.sql`, which replaces two views and
       stores nothing; no setting; no wire field added or removed; no stored row changes

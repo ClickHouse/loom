@@ -2239,6 +2239,14 @@ They answer predicate questions without parsing text.
   with the same code.
 - A `memory.record.write` that a field's type, enum or constraint refuses stores no record
   and supersedes none.
+- A write of a key supersedes the key's active record and folds onto it (the answer's
+  `fold`): a field the write leaves empty keeps that record's value, a list joins its
+  list, and a value that differs replaces the old one and is recorded as a conflict. A
+  write keeps no value of a record filed under another `user_id`: that user's erasure
+  deletes only the records filed under them, so a kept value would outlive it. Over such
+  a record the new one holds the fields the write sends, a field it leaves empty stays
+  empty, and `memory.record.history` keeps the superseded one. A decision, requirement,
+  hypothesis or experiment record keeps no value of the record it supersedes.
 - A record holds until its `valid_to`. For state a workflow keeps only for a while, such
   as a hand-off key or a dedup marker, `ttl_seconds` (60 seconds to ten years, not with
   `valid_to`) stores `valid_to` as the write time plus that many seconds.
