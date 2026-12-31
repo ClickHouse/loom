@@ -29709,8 +29709,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_copy_rule_run.py` check N's side, and the mixed-version gate
       does not check this rule.
 
-1140. **A skip index outside the sort key lands one release after the `FINAL` reads
-      without exact mode ignore it.** A statement that sends
+1140. **A skip index a `FINAL` read without exact mode must not use lands one release
+      after that read ignores it.** A statement that sends
       `use_skip_indexes_if_final_exact_mode = 0` reads, under `FINAL`, only the granules
       each skip index of the tables it reads keeps, part by part. Every version of a key
       shares its sort-key values, so an index on sort-key columns cannot skip a version of
