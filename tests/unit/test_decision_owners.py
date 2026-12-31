@@ -119,8 +119,9 @@ ROWS = [
     _row("restated", [_owner(ANN[0])], said="2026-01-02 00:00:00"),
     _row("restated", [_owner("person:cy")], agent="recorder", said="2026-01-02 00:00:00"),
     _row("elsewhere", [_owner(ANN[1])], namespace="m", said="2026-01-02 00:00:00"),
-    # A row of the namespace's derived shadow, which a request reading its label set counts
-    # in the namespace, and its own row for the same writer and key there.
+    # Rows of the namespace's derived shadow under a label set the request reads, one of
+    # them for the writer and key of a row of the namespace: decision.review corrects no
+    # decision stored there, so neither counts.
     _row("derived", [_owner(ANN[0])], namespace="n~derived", label_set=7),
     _row("open-1", [_owner(ANN[0])], namespace="n~derived", label_set=7),
     _row("other-org", [_owner(ANN[0])], org="p"),
@@ -138,10 +139,9 @@ async def test_only_open_decisions_count_once_per_person_in_the_namespace_or_the
     owned by a tag its newest version dropped), when a person holding two keys counts one
     decision twice, when a same-key row of another writer clears the row it restates,
     when the oldest decision is not named by its key, id, whole writer and the class its
-    row stores, when another namespace counts in the namespace's read, when the rows of
-    its derived shadow the request reads are not counted in the person's one entry for
-    the namespace, or when the org's read does not count each namespace apart or counts
-    an internal namespace or another org."""
+    row stores, when another namespace counts in the namespace's read, when a row of its
+    derived shadow counts, though the request reads it, or when the org's read does not
+    count each namespace apart or counts an internal namespace or another org."""
 
     async def scope(org: str, targets: Any) -> LabelScope:
         return LabelScope(targets=targets, shadows={"n~derived": (7,)} if targets else {})
@@ -153,7 +153,7 @@ async def test_only_open_decisions_count_once_per_person_in_the_namespace_or_the
         (
             "n",
             1,
-            5,
+            3,
             "2026-01-01 00:00:00",
             "open-2",
             _id("open-2"),
@@ -202,6 +202,31 @@ async def test_no_owner_reads_nothing() -> None:
             raise AssertionError("no statement for no owner")
 
     assert await store.count_by_owner("o", "n", {}, ch=_Refused()) == []  # type: ignore[arg-type]
+
+
+async def test_the_org_wide_count_reads_by_every_index_in_exact_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the org-wide count, a worker read with no caller, gives up exact mode or
+    an index under `FINAL`, or when one namespace's count sends a setting."""
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=targets, shadows={})
+
+    class _Settings:
+        def __init__(self) -> None:
+            self.sent: list[Any] = []
+
+        async def query_all(self, *_: Any, settings: Any = None) -> list[dict[str, Any]]:
+            self.sent.append(settings)
+            return []
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    ch = _Settings()
+    await store.count_by_owner("o", None, OWNERS, ch=ch)  # type: ignore[arg-type]
+    await store.count_by_owner("o", "n", OWNERS, ch=ch)  # type: ignore[arg-type]
+    exact = {"use_skip_indexes_if_final": 1, "use_skip_indexes_if_final_exact_mode": 1}
+    assert ch.sent == [exact, None]
 
 
 class _Directory:

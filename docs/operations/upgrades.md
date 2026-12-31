@@ -4906,8 +4906,10 @@ Follow its lines:
 - `rollback_derived_state`, below the derived release, fails while a derived row in
   ClickHouse, or a thread head in Postgres under its authority, carries removals. Title
   those threads again with `conversation.update`, which stores a title with no removals,
-  declassify or erase the documents the other rows came from, or roll forward instead. Its
-  ClickHouse read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
+  declassify or erase the documents the other rows came from, or roll forward instead. A
+  mark episode is not counted: it carries removals only in a derived shadow, and no build
+  below that release reads a shadow document's episodes. Its ClickHouse read waits up to
+  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
 - `rollback_per_item_rows`, below the release whose writes keep a row's per-item entries,
   fails while a shadow row's label set carries them: a build below migration 427 serves
   such a row by its namespaces alone, and a later one below migration 463

@@ -199,7 +199,7 @@ async def _made(
         log.exception("copy rule %s: the unattended run failed", stored["rule_id"])
         code = "usage_unavailable" if conditions.served_to is not None else "error"
         return _nothing(stored), "failed", code
-    return made, *copy_rules.run_outcome(made.whole)
+    return made, *copy_rules.run_outcome(made)
 
 
 def _nothing(stored: dict[str, Any], *, truncated: bool = False) -> copy_rules.Evaluated:

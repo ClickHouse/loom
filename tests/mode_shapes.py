@@ -389,9 +389,10 @@ P_KEPT: tuple[Kept, ...] = (
         _CH_ROWS,
     ),
     # The namespace's active legal holds, which ClickHouse holds in both modes: a delete's
-    # check and its funnel's backstop, and an admin's read of a document's hold fields.
+    # check and its funnel's backstop, an add's read before its claim and under it, which
+    # it sends whatever its address holds, and an admin's read of a document's hold fields.
     *_kept(
-        ("knowledge.delete",),
+        ("knowledge.delete", "knowledge.add"),
         _seq("knowledge.app.legal_holds._active_holds", "legal_holds"),
         _CH_ROWS,
     ),
@@ -568,16 +569,6 @@ P_KEPT: tuple[Kept, ...] = (
     # A record query's scan of the projection, and the records it found of a schema with
     # no key: they have no head and live in ClickHouse alone.
     *_kept(("memory.record.query",), ["final:memory_records"], _SCAN),
-    *_kept(
-        _GET,
-        _seq("memory.app.handlers.handle_memory_get", "memory_instruction_refs"),
-        _CH_ROWS,
-    ),
-    *_kept(
-        ("memory.list",),
-        _seq("memory.app.query.handle_memory_list", "memory_instruction_refs"),
-        _CH_ROWS,
-    ),
     *_kept(
         ("memory.list",),
         _seq("memory.app.query.handle_memory_list", "memory", "memory_usage_totals"),
@@ -837,8 +828,7 @@ _SPELLING_SETTINGS = (
 # Scans a process caches, named by statement: whichever request first finds the cache
 # cold sends them, whatever its op, and another FINAL read of their tables is flagged.
 # They read ClickHouse's own rows, the copy of the memory rows that search and advice read
-# in both modes, or both: the org's memory and vector class index states (ClickHouse's,
-# for `STATE_CACHE_SECONDS`), an agent's mentor profile (its runs and the memory copy, for
+# in both modes, or both: an agent's mentor profile (its runs and the memory copy, for
 # `mentor_ttl_seconds`) and the spellings of a search's words (the memory copy, for a
 # minute).
 CACHED_SCANS: frozenset[str] = frozenset(
@@ -875,19 +865,6 @@ CACHED_SCANS: frozenset[str] = frozenset(
         " AS episodic_blobs FROM loom.memory FINAL WHERE (org = 'o') AND (namespace = 'n')"
         " AND (agent = 'a') AND (tombstoned_at IS NULL)",
         f"SELECT * FROM ({' UNION ALL '.join([_SPELLING_WORD] * 4)}){_SPELLING_SETTINGS}",
-        *(
-            "SELECT namespace, slot, value, detail, JSONExtractString(detail, 'model') AS model,"
-            " JSONExtractUInt(detail, 'total') AS total, written_at"
-            f" FROM loom.{table} FINAL WHERE org = 'o'"
-            for table in (
-                "memory_vector_state",
-                "code_vector_state",
-                "conversations_vector_state",
-                "entities_vector_state",
-                "tracker_vector_state",
-                "other_vector_state",
-            )
-        ),
     )
 )
 

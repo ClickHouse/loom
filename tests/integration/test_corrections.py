@@ -2591,7 +2591,12 @@ async def test_a_service_accounts_plan_is_judged_where_review_is_required(
     assert (await team.call(ann, "namespace.get"))["review_policy"] == "independent"
 
     direct = await team.send(
-        bot, "memory.set", agent="cli", memory_key="pricing/plan", value="The plan is $12 a month."
+        bot,
+        "memory.set",
+        agent="cli",
+        memory_key="pricing/plan",
+        value="The plan is $12 a month.",
+        labels=[],
     )
     assert _refused(direct)[:2] == (409, "KEY_HOLDS_FACT"), direct.text
     assert "knowledge.corrections.open" in direct.json()["detail"]["message"]

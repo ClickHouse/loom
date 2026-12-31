@@ -6,8 +6,8 @@ commands under server/cli/ run on an operator's machine, not in a server process
   only to one address of the deployment's own. Nothing calls httpx's module-level helpers
   (`httpx.get`, `httpx.stream` and the rest), which send through a client of their own.
 - Outside a live engine, a pinned send (the `sni_hostname` extension), which the hook does
-  not check again, is made only where the same function vetted its host (`pinned_target` or
-  `vet_host`). A live engine's pinned send is a client call whose URL argument begins with
+  not check again, is made only where the same function vetted its host (one of
+  `_VETTERS`). A live engine's pinned send is a client call whose URL argument begins with
   the base URL of a target it was passed, under that target's pin host. Only the engine's
   target maker makes a target, from the pin it was passed and a base URL built on that pin's
   address. The target class and `Pinned` are plain frozen dataclasses with slots (one
@@ -61,11 +61,12 @@ _SENDERS = _CLIENTS | _HELPERS
 _PINNED = {
     "server/auth/client_metadata.py",
     "server/auth/issuer_keys.py",
+    "server/clients/embedding_route.py",
     "server/core/webhooks.py",
     "server/knowledge/app/unfurl.py",
     "server/memory/app/classify.py",
 }
-_VETTERS = {"pinned_target", "vet_host"}
+_VETTERS = {"pinned_target", "vet_host", "vet_host_addresses"}
 
 
 class _LiveRule(NamedTuple):

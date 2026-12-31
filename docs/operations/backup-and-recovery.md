@@ -2080,7 +2080,14 @@ The run lists for the operator (`re-issue`):
   ledger too), a document deletion or move (which take its datasets), a held value's or an
   opted-out person's purge, a source removal or retirement and the rest. Each retires what
   was derived from the removed rows through its own path, and this build has no replay of
-  it;
+  it. A blacklist sweep is listed too, one that matched nothing included, since a sweep
+  records whatever it matched. Make it again with `blacklist.add` of the same pattern with
+  `sweep`, or with `blacklist.sweep` where `blacklist.list` still shows the pattern, since
+  the restored blacklist need not hold it, and call `blacklist.sweep` again while the
+  answer reads `swept_truncated` or `truncated`. Either removes the matching rows the
+  restore brought back. Without the Postgres authority it matches ClickHouse's rows. Under
+  the Postgres authority after a Postgres restore it matches the authority's heads, which
+  ClickHouse still holds deleted, and tombstones them, so `memory.get` stops serving them;
 - every erasure, a session erasure apart, of an org with a legal hold that the run did not
   make again: each one that completed after the hold, by its receipt or by the erasure
   ledger under the Postgres authority, and each one with no completion, which may have

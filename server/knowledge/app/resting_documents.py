@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from server.core.repo_base import _CHClient
-from server.knowledge.app import field_masking, link_targets, links_read
+from server.knowledge.app import field_masking, item_links_read, link_targets, links_read
 from server.knowledge.domain import marks
 from server.knowledge.domain.decision_links import join_address, split_address
 from server.knowledge.domain.decision_marks import addresses_in, namespace_needles
@@ -63,14 +63,16 @@ async def resting_documents(
 ) -> RestingDocuments:
     """Of the first RESTING_COUNTED documents in (namespace, source_uri) order that rest on
     any of the decisions `keys` of `namespace`, the live ones the caller may know of
-    (`link_targets.readable`): at most `cap` listed, each by its title as a list of the
-    documents serves it (`_masked`), and their count. A document is its namespace's under
-    any read scope, as `knowledge.*` reads it. Field classes that cannot be read raise
+    (`link_targets.readable_rows`): at most `cap` listed, each by its title as a list of
+    the documents serves it (`_masked`), and their count. A document is its namespace's
+    under any read scope, as `knowledge.*` reads it. The pages' checks and
+    withheld-copies reads count in no part of the request (`item_links_read.uncounted`):
+    a page the caller may not read runs them. Field classes that cannot be read raise
     `FieldClassesUnavailable`, with no document listed and no receipt noted."""
     pages = await document_links.resting_pages(org, namespace, keys, limit=RESTING_COUNTED)
     if not pages:
         return NONE_RESTING
-    known = await link_targets.readable(org, pages)
+    known = await item_links_read.uncounted(link_targets.readable_rows(org, pages))
     # Liveness and the count from the heads, which follow the Postgres document authority
     # and read no title or text; titles only for the documents listed.
     heads = await link_targets.document_heads(org, [p for p in pages if p in known])

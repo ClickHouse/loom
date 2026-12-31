@@ -447,12 +447,12 @@ async def _idempotency_gate(
     target: gates.Target,
     payload: Any,
 ) -> gates.Replay:
-    """The replay decision (`gates.idempotency_check`) for the call's
-    Idempotency-Key, rendered: a key reused with another body is a 409, one
-    whose first request still runs a retryable 503; a stored answer replays
-    with its headers. A refusal raised here (a store that cannot answer, a pool that sheds
-    the replay's reads) refuses the call as raised, a 5xx one with its `op.refused` line
-    (`log_server_refusal`), as over MCP."""
+    """The replay decision (`gates.idempotency_check`) for the call's Idempotency-Key,
+    rendered: a key reused with another body, or for another audience than it was answered
+    for, is a 409, one whose first request still runs a retryable 503; a stored answer
+    replays with its headers. A refusal raised here (a store that cannot answer, a pool
+    that sheds the replay's reads) refuses the call as raised, a 5xx one with its
+    `op.refused` line (`log_server_refusal`), as over MCP."""
     request_id, raw_body = call.request_id, call.raw_body
     try:
         replay = await gates.idempotency_check(
