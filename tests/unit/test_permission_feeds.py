@@ -3,17 +3,18 @@
 the plan reads feed rows only under the Postgres authority and fails closed when it cannot;
 a drain's page hands each corpus an even share of `knowledge_source_feed_changes_per_page`
 as its bound; the drain moves its row only past pages the writer acknowledged; a page whose
-own list reads outrun the drain's time is left unapplied, and the next page is half as
-large, doubling back after a page applied; Drive's change list as a feed, with inline
-permissions, the account's own corpus leaving out a named shared drive's files as the
-content sync's read does, a per-file list the store refuses failing closed for its file
-alone and noted, a per-file read with no answer leaving the page for the next turn at any
-age, and a 5xx leaving it while the feed is drained within half its bound, and past that
-asked once more after the pace, a second 5xx failing closed for its file alone and leaving
-the rest of the page asking once; every mirror turn takes a cursor before its list reads, a
-cycle's listing row carries the cursor of the turn that started it, a wrap and a held-back
-listing included, and the drain gets half of what is left; and the table's place in
-namespace erasure, org deletion and the Postgres census."""
+own list reads outrun the drain's time is left unapplied, and when it was the drain's first
+the row keeps half the page size, which a later turn reads whatever this one wrote, a drain
+applying pages with none cut doubling it back and a cut after pages applied keeping it;
+Drive's change list as a feed, with inline permissions, the account's own corpus leaving out
+a named shared drive's files as the content sync's read does, a per-file list the store
+refuses failing closed for its file alone and noted, a per-file read with no answer leaving
+the page for the next turn at any age, and a 5xx leaving it while the feed is drained within
+half its bound, and past that asked once more after the pace, a second 5xx failing closed
+for its file alone and leaving the rest of the page asking once; every mirror turn takes a
+cursor before its list reads, a cycle's listing row carries the cursor of the turn that
+started it, a wrap and a held-back listing included, and the drain gets half of what is
+left; and the table's place in namespace erasure, org deletion and the Postgres census."""
 
 from __future__ import annotations
 
@@ -242,17 +243,23 @@ class _Store:
         if self.row is not None:
             self.row = replace(self.row, gap_at=at)
 
+    async def set_page_size(self, key: FeedKey, page_size: int) -> None:
+        if self.row is not None:
+            self.row = replace(self.row, page_size=page_size)
+
 
 @dataclass
 class _Feed:
     pages: dict[str, app.Page | Exception]
     read: list[str] = field(default_factory=list)
+    sizes: list[int] = field(default_factory=list)
 
     async def start(self) -> str:
         return "start"
 
-    async def page(self, cursor: str) -> app.Page:
+    async def page(self, cursor: str, limit: int) -> app.Page:
         self.read.append(cursor)
+        self.sizes.append(limit)
         found = self.pages[cursor]
         if isinstance(found, Exception):
             raise found
@@ -262,7 +269,7 @@ class _Feed:
 @pytest.fixture
 def stored(monkeypatch: pytest.MonkeyPatch) -> _Store:
     s = _Store(_row(cursor="c1", drained_to=_ago(minutes=50)))
-    for name in ("read", "advance", "record_gap"):
+    for name in ("read", "advance", "record_gap", "set_page_size"):
         monkeypatch.setattr(app.store, name, getattr(s, name))
     return s
 
@@ -405,7 +412,7 @@ async def test_drives_cursor_holds_a_token_of_each_corpus(monkeypatch: pytest.Mo
         token: Any, page_token: str, *, drive_id: str, fields: str, limit: int, page_size: int
     ) -> Any:
         assert limit == 5  # the page's bound, shared by the corpora
-        assert page_size == 5  # a request holds at most the share
+        assert page_size == 6  # one request passes the share
         # Each changed file comes with its permissions where Drive gives them.
         assert fields == gdrive.CHANGE_FIELDS_WITH_PERMISSIONS
         assert fields.endswith(gdrive.LISTED_WITH_PERMISSIONS.removeprefix(gdrive.LISTED))
@@ -416,16 +423,16 @@ async def test_drives_cursor_holds_a_token_of_each_corpus(monkeypatch: pytest.Mo
 
     monkeypatch.setattr(gdrive, "changes", changes)
     monkeypatch.setattr(gdrive, "start_page_token", start)
-    feed = app.DriveFeed("tok", ["", "d1"], 10)
+    feed = app.DriveFeed("tok", ["", "d1"])
     cursor = await feed.start()
     assert json.loads(cursor) == {"": "t1", "d1": "u1"}
-    page = await feed.page(cursor)
+    page = await feed.page(cursor, 10)
     assert json.loads(page.cursor) == {"": "t2", "d1": "u2"}
     assert len(page.changes) == 2
     # One corpus cut at its bound: the feed is not drained to the read's time.
     assert page.drained_to is None
     pages[("d1", "u1")] = gdrive.ChangePage([], "u2", True)
-    assert (await feed.page(cursor)).drained_to is not None
+    assert (await feed.page(cursor, 10)).drained_to is not None
 
 
 async def test_the_own_corpus_leaves_out_a_named_shared_drives_files(
@@ -448,7 +455,7 @@ async def test_the_own_corpus_leaves_out_a_named_shared_drives_files(
         return pages[drive_id]
 
     monkeypatch.setattr(gdrive, "changes", changes)
-    page = await app.DriveFeed("tok", ["", "d1"], 10).page(json.dumps({"": "t1", "d1": "u1"}))
+    page = await app.DriveFeed("tok", ["", "d1"]).page(json.dumps({"": "t1", "d1": "u1"}), 10)
     assert [c["fileId"] for c in page.changes] == ["b", "c", "d", "a"]
 
 
@@ -471,7 +478,7 @@ async def test_both_change_readers_leave_out_a_named_shared_drives_files_alike(
     monkeypatch.setattr(gdrive, "changes", changes)
     src = _drive({"type": "folder", "id": "f1"}, {"type": "shared_drive", "id": "d1"})
     tokens = {"": "t1", "d1": "u1"}
-    page = await app.DriveFeed("tok", corpora(src.items), 10).page(json.dumps(tokens))
+    page = await app.DriveFeed("tok", corpora(src.items)).page(json.dumps(tokens), 10)
     noted: list[str] = []
 
     def note(feed: Any, change: dict[str, Any], listing: Any) -> None:
@@ -494,15 +501,15 @@ async def test_a_lost_shared_drive_takes_no_token_and_the_next_drain_finds_a_gap
         return "t1"
 
     monkeypatch.setattr(gdrive, "start_page_token", start)
-    feed = app.DriveFeed("tok", ["", "d1"], 10)
+    feed = app.DriveFeed("tok", ["", "d1"])
     cursor = await feed.start()
     assert json.loads(cursor) == {"": "t1"}
     with pytest.raises(app.FeedGap):
-        await feed.page(cursor)
+        await feed.page(cursor, 10)
     # The account's own corpus is never lost: its 404 is a failure the turn notes.
     monkeypatch.setattr(gdrive, "start_page_token", AsyncMock(side_effect=gdrive.NotFound("")))
     with pytest.raises(gdrive.NotFound):
-        await app.DriveFeed("tok", [""], 10).start()
+        await app.DriveFeed("tok", [""]).start()
 
 
 @pytest.mark.parametrize(
@@ -513,16 +520,16 @@ async def test_a_refused_token_or_a_lost_shared_drive_is_a_gap(
     monkeypatch: pytest.MonkeyPatch, fault: Exception
 ) -> None:
     monkeypatch.setattr(gdrive, "changes", AsyncMock(side_effect=fault))
-    feed = app.DriveFeed("tok", [""], 10)
+    feed = app.DriveFeed("tok", [""])
     with pytest.raises(app.FeedGap):
-        await feed.page(json.dumps({"": "t1"}))
+        await feed.page(json.dumps({"": "t1"}), 10)
 
 
 @pytest.mark.parametrize("cursor", ["", "not json", '{"": "t1"}', '{"": "t1", "d1": ""}'])
 async def test_a_cursor_of_other_corpora_is_a_gap(cursor: str) -> None:
-    feed = app.DriveFeed("tok", ["", "d1"], 10)
+    feed = app.DriveFeed("tok", ["", "d1"])
     with pytest.raises(app.FeedGap):
-        await feed.page(cursor)
+        await feed.page(cursor, 10)
 
 
 def test_a_page_keeps_each_files_newest_change() -> None:
@@ -805,7 +812,9 @@ async def test_a_pages_own_list_reads_stop_at_the_drains_time_and_nothing_of_it_
     monkeypatch.setattr(gdrive, "file_permissions", read)
     advance = AsyncMock(side_effect=AssertionError("a cut page moves no row"))
     monkeypatch.setattr(app.store, "advance", advance)
+    monkeypatch.setattr(settings, "knowledge_source_feed_changes_per_page", 1000)
     before = stored.row
+    assert before is not None
 
     # The drain's time runs out once the page's first file is read.
     def out_of_time() -> bool:
@@ -814,10 +823,11 @@ async def test_a_pages_own_list_reads_stop_at_the_drains_time_and_nothing_of_it_
     apply = _applies(writer, set(), out_of_time)
     found = await app.drain(KEY, _Feed({"c1": page}), apply, out_of_time=out_of_time)
 
-    # No head row of the page is written and the row stays: a smaller page from the same
-    # cursor holds the files read so far.
-    assert found == app.Drained(cut=True)
-    assert read.await_count == 1 and writer.submitted == [] and stored.row == before
+    # No head row of the page is written and the row's cursor and times stay: a smaller
+    # page from the same cursor holds the files read so far.
+    assert found == app.Drained(cut=True, page_size=500)
+    assert read.await_count == 1 and writer.submitted == []
+    assert stored.row == replace(before, page_size=500)
     advance.assert_not_awaited()
 
 
@@ -929,7 +939,8 @@ async def test_a_drains_page_hands_each_corpus_an_even_share_of_the_setting_as_i
     `knowledge_source_feed_changes_per_page` as the bound of its read (`limit` of
     `gdrive.changes`), and never less than 1. The odd size fails a share rounded up, whose
     bounds add up to more than the setting; the even size fails a share below the exact
-    half; the source with more corpora than the setting fails a share of 0."""
+    half; the source with more corpora than the setting fails a share of 0. Each request
+    asks for one more than the share, so one request passes it."""
     ids = sorted(f"d{n}" for n in range(1, drives + 1))
     asked: list[tuple[str, int, int]] = []
 
@@ -946,47 +957,124 @@ async def test_a_drains_page_hands_each_corpus_an_even_share_of_the_setting_as_i
     shared = [{"type": "shared_drive", "id": drive} for drive in ids]
     turn = app.TurnFeed(KEY, _drive({"type": "folder", "id": "f1"}, *shared), READS, NOW)
     await app.drain_drive(turn, "tok", lambda: False)
-    assert asked == [(corpus, each, each) for corpus in ("", *ids)] and turn.notes == []
+    assert asked == [(corpus, each, each + 1) for corpus in ("", *ids)] and turn.notes == []
 
 
-async def test_a_cut_page_halves_the_next_page_and_a_page_applied_doubles_it_back(
+async def _cut(page: app.Page, may_wait: bool) -> bool:
+    raise app.PageCut
+
+
+async def test_a_drains_first_page_cut_halves_the_rows_page_size_until_pages_apply(
     monkeypatch: pytest.MonkeyPatch, stored: _Store
 ) -> None:
     monkeypatch.setattr(settings, "knowledge_source_feed_changes_per_page", 1000)
+    feed = _Feed({"c1": app.Page(("a",), "c2", NOW)})
+    found = await app.drain(KEY, feed, _cut, out_of_time=_time(5))
+    # The cut page moves nothing, and the row keeps half its size for the next drain.
+    assert found == app.Drained(cut=True, page_size=500)
+    assert stored.row is not None and (stored.row.cursor, stored.row.page_size) == ("c1", 500)
+
+    found = await app.drain(KEY, feed, AsyncMock(return_value=True), out_of_time=_time(5))
+    # The next drain asks for it, and its page applied doubles it back to the setting's.
+    assert feed.sizes == [1000, 500] and (found.pages, found.page_size) == (1, 0)
+    assert (stored.row.cursor, stored.row.page_size) == ("c2", 0)
+
+
+@pytest.mark.parametrize(("kept", "next_size"), [(250, 500), (500, 0), (600, 0)])
+async def test_pages_applied_with_none_cut_double_the_page_size_toward_the_setting(
+    monkeypatch: pytest.MonkeyPatch, stored: _Store, kept: int, next_size: int
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_source_feed_changes_per_page", 1000)
+    assert stored.row is not None
+    stored.row = replace(stored.row, page_size=kept)
+    feed = _Feed({"c1": app.Page(("a",), "c2", None), "c2": app.Page(("b",), "c3", NOW)})
+    found = await app.drain(KEY, feed, AsyncMock(return_value=True), out_of_time=_time(5))
+    assert feed.sizes == [kept, kept] and found.pages == 2
+    # Doubled, and 0 once it reaches the setting's.
+    assert found.page_size == stored.row.page_size == next_size
+
+
+async def test_a_cut_after_pages_applied_keeps_the_page_size(
+    monkeypatch: pytest.MonkeyPatch, stored: _Store
+) -> None:
+    """A drain with a backlog runs out of time partway through a page that came after
+    others: the size fit a page, the drain's time ran out, and halving it would shrink the
+    page every turn."""
+    monkeypatch.setattr(settings, "knowledge_source_feed_changes_per_page", 1000)
+    assert stored.row is not None
+    stored.row = replace(stored.row, page_size=250)
+    resize = AsyncMock(side_effect=AssertionError("the size is unchanged"))
+    monkeypatch.setattr(app.store, "set_page_size", resize)
+    feed = _Feed({"c1": app.Page(("a",), "c2", None), "c2": app.Page(("b",), "c3", None)})
+
+    async def second_cut(page: app.Page, may_wait: bool) -> bool:
+        if page.changes == ("b",):
+            raise app.PageCut
+        return True
+
+    found = await app.drain(KEY, feed, second_cut, out_of_time=_time(5))
+    assert found == app.Drained(pages=1, cut=True, page_size=250)
+    assert feed.sizes == [250, 250] and stored.row.cursor == "c2"
+    resize.assert_not_awaited()
+
+
+async def test_a_page_of_one_change_cut_stays_at_one(
+    monkeypatch: pytest.MonkeyPatch, stored: _Store
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_source_feed_changes_per_page", 1000)
+    assert stored.row is not None
+    stored.row = replace(stored.row, page_size=1)
+    found = await app.drain(
+        KEY, _Feed({"c1": app.Page(("a",), "c2", NOW)}), _cut, out_of_time=_time(5)
+    )
+    assert found.page_size == stored.row.page_size == 1
+
+
+@pytest.mark.parametrize(
+    ("found", "noted"),
+    [
+        (app.Drained(cut=True, page_size=500), True),
+        # Pages applied before the cut: the drain's time ran out, and the size stays.
+        (app.Drained(pages=2, cut=True, page_size=500), False),
+    ],
+)
+async def test_a_drains_first_page_cut_is_noted_with_the_next_size(
+    monkeypatch: pytest.MonkeyPatch, found: app.Drained, noted: bool
+) -> None:
     monkeypatch.setattr(app.content_directory, "read_for_write", AsyncMock())
-    drain = app.drain
-    monkeypatch.setattr(app, "drain", AsyncMock(return_value=app.Drained(cut=True)))
+    monkeypatch.setattr(app, "drain", AsyncMock(return_value=found))
     turn = app.TurnFeed(KEY, _drive(), READS, NOW)
     await app.drain_drive(turn, "tok", lambda: False)
-    assert turn.page == 500
-    assert turn.notes == [
+    note = (
         "permission feed: a page's list reads did not fit the drain's time; "
         "the next page asks for 500 changes"
-    ]
-    # The turn's state keeps the smaller page whether or not a cycle of list reads runs.
-    kept: dict[str, Any] = {}
-    turn.keep(kept)
-    assert kept == {app.PAGE_KEY: 500}
+    )
+    assert turn.notes == ([note] if noted else [])
 
-    # The next turn's page asks for it, each request for no more.
-    monkeypatch.setattr(app, "drain", drain)
+
+async def test_a_turn_that_ends_after_a_cut_leaves_the_next_turn_the_smaller_page(
+    monkeypatch: pytest.MonkeyPatch, stored: _Store
+) -> None:
+    """The row keeps the size as the drain ends, before the listing's first page: a turn
+    whose listing then runs out of pass time writes no state, and the next turn still asks
+    for half as many changes."""
+    monkeypatch.setattr(settings, "knowledge_source_feed_changes_per_page", 1000)
+    monkeypatch.setattr(app.content_directory, "read_for_write", AsyncMock())
     asked: list[tuple[int, int]] = []
 
     async def changes(token: Any, page_token: str, *, limit: int, page_size: int, **kw: Any) -> Any:
         asked.append((limit, page_size))
-        return gdrive.ChangePage([], "t2", True)
+        return gdrive.ChangePage([{"fileId": "a"}], "t2", True)
 
     monkeypatch.setattr(gdrive, "changes", changes)
     monkeypatch.setattr(gdrive, "start_page_token", AsyncMock(return_value="t9"))
+    monkeypatch.setattr(app, "apply_drive", AsyncMock(side_effect=app.PageCut))
     stored.row = _row(cursor=json.dumps({"": "t1"}))
-    nxt = app.TurnFeed(KEY, _drive({"type": "folder", "id": "f1"}), READS, NOW)
-    await nxt.before_listing("tok", {app.PAGE_KEY: 500}, lambda: False)
-    assert asked == [(500, 500)] and stored.row.cursor == json.dumps({"": "t2"})
-    # The page it applied doubles the size back to the setting's, which clears the kept one.
-    assert nxt.page == 0
-    kept = {}
-    nxt.keep(kept)
-    assert kept == {app.PAGE_KEY: 0}
+    src = _drive({"type": "folder", "id": "f1"})
+    await app.TurnFeed(KEY, src, READS, NOW).before_listing("tok", {}, lambda: False)
+    # The listing runs out here, and the turn keeps no state.
+    await app.TurnFeed(KEY, src, READS, NOW).before_listing("tok", {}, lambda: False)
+    assert asked == [(1000, 1000), (500, 501)]
 
 
 # -- the mirror turn ------------------------------------------------------------------------
@@ -1162,7 +1250,7 @@ def test_a_turn_that_moves_no_cycle_moves_no_cursor() -> None:
     # A turn whose lists were not all written leaves the cycle and its cursor as they were.
     untouched: dict[str, Any] = {}
     turn.keep(untouched)
-    assert app.CURSOR_KEY not in untouched
+    assert untouched == {}
 
 
 async def test_a_turn_asks_for_a_feed_only_under_postgres_for_a_feed_kind(

@@ -11,9 +11,10 @@ the copy's new access group, written by the namespace's writer, and moves the ro
 page's cursor and upstream time only once the writer acknowledged every head row of the
 page. A batch whose outcome is unknown, or that a writer refused, leaves the row as it was,
 and the next drain reads the page again, so a revocation is never passed over. A page whose
-own list reads outrun the drain's time is left unapplied too (`PageCut`), and the next drain
-asks for half as many changes (`TurnFeed.page`). A cursor the upstream refuses records a
-gap, which admits nobody until a permissions listing that started after it completes.
+own list reads outrun the drain's time is left unapplied too (`PageCut`); when it was the
+drain's first, the row keeps half its size for the next drain (`FeedRow.page_size`). A
+cursor the upstream refuses records a gap, which admits nobody until a permissions listing
+that started after it completes.
 
 The turn's list reads are the permissions listing. Every turn takes a fresh cursor of the
 feed before its list reads (`TurnFeed.before_listing`). A cycle of list reads can span
@@ -54,8 +55,6 @@ from server.settings import settings
 
 # The turn state's key for the cursor of the running cycle of list reads, under its start.
 CURSOR_KEY = "lists_feed_cursor"
-# The turn state's key for the changes the next drain's page asks for (0: the setting's).
-PAGE_KEY = "lists_feed_page"
 
 
 class FeedGap(Exception):
@@ -66,7 +65,7 @@ class FeedGap(Exception):
 
 class PageCut(Exception):
     """The drain's time ran out before a page's own list reads ended: nothing of the page is
-    applied, and the next drain asks for a smaller page."""
+    applied, and the drain ends."""
 
 
 @dataclass(frozen=True)
@@ -85,8 +84,9 @@ class Feed(Protocol):
         """The cursor from which the feed reports the changes made from now on."""
         ...
 
-    async def page(self, cursor: str) -> Page:
-        """The changes since `cursor`; FeedGap when the upstream refuses it."""
+    async def page(self, cursor: str, limit: int) -> Page:
+        """The changes since `cursor`, about `limit` of them; FeedGap when the upstream
+        refuses it."""
         ...
 
 
@@ -100,15 +100,17 @@ Apply = Callable[[Page, bool], Awaitable[bool]]
 class Drained:
     """What a drain did: the pages it applied and moved the row past; whether the feed has
     no cursor or a gap, so that only a listing starts it again; whether it found a gap now;
-    whether a page's head rows were not acknowledged, so the next drain reads it again; and
+    whether a page's head rows were not acknowledged, so the next drain reads it again;
     whether a page's own list reads outran the drain's time (`PageCut`), so the next drain
-    reads a smaller page from the same cursor."""
+    reads it again from the same cursor; and the page size the row keeps for the next drain
+    (0 for the setting's)."""
 
     pages: int = 0
     unlisted: bool = False
     gap: bool = False
     held: bool = False
     cut: bool = False
+    page_size: int = 0
 
 
 async def drain(
@@ -120,7 +122,9 @@ async def drain(
     the row never names a position past a change whose head row was not acknowledged. Stops
     at the first page that leaves the feed at its end (a drained time), at one not
     acknowledged (`Drained.held`), at one whose own list reads outran the time
-    (`Drained.cut`), and at a gap, which it records."""
+    (`Drained.cut`), and at a gap, which it records. Each page asks for the row's page size,
+    or `knowledge_source_feed_changes_per_page` for none, and the row keeps the size the
+    drain leaves (`_next_size`)."""
     row = await store.read(key)
     if row is None or not row.cursor or row.gap_at is not None:
         return Drained(unlisted=True)
@@ -129,11 +133,29 @@ async def drain(
     # back until the source's evidence lapses.
     bound_s = int(settings.knowledge_source_acl_stale_seconds)
     may_wait = fresh(row.drained_to, datetime.now(UTC), bound_s // 2)
+    setting = int(settings.knowledge_source_feed_changes_per_page)
+    size = min(setting, row.page_size or setting)
+    out = await _pages(key, feed, apply, row.cursor, size, may_wait, out_of_time)
+    out.page_size = _next_size(out, size, setting)
+    if out.page_size != row.page_size:
+        await store.set_page_size(key, out.page_size)
+    return out
+
+
+async def _pages(
+    key: FeedKey,
+    feed: Feed,
+    apply: Apply,
+    cursor: str,
+    size: int,
+    may_wait: bool,
+    out_of_time: Callable[[], bool],
+) -> Drained:
+    """The pages of `size` changes `drain` reads and applies from `cursor`."""
     out = Drained()
-    cursor = row.cursor
     while not out_of_time():
         try:
-            page = await feed.page(cursor)
+            page = await feed.page(cursor, size)
         except FeedGap:
             await store.record_gap(key, datetime.now(UTC))
             out.gap = True
@@ -158,6 +180,18 @@ async def drain(
     return out
 
 
+def _next_size(out: Drained, size: int, setting: int) -> int:
+    """The page size the row keeps after a drain whose pages asked for `size`, 0 for
+    `setting`: half when the drain's first page was cut, since that page did not fit a
+    drain; the same when a cut came after pages were applied, which only says the drain's
+    time ran out; double when pages were applied with none cut."""
+    if out.cut and not out.pages:
+        size = max(1, size // 2)
+    elif out.pages and not out.cut:
+        size *= 2
+    return 0 if size >= setting else size
+
+
 # -- Drive ----------------------------------------------------------------------------------
 
 
@@ -170,7 +204,6 @@ class DriveFeed:
 
     token: Credential
     corpora: list[str]
-    limit: int
 
     async def start(self) -> str:
         """A token of each corpus but a shared drive the account no longer sees (404): the
@@ -185,17 +218,18 @@ class DriveFeed:
                     raise
         return json.dumps(tokens, sort_keys=True)
 
-    async def page(self, cursor: str) -> Page:
-        """Each corpus's changes from its token, up to the request that passes its even
-        share of `limit`, at least 1, each request asking for the share and at most 1,000,
-        with each file's permissions where Drive gives them. The account's own corpus leaves
-        out the files of a shared drive an item names, which that drive's own corpus
-        reports."""
+    async def page(self, cursor: str, limit: int) -> Page:
+        """Each corpus's changes from its token, with each file's permissions where Drive
+        gives them: its even share of `limit`, at least 1, read until more than the share
+        are in (`gdrive.changes`). Each request asks for one more than the share, at most
+        1,000, so a share below 1,000 takes one request and a corpus gives at most twice
+        its share. The account's own corpus leaves out the files of a shared drive an item
+        names, which that drive's own corpus reports."""
         tokens = _tokens(cursor)
         if tokens is None or sorted(tokens) != sorted(self.corpora):
             raise FeedGap("the feed's cursor does not hold a token of each corpus")
         read_at = datetime.now(UTC)
-        each = max(1, self.limit // max(1, len(tokens)))
+        each = max(1, limit // max(1, len(tokens)))
         named = {corpus for corpus in tokens if corpus}
         changes: list[dict[str, Any]] = []
         read_on: dict[str, str] = {}
@@ -208,7 +242,7 @@ class DriveFeed:
                     drive_id=corpus,
                     fields=gdrive.CHANGE_FIELDS_WITH_PERMISSIONS,
                     limit=each,
-                    page_size=min(1000, each),
+                    page_size=min(1000, each + 1),
                 )
             except (gdrive.PageTokenRefused, gdrive.NotFound) as e:
                 raise FeedGap(f"change list: {type(e).__name__}") from e
@@ -370,7 +404,7 @@ async def _list_of(
     change: _Change,
     reads: DriveReads,
     listless: set[str],
-    page: _PageReads,
+    page_reads: _PageReads,
     *,
     may_wait: bool,
 ) -> access_list.AccessList:
@@ -386,9 +420,11 @@ async def _list_of(
         return access_list.UNREAD
     if "permissions" in change.file:
         return reads.access_of(src, change.file["permissions"])
-    if page.out_of_time():
+    if page_reads.out_of_time():
         raise PageCut
-    permissions = await _permissions(token, change.file_id, reads.pace_s, page, may_wait=may_wait)
+    permissions = await _permissions(
+        token, change.file_id, reads.pace_s, page_reads, may_wait=may_wait
+    )
     if permissions is None:
         listless.add(change.file_id)
     await asyncio.sleep(reads.pace_s)
@@ -396,7 +432,7 @@ async def _list_of(
 
 
 async def _permissions(
-    token: Credential, file_id: str, pace_s: float, page: _PageReads, *, may_wait: bool
+    token: Credential, file_id: str, pace_s: float, page_reads: _PageReads, *, may_wait: bool
 ) -> list[dict[str, Any]] | None:
     """A file's permissions read now; None when the store gives no list (a 404 or 403,
     another 4xx, a redirect, a body that is not JSON). A rate limit, a refused credential or
@@ -405,7 +441,7 @@ async def _permissions(
     A 5xx raises too while the page `may_wait`; past that it is asked once more after the
     pace while the page still asks twice (`_PageReads.retry`), and a 5xx at the last ask
     gives no list and leaves the rest of the page asking once."""
-    for attempt in range(2 if page.retry else 1):
+    for attempt in range(2 if page_reads.retry else 1):
         if attempt:
             await asyncio.sleep(pace_s)
         try:
@@ -417,7 +453,7 @@ async def _permissions(
                 return None
             if may_wait:
                 raise
-    page.retry = False
+    page_reads.retry = False
     return None
 
 
@@ -429,9 +465,8 @@ class TurnFeed:
     """A feed source's part of a mirror turn (`source_sync.ListingFeed`): its feed row's
     key, the source mirrored into its namespace, the turn's own reads and its start, the
     cursor the turn took before its list reads ('' when it took none), the start and the
-    cursor of the running cycle of list reads as the turn's state keeps them, the changes a
-    drain's page asks for (0 for the setting's: the state keeps a smaller page that a
-    drain's time cut, `drain_drive`), and what the turn notes."""
+    cursor of the running cycle of list reads as the turn's state keeps them, and what the
+    turn notes."""
 
     key: FeedKey
     src: KnowledgeSource
@@ -439,18 +474,15 @@ class TurnFeed:
     started: datetime
     taken: str = ""
     cycle: tuple[str, str] = ("", "")
-    page: int = 0
     notes: list[str] = field(default_factory=list)
 
     async def before_listing(
         self, token: Credential, detail: Mapping[str, Any], out_of_time: Callable[[], bool]
     ) -> None:
-        """Before the listing's first page: the feed drained while `out_of_time` lets it, in
-        pages of the size the turn's state keeps (`drain_drive`), then a cursor taken, so
-        every change made from before this turn's list reads on is drained after them. A
-        cursor not taken is noted, and the listing goes on."""
-        kept_page = detail.get(PAGE_KEY)
-        self.page = kept_page if type(kept_page) is int and kept_page > 0 else 0
+        """Before the listing's first page: the feed drained while `out_of_time` lets it
+        (`drain_drive`), then a cursor taken, so every change made from before this turn's
+        list reads on is drained after them. A cursor not taken is noted, and the listing
+        goes on."""
         feed = await drain_drive(self, token, out_of_time)
         kept = detail.get(CURSOR_KEY)
         if isinstance(kept, dict):
@@ -476,13 +508,10 @@ class TurnFeed:
         await store.listed(self.key, started_at=started_at, cursor=cursor)
 
     def keep(self, kind_state: dict[str, Any]) -> None:
-        """The turn's state keeps the changes the next drain's page asks for, whether or not
-        a cycle runs, and the cursor of the cycle of list reads the next turn goes on with,
-        under the cycle's start (`lists_since`): this turn's cursor when the cycle began in
-        this turn, a wrap included, and none once no cycle runs. A turn that left the cycle
-        as it was leaves its cursor too."""
-        # 0 clears a smaller page kept before: the state keeps every key a turn leaves out.
-        kind_state[PAGE_KEY] = self.page
+        """The turn's state keeps the cursor of the cycle of list reads the next turn goes
+        on with, under the cycle's start (`lists_since`): this turn's cursor when the cycle
+        began in this turn, a wrap included, and none once no cycle runs. A turn that left
+        the cycle as it was leaves its cursor too."""
         if "lists_since" not in kind_state:
             return
         since = str(kind_state["lists_since"] or "")
@@ -507,16 +536,10 @@ async def drain_drive(
     turn: TurnFeed, token: Credential, out_of_time: Callable[[], bool]
 ) -> DriveFeed:
     """Drain the turn's Drive feed (`drain`) while the turn has time; the feed, for the
-    listing's cursor. A page asks each corpus for its even share of the turn's page size
-    (`TurnFeed.page`, else `knowledge_source_feed_changes_per_page`), at least 1, the share
-    and at most 1,000 a request, and stops asking it once more than the share are in
-    (`gdrive.changes`). A page whose own list reads did not fit the drain's time halves the
-    next turn's page size, and a drain that applied a page doubles it back toward the
-    setting's. A failed read or write is noted and leaves the row as it was, and the turn's
-    listing goes on; the changed files read as having no list are counted in a note too."""
-    setting = int(settings.knowledge_source_feed_changes_per_page)
-    limit = min(setting, turn.page or setting)
-    feed = DriveFeed(token, corpora(turn.src.items), limit)
+    listing's cursor. A failed read or write is noted and leaves the row as it was, and the
+    turn's listing goes on; a first page cut by the drain's time, which halves the row's
+    page size, and the changed files read as having no list are noted too."""
+    feed = DriveFeed(token, corpora(turn.src.items))
     listless: set[str] = set()
     try:
         entry = await content_directory.read_for_write(turn.src.org, turn.key.namespace)
@@ -537,14 +560,11 @@ async def drain_drive(
     except Exception as e:  # noqa: BLE001 — a failed drain must not hold back the listing
         turn.notes.append(f"permission feed: not drained ({type(e).__name__})")
         found = Drained()
-    if found.cut:
-        turn.page = max(1, limit // 2)
+    if found.cut and not found.pages:
         turn.notes.append(
             "permission feed: a page's list reads did not fit the drain's time; "
-            f"the next page asks for {turn.page} changes"
+            f"the next page asks for {found.page_size} changes"
         )
-    elif found.pages:
-        turn.page = 0 if limit * 2 >= setting else limit * 2
     if listless:
         turn.notes.append(
             f"permission feed: changed files the store gave no list for: {len(listless)}"
@@ -558,7 +578,6 @@ async def drain_drive(
 
 __all__ = [
     "CURSOR_KEY",
-    "PAGE_KEY",
     "DriveFeed",
     "Drained",
     "Feed",
