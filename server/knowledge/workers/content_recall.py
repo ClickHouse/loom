@@ -17,11 +17,4 @@ async def run_pass() -> dict[str, int]:
     return result.as_dict()
 
 
-async def first_pass_due() -> bool:
-    """Always: a slice whose recall fell gets its probes raised at boot, not up to a day
-    later, and a pass reads only each shard's recall counts. A pass run again writes no
-    second mark: a raise starts the slice's window again."""
-    return True
-
-
-__all__ = ["first_pass_due", "run_pass"]
+__all__ = ["run_pass"]

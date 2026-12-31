@@ -185,7 +185,6 @@ async def test_a_binding_rereads_the_registry_before_refusing(monkeypatch) -> No
     monkeypatch.setattr(registry_sources, "refresh_db_sources", refresh_sources)
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: _Repo())
     monkeypatch.setattr(binding, "refresh_overrides", _noop)
-    monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
 
     async def _readable(org, ns, role=None, *, hides_answer=True):
         return True

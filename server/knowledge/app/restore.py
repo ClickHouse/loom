@@ -3,9 +3,13 @@
 restoring it here would leave it live in both places. A copy at the namespace address of a
 source whose copies live in the namespace's mirror answers `not_restorable`, whether the
 source is still registered or not: a switch to `access: mirrored` retired it, and once
-restored it would be read by every reader of the namespace again. A document whose label
-the caller's scope leaves out answers as an empty address, and is never restored
-(`_served_row`).
+restored it would be read by every reader of the namespace again.
+
+The address is one document across the namespace and its derived shadow, judged as a read
+of it judges it (`_served_row`): a document a labelled write stored in the shadow is
+restored there, a deleted row is never written back while a live document stands under
+the other name, and one whose label the caller's scope leaves out answers as an empty
+address and is never restored.
 
 It restores only what carries a delete's signature (the revision's chunks listed in
 `loom.chunk_supersessions` at the row's own `superseded_at`), never what an erasure
@@ -16,11 +20,11 @@ the ordering and what it cannot take back in docs/architecture/failure-and-recov
 
 A restore removes the delete's retirement rows, so its audit row is what says the document
 was deleted in between: it holds the delete's time and the version the restore wrote. The
-row is filed under the name the document is stored under, as those retirement rows were,
-and a read at a record time between the two reads none of the passages stored under that
-name at the address (`server.knowledge.app.past_time`). The row is written and waited for
-before the first write, so no point at which the process stops leaves a restored document
-without it.
+row is filed under the target and names the name the document is stored under in its label,
+a document in the derived shadow by the shadow, and a read at a record time between the two
+reads none of the passages stored under that name at the address
+(`server.knowledge.app.past_time`). The row is written and waited for before the first
+write, so no point at which the process stops leaves a restored document without it.
 """
 
 from __future__ import annotations
@@ -72,7 +76,12 @@ from server.knowledge.app import (
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain.assigned_source import copy_source_id
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
-from server.knowledge.domain.removals import privacy_removal, record_doc_id, restorable_removal
+from server.knowledge.domain.removals import (
+    Removal,
+    privacy_removal,
+    record_doc_id,
+    restorable_removal,
+)
 from server.knowledge.domain.sources import (
     MIRROR_ACCESS,
     SYNC_WORKER_ACTOR,
@@ -137,17 +146,20 @@ async def handle_knowledge_restore(input: KnowledgeRestoreInput) -> KnowledgeRes
 
 async def _record(doc: DocumentRow, at: datetime, restored_version: int) -> None:
     """Write the restore's record: the delete's time, to the second, and the version the
-    restore writes the document back at. A record that cannot be written refuses the
-    restore, which has written nothing yet."""
+    restore writes the document back at. Filed under the target, as every knowledge write
+    is: a document stored in the derived shadow is named by its label alone
+    (`audit_label.subject_field`), which lists the row only to the label's readers. A
+    record that cannot be written refuses the restore, which has written nothing yet."""
+    target = naming.target_of(doc.namespace)
     try:
         await audit.emit_strict(
             RESTORE_EVENT,
             org=doc.org,
-            namespace=doc.namespace,
+            namespace=target,
             actor=writer_actor() or "-",
             subject={
                 "org": doc.org,
-                "namespace": doc.namespace,
+                "namespace": target,
                 "source_uri": doc.source_uri,
                 "revision": doc.revision,
                 "deleted_at": at.replace(tzinfo=UTC, microsecond=0).isoformat(),
@@ -175,7 +187,7 @@ async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestor
     with own_write_reads():
         doc = await _served_row(org, ns, uri, scope)
         # Before `not_found`: a purged document has no row left.
-        if (purged := await _purged_answer(org, ns, uri, doc)) is not None:
+        if (purged := await _purged_answer(org, naming.target_of(ns), uri, doc)) is not None:
             return purged
         if doc is None:
             return KnowledgeRestoreOutput(restored=False, reason="not_found")
@@ -224,14 +236,41 @@ async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestor
 async def _served_row(
     org: str, ns: str, uri: str, scope: label_scope.LabelScope
 ) -> DocumentRow | None:
-    """The newest row at the address, deleted or live, read as an own write, when `scope`,
-    the request's label scope of the target, admits it; else None. A row that carries a
-    removal entry its caller does not hold, or, while the removals are unread, any entry
-    whose holder it does not hold, answers as an empty address does: no answer takes its
-    doc_id or revision from it, and it is never restored."""
+    """The row the address is answered by and restored from, of the newest row under
+    `ns`'s target and under the target's derived shadow, deleted or live, each read as an
+    own write whatever label columns it carries, judged as `documents.label_split` judges
+    an address (`label_scope.judged_rows`): the live rows under either name, else the
+    newest deleted one. Of those, the newest `scope`, the request's label scope of the
+    target, admits, noted for the call's audit rows (`audit_label.note`); else None. So a
+    deleted row is never written back beside a live document under the other name, and a
+    judged row that carries a removal entry its caller does not hold, a label set it does
+    not read, or, while the removals are unread, any entry whose holder it does not hold,
+    answers as an empty address does: no answer takes its doc_id or revision from it, and
+    nothing is restored. A person's kept version (`label_scope.holds_kept` over the row's
+    entries) that `scope` does not admit decides nothing: the shared version under the
+    other name is restored beside it, the pair a kept write leaves, and the answer is the
+    one the address gives with no kept version. The shadow's read runs uncounted in the
+    request (`documents._newest`)."""
     # not served: a restore writes rows back; it serves no text
-    doc = await documents_repo.get_one(org, ns, uri, include_superseded=True, own_write=True)
-    return doc if doc is None or label_scope.admits(doc, scope) else None
+    found = await asyncio.gather(
+        *(
+            documents_repo.get_one(org, name, uri, include_superseded=True, own_write=True)
+            for name in naming.key_names(ns)
+        )
+    )
+    heads: list[dict[str, Any]] = [
+        {"superseded_at": r.superseded_at, "version": r.version, "row": r}
+        for r in found
+        if r is not None
+        and (label_scope.admits(r, scope) or not label_scope.holds_kept(r.input_namespaces))
+    ]
+    judged = label_scope.judged_rows(heads, deleted_column="superseded_at")
+    admitted: list[DocumentRow] = [j["row"] for j in judged if label_scope.admits(j["row"], scope)]
+    served = max(admitted, key=lambda r: r.version, default=None)
+    if served is not None:
+        # The call's audit rows name the document only to its label's readers.
+        audit_label.note(served)
+    return served
 
 
 async def _restore_decisions(doc: DocumentRow) -> tuple[int, int, int]:
@@ -250,20 +289,42 @@ async def _restore_decisions(doc: DocumentRow) -> tuple[int, int, int]:
     return counts
 
 
+async def _records_of(
+    org: str, target: str, source_uri: str, doc: DocumentRow | None
+) -> list[list[Removal]]:
+    """The address's `removed` and `purged` records, newest first, under each name that
+    files those of `doc`: the name it is stored under, where a removal of the document
+    itself files them (an erasure of a derived document stored in the derived shadow,
+    there), then `target`, where a source files the removals of its copies. With no row
+    (`doc` None), the target's alone: the records of a row the caller may not read are
+    not read."""
+    names = dict.fromkeys([target if doc is None else doc.namespace, target])
+    found = await asyncio.gather(
+        *(document_removals.removed_records_of(org, name, [source_uri]) for name in names)
+    )
+    return [records.get(source_uri, []) for records in found]
+
+
 async def _purged_answer(
-    org: str, namespace: str, source_uri: str, doc: DocumentRow | None
+    org: str, target: str, source_uri: str, doc: DocumentRow | None
 ) -> KnowledgeRestoreOutput | None:
-    """`purged` when the address's document was removed for privacy, else None: for a
-    deleted row the caller may read, a removal that names its doc_id; with no row the
-    caller may read (none left, or one `_served_row` left out), any privacy removal of the
-    address answers. A removal a legal hold deferred answers nothing: its document
+    """`purged` when the address's document was removed for privacy, else None, from the
+    address's records (`_records_of`): for a deleted row the caller may read, a removal
+    that names its doc_id, under the name it is stored under or its target; with no row
+    the caller may read (none left, or one `_served_row` left out), any privacy removal
+    filed under `target`. A removal a legal hold deferred answers nothing: its document
     restores as any deleted one."""
     if doc is not None and doc.superseded_at is None:
         return None
-    records = (await document_removals.removed_records_of(org, namespace, [source_uri])).get(
-        source_uri, []
+    doc_id = None if doc is None else record_doc_id(doc.doc_id)
+    removal = next(
+        (
+            found
+            for records in await _records_of(org, target, source_uri, doc)
+            if (found := privacy_removal(records, doc_id)) is not None
+        ),
+        None,
     )
-    removal = privacy_removal(records, None if doc is None else record_doc_id(doc.doc_id))
     if removal is None:
         return None
     # Validated: a privacy record's cause is one of the causes the answer names.
@@ -286,13 +347,16 @@ async def _claimed(
     read was."""
     # not served: a restore writes rows back; it serves no text
     org, ns, uri = doc.org, doc.namespace, doc.source_uri
+    # The suites and the erasures of a document stored in the shadow are its target's; its
+    # privacy records are read under both names (`_records_of`).
+    target = naming.target_of(ns)
     # Under the Postgres authority a document whose keys it cannot store is refused (422)
     # before anything is brought back: its write-back and its undo would both be refused.
     documents_repo.check_storable([doc.model_dump()])
     # Held by a required regression suite before anything is brought back: the hash of
     # the title and text the write-back stores, never the stored column.
     admission = await document_gate.require(
-        org, ns, uri, sha256_document_text(f"{doc.title}\n{doc.content}")
+        org, target, uri, sha256_document_text(f"{doc.title}\n{doc.content}")
     )
     async with source_claims.claim_source(org, ns, uri) as held:
         if not held:
@@ -301,9 +365,9 @@ async def _claimed(
             )
         current = await _served_row(org, ns, uri, scope)
         # A privacy removal recorded since the first check: nothing is written.
-        if (purged := await _purged_answer(org, ns, uri, current)) is not None:
+        if (purged := await _purged_answer(org, target, uri, current)) is not None:
             return purged
-        if current is None or current.version != doc.version:
+        if current is None or (current.namespace, current.version) != (ns, doc.version):
             raise PreconditionFailedError(
                 "the document changed while it was restored; call knowledge.restore again"
             )
@@ -517,20 +581,23 @@ async def _moved_to_mirror(doc: DocumentRow) -> bool:
     source of its namespace whose copies live in the namespace's mirror, each read by the
     readers its own list admits. The copy's own source id decides, by its latest
     registration in the namespace, active or not; once none names the id (its name taken
-    by a newer source), whether a switch to `access: mirrored` retired the copy. No read
-    for a document another actor wrote or one at another address."""
+    by a newer source), whether a switch to `access: mirrored` retired the copy. A copy
+    stored in the derived shadow is judged by its target, which registers its source and
+    files its retirements (`home`). No read for a document another actor wrote or one at
+    another address."""
     source_id = copy_source_id(doc.source_uri)
     if doc.actor != SYNC_WORKER_ACTOR or not source_id:
         return False
+    target = naming.target_of(doc.namespace)
     for _, namespace, name in await sources_repo.names_by_id(doc.org, [source_id]):
-        if namespace != doc.namespace:
+        if namespace != target:
             continue  # the id another namespace's source holds: none of this copy's
         src = await sources_repo.latest_source(doc.org, namespace, name)
         if src is not None and src.source_id == source_id:
             return src.access in MIRROR_ACCESS
     from server.knowledge.app.source_retirements import RECORDED  # it imports this module
 
-    records = await document_removals.removed_records_of(doc.org, doc.namespace, [doc.source_uri])
+    records = await document_removals.removed_records_of(doc.org, target, [doc.source_uri])
     retired = restorable_removal(records.get(doc.source_uri, []), record_doc_id(doc.doc_id))
     return retired is not None and (retired.cause, retired.mechanism) == RECORDED[ACCESS_CHANGED]
 
@@ -554,16 +621,16 @@ async def _erased(doc: DocumentRow, ingestions: list[int], *, signed: bool) -> b
 async def _ledger_covering(doc: DocumentRow, *, signed: bool) -> list[dict[str, Any]]:
     """The ledger's erasures, unfinished when the document was written, that may reach it;
     a user's covers only its writer's revision when the delete's signature is there
-    (`signed`), any user's otherwise."""
+    (`signed`), any user's otherwise. A document stored in the shadow is reached by its
+    target's erasures, which erase the shadow with it."""
     since = int(doc.ingested_at.replace(tzinfo=UTC).timestamp())
     user = doc.user_id if signed else None
+    target = naming.target_of(doc.namespace)
     rows = await ledger_reads.unfinished_reaching(
-        doc.org, doc.namespace, user, since, ledger_reads.LEDGER_CLOCK_MARGIN_S
+        doc.org, target, user, since, ledger_reads.LEDGER_CLOCK_MARGIN_S
     )
     return [
-        r
-        for r in rows
-        if may_cover_documents(str(r["scope_type"]), str(r["scope_value"]), doc.namespace)
+        r for r in rows if may_cover_documents(str(r["scope_type"]), str(r["scope_value"]), target)
     ]
 
 

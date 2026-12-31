@@ -600,7 +600,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # call to a function that moved out of a gone file otherwise keeps no edge.
         await _retire_gone(run, tree, counters)
     if getattr(args, "contract_facets", False) and not held:
-        await _retire_orphan_contracts(run, counters)
+        await _retire_orphan_facets(run, counters)
     if owed and not held:
         if recorded:
             print(f"edge second pass owed by an earlier run of this backfill ({recorded})")
@@ -793,46 +793,44 @@ def lane_languages(text: str) -> tuple[str, ...]:
     return langs
 
 
-async def _retire_orphan_contracts(run: _Run, counters: dict[str, int]) -> None:
-    """The orphan sweep of `--contract-facets`: tombstone the live contract facts of the
-    paths the index no longer holds, 100 paths at a time, each path counted in
-    `contracts_retired`. Those are the rows of files deleted or renamed while a build
-    that did not retire them served, which the re-read of the tip cannot see. A path's
-    rows younger than two ingest passes are kept (`orphan_contract_paths`): under ClickHouse
-    alone an ingest pass may run beside the sweep, and a file being ingested writes them
-    before its file row. A failed read or write is named on stderr and counted in `errors`,
-    and the run still closes its index phase; the next run retires what is left."""
-    from server.code.store.index import CodeRepo
+# not a setting: the orphan paths a read of the sweep takes from each table; the sweep reads
+# again until one comes back short
+_ORPHANS_PER_READ = 1_000
+
+
+async def _retire_orphan_facets(run: _Run, counters: dict[str, int]) -> None:
+    """The orphan sweep of `--contract-facets`: tombstone the live test facets and contract
+    facts of the paths the index no longer holds (`orphans.retire_orphan_rows`, as the
+    retirement scan does), each path counted in `orphans_retired`. A failed read or write is
+    named on stderr and counted in `errors`, and the run still closes its index phase; the
+    next run, or the worker's next retirement scan, retires what is left."""
+    from server.code.app.index import orphans
     from server.settings import settings
 
     grace_s = 2 * int(settings.code_ingest_max_pass_seconds)
-    try:
-        orphans = await run.repo.orphan_contract_paths(run.org, run.ns, grace_s)
-    except Exception as e:  # noqa: BLE001 — the index phase must still close
-        counters["errors"] += 1
-        print(f"  ! read the orphan contract paths: {type(e).__name__}: {e}", file=sys.stderr)
-        return
     retired = 0
-    for start in range(0, len(orphans), 100):
-        batch = orphans[start : start + 100]
+    while True:
         try:
-            live = await run.repo.live_contracts_for_paths(run.org, run.ns, batch)
-            rows = [
-                CodeRepo.tombstone_of("code_contract_facets", r) for rs in live.values() for r in rs
-            ]
-            if rows:
-                await run.repo.insert_rows("code_contract_facets", rows)
+            n, done = await orphans.retire_orphan_rows(
+                run.repo,
+                run.org,
+                run.ns,
+                orphans.FACET_TABLES,
+                grace_s=grace_s,
+                limit=_ORPHANS_PER_READ,
+            )
         except Exception as e:  # noqa: BLE001 — the index phase must still close
             counters["errors"] += 1
-            print(
-                f"  ! retire the contract facts of {len(batch)} paths from {batch[0]}: "
-                f"{type(e).__name__}: {e}",
-                file=sys.stderr,
-            )
-            continue
-        retired += sum(1 for rs in live.values() if rs)
-    counters["contracts_retired"] = retired
-    print(f"retired the contract facts of {retired} files the index no longer holds")
+            print(f"  ! retire the orphan facet rows: {type(e).__name__}: {e}", file=sys.stderr)
+            break
+        retired += n
+        # A read that came back full is read again; one that retired nothing is not.
+        if done or not n:
+            break
+    counters["orphans_retired"] = retired
+    print(
+        f"retired the test facets and contract facts of {retired} files the index no longer holds"
+    )
 
 
 def _repair_refusal(args: argparse.Namespace) -> str:
