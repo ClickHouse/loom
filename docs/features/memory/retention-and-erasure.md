@@ -1019,6 +1019,18 @@ flowchart TD
   rows by the verified emails among the spellings, read once at the saga's start: one
   directory read of the verified ties and, where it answers an email or the id is itself
   an address, the reads of the spellings once more.
+- **How a spelling matches a stored name.** The spellings are lower-cased. Where a stored
+  id or principal keeps the letter case it was written in, a step and the census fold it
+  and each spelling alike, with ClickHouse's `lowerUTF8`, and so does the directory read
+  that finds the accounts holding each spelling. Python's lower-casing keeps a few
+  capitals that `lowerUTF8` lowers, such as U+A7DC, so a spelling is folded again in the
+  statement, and a user whose id holds such a capital is matched under it, with their
+  account's verified email, as under any other. A name the server stores lowered as Python
+  lowers it is compared with the spellings as they are bound: a miss's asker, the holder
+  of a kept line, a question's and a task event's readers, a reminder's accounts, a run's
+  read subjects, a steward, a publication request's holders and requester, and the
+  members of the org identity's groups. Under the Postgres authority, its own tables
+  compare a spelling with a stored name lower-cased as Python lowers both.
 - **A person's name on memories other people wrote.** A user erasure writes
   `human:<erased>` where a memory of any writer, in any namespace of the org, names the
   user under any of their spellings (`process:<erased>` where it names a service-account
@@ -1635,14 +1647,16 @@ withheld" for one that failed after its census.
 The audit rows (`erasure.completed`, `erasure.failed`, `erasure.abandoned`) are written
 whole, a session erasure's and a mirror's apart, and cut as they are read: `audit.list`,
 `erasure.export` and the [evidence pack](../observability/evidence-pack.md) serve a caller
-with a principal no step's rows, census, rows or residue of the stores past the census
-(`reach_extra`), residue count or residue failure counts, rows written by an older build
-included, and `audit.list` answers such a row with `row_hash` `''`. A completed saga's row
-keeps its counts for a reader of a scope that keeps them. A failed or abandoned saga's row
-names no scope, so a caller with a principal reads it without its counts whatever the scope.
-A snapshot's audit tail leaves the counts out for every caller, auth off included, as the
-file leaves the server. A session erasure's rows keep no count for anyone, and a mirror's
-keep its codes.
+with a principal, and `erasure.export` serves a read narrowed to an audience with auth off,
+no step's rows, census, rows or residue of the stores past the census (`reach_extra`),
+residue count or residue failure counts, rows written by an older build included: the
+counts, past what a completed saga's scope keeps, go only to a request that reads every row
+(`context.reads_every_copy`). `audit.list` answers such a row with `row_hash` `''`. A
+completed saga's row keeps its counts for a reader of a scope that keeps them. A failed or
+abandoned saga's row names no scope, so such a reader reads it without its counts whatever
+the scope. A snapshot's audit tail leaves the counts out for every caller, auth off
+included, as the file leaves the server. A session erasure's rows keep no count for anyone,
+and a mirror's keep its codes.
 
 #### Sources left without a reader
 

@@ -36,6 +36,7 @@ from server.core.ch_params import (
     one_of_by_statement,
     pair_widths,
     rendered_width,
+    spelled,
 )
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
@@ -405,16 +406,13 @@ async def scrub_events_by_user(
 # a user's do.
 SPEAKER_EVENTS = f"org = {{org:String}} AND {NS_IN} AND {SPEAKER_EVENT_SQL}"
 # The person's rows of the hourly spend rollup in those namespaces.
-SPEAKER_SPEND = (
-    f"org = {{org:String}} AND {NS_IN} AND scope = 'u'"
-    " AND lowerUTF8(user_id) IN {sp:Array(String)}"
-)
+SPEAKER_SPEND = f"org = {{org:String}} AND {NS_IN} AND scope = 'u' AND {spelled('user_id', 'sp')}"
 # Each identity column that names the person, and what the row pointed at. A column that
 # names someone else keeps its value: a matched row names no Loom user, but it may name a
 # bot or the trusted caller. A `subject` names the person bare or as their end-user token's
 # `user:<s>`, as `SPEAKER_EVENT_SQL` matches it.
 _SPEAKER_EVENTS_SCRUB = (
-    f"UPDATE user_id = if(lowerUTF8(user_id) IN {{sp:Array(String)}}, '{ERASED}', user_id), "
+    f"UPDATE user_id = if({spelled('user_id', 'sp')}, '{ERASED}', user_id), "
     f"{_EVENT_REFS_SCRUB}, "
     f"subject = if(has({SPEAKER_NAMES}, lowerUTF8(subject)), '{ERASED}', subject), "
     f"audience = if(has({SPEAKER_NAMES}, lowerUTF8(audience)), '{ERASED}', audience)"

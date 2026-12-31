@@ -13592,14 +13592,14 @@ fn default_knowledge_source_sync_transcription_codes() -> Option<Vec<String>> {
 fn default_knowledge_source_revocation_done_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_knowledge_source_revocation_removed() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_knowledge_source_revocation_removed() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_source_revocation_purged() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_knowledge_source_revocation_purged() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_source_revocation_deferred() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_knowledge_source_revocation_deferred() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_revocation_hold_ids() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")

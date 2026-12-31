@@ -44,8 +44,8 @@ export interface HeldDocument {
 }
 
 /** The purge of a rolling source's copies after its credential was revoked. The counts are
- *  the server's once the purge is done (0 before, and for a mirrored source to anyone but a
- *  namespace admin). */
+ *  the server's once the purge is done (0 before); absent to a signed-in caller, since they
+ *  count copies that caller may not read. */
 export interface KnowledgeSourceRevocation {
   state: "pending" | "done" | "not_rolling" | "cancelled";
   learned_at: string;
@@ -54,7 +54,7 @@ export interface KnowledgeSourceRevocation {
   removed?: number;
   purged?: number;
   deferred?: number;
-  /** The holds that defer copies ("H-7"), to a namespace admin; null for anyone else. */
+  /** The holds that defer copies ("H-7"); null where the counts are absent. */
   hold_ids?: string[] | null;
 }
 
@@ -1985,16 +1985,18 @@ export function silentLine(sync: KnowledgeSourceSync, createdAt: string, now: Da
 }
 
 /** What a source's row says of the purge a credential revocation started: when it is
- *  due while it runs, when it ended, and the copies a legal hold defers with the holds an
- *  admin is shown. "" when none was started, for a source that was not rolling, whose
- *  copies are retired as any revoked source's are, and for a purge cancelled because the
- *  source read its upstream again. */
+ *  due while it runs, when it ended, and the copies a legal hold defers with the holds, or
+ *  that the counts are withheld where the server leaves them out (a signed-in caller).
+ *  "" when none was started, for a source that was not rolling, whose copies are retired
+ *  as any revoked source's are, and for a purge cancelled because the source read its
+ *  upstream again. */
 export function revocationLine(sync: Pick<KnowledgeSourceSync, "revocation">): string {
   const r = sync.revocation;
   if (!r) return "";
   if (r.state === "pending") return `Purging after revocation, due ${listTimeTitle(r.due_by)}`;
   if (r.state !== "done") return "";
   const purged = `Purged ${listTimeTitle(r.done_at)}`;
+  if (r.removed == null) return `${purged}; counts withheld`;
   const deferred = r.deferred ?? 0;
   if (deferred <= 0) return purged;
   const ids = r.hold_ids ?? [];
