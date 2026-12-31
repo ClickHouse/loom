@@ -79,6 +79,12 @@ grow with the distinct lengths and the fingerprints it looks up, not with how ma
 a scope deleted. With ClickHouse alone a read of the past folds the sizes of its scopes
 into the erasure ledger read ([reads of the past](../features/memory/past-time-reads.md)).
 
+With ClickHouse alone every statement of a probe is a decision statement, sent with the
+query condition cache off at the sequential consistency its caller reads at ([decision
+statements](clickhouse.md#decision-statements)): a write's policy read with its erasure
+legs, a read's sizes read, the lookups after either and a restore's whole-value lookup. A
+probe that read fewer rows would admit or serve a value its writer deleted.
+
 ClickHouse writers and deletions share admission fences. Every scope (organization,
 namespace, user id) has 32 admission stripes and a gate. A publisher takes one stripe of
 each scope its rows are in, any stripe that is free, and none while a deletion holds the

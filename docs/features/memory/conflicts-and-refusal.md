@@ -1623,7 +1623,10 @@ generations again once its policy moved, and its commit refuses a change that mo
 ([storage authority](../../architecture/storage-authority.md)). Any other check reloads
 only an org whose generation the replica heard move; a process that hears no notices
 (the workers child, the CLI, a web process whose listener is down) reads the generations
-once per check interval.
+once per check interval. Under either authority the patterns are rows of ClickHouse, and
+every read of them, of the watermark, of a pattern a remove or a sweep finds by id and of
+the regexes an add counts runs with the query condition cache off ([decision
+statements](../../architecture/clickhouse.md#decision-statements)).
 
 Two failures leave a change unseen for longer, and both answer the add or remove an error. A
 change whose notice was not sent reaches a replica that missed it at a memory write in its

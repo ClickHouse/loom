@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from typing import Any
 
 from server.core import lease_writes, pg
-from server.core.ch import query_step_tag, sequential_reads, write_limit_s
+from server.core.ch import decision_reads, query_step_tag, sequential_reads, write_limit_s
 from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client
@@ -398,14 +398,16 @@ async def copy_twin(org: str, scope_kind: str, value: str) -> int:
     """Copy into Postgres the refusal rows ClickHouse's twin holds for the erasure scope
     `scope_kind` = `value` (a user or one namespace), whatever their time: a Postgres
     restore undid those committed after its point, and a page built before the point may
-    have committed after it. A row Postgres holds is kept. Returns the rows read."""
+    have committed after it. A row Postgres holds is kept. Returns the rows read. The
+    pages are decision statements, read with sequential consistency: a row a page leaves
+    out is a refusal the restored Postgres does not hold."""
     ch = _default_client()
     params: dict[str, Any] = {"org": org, "scope_kind": scope_kind, "scope": value}
     scope = "org={org:String} AND scope_kind={scope_kind:String} AND scope_value={scope:String}"
     theirs = f"org={{org:String}} AND {_THEIRS_IN}"
     keys: set[tuple[Any, ...]] = set()
     count = 0
-    with query_step_tag("erasure.refusal_twin"), sequential_reads():
+    with query_step_tag("erasure.refusal_twin"), sequential_reads(), decision_reads():
         async for page in _pages(ch, _TWIN, _TWIN_COLUMNS, scope, params):
             rows = await _copy(page)
             count += len(rows)
