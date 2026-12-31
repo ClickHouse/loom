@@ -251,7 +251,10 @@ a delete aside, only where a read of that version would serve it or answer with 
 marker. A key can hold a row today in the namespace and one in its derived shadow
 ([reading a shadow](../../architecture/labels.md#reading-a-shadow)): the rules judge the
 row a read with no time field serves, a live row before one deleted or past its expiry
-and a served row before a newer one, under either memory authority. The key is one row
+and a served row before a newer one, under either memory authority. Where the history
+lacks the row of the other name, and that row was first written by the end of the
+[settle window](#consistency) after the time asked, the answer adds `pending` to the
+version it serves: the missing row may be the one a read then served. The key is one row
 across the two names: a `high` version and an expiry that anonymized the key count under
 both names where the caller may read the row of the name that holds them, and a row it
 may not read under one name, such as another writer's own row, changes no answer. One
@@ -355,10 +358,12 @@ a version of it under the other name: the keys are named from the history. One m
 statement reads the rows of the keys the page covers that the history holds no version of
 the caller may read under the row's name, at most 1,000 of them, and the page lists
 `pending` with their number, so `complete` is false. A read of such a key by its key
-answers `pending`. A key the page named from the other name's history is not counted
-again: it answers as a read of it by its key does, by the row that read serves today,
-`pending` once when that row is the one the history lacks, and listed with no gap when
-it is the other name's. The statement reads the rows and the version rows between the
+answers `pending`. A key the page named from the other name's history, and one it named
+and dropped, is not counted there again: it answers as a read of it by its key does.
+Where the row the history lacks is the one served today, the key answers `pending`;
+where the other name's row is, the page lists that name's version, and counts it
+`pending` too when the row the history lacks was first written by the end of the settle
+window after the time asked. The statement reads the rows and the version rows between the
 page's cursor and its last key, and from the cursor to the end of the scope on the page
 that ends the list. Its rows and its version rows count together against the limit on a
 caller-shaped read, so the page that ends a list is refused with the same 422 when the two

@@ -1443,7 +1443,10 @@ The other labelled tables follow the same placement:
   older one answers `changed`, superseded at the newer one's write, whichever name's head a
   later write makes the one served today. Where the head check does not serve that head's
   name, the key answers as that name does, `pending`, `not_retained` or as a key that never
-  existed, and the history lists none of its names. The check drops only a head deleted or
+  existed, and the history lists none of its names. Where it serves that name but another
+  name's head is above that name's history and its life began by the bound, within the
+  settle window, the answer adds `pending` to whichever version it serves: the row the
+  history lacks may be the one a read then served. The check drops only a head deleted or
   past its own expiry, so a key drops whole only when none of its heads is live, as a key
   held under one name drops with its head: a `high` key whose head is past its own expiry
   serves no version under either name. So a row the caller cannot read under one name, such
@@ -1600,12 +1603,17 @@ The other labelled tables follow the same placement:
   history rows the condition admits under the head's name, so a key whose versions there
   are all hidden, with a readable head today the history lacks, adds a `pending` gap as it
   does in a namespace without those versions. It leaves out the keys the page judged, so a
-  key the page named from its other name's history counts once, by the head a read of it
-  serves today, whether or not a hidden head there kept the page from naming it. Both
+  key the page named from its other name's history counts once, as a read of it by its
+  key answers, and a key a hidden head under that other name kept unnamed counts once,
+  by the head the history lacks, as `heads_behind` alone judges it. Both
   statements still read every version in
   the scope's range, hidden ones included, with their label columns, and the naming
   statement with `as_of` their start columns too, so the rows and bytes they add to
-  `Server-Timing` still grow with hidden versions. Some keys whose deciding version is
+  `Server-Timing` still grow with hidden versions. A hidden head that keeps such a key
+  unnamed also adds a statement: the erasure ledger read after the heads statement, which
+  a page skips when it judged every head that statement returned. The page's store
+  figures are held back under such a scope, so only its time shows the statement. Some
+  keys whose deciding version is
   hidden are still named, read and then dropped: with `as_of`, a key whose head starts
   after the world time and whose readable live version does not decide, which also answers
   with a `cut` gap and counts toward the 1,000 keys a page judges without listing when its

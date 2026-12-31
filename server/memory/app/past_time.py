@@ -459,10 +459,13 @@ def judge_names(
     the check serves (`_dated`). Where the head check does not serve the name of the
     head served today, its answer stands for the key: `pending` or `not_retained`, as
     the version that name held at the bound is not known, or one that never existed, as
-    for a key held under one name whose head the check drops. A version the request may
-    not read hides the key under its own name alone, and a name whose head it may not
-    read contributes nothing. The erasure fence judges the key over its versions under
-    every name."""
+    for a key held under one name whose head the check drops. Where it serves that name
+    but another name's head is above that name's history (`pending`) and that head's
+    life began by the bound (`_began_by`), the answer adds `pending`, whichever version
+    it serves: the row the history lacks may be the one a read at the bound served. A
+    version the request may not read hides the key under its own name alone, and a name
+    whose head it may not read contributes nothing. The erasure fence judges the key
+    over its versions under every name."""
     if fence.drops(rows, key):
         return _never(instants)
     names = sorted({*bounds, *heads, *(r.namespace for r in rows)})
@@ -486,7 +489,20 @@ def judge_names(
     serving = serving_names(heads, bounds, window, now)
     if today is not None and today[0] not in serving:
         return answers[today[0]]
-    return _dated(_picked(answers, instants), rows, bounds, today, serving, label)
+    answer = _dated(_picked(answers, instants), rows, bounds, today, serving, label)
+    behind = any(
+        head_verdict(head, bounds.get(name), window, now) == "pending"
+        and _began_by(head, instants.record_ns)
+        for name, head in heads.items()
+    )
+    return replace(answer, gaps=answer.gaps | {"pending"}) if behind else answer
+
+
+def _began_by(head: Head, record_ns: int) -> bool:
+    """Whether the life `head` belongs to may have begun by the stamp `record_ns`: its
+    first write is no later than the settle window after it, the test the statement that
+    reads the heads the history lacks applies (`store.first_write_by`)."""
+    return as_aware_utc(head.created_at).timestamp() <= store.first_write_by(record_ns)
 
 
 def _picked(answers: Mapping[str, KeyAnswer], instants: Instants) -> KeyAnswer:

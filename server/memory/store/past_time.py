@@ -840,6 +840,13 @@ _HEAD_DECIDES = (
 )
 
 
+def first_write_by(record_ns: int) -> int:
+    """The latest second a key's first write (`created_at`) may carry while the key held a
+    version stamped at or below `record_ns`: a write lands at most the settle window
+    after its stamp."""
+    return int(record_ns) // 1_000_000_000 + int(settle_seconds()) + 1
+
+
 def _reduction_params(
     query: ScopeQuery, record_ns: int, since_s: int, margin_s: int
 ) -> dict[str, Any]:
@@ -847,7 +854,7 @@ def _reduction_params(
     return {
         "org": query.org,
         "k": int(record_ns),
-        "k_settle": int(record_ns) // 1_000_000_000 + int(settle_seconds()) + 1,
+        "k_settle": first_write_by(record_ns),
         "since": int(since_s),
         "margin": int(margin_s),
     }
