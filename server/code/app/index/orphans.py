@@ -31,17 +31,18 @@ _LIVE_ROWS: dict[OrphanTable, str] = {
 
 
 def _grace_s() -> int:
-    """Seconds a path's newest row must be old before a read names it."""
-    return 2 * int(settings.code_ingest_max_pass_seconds)
+    """How old, in seconds, a path's newest row must be before a read names it: twice the
+    ingest pass's deadline."""
+    return 2 * settings.code_ingest_max_pass_seconds
 
 
 async def retire_orphan_rows(
     repo: Any, org: str, ns: str, tables: tuple[OrphanTable, ...], *, limit: int
 ) -> tuple[int, bool]:
     """Tombstone the live rows, in each of `tables`, of at most `limit` paths with no live
-    file row whose newest row there is older than `_grace_s()`. Answers the number of paths
-    whose rows it tombstoned, and whether every read came back short of `limit`. A failed
-    read or insert raises."""
+    file row whose newest row there is older than twice the ingest pass's deadline
+    (`_grace_s`). Answers the number of paths whose rows it tombstoned, and whether every
+    read came back short of `limit`. A failed read or insert raises."""
     retired: set[str] = set()
     done = True
     grace_s = _grace_s()
@@ -61,7 +62,8 @@ async def retire_orphan_rows(
 
 async def oversize_leftovers(repo: Any, org: str, ns: str, *, model: str, limit: int) -> list[str]:
     """At most `limit` paths whose file row records the size cap and that still hold a live
-    chunk of `model` or a live treesitter symbol, the newest older than `_grace_s()`."""
+    chunk of `model` or a live treesitter symbol, the newest older than twice the ingest
+    pass's deadline (`_grace_s`)."""
     with sequential_reads(), decision_reads():
         found: list[str] = await repo.oversize_leftover_paths(
             org, ns, model, f"{SKIPPED}: ", _grace_s(), limit
