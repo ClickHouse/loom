@@ -13,23 +13,23 @@ the caller may not read or one whose check could not verify, or that stop short 
 version's last page, an interval or labels to promote that move with such a sample, or a
 serving state and verdict that leave its label out, labels to promote answered where the
 caller's own labels would serve the version's links strong, a label of a sample whose text
-changed, a sample or label of a version the profile no longer runs, a label written as its version
-stops running left counting, a mirrored source left out of its audit, waiting samples
-read past those a call answers, a sample whose owner or match is gone read again by every
-call, a link of a retired sample that a later draw cannot take again, a draw that keeps
-two samples of one arm in a round while as many starts as samples wanted have links left,
-leaves the samples past an even share to a later round, or opens the same starts first in
-every call, draw positions kept past the hour from the first draw or moved by a draw whose
-samples were not stored, a serving index read per source or with no source to list, a due
-index read on a links read's path or answering past its life, an index read counted in the
-request of the first caller to miss it, an audit's figures that move with a hidden label
-of its own namespace when its call misses the index, an index read begun before a label
-answering the read after it, an index that cannot be read serving extractor rows strong
-or saying nothing of it, a downgrade bound past what one parameter holds as it is
-rendered, a floor count a deadline leaves short of some org at every pass, a source list
-or worklist that names a version's audit wrongly or answers anything a hidden label moves
-but its serving state and verdict, and a mirrored sample call run again that draws or
-stores a sample a second time."""
+changed, a sample or label of a version the profile no longer runs, a label written as its
+version stops running left counting, a mirrored source left out of its audit, waiting
+samples read past those a call answers, a sample whose owner or match is gone read again
+by every call, a link of a retired sample that a later draw cannot take again, a draw that
+keeps two samples of one arm in a round while as many starts as samples wanted have links
+left, leaves the samples past an even share to a later round, or opens the same starts
+first in every call, draw positions kept past the hour from the first draw or moved by a
+draw whose samples were not stored, a serving index read per source or with no source to
+list, a due index read on a links read's path or answering past its life, an index read
+counted in the request of the first caller to miss it, an audit's figures that move with a
+hidden label of its own namespace when its call misses the index, an index read begun
+before a label answering the read after it, an index that cannot be read serving extractor
+rows strong or saying nothing of it, a downgrade bound past what one parameter holds as it
+is rendered, a floor count a deadline leaves short of some org at every pass, a source
+list or worklist that names a version's audit wrongly or answers anything a hidden label
+moves but its serving state and verdict, and a mirrored sample call run again that draws
+or stores a sample a second time."""
 
 from __future__ import annotations
 

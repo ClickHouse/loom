@@ -37,7 +37,7 @@ export const EDIT_ITEMS_AND_OPTIONS = "Edit items and options";
 /** How an extractor's links are read, as the source list answers it to a namespace admin,
  *  with no count: the Link audits screen gives those over the samples the admin can read.
  *  Null when the list answers none. */
-export function auditWords(x: SourceExtractor): string | null {
+function auditWords(x: SourceExtractor): string | null {
   if (!x.serving) return null;
   return x.serving === "strong" ? "links are strong" : "links are leads";
 }

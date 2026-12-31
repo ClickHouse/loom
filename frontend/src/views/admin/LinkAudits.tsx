@@ -69,10 +69,10 @@ export function intervalWords(a: Pick<LinkAudit, "lower_bound" | "upper_bound">)
 }
 
 /** What the samples you can read would need to pass, in words: the correct labels they
- *  need. With no such number, a new version when the version is below the floor, else
- *  null: your own labels would make its links strong (an inline rule's that pass, or a
- *  shipped rule's not below the floor, none included), or no number of correct labels
- *  would. Null too when its links serve strong. */
+ *  need. With no such number (your own labels would make its links strong: an inline
+ *  rule's that pass, or a shipped rule's not below the floor, none included; or no number
+ *  of correct labels would), a new version when the version is below the floor, else
+ *  null. Null too when its links serve strong. */
 export function promoteWords(a: Pick<LinkAudit, "serving" | "verdict" | "labels_to_promote">): string | null {
   if (a.serving !== "lead") return null;
   const k = a.labels_to_promote;
