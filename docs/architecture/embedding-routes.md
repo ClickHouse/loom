@@ -95,7 +95,7 @@ reserved name, and a namespace the route carries anyway, take no opt-in (422); a
 opt-in too. The process that writes it reads the org's scope again at once; the others
 within `LOOM_EMBEDDING_ROUTE_SCOPE_REFRESH_S`, which bounds how long an opt-out still routes
 there. The column is written once every live process runs its migration, since an older
-build's `namespace.register` drops it (rule 1153 of
+build's `namespace.register` drops it (rule 1152 of
 [rolling upgrades](rolling-upgrades.md)).
 
 ## Verification

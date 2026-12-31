@@ -561,7 +561,7 @@ def answered(route: Route, *, query: bool = False) -> None:
     if held.kept or (route.error_stored and now - held.cleared_at >= _ERROR_EVERY_S):
         held.kept = False
         held.cleared_at = now
-        detached_task(_keep_error(route, ""), name="route-last-error")
+        detached_task(_keep_error(route, ""), name="route-last-error", keep_keys=True)
 
 
 def failed(route: Route, why: str) -> None:
@@ -577,7 +577,7 @@ def failed(route: Route, why: str) -> None:
         held.logged_at = now
         held.kept = True
         log.warning("embedding route of org %s failed: %s", route.org, why)
-        detached_task(_keep_error(route, why), name="route-last-error")
+        detached_task(_keep_error(route, why), name="route-last-error", keep_keys=True)
 
 
 async def _keep_error(route: Route, why: str) -> None:

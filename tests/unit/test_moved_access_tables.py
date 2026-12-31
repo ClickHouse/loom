@@ -391,7 +391,7 @@ GRANT_SITES = {
     "server/auth/aliases.py::held_by_loom_principal": "ch_only: pg_grants.subject_held reads the head under Postgres",
     "server/auth/aliases.py::_ties_in_clickhouse": "ch_only: _ties_in_postgres reads the granted addresses on the head under Postgres",
     "server/auth/aliases.py::_ties_in_postgres": "pg: the head, the addresses granted on some namespaces",
-    "server/auth/authz.py::read_grant_role": "ch_only: the head under Postgres",
+    "server/auth/authz.py::_read_grant_role": "ch_only: the head under Postgres",
     "server/auth/ceiling_access.py::namespaces_granted_to_people_or_groups": "ch_only: _PG_GRANTED reads the head under Postgres",
     "server/auth/context.py::_granted_namespaces": "ch_only: the head under Postgres",
     "server/auth/delegation.py::_clickhouse_account": "ch_only: _PG_ACCOUNT reads the heads under Postgres",
