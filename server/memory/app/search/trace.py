@@ -16,6 +16,7 @@ from server.core.errors import (
 from server.core.naming import named
 from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
+from server.llm.embedding_route import Reads
 from server.memory.api.models_search import (
     SEARCH_ENTITY_FILTER_MAX,
     MemorySearchTraceInput,
@@ -76,13 +77,15 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
     input, _ = pin_read_filters(input, current_auth())
     input = input.model_copy(update={"run_id": named(input.run_id)})
     if reads_whole_namespace(input):
-        scan_ceiling.refuse_search(input.org, input.namespace)
+        await scan_ceiling.refuse_search(input.org, input.namespace)
     # The org's scan share is checked before the query embedding.
     tenant_slots.check_vector_scan(input.org)
     embedder = get_embedder()
     with traced("embed.compute.query", model=embedder.model_name):
+        # The trace reads the addressed namespace alone.
+        reads = Reads.of(input.org, (input.namespace,))
         query_vec, spellings = await embed_query(
-            lambda text: bounded_embed(embedder, text),
+            lambda text: bounded_embed(embedder, text, reads=reads),
             input.query,
             input,
             embedder.model_name,

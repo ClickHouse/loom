@@ -22,7 +22,7 @@ import pytest
 from server.core.errors import ProviderUnavailableError
 from server.embedding import _provider
 from server.embedding.outage import PROBE_TEXT, UNPROBED_TEXTS, Outage
-from server.llm import customer
+from server.llm import customer, embedding_route
 from server.memory.workers import embedding as w
 from server.memory.workers.embedding import EmbeddingWorkerConfig
 from server.observability import cost_accumulator, genai
@@ -1071,3 +1071,77 @@ async def test_an_outage_keeps_the_vectors_that_came_back_and_charges_a_refused_
     assert [
         (rows[k]["embed_attempts"], rows[k]["embed_last_error"]) for k in ("kc", "kd", "ke")
     ] == [(0, w.HELD)] * 3
+
+
+class _RouteDown(_Lanes):
+    """`_Lanes`, but every call for an org in `down`, the probe included, goes unanswered:
+    as a route that stopped answering does, or with `deployment`, as the deployment's
+    provider does for calls the route did not take."""
+
+    def __init__(self, down: tuple[str, ...], *, deployment: bool = False) -> None:
+        super().__init__()
+        self.down = down
+        self.provider = "" if deployment else embedding_route.PROVIDER
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        if customer.current() in self.down:
+            self.calls.append((customer.current(), len(texts)))
+            raise ProviderUnavailableError("no answer", provider=self.provider)
+        return await super().embed_many(texts)
+
+
+@pytest.fixture
+def routed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Org o0's groups go to its route's lane, at most `route`'s concurrency calls at once
+    (two); o0's route reports each probe it leaves unanswered."""
+    from tests.unit.test_embedding_route import _route
+
+    seen: dict[str, Any] = {"down": [], "route": _route(org="o0", concurrency=2)}
+
+    async def lane_of(org: str, namespace: str, role: str = "served") -> Any:
+        return seen["route"] if org == "o0" else None
+
+    monkeypatch.setattr(embedding_route, "lane_of", lane_of)
+    monkeypatch.setattr(embedding_route, "went_down", lambda r, why: seen["down"].append(r.org))
+    monkeypatch.setattr(w, "route_inputs", lambda dim: 2)
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_a_routed_orgs_groups_take_its_routes_calls_beside_the_deployments(
+    monkeypatch: pytest.MonkeyPatch, unmetered: None, routed: dict[str, Any]
+) -> None:
+    """Fails when a routed org's rows take the deployment's slots, go in parts bigger than
+    one route request, or run more calls at once than the route's concurrency."""
+    monkeypatch.setattr(settings, "embedding_worker_concurrency", 1)
+    emb = _Lanes()
+    out = await w._embed_rows(emb, _rows(2, 6))
+    assert sorted(emb.calls) == [("o0", 2)] * 3 + [("o1", 6)]
+    assert emb.most_in_flight == 3  # the deployment's one call and the route's two
+    assert all(v is not None and err == "" for v, err in out)
+    assert routed["down"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deployment", [False, True])
+async def test_a_probe_left_unanswered_stops_the_routes_calls_and_never_the_deployments(
+    monkeypatch: pytest.MonkeyPatch, unmetered: None, routed: dict[str, Any], deployment: bool
+) -> None:
+    """Fails when a probe left unanswered stops the deployment's calls in the pass, spends
+    its rows' attempts, or lets the route go on taking calls; when the route's own probe
+    does not open its breaker; or when the deployment's probe, for calls the route did not
+    take, blames the route."""
+    from tests.unit.test_embedding_route import _route
+
+    monkeypatch.setattr(settings, "embedding_worker_concurrency", 1)
+    routed["route"] = _route(org="o0", concurrency=1)
+    rows = _rows(3, 6)
+    emb = _RouteDown(down=("o0",), deployment=deployment)
+    out = await w._embed_rows(emb, rows)
+    assert routed["down"] == ([] if deployment else ["o0"])
+    assert [org for org, _ in emb.calls].count("o0") < 6  # its later parts were not sent
+    assert all(v is not None and err == "" for v, err in out[6:])
+    # Held with no attempt spent: the part the probe failed until the hold ends, the
+    # others for the next pass.
+    assert all(v is None and err == w.HELD for v, err in out[:6])
+    assert ["embed_retry_at" in r for r in rows[:6]] == [True] * 2 + [False] * 4

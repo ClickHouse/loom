@@ -21,7 +21,7 @@ from server.core.ch import PROOF_SLOTS, current_query_tag, query_tag, quota_key_
 from server.core.logging_config import request_id_var
 from server.core.traffic_context import traffic_class_var
 from server.knowledge.store import mirror_latch as store
-from tests.unit.clock_fake import ManualClock, idle_time
+from tests.unit.clock_fake import ManualClock, idle_time, needs_session_loop
 from tests.unit.mirror_latch_fake import KeeperWorld
 
 WINDOW = store.KEPT_SECONDS
@@ -33,7 +33,8 @@ def no_window(monkeypatch):
 
 
 @pytest.fixture
-async def clock():
+async def clock(request):
+    needs_session_loop(request)
     with idle_time(asyncio.get_running_loop(), ManualClock(t=1000.0)) as manual:
         yield manual
 

@@ -30,6 +30,7 @@ import tempfile
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -366,6 +367,7 @@ async def _plan_heads(ch: _KeysCH, monkeypatch: pytest.MonkeyPatch) -> Any:
     plan = SimpleNamespace(
         named=[], pool=[SimpleNamespace(identity=KEY)], cited=[], heads={}, org=ORG, namespaces=[NS]
     )
+    plan._label = partial(instructions_plan._Planner._label, plan)  # type: ignore[arg-type]
     return await instructions_plan._Planner.read_heads(plan)  # type: ignore[arg-type]
 
 
@@ -383,6 +385,7 @@ async def _plan_moved(ch: _KeysCH, monkeypatch: pytest.MonkeyPatch) -> Any:
         namespaces=[NS],
         moved=set(),
     )
+    plan._label = partial(instructions_plan._Planner._label, plan)  # type: ignore[arg-type]
     return await instructions_plan._Planner.read_moved(plan)  # type: ignore[arg-type]
 
 

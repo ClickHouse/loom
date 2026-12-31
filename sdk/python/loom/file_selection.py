@@ -162,6 +162,10 @@ class FileSelection:
             if pair := file_callback_preview.suggest(request, texts, openings):
                 return pair, ()
         result = suggest(request, texts, openings, pair_first=pair_first)
+        if not result and sources.catalog._links and "__getattr__" in sources.catalog._owners:
+            from loom import file_attribute_preview
+
+            result = file_attribute_preview.suggest(request, texts, openings)
         return (result, ()) if isinstance(result, LinkedPair) else (None, result)
 
     def _catalog_preview(

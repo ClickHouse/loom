@@ -249,13 +249,18 @@ async def test_only_tagged_versions_reach_the_receiver(
     worker = Ops(
         ops.client, mint_test_token(org=ORG, namespaces=[ops.ns], roles=["writer"]), ops.ns
     )
-    await worker("memory.set", agent="member", memory_key="private", value="a personal note")
-    key: dict[str, Any] = {"agent": "member", "memory_key": "bill/runbook"}
+    await worker(
+        "memory.set", agent="member", memory_key="private", value="a personal note", labels=[]
+    )
+    key: dict[str, Any] = {"agent": "member", "memory_key": "bill/runbook", "labels": []}
     await worker("memory.set", **key, value="research in progress", tags=["other"])
     opted = await worker("memory.set", **key, value="open the item log", tags=[tag])
     await _deliver_until(receiver, ops.ns, 1)
     updated = await worker(
-        "memory.update_by_id", memory_id=opted["memory_id"], value="open today's item log"
+        "memory.update_by_id",
+        memory_id=opted["memory_id"],
+        value="open today's item log",
+        labels=[],
     )
     await _deliver_until(receiver, ops.ns, 2)
     await worker("memory.set", **key, value="back to private", tags=["other"])
@@ -263,8 +268,18 @@ async def test_only_tagged_versions_reach_the_receiver(
         "memory.bulk_set",
         agent="member",
         entries=[
-            {"memory_key": "tea", "value": "use the glass cup", "tags": [tag + "-later"]},
-            {"memory_key": "hints", "value": "filter by source", "tags": ["other", tag]},
+            {
+                "memory_key": "tea",
+                "value": "use the glass cup",
+                "tags": [tag + "-later"],
+                "labels": [],
+            },
+            {
+                "memory_key": "hints",
+                "value": "filter by source",
+                "tags": ["other", tag],
+                "labels": [],
+            },
         ],
     )
     await _deliver_until(receiver, ops.ns, 3)
