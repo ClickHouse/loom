@@ -637,6 +637,25 @@ async def test_a_draft_is_stored_with_the_strictest_class_of_the_decisions_it_li
     assert all(f"scenario {n}" in write["content"] for n in range(len(read_by)))
 
 
+async def test_a_draft_lists_a_decision_whose_text_utf8_cannot_encode(world: World) -> None:
+    """Fails when a draft that lists a decision whose scenario or outcome holds half of a
+    surrogate pair raises where it hashes the drafted text: the line holds `?` for the
+    half, so the draft is text UTF-8 encodes, and a decision of any other text is quoted
+    as it is."""
+    half = {"scenario": "roll\ud800back the image", "outcome": "ship\udc00 it"}
+    world.decisions = [
+        code_plane_reads.ScopeDecision("decision:" + "a" * 16, half, ""),
+        _decision(1),
+    ]
+    (row,) = (await _call(path="svc")).documents
+    assert row.outcome == "draft"
+    (write,) = world.drafts.writes
+    content = write["content"]
+    assert "roll?back the image" in content and "ship? it" in content
+    assert "scenario 1" in content and "outcome 1" in content
+    assert content.encode("utf-8").decode("utf-8") == content
+
+
 async def test_a_decision_past_the_listed_ones_adds_no_class_to_the_draft(world: World) -> None:
     """Fails when a decision the draft only counts (`and N more`), whose text it does not
     quote, decides the class the draft is stored with."""
