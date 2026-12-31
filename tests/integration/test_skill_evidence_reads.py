@@ -204,7 +204,9 @@ async def test_the_capped_report_answers_within_one_second(
         "memory.bulk_set",
         namespace=bench.cited,
         agent=AGENT,
-        entries=[{"memory_key": key, "value": value} for key, value in values.items()],
+        entries=[
+            {"memory_key": key, "value": value, "labels": []} for key, value in values.items()
+        ],
     )
     ids = {w["memory_key"]: w["memory_id"] for w in wrote["written"]}
     assert len(ids) == _CITED and all(ids.values()), wrote

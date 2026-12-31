@@ -14,14 +14,24 @@ from typing import Any
 import pytest
 
 from server.core import content_keys, pg
+from server.core.errors import ErasureUnfinished
+from server.erasure.domain import stored_hold
 from server.knowledge.store import pg_documents
 
 KEY = os.urandom(32)
 
 
 class _Conn:
-    def __init__(self, held: dict[str, int], *, erased: bool = False, inserted: bool = True):
+    def __init__(
+        self,
+        held: dict[str, int],
+        *,
+        erased: bool = False,
+        inserted: bool = True,
+        erasures: tuple[tuple[str, str], ...] = (),
+    ):
         self.held, self.erased, self.inserted = held, erased, inserted
+        self.erasures = erasures
         self.statements: list[str] = []
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.erased_ids: list[str] = []
@@ -38,6 +48,8 @@ class _Conn:
                 {"org": o, "namespace": n, "key_id": k, "key": KEY}
                 for o, n, k in zip(*args, strict=True)
             ]
+        if sql == stored_hold.PG_OPEN:  # the erasure ledger read
+            return [{"scope_type": t, "scope_value": v} for t, v in self.erasures]
         if "usage_delta" in sql:
             # The org usage counter's statement: an org never counted, its change applied.
             orgs, _shards, deltas, caps, retiring, _unit = args
@@ -155,6 +167,34 @@ def test_a_write_built_from_an_erased_document_is_refused(conn: Any) -> None:
     ]
     assert order == sorted(order)
     assert not any("knowledge_deliveries" in s for s in c.statements)
+
+
+@pytest.mark.erasure_hold
+@pytest.mark.parametrize(
+    "erasure", [("namespace", "n"), ("namespace_list", '["n"]'), ("a_newer_scope", "x")]
+)
+def test_a_commit_waits_for_an_unfinished_erasure_of_its_namespace(
+    conn: Any, erasure: tuple[str, str]
+) -> None:
+    """A source with no head, or a row with a new id, is no row the erasure's knowledge step
+    saw: the ledger read refuses it, after the namespace lock that step takes alone and the
+    heads' locks, so a commit it lets through commits before the step deletes."""
+    conn["conn"] = c = _Conn({}, erasures=(erasure,))
+    with pytest.raises(ErasureUnfinished, match="waits for an unfinished erasure"):
+        _commit([_row("a", 9, doc_id="fresh")], {})
+    order = [
+        next(i for i, s in enumerate(c.statements) if mark in s)
+        for mark in ("pg_advisory_xact_lock_shared", "FOR UPDATE", "loom.erasure_ledger")
+    ]
+    assert order == sorted(order)
+    assert not any("knowledge_heads (" in s or "knowledge_deliveries" in s for s in c.statements)
+
+
+@pytest.mark.erasure_hold
+def test_a_commit_beside_another_namespace_s_or_a_user_s_erasure_lands(conn: Any) -> None:
+    conn["conn"] = c = _Conn({}, erasures=(("namespace", "other"), ("user_id", "u")))
+    _commit([_row("a", 9)], {})
+    assert any("INSERT INTO loom.knowledge_deliveries" in s for s in c.statements)
 
 
 def test_the_locks_name_the_commits_namespace_and_its_sources_in_key_order(conn: Any) -> None:

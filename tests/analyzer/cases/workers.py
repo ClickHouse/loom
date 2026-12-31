@@ -339,20 +339,23 @@ async def _usage_credit(ch: RecordingCH, c: dict[str, Any]) -> None:
     a window's, every principal's (an admin on a run) or the caller's own; and
     run.complete's reads of the memories it names, in the whole namespace and in one
     user's scope, and of what the run reported before, and the labels `run.list` answers of
-    a page's runs; and an import's read of the rows its agent already reinforced."""
+    a page's runs; an import's read of the rows its agent already reinforced; and the
+    totals of rows of the namespace and its shadow, and what a run reported before for
+    them, a kept version among them."""
+    from server.core.naming import shadow_of
     from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
     from server.memory.store import usage, usage_credit
 
+    mid = "00000000-0000-0000-0000-000000000001"
+    rows = [(NS, mid, False), (shadow_of(NS), mid, True)]
     for scope in (WHOLE_NAMESPACE, ReadFilters("own_user", user_id="u", session_id=None)):
         await usage.live_memories_by_key(ch, ORG, NS, ["k1"], scope=scope)
-    await usage.evidence_recorded_by(
-        ORG, NS, ["00000000-0000-0000-0000-000000000001"], "okf-import", ch=ch
-    )
+    pairs = [(ns, m) for ns, m, _k in rows]
+    await usage.evidence_recorded_by(ORG, pairs, "okf-import", ch=ch)
+    await usage.usage_totals_of(ORG, pairs, ch=ch)
     await usage_credit.mutation_running(ch)
     await usage_credit.run_has_labels(ORG, NS, "r1", ch=ch)
-    await usage_credit.reported_kinds(
-        ORG, NS, "r1", ["00000000-0000-0000-0000-000000000001"], ch=ch
-    )
+    await usage_credit.reported_kinds(ORG, "r1", rows, ch=ch)
     await usage_credit.run_labels(ORG, NS, ["r1", "r2"], ch=ch)
     at = datetime(2026, 1, 1)
     by_run = c["form"] == "run"
@@ -549,6 +552,34 @@ async def _export_shadow_probe(ch: RecordingCH, c: dict[str, Any]) -> None:
     await instance_export.refuse_shadow_refusals(ch, {ORG: [NS]})
 
 
+async def _export_erasures(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.cli import instance_export
+
+    await instance_export._erasures(ch, [ORG])
+
+
+async def _absorb_source(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Absorb reads the source through a synchronous client, including the turn stream."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from server.cli import consolidate_people, instance_absorb
+
+    class Source:
+        def query(self, sql: str, parameters: dict[str, Any], settings: Any) -> Any:
+            ch.calls.append(("query_all", sql, parameters, None))
+            return SimpleNamespace(result_rows=[])
+
+        def query_row_block_stream(self, sql: str, **kwargs: Any) -> Any:
+            self.query(sql, **kwargs)
+            return nullcontext(())
+
+    source = Source()
+    instance_absorb._wait_for_erasures(source, "loom", [ORG], 0, lambda: False)
+    instance_absorb._check_rename(source, "loom", ORG)
+    consolidate_people.People()._participant_keys((source, "loom"), ORG, "target", b"", b"")
+
+
 async def _export_history(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The head scan in both modes and the history lookup for a revised key."""
     from collections.abc import AsyncIterator
@@ -574,6 +605,22 @@ async def _export_history(ch: RecordingCH, c: dict[str, Any]) -> None:
             pass  # the recorder's empty answer has no head
 
 
+async def _activity(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.cli import instance_activity as activity
+    from server.cli import instance_mirrored
+    from server.core.label_scope import ItemRef
+
+    params = {"org": ORG, "ns": NS}
+    await ch.query_all(activity._TURNS, {**params, "days": 0, "shadow": False})
+    await instance_mirrored._proofs(ch, ORG, (ItemRef("acl-" + "a" * 24, "doc:one"),))
+    await ch.query_all(activity._TODOS, params)
+    await activity._inbox(
+        ch,
+        activity.TaskCreateInput(org=ORG, namespace=NS, title="task", kind="todo", inbox="work"),
+        dry=True,
+    )
+
+
 async def _import_history(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.cli import instance_import
 
@@ -588,6 +635,7 @@ async def _import_history(ch: RecordingCH, c: dict[str, Any]) -> None:
         "version": 2,
     }
     await instance_import._verify_history(ch, [head, {**head, "version": 1}], retry=True)
+    await instance_import._missing_versions(ch, [head, {**head, "version": 1}])
 
 
 async def _reextract_sessions(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -641,8 +689,7 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     the documents of a namespace whose versions may go, whether it holds a posting, the
     deletes of chunks, their vector copies, postings and retirement rows, the read of
     unfinished mutations, and the read and delete of the turn maps of revisions no longer
-    served; in a namespace with an active legal hold, the documents read without the held
-    ones. The old-tombstone page, without and with the namespaces whose held documents
+    served. The old-tombstone page, without and with the namespaces whose held documents
     stay."""
     from datetime import datetime
 
@@ -658,10 +705,6 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.purgeable_documents(
         ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=written
     )
-    held = held_params(ORG, [NS], owners={})
-    await store.purgeable_documents(
-        ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=written, holds=held
-    )
     await store.holds_postings(ch, ORG, NS)
     await store.delete_chunks(ch, ORG, NS, versions)
     await store.delete_copies(ch, ORG, NS, versions)
@@ -672,6 +715,7 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await discussion_turns.revisions_of(ch, ORG, NS, ["doc://a"])
     await discussion_turns.delete_revisions(ch, ORG, NS, [("doc://a", 2)])
     await document_purge.purge_page(ORG, "loom.document_parses", None, ch=ch)
+    held = held_params(ORG, [NS], owners={})
     await document_purge.purge_page(ORG, "loom.document_parses", None, holds=held, ch=ch)
 
 
@@ -1591,7 +1635,10 @@ def cases() -> list[Case]:
         Case("boot.authority_record", "server.core.pg_profile", _authority_record, {}),
         Case("boot.registry_columns", "server.core.pg_code_repos", _registry_columns, {}),
         Case("cli.export_shadow_probe", "server.cli.instance_export", _export_shadow_probe, {}),
+        Case("cli.export_erasures", "server.cli.instance_export", _export_erasures, {}),
+        Case("cli.absorb_source", "server.cli.instance_absorb", _absorb_source, {}),
         Case("cli.import_history", "server.cli.instance_import", _import_history, {}),
+        Case("cli.activity", "server.cli.instance_activity", _activity, {}),
         Case(
             "cli.export_history",
             "server.cli.instance_export",

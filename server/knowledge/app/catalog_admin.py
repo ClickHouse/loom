@@ -29,7 +29,12 @@ from pydantic_core.core_schema import ErrorType
 from server.auth import authz, machines
 from server.core import ch, governance_journal
 from server.core.ch import sequential_reads
-from server.core.errors import BadConfigError, OverloadedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    BadConfigError,
+    OverloadedError,
+    ValidationError,
+)
 from server.core.listed_names import quoted_name
 from server.core.naming import fits_namespace
 from server.core.read_envelope import Applied
@@ -375,9 +380,7 @@ async def require_cards_fleet(sent: Mapping[str, Any] | None = None) -> None:
 
 async def _require_card_admin(org: str, namespace: str) -> None:
     if not await authz.row_in_scope(org, namespace, Role.ADMIN):
-        raise await authz.scope_refusal(
-            "a namespace administrator sets a source's card", Role.ADMIN, org, namespace
-        )
+        raise AuthInsufficientError("a namespace administrator sets a source's card")
 
 
 @functools.cache
@@ -826,8 +829,12 @@ async def update_card(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
     """`knowledge.source.update` with card fields, of a source of any kind: checked,
-    linted, then written as one row under the namespace's sources lease."""
-    # It imports this module.
+    linted, then written as one row under the namespace's sources lease. The answer shows
+    the card, the contract and the mailboxes; on a request narrowed to an audience it
+    leaves out the item maps, the owner webhook, `card_lint` with its advice and the
+    mailboxes, and shows the contract as to any reader."""
+    # Each imports this module, `source_controls` through `sources`.
+    from server.knowledge.app.source_controls import is_admin
     from server.knowledge.app.sources import card_update_registration, sources_lease
 
     require_card_alone(input)
@@ -837,6 +844,9 @@ async def update_card(
         # Before any read: an agent, or any call not over HTTP, attests nothing.
         document_rules.require_person("mailbox_attestation")
     await _require_card_admin(input.org, input.namespace)
+    # The view a list and an inspect answer this request: an administrator's, and a
+    # reader's on a request narrowed to an audience.
+    admin = await is_admin(input.org, input.namespace)
     if mail:
         # First: the mail migration is later than both migrations the card gate waits for,
         # so a fleet behind either is behind it too, and this refusal says the call stored
@@ -874,9 +884,9 @@ async def update_card(
         # The advice a mode change settles goes, whether or not the rung moved.
         await mode_advice.clear(live, {n: c.rung() if c else None for n, c in modes.items()})
     shown = with_owner(
-        summary_for(_fields(row or stored), admin=True, items=True, advice=advice),
+        summary_for(_fields(row or stored), admin=admin, items=True, advice=advice),
         row or stored,
-        admin=True,
+        admin=admin,
     )
     shown.lifecycle = await lifecycle.card_lifecycle(
         live.namespace, row or stored, reach_of(live.org)
@@ -885,7 +895,7 @@ async def update_card(
     # The contract as it stands after the write, to a call that changed it.
     contract = (
         contract_view.view(
-            live, ctx.detail, contract_choice.card_contract(row or stored), admin=True
+            live, ctx.detail, contract_choice.card_contract(row or stored), admin=admin
         )
         if any(f in sent for f in contract_admin.CONTRACT_FIELDS)
         else None
@@ -894,7 +904,7 @@ async def update_card(
         name=live.name,
         card=shown,
         contract=contract,
-        mailboxes=_mailboxes(ctx.mail),
+        mailboxes=_mailboxes(ctx.mail) if admin else None,
         applied=applied,
         **registration,
     )

@@ -167,6 +167,8 @@ EXEMPT_WRITERS = {
     # `claimed` spends an owner claim, and `set_owner` sets the owner address, of an org
     # placed on the calling cell.
     "server/router/orgs.py": {
+        # `_NO_DELETION`, which `update` and `carry` run.
+        ("", "UPDATE", "loom_router.org_directory"): 1,
         ("_audit", "INSERT INTO", "loom_router.audit"): 1,
         ("create", "INSERT INTO", "loom_router.org_directory"): 1,
         ("create_personal", "INSERT INTO", "loom_router.org_directory"): 1,
@@ -174,7 +176,8 @@ EXEMPT_WRITERS = {
         ("update", "UPDATE", "loom_router.org_directory"): 4,
         ("claimed", "UPDATE", "loom_router.org_directory"): 1,
         ("set_owner", "UPDATE", "loom_router.org_directory"): 1,
-        ("delete", "UPDATE", "loom_router.org_directory"): 1,
+        # A reissue, a start, an immediate first call and a schedule: one runs a call.
+        ("delete", "UPDATE", "loom_router.org_directory"): 4,
         ("deleted", "UPDATE", "loom_router.org_directory"): 1,
         ("deleted", "UPDATE", "loom_router.cells"): 1,
         ("deleted", "DELETE FROM", "loom_router.identity_orgs"): 1,
@@ -312,12 +315,13 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/schema/content_migrate.py": {
         ("set_figure", "ALTER TABLE", "{quote_identifier(name)}"): 1
     },
-    # A content shard's masking and compaction passes, and the delete of the access groups
-    # no row references: each table is one of the shard's own.
+    # A content shard's masking and compaction passes, its space pass, and the delete of
+    # the access groups no row references: each table is one of the shard's own.
     "server/erasure/store/content_passes.py": {
         ("mask_sql", "DELETE FROM", "{table}"): 1,
         ("apply_mask", "ALTER TABLE", "{_table(table, DROPPED)}"): 1,
         ("rewrite_patched", "ALTER TABLE", "{_table(table, PATCHED)}"): 1,
+        ("apply_partition_mask", "ALTER TABLE", "{SPACE_TABLE}"): 1,
     },
     "server/knowledge/store/access_groups.py": {("delete", "DELETE FROM", "{table}"): 1},
     # A decision's move between the stores of its collection: its keyed rows and edges, a
@@ -329,6 +333,12 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/knowledge/store/content_restores.py": {
         ("delete_sql", "DELETE FROM", "{table}"): 1,
         ("copy_sql", "INSERT INTO", "{table}"): 1,
+    },
+    # A namespace's move between content shards: the copy of its rows into the table of
+    # the same name on the target shard's own database.
+    "server/knowledge/store/content_moves.py": {
+        ("copy_sql", "INSERT INTO", "{name}"): 1,
+        ("whole_sql", "INSERT INTO", "{quote_identifier(table)}"): 1,
     },
     # `loom deployment move`: its staging copies and the target's partitions of the copied
     # Loom tables, on the target's own ClickHouse (`create_staging`'s drop is also each
@@ -481,8 +491,12 @@ GENERIC_SQL_EXCLUSIONS = {
         ("run_lightweight_delete", "DELETE FROM", "{table}"): 1,
         ("run_keeper_delete", "ALTER TABLE", "{table}"): 1,
     },
-    # One bounded batch of a deleted org's rows in one Postgres table (PG_ORG_BATCHES).
-    "server/erasure/store/org_scope.py": {("_batch_sql", "DELETE FROM", "{batch.table}"): 2},
+    # One bounded batch of a deleted org's rows in one Postgres table (PG_ORG_BATCHES), and
+    # its content keys in the fixed CONTENT_KEY_TABLES.
+    "server/erasure/store/org_scope.py": {
+        ("_batch_sql", "DELETE FROM", "{batch.table}"): 2,
+        ("delete_content_keys", "DELETE FROM", "{table}"): 1,
+    },
     "server/erasure/store/reclaim.py": {("apply_deleted_mask", "ALTER TABLE", "{table}"): 1},
     "server/erasure/store/retention_recalc.py": {
         ("check_or_submit_recalculation", "ALTER TABLE", "{table}"): 1
@@ -883,11 +897,13 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/knowledge/store/document_drafts.py": {("delete", "DELETE FROM", "{TABLE}"): 1},
     # The held values a document's new revision no longer holds, those a write whose
-    # document row did not land put in, the older versions of a purged value's row, and
-    # the decisions a purge of a document's older versions stores again at its floor.
+    # document row did not land put in, the older versions of a purged value's row, the
+    # decisions a purge of a document's older versions stores again at its floor, and
+    # the rows a document relabelled in place stores again under its new label.
     "server/knowledge/store/held_items.py": {
         ("carry_decisions", "INSERT INTO", "{TABLE}"): 1,
         ("drop_superseded", "DELETE FROM", "{TABLE}"): 1,
+        ("relabel", "INSERT INTO", "{TABLE}"): 1,
         ("restore", "DELETE FROM", "{TABLE}"): 1,
         ("retire_absent", "DELETE FROM", "{TABLE}"): 1,
     },
@@ -1033,6 +1049,10 @@ MIGRATION_WRITERS = {
     # An org's owner address.
     "schemas/router_migrations/015_org_owner_email.sql": {
         ("ALTER TABLE", "loom_router.org_directory"): 1,
+    },
+    # An org's scheduled deletion and its receipt.
+    "schemas/router_migrations/016_org_delete_schedule.sql": {
+        ("ALTER TABLE", "loom_router.org_directory"): 4,
     },
 }
 

@@ -123,6 +123,19 @@ MineUploadsField = Annotated[
         "keeps the stored switch.",
     ),
 ]
+# The host of the org's embedding route a collection, a restricted namespace, a repository
+# or a namespace with a default label consents to, set by namespace.register and
+# collection.settings_set; a field left out keeps the stored host.
+EmbeddingRouteHostField = Annotated[
+    str | None,
+    Field(
+        max_length=253,
+        description="The host of the org's embedding route that may embed this namespace's "
+        "text, given by an admin of the namespace without an org admin's reach, for a "
+        "collection, a restricted namespace, a repository or a namespace with a default "
+        "label; '' withdraws it, null keeps the stored host.",
+    ),
+]
 DownRankFactorField = Annotated[
     float | None,
     Field(
@@ -431,7 +444,8 @@ class NamespaceRegisterInput(BaseModel):
             "`off`, `findings` or `assist`, which calls a model: "
             f"{curator.MODEL_SCOPE}: {curator.ASSIST_SENDS}. "
             "The mode says whether the curator's scheduled pass reads this namespace: "
-            "none does under `off` (a fresh row), a pass under `findings` reports what "
+            "none does under `off`. A shared memory namespace starts in `findings` "
+            "when registered here. A pass under `findings` reports what "
             "`curator.status` reports and calls no model, and a pass under `assist` "
             "also asks a model whether each pending proposal fits the namespace's guide, "
             "and to draft an answer to a question people keep asking, or to an open "
@@ -502,6 +516,8 @@ class NamespaceRegisterInput(BaseModel):
     decision_categories: DecisionCategoriesField = None
     # Written once every replica runs its migration (503 `OVERLOADED` until then).
     mine_uploads: MineUploadsField = None
+    # Written once every replica runs its migration (503 `OVERLOADED` until then).
+    embedding_route_host: EmbeddingRouteHostField = None
     # Changed once every replica runs its migration (503 `OVERLOADED` until then).
     assistant_default_namespaces: AnswerDefaultsField = None
     # The attribution opt-out list's change, previewed then confirmed by `preview_sha256`;
@@ -787,6 +803,9 @@ class NamespaceGetOutput(AudienceEcho):
     decision_categories: list[str] | None = None
     # Whether decisions are mined from its uploads; None when not found.
     mine_uploads: bool | None = None
+    # The host of the org's embedding route its admin consented to; '' for none, None when
+    # not found.
+    embedding_route_host: str | None = None
     # The namespaces an answer here reads when its request names none: whole to an admin
     # of the namespace outside a narrowed audience, else only those the caller reaches;
     # None when not found.
@@ -1415,7 +1434,9 @@ class NamespaceRollbackOutput(BaseModel):
     remove: int
     # Keys with history at as_of but no live row (hard-deleted): left alone.
     skipped_no_head: int = 0
-    # Keys created after as_of that are already tombstoned.
+    # Keys created after as_of that are already tombstoned; of the derived shadow, also a
+    # key whose head the caller reads is a delete over a version then it does not read, or
+    # whose head was written since the call read it.
     skipped_already_gone: int = 0
     # Keys left as they are: a person pinned or verified the memory, and the namespace's
     # `memory_protection` lets only a person's own call change one.

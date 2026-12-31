@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any, TypedDict, cast, get_origin, get_type_hints
 
 from server.code.domain.anchor_rows import FollowRow
-from server.core import governance_journal, label_scope, naming, pg, pg_registry
+from server.core import governance_journal, label_scope, pg, pg_registry
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import naive_utc_now
 from server.core.final_reads import keyed_by_index
@@ -412,10 +412,10 @@ async def path_hint_heads(
     if not candidates or fitting(candidates) != candidates:
         return []
     params: dict[str, Any] = {"org": org, "candidates": candidates}
-    names = await label_scope.where(
+    names = await label_scope.where_stored(
         params,
         org=org,
-        targets={naming.target_of(ns) for ns, _ in candidates},
+        stored=[ns for ns, _ in candidates],
         table="loom.memory",
         requested=False,
     )
@@ -727,11 +727,17 @@ async def served_heads(
 ) -> list[dict[str, Any]]:
     """The served memories at these (namespace, agent, user_id, session_id, memory_key)
     that lie inside the read scope `scope`, in `_SERVED_HEADS`' columns: read by the
-    identity, the table's sort key, a slice of the list at a time."""
+    identity, the table's sort key, a slice of the list at a time, under the request's
+    label scope of the targets of the names they are stored under
+    (`label_scope.where_stored`), the caller's own rows of a set it reads on its own rows
+    alone included and no version an open publication request lets in
+    (`label_scope.without_requested`)."""
     if not idents:
         return []
     params: dict[str, Any] = {"org": org, "idents": sorted(set(idents))}
-    names = await label_scope.where(params, org=org, targets={i[0] for i in idents})
+    names = await label_scope.where_stored(
+        params, org=org, stored=[i[0] for i in idents], table="loom.memory", requested=False
+    )
     return await query_all_sliced(
         ch or _default_client(),
         _SERVED_HEADS + f"WHERE org = {{org:String}} AND {names} "
@@ -1048,12 +1054,16 @@ async def heads_by_identity(
 ) -> list[dict[str, Any]]:
     """The head rows of these memories that lie inside the read scope `scope`, each named
     by its identity without the org and then its memory_id, as `memory_heads` returns
-    them: read by the identity, the table's sort key, and kept only while it still holds
-    that memory_id."""
+    them: read by the identity, the table's sort key, under the request's label scope of
+    the targets of the names they are stored under (`label_scope.where_stored`, the
+    caller's own rows of a set it reads on its own rows alone included, no version an open
+    publication request lets in), and kept only while it still holds that memory_id."""
     if not memories:
         return []
     params: dict[str, Any] = {"org": org, "memories": sorted(set(memories))}
-    names = await label_scope.where(params, org=org, targets={m[0] for m in memories})
+    names = await label_scope.where_stored(
+        params, org=org, stored=[m[0] for m in memories], table="loom.memory", requested=False
+    )
     return await query_all_sliced(
         ch or _default_client(),
         _HEADS + f"WHERE org = {{org:String}} AND {names} "
@@ -1140,17 +1150,20 @@ async def stale_of_served(
     return await (ch or _default_client()).query_all(
         f"""
         SELECT l.memory_key AS memory_key, toString(l.memory_id) AS memory_id,
+               m.agent AS agent, m.user_id AS user_id, m.session_id AS session_id,
+               m.version AS version, m.namespace AS stored_namespace,
                l.code_namespace AS code_namespace,
                l.path AS path, l.qualified_name AS qualified_name, l.state AS state,
                l.changed_since AS changed_since, l.checked_at AS checked_at,
                uniqExact(l.memory_id) OVER () AS total
         FROM (
-            SELECT memory_id, memory_key, code_namespace, path, qualified_name, state,
+            SELECT memory_id, memory_key, namespace, agent, user_id, session_id,
+                   code_namespace, path, qualified_name, state,
                    changed_since, checked_at, changed_at, inputs_hash
             {_LIVE} AND {narrow} AND code_namespace IN {{readable:Array(String)}}
         ) AS l
         INNER JOIN (
-            SELECT memory_id,
+            SELECT memory_id, memory_key, namespace, agent, user_id, session_id, version,
                    {inputs_hash_sql("toString(content_sha256)", "files", cns_now, "user_id")}
                    AS inputs_now,
                    greatest(ifNull(confirmed_at, toDateTime(0)),
@@ -1160,7 +1173,9 @@ async def stale_of_served(
             WHERE org = {{org:String}} AND {names}
               AND memory_id IN (SELECT memory_id FROM {TABLE} WHERE {narrow})
               AND tombstoned_at IS NULL AND status IN ('active', 'conflicted')
-        ) AS m ON m.memory_id = l.memory_id
+        ) AS m ON m.memory_id = l.memory_id AND m.memory_key = l.memory_key
+            AND m.namespace = l.namespace AND m.agent = l.agent
+            AND m.user_id = l.user_id AND m.session_id = l.session_id
         WHERE l.inputs_hash = m.inputs_now
           AND (l.state NOT IN {{stale:Array(String)}}
                OR if(l.changed_at > toDateTime(0), l.changed_at, l.checked_at) > m.cleared_until)

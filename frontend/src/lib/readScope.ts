@@ -22,7 +22,10 @@ export function endUserToken(jwt: string | null | undefined): boolean {
  *  what the server answers. Null for a missing or unparseable token. */
 export function tokenReadScope(jwt: string | null | undefined): TokenReadScope | null {
   const json = tokenPayload(jwt);
-  if (!json) return null;
+  return json ? readScopeFromClaims(json) : null;
+}
+
+export function readScopeFromClaims(json: Record<string, unknown>): TokenReadScope {
   // Trimmed, as the server reads it: a blank pin pins nothing.
   const pinned = typeof json.read_user_id === "string" ? json.read_user_id.trim() : "";
   const readScope =

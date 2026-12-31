@@ -14,13 +14,16 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 from server.auth import authz
+from server.core import label_scope, naming
 from server.core.background import bounded_gather
+from server.core.ch import caller_shaped
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.error_summary import error_summary
@@ -53,6 +56,9 @@ if TYPE_CHECKING:
     from server.memory.app.stewardship import Attention
 
 STALE_SINCE = "stale_since"
+# How a stale list past the caller-shaped ceilings its page and filter run under
+# (`stale_shaped`) is narrowed.
+STALE_NARROW = "fewer namespaces, a repo or cause filter, a uri_prefix"
 # Namespaces whose stewardship is derived at once, each holding up to two statements, so a
 # `mine` list over many namespaces keeps the process's ClickHouse slots for other requests.
 ATTENTION_CONCURRENCY = 8  # not a setting: bounds this read's concurrent statements
@@ -144,15 +150,15 @@ class Selection:
     def active(self) -> bool:
         return self.stale or self.mine is not None
 
-    def exclude(self, org: str, namespaces: Sequence[str], withheld: Term) -> Term:
+    async def exclude(self, org: str, namespaces: Sequence[str], withheld: Term) -> Term:
         """The `exclude` of the list read: the withheld copies, and the documents with an
-        open mark, those the caller is responsible for and those the draft and protection
-        filters keep, when asked."""
-        opened = (
-            document_marks.open_documents_term(org, namespaces, self.repo_id, self.cause)
-            if self.stale
-            else None
-        )
+        open mark the caller may read (`document_marks.open_documents_term`), those the
+        caller is responsible for and those the draft and protection filters keep, when
+        asked."""
+        opened = None
+        if self.stale:
+            scope = await label_scope.scope(org, namespaces)
+            opened = document_marks.open_documents_term(org, scope, self.repo_id, self.cause)
         return both(withheld, opened, self.rests_on, self._mine_term(), self.drafts, self.protected)
 
     async def documents_term(
@@ -276,12 +282,15 @@ async def _mine(org: str, attention: Mapping[str, Attention | None]) -> frozense
     from server.memory.app import stewardship
 
     spellings = await stewardship.caller_spellings(org)
+    # An item of a namespace names its document under either name; the list's label
+    # condition decides which one it serves.
     return frozenset(
-        (ns, item.target_key)
+        (name, item.target_key)
         for ns, derived in attention.items()
         if derived is not None
         for item in derived.items
         if item.target_kind == "document" and stewardship.is_mine(item, spellings)
+        for name in (ns, naming.shadow_of(ns))
     )
 
 
@@ -299,17 +308,19 @@ async def stale_since_page(
 ) -> tuple[list[Key], str | None]:
     """The addresses of a page of the stale list, the oldest open mark first, and the
     cursor past them, bound to `scope` (the list's cursor scope)."""
-    keys = await document_marks.stale_page(
-        input.org,
-        namespaces,
-        repo_id=selection.repo_id,
-        cause=selection.cause,
-        after=after or document_marks.STALE_START,
-        limit=input.limit + 1,
-        uri_prefixes=input.uri_prefix,
-        uri_contains=input.uri_contains,
-        documents_term=await selection.documents_term(input, namespaces, withheld),
-    )
+    documents_term = await selection.documents_term(input, namespaces, withheld)
+    with stale_shaped():
+        keys = await document_marks.stale_page(
+            input.org,
+            namespaces,
+            repo_id=selection.repo_id,
+            cause=selection.cause,
+            after=after or document_marks.STALE_START,
+            limit=input.limit + 1,
+            uri_prefixes=input.uri_prefix,
+            uri_contains=input.uri_contains,
+            documents_term=documents_term,
+        )
     page = keys[: input.limit]
     last = page[-1] if page and len(keys) > input.limit else None
     cursor = None
@@ -317,6 +328,14 @@ async def stale_since_page(
         extra = json.dumps([int(last.sorts_last), last.namespace, last.source_uri])
         cursor = encode_bound_cursor(scope, last.since, extra)
     return [(k.namespace, k.source_uri) for k in page], cursor
+
+
+def stale_shaped() -> AbstractContextManager[None]:
+    """The block a stale list's page or filter statement runs in: under the caller-shaped
+    ceilings (`ch.caller_shaped`), since each reads every open mark of the namespaces'
+    readable shadows with its episode, hidden ones included, so an open set too large
+    fails the list, saying how to narrow it, rather than answering otherwise."""
+    return caller_shaped(narrow=STALE_NARROW)
 
 
 def in_order(rows: Iterable[DocumentListRow], addresses: Sequence[Key]) -> list[DocumentListRow]:
@@ -447,8 +466,10 @@ def _mode(row: DocumentOwnerRow, owner: TextOwner, rules: Mapping[str, ReviewRul
     """How the caller changes `row`'s text: the verdict its write would get at the
     address `row` is listed at, judged as every read path judges it (`reader_verdict`)."""
     reader = ReaderDoc(row["namespace"], row["source_uri"], owner.kind, row["protected_by"])
+    # A document stored in a shadow is written under its target's rules.
+    target = naming.target_of(reader.namespace)
     verdict = document_rules.reader_verdict(
-        reader, rules.get(reader.namespace, NO_RULES), actor=document_rules.review_actor()
+        reader, rules.get(target, NO_RULES), actor=document_rules.review_actor()
     )
     return mark_notes.write_mode(owner, verdict)
 
@@ -457,8 +478,9 @@ def _stewards(
     stewards: Mapping[str, Mapping[str, tuple[str, str]] | None], key: Key
 ) -> tuple[str | None, str | None]:
     """The steward and the account that should act on the document at `key`: '' for a
-    document no item names; None when its namespace's items were not read."""
-    by_uri = stewards.get(key[0])
+    document no item names; None when its namespace's items were not read. A document
+    stored in a derived shadow is named by an item of its target."""
+    by_uri = stewards.get(naming.target_of(key[0]))
     if by_uri is None:
         return None, None
     return by_uri.get(key[1], ("", ""))
@@ -532,13 +554,15 @@ async def _page_attention(
     org: str, rows: Sequence[DocumentListRow], selection: Selection
 ) -> Mapping[str, Attention | None]:
     """The items under stewardship of the rows' namespaces: `mine`'s, read before the
-    rows; for a stale list, derived now for the namespaces on the page alone; none on
+    rows; for a stale list, derived now for the namespaces on the page alone, a row
+    stored in a derived shadow under its target, which files the items of both; none on
     another list."""
     if selection.attention is not None:
         return selection.attention
     if not selection.stale:
         return {}
-    return await _attention(org, sorted({r["namespace"] for r in rows}), listed=False)
+    targets = sorted({naming.target_of(r["namespace"]) for r in rows})
+    return await _attention(org, targets, listed=False)
 
 
 def _selection_repos(selection: Selection) -> set[str]:

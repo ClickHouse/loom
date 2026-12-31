@@ -32,14 +32,13 @@ from tests.integration._cell_each_fleet import (
     _keys,
     _provision,
     child,
-    private_file,
-    tls_pair,
 )
 from tests.integration._eventually import wait_until
 from tests.integration._pg_database import create_database, drop_database
 from tests.integration._ports import free_port
 from tests.integration._resources import ch_client_from_env, ch_target, unique_org
 from tests.integration._spawn import ROOT, loom_server
+from tests.integration._tls_pair import private_file, tls_pair
 
 
 def _observe_births(monkeypatch, prefix):
@@ -496,6 +495,16 @@ def _fresh_node(case, name, public_port):
     return node
 
 
+def _allowed_tables(ch):
+    """The options that name the PostgreSQL-engine tables of the databases beside the cell's,
+    as an operator does for the other deployments of a shared ClickHouse server."""
+    rows = ch.query(
+        "SELECT database || '.' || name FROM system.tables "
+        "WHERE engine = 'PostgreSQL' AND database != currentDatabase() ORDER BY 1"
+    ).result_rows
+    return [option for (table,) in rows for option in ("--ch-allow-object", table)]
+
+
 def _prove_normal_cycle(case):
     first, later = list(case.nodes.values())
     router_env = {
@@ -563,6 +572,7 @@ def _prove_normal_cycle(case):
                 case.router,
                 "--ch-allow-user",
                 ch_target()["username"],
+                *_allowed_tables(first["ch"]),
             ],
             _operator(first, case.router, case.operator),
         )

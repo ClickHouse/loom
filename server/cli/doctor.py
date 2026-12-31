@@ -2165,9 +2165,12 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
     # 4d. The SQL surface's grants in Postgres, read through ClickHouse (Postgres only).
     if settings_ok and ch_ok:
         checks += _sql_surface_checks()
-    # 4e. The content warehouses' backups (Postgres only).
+    # 4e. The content warehouses' backups, deleted orgs' warehouses and the orgs due for
+    # dedicated shards (Postgres only).
     if settings_ok:
-        checks += _content_backups_checks()
+        checks += (
+            _content_backups_checks() + _deleted_org_warehouse_checks() + _content_capacity_checks()
+        )
 
     # 5. LLM provider resolution: what extraction runs on and
     # what decided it; WARN when the provider was inferred (or named) but its
@@ -2211,7 +2214,8 @@ def _sql_surface_checks() -> list[tuple[str, str, str]]:
         return [("sql_surface", WARN, f"not checked: {_read_failure(e, _SQL_SURFACE_READ_S)}")]
 
 
-_CONTENT_BACKUPS_READ_S = 60.0  # not a setting: a bound on one diagnostic read, not on serving
+# Not a setting: a bound on one content shard diagnostic's reads, not on serving.
+_CONTENT_READ_S = 60.0
 
 
 def _content_backups_checks() -> list[tuple[str, str, str]]:
@@ -2219,32 +2223,75 @@ def _content_backups_checks() -> list[tuple[str, str, str]]:
     warehouse from a window of restorable backups (`content_backups.findings`): what the
     boot refuses, a Cloud configuration that falls short and a shard with no recent
     complete backup; nothing under ClickHouse-only."""
-    import asyncio
-
     from server.core import pg
 
     if not pg.enabled():
         return []
     from server.knowledge.app import content_backups
 
+    passed = "every content warehouse holds a backup window"
+    return _findings_line("content_backups", content_backups.findings, passed)
+
+
+def _deleted_org_warehouse_checks() -> list[tuple[str, str, str]]:
+    """Under the Postgres authority, the `deleted_org_warehouses` line: each service of a
+    deleted org's dedicated warehouses that still answers once their backups expired, to
+    delete (`org_delete_content.findings`). A line of its own: a failed read here leaves
+    the `content_backups` line's findings standing. Nothing under ClickHouse-only."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.erasure.app import org_delete_content
+
+    passed = "no deleted org's warehouse is left to delete"
+    return _findings_line("deleted_org_warehouses", org_delete_content.findings, passed)
+
+
+def _findings_line(
+    line: str, findings: Callable[[], Awaitable[list[tuple[str, str]]]], passed: str
+) -> list[tuple[str, str, str]]:
+    """Doctor line `line` from `findings`' (grade, text) pairs, read within
+    `_CONTENT_READ_S`: a WARN when the read fails, `passed` when it finds nothing."""
+    import asyncio
+
+    from server.core import ch, pg
+
     async def go() -> list[tuple[str, str]]:
         try:
-            return await content_backups.findings()
+            return await findings()
         finally:
-            # No pool keyed by this loop stays behind once it closes.
+            # No pool or shard client keyed by this loop stays behind once it closes.
+            await ch.disconnect_content_shard_clients()
             await pg.close_pool()
 
     try:
-        found = asyncio.run(asyncio.wait_for(go(), timeout=_CONTENT_BACKUPS_READ_S))
+        found = asyncio.run(asyncio.wait_for(go(), timeout=_CONTENT_READ_S))
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-        why = _read_failure(e, _CONTENT_BACKUPS_READ_S)
-        return [("content_backups", WARN, f"not checked: {why}")]
+        return [(line, WARN, f"not checked: {_read_failure(e, _CONTENT_READ_S)}")]
     if not found:
-        return [("content_backups", PASS, "every content warehouse holds a backup window")]
-    return [
-        ("content_backups", FAIL if grade == content_backups.FAIL else WARN, text)
-        for grade, text in found
-    ]
+        return [(line, PASS, passed)]
+    return [(line, FAIL if grade == FAIL else WARN, text) for grade, text in found]
+
+
+def _content_capacity_checks() -> list[tuple[str, str, str]]:
+    """Under the Postgres authority, the `content_capacity` line: each org whose chunks
+    pass a tenth of a content shard's while it holds chunks on pooled shards and has no
+    dedicated shard, which takes them, the pooled shards or an org's dedicated ones when
+    no shard of the set that placement draws from is under its target size, the shards
+    that placement leaves out for totals more than an hour behind, and the shards that did
+    not answer (`content_capacity.findings`); nothing under ClickHouse-only."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.knowledge.app import content_capacity
+
+    passed = (
+        f"every org past {content_capacity.dedicated_chunks()} chunks has dedicated shards, "
+        "and new namespaces have a shard under its target size to start on"
+    )
+    return _findings_line("content_capacity", content_capacity.findings, passed)
 
 
 def _stray_org_checks(budget_s: float) -> list[tuple[str, str, str]]:

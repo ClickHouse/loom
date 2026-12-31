@@ -131,7 +131,7 @@ export interface NamespaceAuditResult {
   skipped: string[];
   // The rules that ran and were skipped; absent from a server one release older.
   coverage?: { rules_run: string[]; rules_skipped: string[]; complete: boolean };
-  // No critical finding.
+  // No critical finding, and every rule that could find one ran (`coverage`).
   healthy: boolean;
   criticals: number;
   warnings: number;
@@ -257,6 +257,20 @@ export interface ConsolidationRunRow {
 
 // ===== Namespace flags =====
 
+export type MaintenanceAction = "episodic" | "preference" | "direct" | "reject_preferences" | "pin" | "rotate";
+
+export interface MaintenanceRule {
+  mode: "paused" | "preview" | "apply";
+  key_prefix: string;
+  actions: MaintenanceAction[];
+  max_changes: number;
+  expiry_days: number;
+  pin_sessions: number;
+  pin_days: number;
+  pin_cap: number;
+  convert_days: number;
+}
+
 export interface TeamPromotion {
   key_prefix: string;
   topic: string;
@@ -270,6 +284,7 @@ export interface TeamPromotion {
  *  proposal. Publication needs a separate opt-in. */
 export interface ProposalPolicy {
   promotion?: TeamPromotion | null;
+  maintenance?: MaintenanceRule | null;
   mode: "manual" | "auto";
   min_passes: number;
   max_fails: number;
@@ -1431,8 +1446,8 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   code_rows_stripped?: number | null;
   /** The upstream ids the preview matched, each as its hash. */
   matched_ids?: { kind: string; id_sha256: string; step: string }[] | null;
-  /** One line per mirror the request named; `count` and `derived` for a platform admin
-   *  only, who also gets a line for each mirror it did not name that counts a derived row. */
+  /** One line per mirror the request named; `count` and `derived` with auth off only, which
+   *  also gets a line for each mirror it did not name that counts a derived row. */
   mirror_lines?: SpeakerReceiptMirror[] | null;
   /** The source kinds whose upstream system keeps its own original. */
   upstream_holders?: string[] | null;
@@ -2015,7 +2030,8 @@ export interface CostSummary {
   total_estimated_cost_usd?: number | null;
   // True when a measure read has a unit price: each estimated cost is an estimate at those prices.
   estimated?: boolean;
-  // The first day the query log holds in the window; compute before it is not counted.
+  // The first day whose compute is counted: the query log holds none before it, and for a
+  // caller who is not an org admin the org's ledger retention allows none before it.
   compute_from?: string | null;
   // The request fields the server did not apply: `measures` from a server a release behind.
   ignored_args?: string[] | null;

@@ -79,7 +79,7 @@ from server.core import (
 )
 from server.core.ch_errors import is_throw_if_refusal, retry_may_pass
 from server.core.content_directory import WRITER_LEASE
-from server.core.errors import LoomServerError
+from server.core.errors import BackendUnavailableError, LoomServerError
 from server.knowledge.app import (
     content_quotas,
     content_vectors,
@@ -112,6 +112,7 @@ from server.knowledge.store import access_groups as group_store
 from server.knowledge.store import (
     batch_logs,
     content_metering,
+    content_moves,
     shard_holds,
     shard_writes,
     source_keys,
@@ -549,17 +550,24 @@ async def shut_down() -> None:
 
 
 async def take_for_operation(
-    org: str, namespace: str, bucket: int, *, entry: content_directory.Entry | None = None
+    org: str,
+    namespace: str,
+    bucket: int,
+    *,
+    entry: content_directory.Entry | None = None,
+    waited: bool = False,
 ) -> leases.RowLease:
     """The lease of bucket `bucket` for an operation that needs the namespace's writers
     stopped (a move, a restore, a bucket-count change, a namespace erasure): handed over by
     each live holder the row names, asked once each, or taken once the row expired or was
     released. Either way the operation then waits what is left of the wait the row's take
-    owes (`hand_over`, `take_wait_s`). Cancelled inside that wait, it stops renewing the
-    lease and lets the row go as a failed take does (`_let_go`). WriterStarting when it got
-    neither within twice the TTL plus the send bound. The operation hands it back with
-    `hand_back`. `entry` is the namespace's row as the operation read it, which a restore
-    that already set it `restoring` passes; without it the row is read for a write."""
+    owes (`hand_over`, `take_wait_s`), unless it has `waited` out every writer of the
+    namespace already, as an org deletion past its stop wait has. Cancelled inside that
+    wait, it stops renewing the lease and lets the row go as a failed take does
+    (`_let_go`). WriterStarting when it got neither within twice the TTL plus the send
+    bound. The operation hands it back with `hand_back`. `entry` is the namespace's row as
+    the operation read it, which a restore that already set it `restoring` passes; without
+    it the row is read for a write."""
     w = _writers
     if entry is None:
         entry = await content_directory.read_for_write(org, namespace)
@@ -583,6 +591,8 @@ async def take_for_operation(
                 lease.token, wait_s = handed
                 lease.renewal_landed(time.monotonic())
         if wait_s is not None:
+            if waited:
+                wait_s = 0.0
             key = (org, namespace, bucket)
             w.operations[key] = lease
             _start_renewer()
@@ -615,15 +625,16 @@ async def operation_leases(
     buckets: Iterable[int],
     *,
     entry: content_directory.Entry | None = None,
+    waited: bool = False,
 ) -> AsyncIterator[list[leases.RowLease]]:
     """The leases of `buckets` of `namespace`, in their order, all taken at once for an
-    operation (`take_for_operation`, which takes `entry`), so it waits for its slowest take
-    alone, and handed back when the block ends. Every take ends before any failure is
-    raised, so each lease taken is handed back."""
+    operation (`take_for_operation`, which takes `entry` and `waited`), so it waits for its
+    slowest take alone, and handed back when the block ends. Every take ends before any
+    failure is raised, so each lease taken is handed back."""
     taken: list[int] = []
 
     async def take_one(bucket: int) -> leases.RowLease:
-        lease = await take_for_operation(org, namespace, bucket, entry=entry)
+        lease = await take_for_operation(org, namespace, bucket, entry=entry, waited=waited)
         taken.append(bucket)
         return lease
 
@@ -1857,6 +1868,8 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
         # The markers go first: a masking delete that could take a restored version's rows
         # then reads its marker or its head.
         await shard_writes.insert(shard, "pass_sets", built.restoring)
+        # Before the namespace's own rows: a step that fails there runs again whole.
+        await _send_to_source_copies(b, rows.get("held_keys", []), rows["heads"] if erasure else [])
         await _send_before_heads(shard, built)
         try:
             # A batch of returned vectors or carries alone has no head: nothing is sent.
@@ -1926,14 +1939,69 @@ async def _insert_heads(
 ) -> bool:
     """Insert `heads` under the namespace's placement guard, and return whether the guard
     refused them. No head row lands once the namespace is dropping or moving away."""
+    return await _insert_guarded(b, shard, "heads", heads, erasure=erasure)
+
+
+async def _insert_guarded(
+    b: Bucket,
+    shard: ch.ContentShardClient,
+    table: str,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    erasure: bool,
+) -> bool:
+    """Insert `rows` of `table` under the namespace's placement guard
+    (`content_placement.head_guard`), and return whether the guard refused them."""
     try:
         with ch.insert_guard(content_placement.head_guard(b.entry, erasure=erasure)):
-            await shard_writes.insert(shard, "heads", heads)
+            await shard_writes.insert(shard, table, rows)
     except Exception as e:
         if is_throw_if_refusal(e, content_placement.GUARD_MESSAGE):
             return True
         raise
     return False
+
+
+async def _send_to_source_copies(
+    b: Bucket, held: Sequence[Mapping[str, Any]], heads: Sequence[Mapping[str, Any]]
+) -> None:
+    """A legal hold's kept keys (`held_keys`) and an erasure step's heads on the source copy
+    of the namespace's flipped move too, until its drop, ahead of the namespace's own: a
+    namespace erasure under a hold and the hold rule after it run on both copies, as every
+    erasure step does (docs/architecture/content-shards.md#moving-a-namespace). Only a
+    hold's step carries `held_keys` rows, and a write that has neither reads no move. A
+    copy whose guard refuses them because its drop began is left
+    (`refuse_unless_drop_began`). Any other failure fails the batch before its rows land on
+    the namespace's shard, so the step runs again on both copies; a second kept key or
+    `erased` head on the source copy changes nothing."""
+    if not held and not heads:
+        return
+    e = b.entry
+    for shard_id in await content_moves.draining(e.org, e.namespace, e.ns_id):
+        source = await content_directory.writer_client(shard_id)
+        # The `or` sends no heads to a copy that refused the kept keys.
+        if await _insert_guarded(b, source, "held_keys", held, erasure=True) or (
+            await _insert_guarded(b, source, "heads", heads, erasure=True)
+        ):
+            await refuse_unless_drop_began(source, e, shard_id)
+
+
+async def refuse_unless_drop_began(
+    source: ch.ContentShardClient, entry: content_directory.Entry, shard_id: int
+) -> None:
+    """Raise BackendUnavailableError unless the source copy of `entry`'s flipped move on
+    `shard_id`, behind `source`, reads `dropping` or `dropped`, as the masking pass then
+    drops it whole. Called once that copy's guard refused a step's rows: a refusal before
+    its drop means a flip cut short left it without its `draining` row, and the move runs
+    again first."""
+    found = (await content_placement.rows(source, entry.org_id, [entry.ns_id])).get(entry.ns_id)
+    if found is None or found.state not in ("dropping", "dropped"):
+        raise BackendUnavailableError(
+            f"the source copy of a moved namespace on shard {shard_id} refused a step's "
+            "rows: its move runs again first",
+            reason="namespace_moved",
+            retry_after_s=5,
+        )
 
 
 async def _recheck(b: Bucket) -> None:

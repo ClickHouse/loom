@@ -189,7 +189,9 @@ def unnoted() -> Iterator[None]:
     """Note no row written inside: the versions a keyed write or delete leaves behind that
     its caller is not answered about, under the other name or hidden from it. No audit row
     of the request names them, so none takes their labels, and a caller's own row of a
-    plain key is listed as it would be with no such version."""
+    plain key is listed as it would be with no such version. A read wraps its judging of
+    rows it serves none of too, such as the heads of the ingestions a search at a past
+    time finds under another embedding model (`past_time._left_out`)."""
     token = _unnoted.set(True)
     try:
         yield
@@ -268,16 +270,24 @@ def stored_subject(org: str, namespace: str, subject: Any) -> Any:
         subject = {k: v for k, v in subject.items() if k != _RESOURCE}
     if FIELD in subject:
         return subject if subject[FIELD] else {k: v for k, v in subject.items() if k != FIELD}
+    mine = noted_labels(org, namespace, subject)
+    return {**subject, FIELD: mine} if mine else subject
+
+
+def noted_labels(org: str, namespace: str, subject: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The labels the current request noted (`note`) of the rows of `namespace`'s target in
+    `org` that `subject` names by a value, once each: what `stored_subject` gives a subject
+    that sets no `FIELD`, for one that sets it with labels of its own besides."""
     noted = request_work.row_labels()
     if not noted:
-        return subject
+        return []
     target = naming.target_of(namespace)
     mine: list[dict[str, Any]] = []
     for value in sorted(_named(subject, set())):
         for label in noted.get((org, target, value), ()):
             if label not in mine:
                 mine.append(label)
-    return {**subject, FIELD: mine} if mine else subject
+    return mine
 
 
 class _Entries(NamedTuple):

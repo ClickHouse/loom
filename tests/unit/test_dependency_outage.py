@@ -2071,6 +2071,50 @@ def test_a_namespace_s_pdf_behind_its_held_word_files_runs_while_the_hold_renews
     assert len(queue.reads) == 1 + 4 * 4, "each pass reads the queue once"
 
 
+@pytest.mark.parametrize("held", ["route", "unread"])
+def test_an_org_s_embedding_route_hold_leaves_its_job_pending_uncharged(
+    held: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ingest job whose embedding call its org's route held, or that met the routes
+    unread, goes back to pending until the route's wait ends, its attempt given back.
+    Nothing holds the process's shared embedder, which every org's jobs read."""
+    from server.core.datetimes import utc_now
+    from server.core.errors import EmbeddingRouteHeld
+    from server.knowledge.app import ingest_run
+    from server.llm import customer
+    from server.settings import settings
+
+    saved: list[dict[str, Any]] = []
+
+    async def save(job: dict[str, Any], **fields: Any) -> dict[str, Any]:
+        saved.append(fields)
+        return {**job, **fields}
+
+    async def retired(job: dict[str, Any]) -> None:
+        return None
+
+    monkeypatch.setattr(ingest_run, "_save", save)
+    monkeypatch.setattr(ingest_run, "_retire_unpublished", retired)
+    if held == "route":
+        failed: Exception = EmbeddingRouteHeld("the org's embedding route is held", hold_s=45)
+        wait_s = 45.0
+    else:
+        failed = customer.SwitchUnread("the org embedding routes could not be read")
+        wait_s = settings.model_calls_policy_refresh_seconds
+    job = {"ingestion_id": "j1", "format": "markdown", "transcript_sha256": "", "attempts": 2}
+    before = utc_now()
+    assert asyncio.run(ingest_run._after_failure(job, failed)) == "pending"
+    fields = saved[-1]
+    assert (fields["state"], fields["error_code"], fields["attempts"]) == (
+        "pending",
+        "dependency_hold",
+        1,
+    )
+    waited = (fields["next_attempt_at"].replace(tzinfo=UTC) - before).total_seconds()
+    assert wait_s - 1 <= waited <= wait_s + 5
+    assert dependency_holds.held_shared() is None
+
+
 def test_an_extractor_service_s_outage_holds_the_jobs_routed_to_it_alone(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

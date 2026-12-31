@@ -6,13 +6,17 @@ for other rows too: the deep pass of memory.ask and `bodies="source"` read links
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
+from server.core import label_scope, naming
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search.sql import _read_scope_where
 from server.memory.domain.search_sql import agent_filter
 from server.memory.domain.search_types import hit_row_key, names_row
 from server.memory.store.sql import probationary_sql
+
+# The table the terms read, whose rows name their writer (`fill_terms`).
+MEMORIES: Final = "loom.memory"
 
 
 class MemoryTerm(NamedTuple):
@@ -70,12 +74,7 @@ def memory_terms(
                 agentless.add(name)
             case name:
                 rows.add(name)
-    asked: list[str] = []
-    if cited or agentless:
-        asked = _read_scope_where(search_input, params, alias="")
-        if agent := agent_filter(search_input.agent):
-            params["agent"] = agent
-            asked.append("agent = {agent:String}")
+    asked = asked_filters(search_input, params) if cited or agentless else []
     by_key: list[MemoryTerm] = []
     by_id: list[MemoryTerm] = []
     if rows:
@@ -104,21 +103,77 @@ def memory_terms(
     return by_key, by_id, cited
 
 
+def asked_filters(search_input: MemorySearchInput, params: dict[str, Any]) -> list[str]:
+    """The search's own agent, user and session filters on `loom.memory`, which bind a read
+    of a memory a hit does not name by its own identity and key."""
+    asked = _read_scope_where(search_input, params, alias="")
+    if agent := agent_filter(search_input.agent):
+        params["agent"] = agent
+        asked.append("agent = {agent:String}")
+    return asked
+
+
+def copy_source_term(
+    copies: Sequence[tuple[str, str]], search_input: MemorySearchInput, params: dict[str, Any]
+) -> MemoryTerm:
+    """The memory of the row each served `loom.shared` copy (`copies`, as `(namespace,
+    memory_key)`) was promoted from: the row its newest version's first `promoted_from`
+    entry names (`domain.promotion_source`), in the copy's own namespace, read like a cited
+    memory under the search's own filters (`asked_filters`), and the memory of that row's
+    newest version while that version is live (`memories_sql`'s `live`): no search serves
+    a row whose newest version there is a tombstone, as a delete or a revision under a
+    label leaves it, and a later live version serves it again, a restored memory or, after
+    a set, the new one. A copy whose newest version is deleted, or whose entry is missing
+    or names another organization or namespace, names none, and one promoted again after
+    a demote names its source again. The term's `name` is the memory's namespace alone,
+    since the entry names the row exactly."""
+    params["copies"] = sorted(set(copies))
+    source = """(namespace, agent, user_id, session_id, memory_key) IN (
+                        SELECT namespace, entry[3], entry[4], entry[5],
+                               arrayStringConcat(arraySlice(entry, 6), '/')
+                        FROM (
+                            SELECT namespace,
+                                   splitByChar('/', argMax(promoted_from, version)[1]) AS entry,
+                                   argMax(tombstoned_at IS NOT NULL, version) AS deleted
+                            FROM loom.shared
+                            WHERE org = {org:String}
+                              AND (namespace, memory_key) IN {copies:Array(Tuple(String, String))}
+                            GROUP BY namespace, memory_key
+                        )
+                        WHERE NOT deleted AND length(entry) >= 6
+                          AND entry[1] = {org:String} AND entry[2] = namespace
+                          AND arrayStringConcat(arraySlice(entry, 6), '/') != ''
+                    )"""
+    where = " AND ".join([source, *asked_filters(search_input, params)])
+    return MemoryTerm(where, _BY_IDENTITY, "[namespace]")
+
+
 def memories_sql(
-    terms: Sequence[MemoryTerm], in_scope: str, *, named: bool = False, held: bool = False
+    terms: Sequence[MemoryTerm],
+    in_scope: str,
+    *,
+    named: bool = False,
+    held: bool = False,
+    live: bool = False,
 ) -> str:
     """The key and newest id (`mid`) of each memory `terms` read, whose newest version the
     request's label condition admits, inside a narrowed read's predicates (`in_scope`);
-    `named` adds the memory's `name`, and `held` whether that version is an `external` row
-    no attestation covers (`probationary_sql`)."""
+    `named` adds the memory's `name`, `held` whether that version is an `external` row no
+    attestation covers (`probationary_sql`), and `live` keeps a memory only while that
+    version is not a tombstone, which a delete and a revision under a label leave under
+    the name, whatever tombstones earlier versions carry. The statement is filled by
+    `fill_terms`."""
     probation = f", argMax({probationary_sql()}, version) AS held" if held else ""
+    newest = "/*newest_label*//*newest_writer*/"
+    # argMax skips NULLs: take it over the flag, or a restored row reads deleted.
+    alive = " AND argMax(tombstoned_at IS NOT NULL, version) = 0" if live else ""
     return " UNION ALL ".join(
         f"""
-                    SELECT memory_key, argMax(memory_id, version) AS mid{more}/*newest_label*/
-                    FROM loom.memory
+                    SELECT memory_key, argMax(memory_id, version) AS mid{more}{newest}
+                    FROM {MEMORIES}
                     WHERE org = {{org:String}} AND /*key*/ AND {term.where}{in_scope}
                     GROUP BY {term.one_memory}
-                    HAVING /*label*/"""
+                    HAVING /*label*/{alive}"""
         for term in terms
         for more in [(f", {term.name} AS name" if named else "") + probation]
     )
@@ -134,3 +189,42 @@ def links_of(terms: Sequence[MemoryTerm], in_scope: str, *, held: bool = False) 
                 SELECT memory_key, mid FROM ({memories_sql(terms, in_scope, held=held)}
                 ){only}
               )"""
+
+
+def terms_names(scope: label_scope.LabelScope) -> list[str]:
+    """The names a read of the terms under `scope` reads memories of, as `fill_terms`
+    renders its condition (`label_scope.read_names`): the targets, and each shadow whose
+    sets the request reads, on any row or on the rows the reader wrote alone."""
+    return label_scope.read_names(label_scope.without_requested(scope), table=MEMORIES)
+
+
+def fill_terms(sql: str, scope: label_scope.LabelScope, params: dict[str, Any]) -> str:
+    """`sql`, built of the terms, with the request's label condition under `scope` filled
+    on `MEMORIES`, whose rows name their writer: a shadow's set the request reads on the
+    reader's own rows alone (`LabelScope.own_only`) admits a memory whose newest version the
+    reader wrote, as the search legs that serve such a row admit it, by the writer
+    `/*newest_writer*/` selects. The condition admits no version an open publication
+    request lets in (`label_scope.without_requested`): no search serves one, and a read
+    that tests the condition once it has grouped a memory's versions cannot name it."""
+    return label_scope.fill(sql, label_scope.without_requested(scope), params, table=MEMORIES)
+
+
+def link_names(name: str) -> list[str]:
+    """The names a memory's links, or a link's turn, stored beside `name` can be stored
+    in: `name` itself first, and for a derived shadow its target, whose rows every reader
+    of the shadow reads; a target reaches no name of its shadow. A memory id is one
+    logical row across a target and its shadow, so a memory captured unlabelled and then
+    revised under a label holds its next version in the shadow under the same id, while
+    the links and turns of its earlier versions stay in the target. A capture no per-item
+    read attributes that restates a key whose live version is labelled stores the fact
+    and its link in the shadow and its turns in the target. The target's links are
+    followed by the ids of the memories read under `name`, never by identity, so another
+    row of the target with the same key opens none."""
+    target = naming.target_of(name)
+    return [name] if target == name else [name, target]
+
+
+def link_turns(namespace: str, evidence_id: str) -> list[tuple[str, str]]:
+    """Where the turn a link stored under `namespace` names can be stored, as
+    `(namespace, evidence_id)`, the link's own name first (`link_names`)."""
+    return [(name, evidence_id) for name in link_names(namespace)]

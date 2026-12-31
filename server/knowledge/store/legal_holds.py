@@ -9,10 +9,10 @@ reads a deleting path asks (`active_rows`, `active_count`, `active_namespaces`,
 every caller (`ch.decision_reads`). A statement that carries the held-documents term in
 its own text is a decision statement at sequential consistency where a purge or a hold
 release picks its rows by it (`held_originals` here, and in the modules that send them
-`retired_purge.purgeable_documents`, `document_purge.purge_page`,
-`document_removals.free_deferred` and `hold_waits.free_waiting_rows`) or a hold update or
-release counts what it lets run by it (`would_run_counts` and `would_run_erasures` here),
-and keeps the scope of the path that sends it where it fills an answer."""
+`document_purge.purge_page`, `document_removals.free_deferred` and
+`hold_waits.free_waiting_rows`) or a hold update or release counts what it lets run by it
+(`would_run_counts` and `would_run_erasures` here), and keeps the scope of the path that
+sends it where it fills an answer."""
 
 from __future__ import annotations
 
@@ -153,6 +153,18 @@ async def active_count(org: str, namespace: str, *, ch: _CHClient | None = None)
             params={"org": org, "ns": namespace},
         )
         return int(row["n"]) if row else 0
+
+
+async def active_in_org(
+    org: str, limit: int, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The namespace and number of each active hold of `org`, by namespace and number, at
+    most `limit`."""
+    return await _ch(ch).query_all(
+        f"SELECT namespace, hold_no FROM {TABLE} FINAL WHERE org = {{org:String}} "
+        "AND state = 'active' ORDER BY namespace, hold_no LIMIT {lim:UInt32}",
+        params={"org": org, "lim": limit},
+    )
 
 
 async def active_namespaces(

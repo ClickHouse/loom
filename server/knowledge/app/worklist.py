@@ -403,7 +403,9 @@ async def accountable_people_needed(
             ref=bot,
             revision=None,
             state="accountable_person_inactive",
-            label=group[:LABEL_CHARS],
+            # Whole: no other field of the entry names the group, and a bot's entries on
+            # one source differ in it alone.
+            label=group,
             waiting_since=to_naive_utc(since),
         )
         for source, bot, group, since in rows[:limit]
@@ -726,7 +728,9 @@ async def masked_for_request(org: str, namespace: str, entries: list[Entry]) -> 
     """`entries` with the texts of each stale section masked for the request under its
     document (`field_masking.mask_texts`), as an outline of the document masks a
     heading: the label that spells headings, and of each open draft the change note and
-    the section addresses it clears. Each is a whole value but a label that fills
+    the section addresses it clears. Each is read as a text that spells cleaned
+    headings, the change note with the addresses listed beside it, so a value inside a
+    longer word reads MASKED with that word. Each is a whole value but a label that fills
     LABEL_CHARS: that one may end inside a value, so it is masked as a text cut at its
     end, in a values read of its own. It runs in each call, after the kind's read: one
     read of the kind answers the calls of every caller, and the field classes a request
@@ -739,9 +743,11 @@ async def masked_for_request(org: str, namespace: str, entries: list[Entry]) -> 
     labels, whole = [_cut_label(e) for e in stale], [_whole_texts(e) for e in stale]
     try:
         labels = await field_masking.mask_texts(
-            org, list(zip(keys, labels, strict=True)), "outline", cut=Cut.END
+            org, list(zip(keys, labels, strict=True)), "outline", cut=Cut.END, cleaned=True
         )
-        whole = await field_masking.mask_texts(org, list(zip(keys, whole, strict=True)), "outline")
+        whole = await field_masking.mask_texts(
+            org, list(zip(keys, whole, strict=True)), "outline", cleaned=True
+        )
     except field_masking.FieldClassesUnavailable as unread:
         degradations.partial("namespace.worklist", "field_classes_unread", unread)
         labels, whole = ([[MASKED] * len(texts) for texts in part] for part in (labels, whole))

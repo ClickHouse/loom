@@ -16,6 +16,7 @@ from typing import Any, TypedDict, cast
 from server.core import ch_params, ch_writes, label_scope
 from server.core.datetimes import naive_utc_now_ms
 from server.core.key_range import after_key_params, after_key_sql, key_range_where
+from server.core.naming import shadow_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain import document_links as rules
 from server.knowledge.domain.decision_links import DECISIONS_MAX
@@ -247,26 +248,48 @@ async def replaced(
     return {(e["target_namespace"], e["target_uri"]) for e in edges}
 
 
-_REPLACED_TARGETS_SQL = f"""
+# S5's edges: the live replaces edges naming a document of the names a list reads, from
+# the reverse table's (org, target_namespace) range.
+_REPLACED_RANGE = f"""
+    FROM {TARGETS_TABLE}
+    WHERE org = {{replaced_org:String}} AND target_namespace IN {{replaced_ns:Array(String)}}
+      AND kind = 'replaces' AND tombstoned_at IS NULL"""
+# A declaring document outside the names a list's scope judges that no label hides from a
+# reader of its namespace: a plain document that carries no removal entry. A shadow's
+# document, or one that carries a removal, the list's scope cannot judge.
+_PLAIN_ELSEWHERE = (
+    "(NOT has({replaced_targets:Array(String)}, namespace)"
+    f" AND NOT {shadow_name_sql()} AND empty(reach_removed))"
+)
+
+
+def replaced_targets_sql(params: dict[str, Any], org: str, scope: label_scope.LabelScope) -> str:
+    """S5: ' AND …' keeping the documents of `org` under the names `scope` reads (its
+    targets and their readable shadows, `label_scope.read_names`) that no live replaces
+    edge names by the name they are stored under, as `naming` matches a replacer. Only an
+    edge whose declaring document no label hides from the caller counts: one `scope`'s
+    condition admits, or one of another namespace that `_PLAIN_ELSEWHERE` keeps, which
+    counts whatever the caller's grant there, as a get names such a replacer
+    `readable: false`. Keys come from the reverse table's (org, target_namespace) range,
+    decided on this table's newest versions; the declaring documents are read at the
+    addresses of that range. The replacer's liveness is not joined (a live edge implies a
+    live replacer). It binds the org and names it reads, so it needs no parameter of the
+    statement it is nested in."""
+    params["replaced_org"], params["replaced_ns"] = org, label_scope.read_names(scope)
+    params["replaced_targets"] = list(scope.targets or ())
+    admitted = label_scope.namespaces_sql(scope, params, prefix="rp")
+    return f"""
     AND (namespace, source_uri) NOT IN (
         SELECT target_namespace, target_uri FROM {TABLE} FINAL
         WHERE org = {{replaced_org:String}} AND kind = 'replaces'
           AND target_namespace IN {{replaced_ns:Array(String)}} AND tombstoned_at IS NULL
           AND (org, namespace, source_uri, kind, edge_id) IN (
-              SELECT org, namespace, source_uri, kind, edge_id FROM {TARGETS_TABLE}
+              SELECT org, namespace, source_uri, kind, edge_id {_REPLACED_RANGE})
+          AND (namespace, source_uri) IN (
+              SELECT namespace, source_uri FROM loom.documents FINAL
               WHERE org = {{replaced_org:String}}
-                AND target_namespace IN {{replaced_ns:Array(String)}}
-                AND kind = 'replaces' AND tombstoned_at IS NULL))"""
-
-
-def replaced_targets_sql(params: dict[str, Any], org: str, namespaces: Sequence[str]) -> str:
-    """S5: ' AND …' keeping the documents of `org`'s `namespaces` that no live replaces
-    edge names. Keys come from the reverse table's (org, target_namespace) range, decided
-    on this table's newest versions; the replacer's liveness is not joined (a live edge
-    implies a live replacer). It binds the org and namespaces it reads, so it needs no
-    parameter of the statement it is nested in."""
-    params["replaced_org"], params["replaced_ns"] = org, list(namespaces)
-    return _REPLACED_TARGETS_SQL
+                AND (namespace, source_uri) IN (SELECT namespace, source_uri {_REPLACED_RANGE})
+                AND ({admitted} OR {_PLAIN_ELSEWHERE})))"""
 
 
 def resting_term(org: str, namespace: str, key: str) -> Callable[[dict[str, Any]], str]:
@@ -560,7 +583,9 @@ async def gone_sources(
     whose source was deleted or is gone (a scrubbed edge reads gone), after `after`
     (source_uri, edge id as text) in that order, at most `limit`. The order and the cursor
     both compare the id as text. A live document the request may not read
-    (`label_scope`) has none."""
+    (`label_scope`) has none: an edge is matched to its document by namespace and address,
+    so a document the request reads under the target or its shadow lends none of its
+    liveness to the edges of a hidden one at the same address."""
     one = " AND source_uri = {uri:String}" if source_uri else ""
     since = (
         f" AND {after_key_sql(('source_uri', 'toString(edge_id)'), ('String', 'String'))}"
@@ -580,10 +605,10 @@ async def gone_sources(
         WHERE org = {{org:String}} AND {label_scope.key_sql(scope, params)}
           AND kind = 'derived_from'
           AND (state IN ('deleted', 'gone') OR target_key = 0) AND tombstoned_at IS NULL
-          AND source_uri IN (SELECT source_uri FROM loom.documents FINAL
-                             WHERE org = {{org:String}}
-                               AND {label_scope.namespaces_sql(scope, params)}{one}
-                               AND superseded_at IS NULL){one}{since}
+          AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents FINAL
+                                          WHERE org = {{org:String}}
+                                            AND {label_scope.namespaces_sql(scope, params)}{one}
+                                            AND superseded_at IS NULL){one}{since}
         ORDER BY source_uri, toString(edge_id)
         LIMIT {{limit:UInt32}}
         """,

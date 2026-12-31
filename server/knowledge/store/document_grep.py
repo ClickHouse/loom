@@ -167,7 +167,7 @@ async def grep_texts(
         "org": org,
         "keys": sorted({(k.namespace, k.source_uri) for k in keys}),
     }
-    names = await label_scope.where(params, org=org, targets={k.namespace for k in keys})
+    names = await label_scope.where_stored(params, org=org, stored=[k.namespace for k in keys])
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT namespace, source_uri, revision, content

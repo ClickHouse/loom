@@ -458,7 +458,7 @@ async def test_a_label_rule_decides_no_removal_on_an_unread_switch(
         target="col-docs", namespace="col-hr", incarnation=0, rule="public"
     )
     with pytest.raises(namespace_labels.LabelStateUnavailable, match="public grants are on"):
-        await namespace_labels._scope(reader, ORG, None, (removal,))
+        await namespace_labels._scope(reader, ORG, None, namespace_labels._Removals((removal,)))
 
 
 async def test_a_gather_closes_the_reads_it_never_started() -> None:
@@ -687,9 +687,16 @@ def test_only_an_org_admin_of_the_org_reads_or_sets_it() -> None:
         roles=(Role.ADMIN,),
         is_service_account=False,
     )
+    operator = AuthInfo(
+        subject="ops@acme.example",
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
     for op in ops_public_grants.OPERATIONS:
         assert (op.required_role, op.skip_namespace_authz) == (Role.ORG_ADMIN, True)
-        for caller in (other, lead):
+        for caller in (other, lead, operator):
             with pytest.raises(PermissionError):
                 asyncio.run(check_authorized(caller, op.required_role, ORG, None))
     assert ops_public_grants.org_set_public_grants.audit is True
@@ -702,9 +709,9 @@ async def test_turning_it_on_takes_the_org_wide_view_and_off_any_org_admin(
     serves every public grant of the org (making one takes the org-wide view), or cannot
     turn them off."""
     wide = {"value": False}
-    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: wide["value"])
+    monkeypatch.setattr(authz, "org_reach", lambda auth, org: wide["value"])
     _as("ops@acme.example", Role.ORG_ADMIN)
-    with pytest.raises(AuthInsufficientError, match="org admin signed in themselves"):
+    with pytest.raises(AuthInsufficientError, match="org admin of it signed in themselves"):
         await _set(True)
     assert switches.rows == []
     off = await _set(False, "audit")
@@ -714,15 +721,15 @@ async def test_turning_it_on_takes_the_org_wide_view_and_off_any_org_admin(
     assert [r["enabled"] for r in switches.rows] == [0, 1]
 
 
-async def test_an_operator_from_another_org_is_recorded_as_the_platform_s(
+async def test_a_platform_admin_of_the_org_never_turns_it_on(
     switches: _Switches, signed_out: None
 ) -> None:
-    """Fails when a platform admin of another org who sets the switch is recorded under
-    their bare subject, which could name a member of this org (`subject_in`)."""
-    _as("ops@vendor.example", Role.PLATFORM_ADMIN, org="vendor")
-    out = await _set(True, "partner handbook")
-    (row,) = switches.rows
-    assert row["updated_by"] == out.updated_by == "platform:ops@vendor.example"
+    """Fails when platform_admin, the operations role, turns an org's public grants on: it
+    holds no org admin authority (`authz.org_reach`), even on a token of the org."""
+    _as("ops@acme.example", Role.PLATFORM_ADMIN)
+    with pytest.raises(AuthInsufficientError, match="org admin of it signed in themselves"):
+        await _set(True, "partner handbook")
+    assert switches.rows == []
 
 
 @pytest.mark.parametrize("org", ["", "-", "*", " acme"])

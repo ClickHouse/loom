@@ -18,7 +18,14 @@ from typing import Any, Final, Literal, NamedTuple, TypedDict
 from fastapi import HTTPException
 
 from server.auth.context import current_auth
-from server.core import audit_label, label_scope, per_item_scope, pg, usage_counters
+from server.core import (
+    audit_label,
+    label_scope,
+    per_item_scope,
+    pg,
+    request_work,
+    usage_counters,
+)
 from server.core.background import gather_or_cancel
 from server.core.ch import caller_shaped, get_client
 from server.core.cursor_envelope import filters_digest
@@ -29,6 +36,7 @@ from server.core.errors import ValidationError
 from server.core.logging_config import log_value
 from server.core.past_time import Instants
 from server.core.per_item_scope import OwnKept
+from server.core.principals import subject_in
 from server.core.read_envelope import Applied, Coverage, continues
 from server.core.secrets_at_rest import open_sealed, seal_handle
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
@@ -86,6 +94,7 @@ from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.instruction_lines import parse_marker, uuid_prefix
+from server.memory.domain.labels import column
 from server.memory.domain.provenance import fenced_class
 from server.memory.store.rows import MemoryRow as MemoryRow
 from server.memory.store.sql import own_kept_read, user_sql
@@ -320,23 +329,33 @@ _INSTRUCTION_STATES: dict[str, tuple[str, ...]] = {
 async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
     """The id filters `instruction_state`, `marker`, `applies` and `kept_only` ask for, or
     None when no memory is in the asked state, so the list reads nothing in loom.memory. The
-    state is gated by the per-replica cache the entries' refs read behind, so the two agree,
-    and an org that never synced pays no refs read. The marker and a scope need no read: a
-    marker in an open rules PR has no ref yet, so the list matches it against loom.memory
-    itself. `applies="ended"` reads which sessions and branches of the namespace ended
-    first, and `kept_only` the person's kept label sets the request reads
+    state read covers the namespace and its derived shadow, never the org: a memory it finds
+    marks the org as holding refs in the per-replica cache the entries' refs read behind
+    (`instruction_hide.note_org_has_refs`), so the two agree at once. It reads refs whatever
+    the request's label scope serves, so it does not gate a list whose reads note in its
+    answer what the request's scope leaves out or asks for (`_notes_left_out`): an empty
+    full read answers it, the same with or without a ref of a row the scope hides. The
+    marker and a scope need no read: a marker in an open rules PR has no ref yet, so the
+    list matches it against loom.memory itself. Under `instruction_state` the answer
+    withholds its store parts (`request_work.withhold_store_parts`): whether the list reads
+    loom.memory, and what its subquery reads, depend on refs of rows it does not serve.
+    `applies="ended"` reads which sessions and branches of the namespace ended first, and
+    `kept_only` the person's kept label sets the request reads
     (`kept_count.kept_list_sets`), raising where the list would be short."""
     from server.memory.app import instruction_hide, kept_count
     from server.memory.store import instructions as refs_store
 
     ref_states = None
     if input.instruction_state:
+        # The rows the state matches, and whether the state read below spares the list's
+        # read, depend on refs of rows the caller is not served.
+        request_work.withhold_store_parts()
         ref_states = list(_INSTRUCTION_STATES[input.instruction_state])
-        if not (
-            await instruction_hide.org_has_refs_cached(input.org)
-            and await refs_store.any_memory_in_state(input.org, input.namespace, ref_states)
-        ):
-            return None
+        if not _notes_left_out(input):
+            if not await refs_store.any_memory_in_state(input.org, input.namespace, ref_states):
+                return None
+            # The entries' refs read behind this cache: they agree with the state read.
+            instruction_hide.note_org_has_refs(input.org)
     id_prefix = uuid_prefix(parse_marker(input.marker)[0]) if input.marker else ""
     ended_lineages: list[str] = []
     merged: list[tuple[str, str, datetime]] = []
@@ -361,13 +380,16 @@ async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
 
 
 async def _instruction_refs(
-    input: MemoryListInput, sha256_by_id: dict[str, str]
-) -> dict[str, list[InstructionRef]]:
-    """The listed memories' instruction-file refs, keyed by memory id: one read per page,
-    and none in an org that never synced an instruction file."""
-    from server.memory.app.instructions import instruction_refs_by_id
+    input: MemoryListInput, sha256_by_key: dict[tuple[str, str], str]
+) -> dict[tuple[str, str], list[InstructionRef]]:
+    """The listed memories' instruction-file refs, keyed by the name each row is stored
+    under, a derived shadow's included, and its memory id (`_row_ref`), each read under
+    the name it is stored under and the other name of the namespace when a move left its
+    version there (`instruction_refs_by_key`): one read per page, and none in an org that
+    never synced an instruction file."""
+    from server.memory.app.instructions import instruction_refs_by_key
 
-    return await instruction_refs_by_id(input.org, input.namespace, sha256_by_id, op="memory.list")
+    return await instruction_refs_by_key(input.org, sha256_by_key, op="memory.list")
 
 
 async def _hidden_under_prefix(
@@ -609,9 +631,7 @@ async def _handle_memory_list(
     note_served_rows(rows)
     if _wants_usage(keep):
         rows = await memory_repo.overlay_usage_totals_many(rows)
-    refs = await _instruction_refs(
-        input, {str(r.memory_id): _trust.row_content_sha256(r) for r in rows}
-    )
+    refs = await _instruction_refs(input, {_row_ref(r): _trust.row_content_sha256(r) for r in rows})
     total, today = await _counts_noting_left_out(
         input, identity, tag_filter, _served, scope, mark, ids, decision_filter
     )
@@ -667,7 +687,7 @@ async def _handle_memory_list(
                 # A short secret's hash can be guessed; a high row's comes with the value.
                 content_sha256="" if r.sensitivity == "high" else _trust.row_content_sha256(r),
                 char_limit=r.char_limit,
-                instruction_refs=refs.get(str(r.memory_id), []),
+                instruction_refs=refs.get(_row_ref(r), []),
                 fact_scope_label=person_label(input.org, r.tags, r.actor),
             )
             for r, mirrored, (pv, pcut) in (
@@ -695,7 +715,8 @@ async def _handle_memory_list(
 async def _page_trust(input: MemoryListInput, pairs: list[tuple[_MemoryListEntry, Any]]) -> None:
     """Set the trust fields of a page's entries (`apply_page_trust`), with no check flags
     on a per-item decision: a list reads no quoted document, so none of its words is known
-    said in the item it governs from (`decision_mirror.withhold_words`)."""
+    said in the item it governs from (`decision_mirror.withhold_words`). A 'high' decision,
+    listed without its value, takes no people and no check flag there."""
     await apply_page_trust(input.org, pairs, want=wanted_trust_fields(input.fields))
     for entry, _row in pairs:
         if entry.access:
@@ -1019,9 +1040,11 @@ class _ListPage(NamedTuple):
 
 
 def _row_ref(row: Any) -> tuple[str, str]:
-    """A listed row's store and id: a kept per-item decision a widening moved into the
-    namespace keeps its id there while its copy in the mirror waits for its purge."""
-    return str(row.namespace), str(row.memory_id)
+    """A listed row's store and id, a recency row's or a score row's (which selects the
+    name it is stored under): a kept per-item decision a widening moved into the namespace
+    keeps its id there while its copy in the mirror waits for its purge, and a key moved
+    between the namespace and its derived shadow keeps its id under both."""
+    return str(column(row, "namespace")), str(column(row, "memory_id"))
 
 
 async def _list_page(input: MemoryListInput, rows: list[Any], leg: _Leg | None) -> _ListPage:
@@ -1063,6 +1086,15 @@ def _fold(
 # How a recency list of the present takes its namespace's per-item decisions
 # (`_per_item_mode`).
 _PerItemMode = Literal["fold", "ask", "count"]
+
+
+def _notes_left_out(input: MemoryListInput) -> bool:
+    """Whether a list's reads note in its answer what the request's scope leaves out or asks
+    for (`applied`, its left-out count): under a scope that counts, or for a recency list
+    that folds in or asks for the per-item decisions (`_per_item_mode`)."""
+    if per_item_scope.current().counts:
+        return True
+    return input.sort_by != "score" and _per_item_mode(input) is not None
 
 
 def _per_item_mode(input: MemoryListInput) -> _PerItemMode | None:
@@ -1108,7 +1140,8 @@ async def _per_item_leg(
     namespace without them. None for a list of no mode, and for one that does not fold
     in a namespace with no live mirror read through its items. A list that folds none in
     never fails on the leg: a failed read leaves its count unstated
-    (`per_item_scope.note_uncounted`)."""
+    (`per_item_scope.note_uncounted`), as does a copy its check could not confirm now
+    (`decision_mirror.read_leg`)."""
     if mode is None:
         return None
     if mode == "fold":
@@ -1259,7 +1292,9 @@ def _mirror_scope(input: MemoryListInput) -> tuple[str, str, str]:
     cursors of the build before it, and they read its own."""
     auth = current_auth()
     chosen = input.model_dump(mode="json", exclude=set(_UNBOUND_FIELDS), exclude_defaults=True)
-    return ("memory.list mirror", auth.subject if auth else "", filters_digest(chosen))
+    # The caller as the org spells it: in another org an operator is `platform:<subject>`.
+    caller = subject_in(auth, input.org) if auth else ""
+    return ("memory.list mirror", caller, filters_digest(chosen))
 
 
 def _mirror_cursor(input: MemoryListInput, position: int) -> str:
@@ -1440,7 +1475,7 @@ async def _list_by_score(
     score_total = int(_total_row["n"]) if _total_row else 0
     await _note_score_left_out(input, params, score_total, where_under)
     refs = await _instruction_refs(
-        input, {str(r["memory_id"]): _trust.selected_row_sha256(r) for r in rows_dict}
+        input, {_row_ref(r): _trust.selected_row_sha256(r) for r in rows_dict}
     )
     return MemoryListOutput(
         total=score_total,
@@ -1510,18 +1545,17 @@ async def _note_score_left_out(
 async def _score_entries(
     input: MemoryListInput,
     rows: list[dict[str, Any]],
-    refs: dict[str, list[InstructionRef]],
+    refs: dict[tuple[str, str], list[InstructionRef]],
     *,
     code_states: bool,
 ) -> list[_MemoryListEntry]:
     """The score list's entries, each with its label (`labels.view_of`), a decision's with
-    its trust fields and, with `code_states`, each with the state of the code it is
+    its trust fields, without its people and check flags when it is 'high'
+    (`apply_page_trust`), and, with `code_states`, each with the state of the code it is
     linked to."""
     lapses: labels.Lapses = {}
     entries = [
-        _score_entry(
-            r, refs.get(str(r["memory_id"]), []), await labels.view_of(input.org, r, lapses)
-        )
+        _score_entry(r, refs.get(_row_ref(r), []), await labels.view_of(input.org, r, lapses))
         for r in rows
     ]
     pairs = list(zip(entries, rows, strict=True))
@@ -1540,10 +1574,13 @@ async def _counted_page(input: MemoryListInput, rows: list[dict[str, Any]]) -> l
 
     if pg.enabled():
         return await memory_repo.served_rows_counted(rows)
-    totals = await memory_repo.usage_totals_by_id(
-        input.org, input.namespace, [str(r["memory_id"]) for r in rows], ch=get_client()
+    totals = await memory_repo.usage_totals_of_rows(
+        input.org, [(str(r["namespace"]), str(r["memory_id"])) for r in rows], ch=get_client()
     )
-    return [{**r, **usage_counters.raised(r, totals.get(str(r["memory_id"])))} for r in rows]
+    return [
+        {**r, **usage_counters.raised(r, totals.get((str(r["namespace"]), str(r["memory_id"]))))}
+        for r in rows
+    ]
 
 
 def _within_quotas(
@@ -1701,7 +1738,9 @@ async def handle_memory_aggregate(
     }
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=input.org, targets=[input.namespace]),
+        await label_scope.where(
+            params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
+        ),
         "agent = {agent:String}",
         "user_id = {uid:String}",
         "tombstoned_at IS NULL",

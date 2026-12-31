@@ -62,7 +62,7 @@ def world(monkeypatch):
         phases.append("prepare")
         return plan
 
-    async def ordinary(*args):
+    async def ordinary(*args, **kwargs):
         phases.append("ordinary")
         return None
 
@@ -119,9 +119,16 @@ async def test_ordinary_outline_wins_as_a_complete_copy(world, monkeypatch):
         source_uri=input.source_uri,
         title="Ordinary title",
         source_class="asserted",
+        superseded_at=None,
+        version=1,
     )
     row = SimpleNamespace(
-        chunk_idx=0, content="Ordinary section.", chunk_metadata="{}", hidden=0, hidden_reason=""
+        namespace="team",
+        chunk_idx=0,
+        content="Ordinary section.",
+        chunk_metadata="{}",
+        hidden=0,
+        hidden_reason="",
     )
     monkeypatch.setattr(chunk_store, "list_for_doc", AsyncMock(return_value=[row]))
     monkeypatch.setattr(app.pg_serving, "keep_served", AsyncMock(return_value=([row], 0)))

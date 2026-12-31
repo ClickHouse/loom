@@ -25,7 +25,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
-from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -259,6 +259,15 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
         inside = row is not None and row_in_read_scope(scope, row.user_id, row.session_id)
         return row if namespace == out.holder and memory_id == _MID and inside else None
 
+    async def _heads(
+        _org: str, namespace: str, memory_ids: Sequence[str], **_: Any
+    ) -> dict[str, MemoryRow]:
+        # The shared head a review reads by id (`live_head_by_id` with `shared`).
+        row = out.held
+        if row is None or namespace != out.holder or _MID not in memory_ids:
+            return {}
+        return {_MID: row}
+
     async def _source(*_a: Any, **_k: Any) -> None:
         out.reached.append("source read")
 
@@ -343,6 +352,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     )
     monkeypatch.setattr(memory_repo, "namespaces_of_id", _holders)
     monkeypatch.setattr(memory_repo, "get_by_id", _head)
+    monkeypatch.setattr(memory_repo, "heads_by_ids", _heads)
     monkeypatch.setattr(memory_repo, "get_by_key", _source)
     monkeypatch.setattr(memory_repo, "find_history_target", _version)
     monkeypatch.setattr(past_time_store, "namespaces_of_id", _no_history)
@@ -357,7 +367,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     )
     monkeypatch.setattr(decision_review, "review_fleet_ready", _ready)
     monkeypatch.setattr(decision_review, "review_lease", _lease)
-    monkeypatch.setattr(decision_review, "_review", reaches("write", reviewed))
+    monkeypatch.setattr(decision_review, "_review", reaches("write", (reviewed, "writer")))
     monkeypatch.setattr(blacklist_app.blacklist_repo, "find_active_pattern", _pattern)
     monkeypatch.setattr(blacklist_app.blacklist_repo, "tombstone_pattern", reaches("write"))
     monkeypatch.setattr(blacklist_app, "_bump_version", reaches("version marker"))
@@ -367,7 +377,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     # A served `blacklist.add` or `blacklist.sweep` writes its op audit row.
     monkeypatch.setattr("server.observability.audit.emit_unawaited", _nothing)
     monkeypatch.setattr(erasure_handlers.erasure_ledger, "fetch_request_status", _erasure)
-    monkeypatch.setattr(erasure_handlers, "_scope_for_reader", _scope_shown)
+    monkeypatch.setattr(erasure_handlers, "shown_scope", _scope_shown)
     monkeypatch.setattr(erasure_handlers, "_hold_fields", _no_holds)
     monkeypatch.setattr(erasure_handlers, "_sources_left", reaches("sources", ([], False)))
     monkeypatch.setattr("server.memory.app.read_receipts.note_row", _served_row)
@@ -811,7 +821,7 @@ def test_the_leaves_read_the_agent_and_user_the_calls_row_is_filed_under(
     op, body = _by_id(served, monkeypatch, "memory.get_by_id")
     served.held = _held_row(user_id="u1")  # the pinned user's own row
     _is_refusal(served.send(transport, op, {**body, "agent": "bot"}), op, transport)
-    (leaf,) = rules.leaves
+    (leaf,) = rules.pins()
     assert (leaf["p_org"], leaf["p_ns"], leaf["p_agent"], leaf["p_user"]) == ("o", "n", "bot", "u1")
     (decision,) = rules.decisions
     assert (decision["agent"], decision["user_id"], decision["session_id"]) == ("bot", "u1", "-")
@@ -836,7 +846,7 @@ def test_a_leaf_resolves_the_arguments_the_call_by_id_sent(
 
     over("memory_id", "forbid")
     _is_refusal(served.send(transport, op, body), op, transport)
-    (leaf,) = rules.leaves
+    (leaf,) = rules.pins()
     assert (leaf["p_ak0"], leaf["p_av0"]) == ("memory_id", _MID)
     over("memory_key", "require")
     answer = served.send(transport, op, body)

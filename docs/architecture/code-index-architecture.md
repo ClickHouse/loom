@@ -590,6 +590,19 @@ local digest. A writer that omits the column leaves it empty, so a reader
 requires matching revisions. A reader that ignores the column can withhold
 the optional declarations on a revision mismatch.
 
+`code.files` can link a nested Python caller whose body shares its enclosing
+function's chunk. The call site identifies the nested declaration by path,
+revision, qualified name, symbol ID and line. Both qualified names must be
+unique among the file's listed declarations. Definitions with the same
+signature can share a stored ID. A link records a call inside the listed
+span. It cannot tell which definition the module uses later. A call site
+outside that span with the same caller ID can disqualify the link.
+
+A single chunk tagged with the enclosing function must match its path,
+revision, scope and full span. The lookup checks both tags for conflicts
+within the same read budget. A call site gives no target path, so the target
+always needs its own tag.
+
 A call edge keeps its line key for adjacency. For ordinary calls the parser records
 one `site_ranges` entry per distinct call expression in that row, including nested
 calls. The same holds for a call the resolver declined. Each entry is a half-open
@@ -1099,14 +1112,32 @@ tombstoned. A round reads the live contract rows of those files, one statement p
 round, whose files reconcile no contract fact, reads only the latter. A file that is not
 parsed again goes through `tombstone_file` in `code/app/index/ingest.py`: one deleted at the
 head, the old path of a rename (git reports a rename as a delete and an add), one the
-denylist now refuses, and one whose new content no parser reads. It tombstones every live
-contract row of the path before the file row. Unlike the caller-guard and declined-site
-steps, that step is not best effort: a row left live names a caller at a path that no longer
-exists, so a failed read or insert fails the delete, and the next pass deletes the file
-again. Each flush of a batched round writes a table's rows in one INSERT, in the order its
-buffer first took them, so a failed INSERT can drop a path's contract tombstones while its
-file-row tombstone lands; the reconcile then finds a refused path, or one no parser reads,
-missing, and the backfill's ingest retires what is left.
+denylist now refuses, one whose new content no parser reads, and one grown past
+`code_ingest_max_file_bytes`, whose file row is then rewritten with the reason instead of
+tombstoned. It tombstones every live test facet and contract row of the path before the file
+row. Unlike the caller-guard and declined-site steps, that step is not best effort: a row
+left live names a test or a caller for content the path no longer holds, so a failed read or
+insert fails the delete, and the next pass deletes the file again. Each flush of a batched
+round writes a table's rows in one INSERT, in the order its buffer first took them. The
+commit pass does not prefetch a deleted path or an oversize blob, which the reconcile, the
+first index and the backfill record outside any round, so each read `tombstone_file` makes
+of them first writes the rows the round holds for the path, and their test facet and
+contract tombstones land before the file row is buffered. A refused path, or one no parser
+reads, is prefetched, so a failed INSERT can drop its test facet or contract tombstones
+while its file-row tombstone lands.
+
+A step that logs its own failure and goes on, such as the caller-guard tombstones or one
+file's ingest in a round, also swallows a flush it started, and that flush can hold rows of
+any file of the round. So the commit pass, a first-index slice, a shipped batch and a
+dependents batch call `RoundReads.check_landed` once the round's last flush is done, and a
+dropped INSERT fails the round as a failed write outside such a step does: the commit pass
+resumes at the round, a first-index slice keeps its cursor, a shipped batch waits or fails
+before it writes its file-row tombstones, and a dependents batch raises before its caller
+settles its paths, which stay queued, owed or in a slice that keeps its cursor. The
+reconcile heal and the backfill read `RoundReads.unwritten` instead: a heal counts the round
+as an error and the backfill stops at it. A refused path, or one no parser reads, whose
+file-row tombstone landed is then found missing by the reconcile, and the backfill's ingest
+retires what is left.
 
 The table is sorted `(org, namespace, facet_kind, name, path, ordinal)`, so a match by
 key is a primary-key range. The reads by path (`code/store/index/contracts.py`, 100
@@ -2226,7 +2257,8 @@ so one spelling names the same scope in both ops.
   file, the generated files after that one. Outlines and units are
   built from the rows in a worker thread, as the plan and the exact pass are. A file
   larger than `code_ingest_max_file_bytes`, and any past 8 MB, is never read whole: the
-  read stops at the first blob past that cap, so the plan gives such a file its outline.
+  read stops at the first blob past that cap, so the plan gives such a file its outline when
+  it has declarations, and leaves it out as `unreadable` when it has none.
   A notebook is not read either: its lines in the index are those of its code cells, not
   of its bytes. Nor is a generated file the index declares without its text
   (`bundle.declared_only`): its row has no chunks, yet has declarations and at least the
@@ -2793,7 +2825,16 @@ a symbol lookup.
 
 A question asks for tests when it holds a test word (`test`, `pytest`, `fixture`,
 `ci`), and for documentation when it holds a documentation word (`docs`, `changelog`,
-`tutorial`). Test intent turns off the test-path penalty, the generated-file penalty, the fan-in
+`tutorial`). In a short report, CI can name the setting of the failure.
+An opening label such as `[CI crash]` or an observation such as
+"Uploads retry locally but stop in CI. Which delay does the client use?"
+leaves the source preference in place. A question that mentions CI again,
+names a job or step, or asks for tests still lifts the test-path penalty.
+The ranking can change without a separate read for package entries or for
+caller counts in a file preview. Both lookups still count the CI mention.
+The SDKs and the plugins apply the same distinction to the pointers they show.
+
+Test intent turns off the test-path penalty, the generated-file penalty, the fan-in
 prior, the kind prior and per-file saturation, and lets the definition leg return a definition on a
 test path; documentation intent turns off the prose penalty. A
 question with more lexemes than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` is an issue body,

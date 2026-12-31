@@ -1,15 +1,16 @@
 """Permission evidence from a resumable feed (docs/architecture/document-sources.md
 #permission-feeds): the evidence rule over a table of cases and a feed source's recheck age;
 the plan reads feed rows only under the Postgres authority and fails closed when it cannot;
-the drain moves its row only past pages the writer acknowledged; Drive's change list as a
-feed, with inline permissions, a per-file list the store refuses failing closed for its file
-alone and noted, a per-file read with no answer leaving the page for the next turn at any
-age, and a 5xx leaving it while the feed is drained within half its bound, and past that
-asked once more after the pace and failing closed for its file alone on a second 5xx; every
-mirror turn takes a cursor before its list reads, a cycle's listing row carries the cursor
-of the turn that started it, a wrap and a held-back listing included, and the drain gets
-half of what is left; and the table's place in namespace erasure, org deletion and the
-Postgres census."""
+a drain's page hands each corpus an even share of `knowledge_source_feed_changes_per_page`
+as its bound; the drain moves its row only past pages the writer acknowledged; Drive's
+change list as a feed, with inline permissions, a per-file list the store refuses failing
+closed for its file alone and noted, a per-file read with no answer leaving the page for the
+next turn at any age, and a 5xx leaving it while the feed is drained within half its bound,
+and past that asked once more after the pace and failing closed for its file alone on a
+second 5xx; every mirror turn takes a cursor before its list reads, a cycle's listing row
+carries the cursor of the turn that started it, a wrap and a held-back listing included, and
+the drain gets half of what is left; and the table's place in namespace erasure, org
+deletion and the Postgres census."""
 
 from __future__ import annotations
 
@@ -810,6 +811,34 @@ async def test_the_files_the_store_gave_no_list_for_are_noted_on_the_turn(
     ((entry,),) = writer.submitted
     assert entry.group == groups.list_group(8, UUID(FEED_SID), UNREAD)
     assert turn.notes == ["permission feed: changed files the store gave no list for: 1"]
+
+
+@pytest.mark.parametrize(("per_page", "drives", "each"), [(11, 1, 5), (60, 1, 30), (10, 10, 1)])
+async def test_a_drains_page_hands_each_corpus_an_even_share_of_the_setting_as_its_bound(
+    monkeypatch: pytest.MonkeyPatch, stored: _Store, per_page: int, drives: int, each: int
+) -> None:
+    """A page of a turn's drain hands each corpus the source reads an even share of
+    `knowledge_source_feed_changes_per_page` as the bound of its read (`limit` of
+    `gdrive.changes`), and never less than 1. The odd size fails a share rounded up, whose
+    bounds add up to more than the setting; the even size fails a share below the exact
+    half; the source with more corpora than the setting fails a share of 0."""
+    ids = sorted(f"d{n}" for n in range(1, drives + 1))
+    asked: list[tuple[str, int]] = []
+
+    async def changes(
+        token: Any, page_token: str, *, drive_id: str, fields: str, limit: int
+    ) -> Any:
+        asked.append((drive_id, limit))
+        return gdrive.ChangePage([], page_token, True)
+
+    monkeypatch.setattr(gdrive, "changes", changes)
+    monkeypatch.setattr(app.content_directory, "read_for_write", AsyncMock())
+    monkeypatch.setattr(settings, "knowledge_source_feed_changes_per_page", per_page)
+    stored.row = _row(cursor=json.dumps({"": "t1", **dict.fromkeys(ids, "u1")}))
+    shared = [{"type": "shared_drive", "id": drive} for drive in ids]
+    turn = app.TurnFeed(KEY, _drive({"type": "folder", "id": "f1"}, *shared), READS, NOW)
+    await app.drain_drive(turn, "tok", lambda: False)
+    assert asked == [(corpus, each) for corpus in ("", *ids)] and turn.notes == []
 
 
 # -- the mirror turn ------------------------------------------------------------------------

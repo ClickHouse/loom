@@ -133,8 +133,9 @@ from server.knowledge.api.models_query import (
     KnowledgeQueryOutput,
     QueryDataset,
 )
+from server.knowledge.domain.addresses import ADDRESS_CHARS_MAX
 from server.knowledge.domain.anchor_grammar import ScopeVia
-from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
+from server.knowledge.domain.answer_plan import CALCULATION_SOURCE, names_calculation
 from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind
 from server.knowledge.domain.deleted_reasons import DeletedReason
@@ -425,6 +426,10 @@ class KnowledgeUpsertInput(LabelFields, KnowledgeAddInput, PerItemOutcomeField):
     # write stores no weaker class than one of them holds for the same text
     # (`writes._stored_class`). Never on the wire.
     _replaced: tuple[Any, ...] = PrivateAttr(default=())
+    # The live documents at the write's address, under the other name, that it removes and
+    # its caller is not served (`writes._labelled`): a hold on one refuses the write once
+    # it would remove it (`writes._other_name_held`). Never on the wire.
+    _unserved_elsewhere: tuple[Any, ...] = PrivateAttr(default=())
 
 
 class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho, PerItemRow, PerItemApplied):
@@ -459,6 +464,10 @@ class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho, PerItemR
     # decisions: entries stored but not linked, or still linked to a decision that left,
     # and decisions argument items not merged; the document is stored either way.
     decision_warnings: list[DecisionWarningOut] = Field(default_factory=list)
+    # Whether the published write's claim found a live document under the other name of
+    # its address that its caller is served, which the write retires
+    # (`writes._write_labelled`). Never on the wire.
+    _other_name_served: bool = PrivateAttr(default=False)
 
 
 # The hit fields only a search at a past record time carries.
@@ -1835,6 +1844,9 @@ class DocumentPassage(BaseModel):
     # Why the original hid the passage's text (`hidden_slide`, `hidden_sheet`; any reason
     # with include_hidden); '' for none.
     hidden: str = ""
+    # Where its chunk is stored, (namespace or derived shadow, source_uri), which its text
+    # is masked for; None to mask it as the answer that holds it. Not served.
+    _stored_at: tuple[str, str] | None = PrivateAttr(default=None)
 
 
 class KnowledgeOutlineInput(ReplyResume, PerItemInput, AudienceInput):
@@ -1945,9 +1957,12 @@ class KnowledgeSynthesizeInput(PerItemInput, AudienceInput):
     namespace: str
     # Named user whose synthesis spend is checked; a token's user pin takes precedence.
     user_id: str = "-"
-    # The documents to read in full (up to 50; this, `datasets` or both); unknown URIs
-    # contribute nothing.
-    source_uris: list[str] = Field(default_factory=list, max_length=50)
+    # The documents to read in full (up to 50, each an address of at most 2,048
+    # characters; this, `datasets` or both); unknown URIs contribute nothing, and an
+    # address named again is read once.
+    source_uris: list[Annotated[str, Field(max_length=ADDRESS_CHARS_MAX)]] = Field(
+        default_factory=list, max_length=50
+    )
     # Up to four ingested datasets. The server checks the proposed plan against their
     # schemas and runs it over every row. Only knowledge.query counts documents or facets.
     datasets: list[QueryDataset] = Field(default_factory=list, max_length=MAX_DATASETS)
@@ -1974,8 +1989,9 @@ class KnowledgeSynthesizeInput(PerItemInput, AudienceInput):
     def _documents_and_datasets_hold(self) -> KnowledgeSynthesizeInput:
         if not self.source_uris and not self.datasets:
             raise ValueError("name source_uris, datasets or both")
-        # With a dataset, a document by that name would cite as the calculation does.
-        if self.datasets and CALCULATION_SOURCE in self.source_uris:
+        # With a dataset, a document by that name would cite as the calculation does, and
+        # so would one whose address normalizes to it.
+        if self.datasets and any(names_calculation(uri) for uri in self.source_uris):
             raise ValueError(f"{CALCULATION_SOURCE!r} names the calculation, not a document")
         aliases = [d.alias for d in self.datasets]
         if len(set(aliases)) != len(aliases):
@@ -2016,8 +2032,12 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     # `guide#3`. No citation is kept of an address that cannot stand in one: one that holds
     # a blank, `,`, `;`, `[` or `]` or a character whose compatibility form holds one (a
     # full-width comma), or a character a reader does not see (such as a control or format
-    # character, a joiner among them, a variation selector or a letter that renders
-    # blank). `cited_chunks` names each chunk by its address as stored.
+    # character, a joiner among them, a variation selector, a letter that renders blank
+    # or a mark that only asks for two signs to be drawn as one). A served answer holds no
+    # bracket that reads as a citation other than a citation of chunks the call read: a
+    # citation as written keeps its padding, and a bracket that only reads as one is
+    # written as `[source#idx]`, its items joined by `, `. `cited_chunks` names each chunk
+    # by its address as stored.
     answer: str
     # How many windows were read (one LLM map call each).
     windows: int
@@ -2036,13 +2056,15 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     # stored, its revision and its locator, so a caller can open the passage the answer
     # came from.
     cited_chunks: list[_CitedChunk] = Field(default_factory=list)
-    # Citations removed from `answer`: of a chunk the passes did not read, an address two of
-    # the documents named print alike, an address that holds a blank, `,`, `;`, `[`, `]` or
-    # a character a reader does not see, or a calculation not run. An address whose
-    # compatibility form holds one of those characters counts as holding it, and two
-    # documents print alike only where each serves the call a chunk. Each as the model
+    # Citations removed from `answer`: of a chunk the passes did not read, a range that
+    # holds one, an address two documents named print alike or share once normalized
+    # (NFKC), an address that cannot stand in a citation, or a calculation not run. Also
+    # the items removed from a bracket that only reads as a citation, such as one in
+    # full-width brackets or with a blank before its `#`: an item of it that names chunks
+    # the call read stays in `answer`, written as their citation. Each entry as the model
     # wrote it, which is text and no address to open; of a list that keeps some of its
-    # items, the items removed, and a list that keeps none as one entry.
+    # items, the items removed, and a list that keeps none as one entry. The full rule:
+    # docs/features/knowledge.md, under `knowledge.synthesize`.
     unsupported_citations: list[str] = Field(default_factory=list)
     # True when the documents needed more than `max_windows` windows and only the first were read.
     truncated: bool = False
@@ -2352,6 +2374,14 @@ class DocumentAnswer(FetchEvidence):
     # The catalogue card the read served, as its read receipt names it; None for a
     # document. Not served.
     _card: Item | None = PrivateAttr(default=None)
+    # The name the head row a read at a past time or of a revision answers is stored
+    # under, the namespace or its derived shadow, which its fields are masked for; None
+    # for any other answer. Not served.
+    _stored_in: str | None = PrivateAttr(default=None)
+    # The name whose audience label such an answer of passages carries: the derived
+    # shadow when its head or a passage it serves is stored there; None for any other
+    # answer, which is labelled for `_stored_in`. Not served.
+    _labelled_in: str | None = PrivateAttr(default=None)
     # The fields `fields` asked for and those every answer keeps (`read_projection`); None
     # serves every field. Not served.
     _projection: frozenset[str] | None = PrivateAttr(default=None)
@@ -3047,17 +3077,24 @@ class KnowledgeUpdateMetadataOutput(_DocumentChangeAnswer, AudienceEcho):
 
 
 class KnowledgeBulkDeleteInput(BaseModel):
-    """Soft-delete multiple documents by source_uri, in one commit.
+    """Soft-delete multiple documents by source_uri, one commit per namespace they are stored in.
 
-    One tombstone per live document, each retiring its source's older chunk versions.
-    Symmetric with knowledge.bulk_add. The per-doc result counts the live chunks each
-    uri held when the delete read it and, under the ClickHouse authority, those a write
-    that stamped an older version stored while the delete ran (for one with no document
-    row, only those older than the orphan age; for one already deleted, only those up
-    to its tombstone), 0 for one written again while the delete ran. A write that
-    stamped a later version keeps its own chunks. A document under legal hold refuses
-    the whole call (423 `LEGAL_HOLD`, `detail.held` naming every held address); nothing
-    is deleted.
+    Each address deletes the live document the caller's labels serve there, where it is
+    stored: in the namespace, or, for a labelled document, in the namespace's derived
+    shadow. The shadow's documents go in a commit of their own before the namespace's,
+    so a refused namespace commit leaves the shadow deletes in place and the call
+    answers that refusal. A document the caller is not served answers as a missing one:
+    it is left as it is, and none of its chunks is counted (0 at an address that holds
+    nothing else). One tombstone per deleted document, each retiring its source's older
+    chunk versions. Symmetric with knowledge.bulk_add. The per-doc result counts the
+    live chunks each uri held when the delete read it and, under the ClickHouse
+    authority, those a write that stamped an older version stored while the delete ran
+    (for one with no document row, only those older than the orphan age; for one already
+    deleted, only those up to its tombstone), 0 for one written again while the delete
+    ran. A write that stamped a later version keeps its own chunks. A document under
+    legal hold refuses the whole call (423 `LEGAL_HOLD`, `detail.held` naming every held
+    address) before anything is deleted; a hold placed while the call runs can refuse
+    the namespace's commit after the shadow's.
     """
 
     org: str

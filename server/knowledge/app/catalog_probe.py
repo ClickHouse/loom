@@ -64,7 +64,7 @@ from pydantic import ValidationError as ModelError
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth_var, fanout_memo
 from server.auth.jwt import AuthInfo
-from server.core import request_work
+from server.core import per_item_scope, request_work, tenant_pool
 from server.core.background import create_deferred_task, detached_task, register_deferred_task
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms
@@ -252,16 +252,24 @@ def viewer(src: KnowledgeSource) -> AuthInfo:
     )
 
 
+# The per-item scope of the probe's reads: mirrored copies its viewer is admitted to, and no
+# row kept for a person.
+_READS: Final = per_item_scope.PerItemScope(per_item_scope.Items.ADMITTED, per_item_scope.Rows.NONE)
+
+
 @contextmanager
 def _as_viewer(src: KnowledgeSource) -> Iterator[AuthInfo]:
     """The probe's viewer (`viewer`) bound as the current principal, with none of the
-    fan-outs a principal before it resolved (`fanout_memo`, keyed without the principal);
-    both are back afterwards, however the block ends."""
+    fan-outs a principal before it resolved (`fanout_memo`, keyed without the principal),
+    and with the scope of a read that asks for per-item content, which serves it the
+    mirrored copies everyone reads: a run outside a request has no scope, and one a card
+    write starts has the write's. All are back afterwards, however the block ends."""
     auth = viewer(src)
     bound = current_auth_var.set(auth)
     resolved = fanout_memo.set(None)
     try:
-        yield auth
+        with per_item_scope.bound(_READS, carries=False):
+            yield auth
     finally:
         fanout_memo.reset(resolved)
         current_auth_var.reset(bound)
@@ -538,6 +546,10 @@ async def run(src: KnowledgeSource) -> Probe | None:
 
 
 async def _run_noted(src: KnowledgeSource) -> None:
+    # The org's work, which no request holds: its key in the pools' tenant reserve. `run`
+    # names the org (`customer.for_org`), so under the Postgres authority every statement
+    # of it carries the org's quota key.
+    tenant_pool.set_key(src.org)
     # A work bag of its own, as a worker pass binds: a search marks the bag of a read
     # that may reach a mirror, and one without a bag serves no mirror.
     request_work.begin()
@@ -551,8 +563,8 @@ async def _run_noted(src: KnowledgeSource) -> None:
 def start(src: KnowledgeSource) -> None:
     """The card's examples run now, beside the call that changed them, which does not wait;
     one that fails is run again by the catalogue leg, its examples having no row. The run
-    belongs to no request: the caller's tail closes with its answer, and its marks are its
-    own."""
+    belongs to no request: the caller's tail closes with its answer, its marks are its own,
+    and it counts under the org's key in the pools' tenant reserve."""
     register_deferred_task(detached_task(_run_noted(src), name="catalog-probe"))
 
 

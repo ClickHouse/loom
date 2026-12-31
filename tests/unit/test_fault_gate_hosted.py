@@ -4,12 +4,12 @@ Service and the chart's faultProxy values the workflow sets name the same accoun
 labels, and the gate imports without pytest, as its image holds none. And its steps against
 a stand-in for the Kubernetes API and the sidecars' polls: a window opens at the last pod's
 acknowledgement, the HPA floors and the workloads' counts are put back, the reconcile Job is
-the workers pod template, F4 sends its erasures alone to the eraser pod, F3's sender is a
+the workers pod template, F4 sends its erasures alone to named pods, F3's sender is a
 running pod and F3 heals once its held requests went upstream, F1 waits for another
-primary, each fault reports its backlog at the heal, and the stub embedder's processes
-serve one port and one mode. Every step of the hosted timeline is a method of the hosted
-runner that takes its args, and a bounded ledger keeps every read the oracle's read checks
-fault."""
+primary, F5 ends at a new lease term, each fault reports its backlog at the heal, and the
+stub embedder's processes serve one port and one mode. Every step of the hosted timeline is
+a method of the hosted runner that takes its args, and a bounded ledger keeps every read the
+oracle's read checks fault."""
 
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ from scripts.gates.testsupport.fault_gate.embedder import DIM, StubEmbedder
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Hit, Read, Write
 from scripts.gates.testsupport.fault_gate.workload import Answer, Workload
 from server.core import paths
+from tests.unit.clock_fake import ManualClock, idle_time
 
 WORKFLOW = paths.REPO_ROOT / ".github/workflows/fault-gate-hosted.yml"
 MANIFEST = paths.REPO_ROOT / "deploy/fault-proxy/gate-job.yaml"
@@ -115,12 +116,17 @@ def test_the_gate_job_service_and_sidecars_agree() -> None:
 
 def test_the_gate_imports_without_pytest() -> None:
     """The gate image holds no pytest: every module the gate imports, at the top of a file
-    or in a function, loads with it blocked, as the image build checks."""
+    or in a function, loads with it blocked, as the image build checks. Of `scripts/` the
+    image copies the gate and its package alone (deploy/fault-proxy/Dockerfile)."""
     code = (
         "import sys\n"
         "sys.modules['pytest'] = None\n"
         "from scripts.gates.testsupport.fault_gate import image\n"
         "image.imports()\n"
+        "copied = {'scripts', 'scripts.gates', 'scripts.gates.fault_gate',"
+        " 'scripts.gates.testsupport', 'scripts.gates.testsupport.fault_gate'}\n"
+        "print(*sorted(m for m in sys.modules if m.split('.')[0] == 'scripts' and m not in copied"
+        " and not m.startswith('scripts.gates.testsupport.fault_gate.')))\n"
     )
     # The image's path (deploy/fault-proxy/Dockerfile): the tree, then the Python SDK.
     path = os.pathsep.join([str(paths.REPO_ROOT), str(paths.REPO_ROOT / "sdk" / "python")])
@@ -133,6 +139,7 @@ def test_the_gate_imports_without_pytest() -> None:
         timeout=300,
     )
     assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.split() == [], "modules the image does not hold"
 
 
 def test_every_hosted_step_is_a_runner_method_taking_its_args() -> None:
@@ -383,29 +390,77 @@ def test_the_reconcile_runs_as_a_job_built_from_the_workers_pod_template(
     assert (cell.logs / "reconcile.log").read_text() == "applied"
 
 
-async def test_f4_sends_its_erasures_alone_to_the_eraser_pod(
+def test_setup_refuses_a_cell_with_one_web_pod(
+    cell: hosted.HostedDeployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F4, which needs the second, is the last fault: hours in."""
+    monkeypatch.setattr(cell, "pg", lambda *_: 30)  # the workers-lease term, read before
+    monkeypatch.setattr(cell, "pod_names", lambda _component: ["loom-web-a"])
+    with pytest.raises(hosted.GateError, match="1 web pods, and F4 needs two"):
+        cell.setup()
+
+
+def test_setup_refuses_a_cell_that_can_scale_down_to_one_web_pod(
+    cell: hosted.HostedDeployment, kube: _Kube, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The writers stop before F4, so an idle cell can lose its second pod by then."""
+    monkeypatch.setattr(cell, "pg", lambda *_: 30)
+    hpa = {"metadata": {"name": "loom", "labels": _LABELS}, "spec": {"minReplicas": 1}}
+    kube.objects["horizontalpodautoscalers"] = [hpa]
+    with pytest.raises(hosted.GateError, match="raise its floor"):
+        cell.setup()
+
+
+async def test_f4_sends_its_erasures_alone_to_named_pods(
     cell: hosted.HostedDeployment, kube: _Kube, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """All to the pod the kill deletes, but the second contended one, since two requests to
+    one pod can meet the same process, which runs one saga at a time; the quiet ones once
+    both contended sagas are registered."""
     runner = _runner(cell, tmp_path)
     sent: list[tuple[str, str, str | None]] = []
+    order, pods_of = [], cell.eraser_pods
+
+    def choose() -> Any:
+        order.append("choose")
+        return pods_of()
+
+    # The floors go up first, so no named pod is scaled away before its kill.
+    monkeypatch.setattr(cell, "pin_hpa", lambda: order.append("pin"))
+    monkeypatch.setattr(cell, "eraser_pods", choose)
 
     def erase(scope_type: str, org: str, value: str, **kw: Any) -> None:
         sent.append((scope_type, org, kw.get("server")))
 
+    async def registered() -> dict[str, str]:
+        assert [server for _, _, server in sent] == ["eraser", "eraser 2"]
+        return {}
+
     monkeypatch.setattr(runner, "_erase", erase)
+    contended: list[tuple[str, str]] = []
+
+    async def contend(scope_type: str, org: str, _value: str) -> None:
+        contended.append((scope_type, org))
+
+    monkeypatch.setattr(runner, "_registered_sagas", registered)
+    monkeypatch.setattr(runner, "_contend", contend)
     try:
         await runner.erase_f4()
-        assert runner.eraser == "loom-web-a"
-        assert runner.wl.named == {"eraser": "http://10.0.0.1:7777"}
+        assert runner.eraser == "loom-web-a" and order == ["pin", "choose"]
+        pods = {"eraser": "http://10.0.0.1:7777", "eraser 2": "http://10.0.0.2:7777"}
+        assert runner.wl.named == pods
         assert runner.wl.urls == {"A": cell.url}
         assert {runner.wl.url() for _ in range(50)} == {cell.url}
         assert runner.wl.url("eraser") == "http://10.0.0.1:7777"
         orgs = {runner.wl.org(org) for _, org, _, _ in schedule.F4_SCOPES}
         assert sent and {org for _, org, _ in sent} == orgs <= set(runner.wl.orgs)
-        assert {server for _, _, server in sent} == {"eraser"}
+        assert [server for _, _, server in sent] == ["eraser", "eraser 2", *["eraser"] * 5]
+        await asyncio.gather(*runner.background)
+        org = runner.wl.org("fg-a")
+        assert contended == [("user_id", org), ("namespace", org)]
         await runner.delete_eraser_pod()
         assert ("DELETE", "/api/v1/namespaces/cell/pods/loom-web-a", None) in kube.calls
-        assert runner.wl.url("eraser") == cell.url
+        assert runner.wl.url("eraser") == runner.wl.url("eraser 2") == cell.url
     finally:
         await runner.wl.client.close()
 
@@ -472,6 +527,42 @@ def test_f3s_hosted_budget_outlasts_each_of_its_waits_run_to_its_bound() -> None
         + hosted.UPSTREAM_S
     )
     assert f3.budget_min * 60 >= worst
+
+
+async def test_f5_ends_at_a_new_lease_term_not_at_the_deleted_pods_name(
+    cell: hosted.HostedDeployment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The workers are a StatefulSet: the replacement pod runs under the deleted one's name
+    while the dead process's lease is still live."""
+    (f5,) = [p for p in schedule.hosted(7, 30.0, 30) if p.name == "F5"]
+    assert f5.steps[-1].name == "wait_new_term"
+    terms = ["7", "7", "7", "8"]
+    monkeypatch.setattr(cell, "holder", lambda: "loom-workers-0")
+    monkeypatch.setattr(cell, "lease_term", lambda: terms.pop(0))
+    monkeypatch.setattr(cell, "delete_pod", lambda name: None)
+    runner = _runner(cell, tmp_path)
+    try:
+        with idle_time(asyncio.get_running_loop(), ManualClock()):
+            await runner.delete_holder_pod()
+            await runner.wait_new_term()
+    finally:
+        await runner.wl.client.close()
+    assert terms == []
+
+
+@pytest.mark.parametrize("held", [0, 3])
+async def test_f5_reports_whether_a_delivery_was_held_at_the_kill(
+    held: int, cell: hosted.HostedDeployment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cell, "pg", lambda sql: held)
+    runner = _runner(cell, tmp_path)
+    try:
+        runner.phase = "F5"
+        with idle_time(asyncio.get_running_loop(), ManualClock()):
+            await runner.until_delivery_pass()
+    finally:
+        await runner.wl.client.close()
+    assert runner.report["faults"]["F5"]["delivery_held_at_kill"] is bool(held)
 
 
 async def test_each_fault_reports_its_backlog_at_the_heal_also_when_the_writers_stop_first(
@@ -586,3 +677,44 @@ def test_a_bounded_ledger_keeps_every_read_a_read_check_faults(tmp_path: Path) -
     oracle.during_reads([r for r in reads if wl._judgeable(r)], [w, x], [e], kept)
     assert "I2" in {v.invariant for v in every.violations}
     assert kept.violations == every.violations
+
+
+def test_the_runs_orgs_wait_out_a_busy_router_and_cell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The router's 503 (its placement rate) and the cell's 429 (its request limits) are
+    asked again; any other refusal of the admin org stops the run, with what it said. The
+    admin org's first request is not a platform admin's, which would place nothing."""
+    wl = Workload(7, {"A": "http://a"}, tmp_path, orgs=("fg-a", "fg-b"))
+    sent: list[tuple[str, str]] = []
+    as_admin: set[tuple[str, bool]] = set()
+    refusals = [Answer(503, {}), Answer(200, {}), Answer(429, {})]
+
+    async def call(
+        url: str, op: str, body: dict[str, Any], *, org: str, admin: bool = False
+    ) -> Answer:
+        sent.append((op, str(body.get("name") or org)))
+        as_admin.add((op, admin))
+        return refusals.pop(0) if refusals else Answer(200, {})
+
+    async def now(_: float) -> None:
+        return None
+
+    monkeypatch.setattr(wl.client, "call", call)
+    monkeypatch.setattr(asyncio, "sleep", now)
+    asyncio.run(hosted.create_orgs(wl, "http://a", "fg-admin"))
+    assert sent[:5] == [
+        ("namespace.list", "fg-admin"),
+        ("namespace.list", "fg-admin"),
+        ("org.create", "fg-a"),
+        ("org.create", "fg-a"),
+        ("org.create", "fg-b"),
+    ]
+    assert {("namespace.list", False), ("org.create", True)} <= as_admin
+    assert ("namespace.list", True) not in as_admin
+    for final in (Answer(404, {}, code="ORG_NOT_FOUND"), Answer(503, {}, code="TENANCY_REFUSED")):
+        sent.clear()
+        refusals = [final]
+        with pytest.raises(GateError, match=f"first request of fg-admin.*{final.code}"):
+            asyncio.run(hosted.create_orgs(wl, "http://a", "fg-admin"))
+        assert len(sent) == 1

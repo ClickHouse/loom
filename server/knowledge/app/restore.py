@@ -13,10 +13,12 @@ the ordering and what it cannot take back in docs/architecture/failure-and-recov
 "Knowledge restore".
 
 A restore removes the delete's retirement rows, so its audit row is what says the document
-was deleted in between: it holds the delete's time and the version the restore wrote, and
-a read at a record time between the two finds no document
-(`server.knowledge.app.past_time`). The row is written and waited for before the first
-write, so no point at which the process stops leaves a restored document without it.
+was deleted in between: it holds the delete's time and the version the restore wrote. The
+row is filed under the name the document is stored under, as those retirement rows were,
+and a read at a record time between the two reads none of the passages stored under that
+name at the address (`server.knowledge.app.past_time`). The row is written and waited for
+before the first write, so no point at which the process stops leaves a restored document
+without it.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import (
     BackendUnavailableError,
+    ErasureUnfinished,
     HoldsUnreadableError,
     LegalHoldError,
     PreconditionFailedError,
@@ -374,7 +377,12 @@ async def _write_back(
         return _answer(doc, restored=False, reason="not_restorable")
     # Only once the restore stands: one taken back leaves the delete's records in place.
     ctx = WriteContext.stored(
-        row, route="knowledge.restore", actor=writer_actor(), prior=doc, inert_edges="revive"
+        row,
+        route="knowledge.restore",
+        actor=writer_actor(),
+        prior=doc,
+        inert_edges="revive",
+        answers=False,
     )
     assert ctx.row is not None  # a stored write carries its row
     await document_effects.guarded(
@@ -408,16 +416,14 @@ async def _undo(
 ) -> bool:
     """Take back what this call wrote and retire its ingestions again at the delete's time:
     its row deleted when an erasure may cover it, as the erasure deletes every row it
-    reaches, else the newest row written back retired. False when a legal hold placed
-    meanwhile refuses retiring the live row again: the document stays restored."""
+    reaches, else the newest row written back retired; deleted too when an unfinished
+    erasure the ledger read missed holds that retired row back (ErasureUnfinished). False
+    when a legal hold placed meanwhile refuses retiring the live row again: the document
+    stays restored."""
     # not served: a restore writes rows back; it serves no text
     org, ns, uri = doc.org, doc.namespace, doc.source_uri
     if erased:
-        # Under the Postgres authority the restored head and any delivery of it go first,
-        # so no publication brings the row back.
-        with governance_journal.not_journalled("knowledge.restore_undo"):
-            await documents_repo.drop_committed(org, ns, uri, restored)
-            await restore_repo.delete_row(org, ns, uri, restored)
+        await _drop_restored(org, ns, uri, restored)
     else:
         newest = await documents_repo.get_one(org, ns, uri, include_superseded=True)
         if newest is not None and newest.revision == doc.revision:
@@ -436,12 +442,23 @@ async def _undo(
                 pass  # the retired row is committed: the delivery worker publishes it
             except (HeadMoved, DocumentErased):
                 pass  # a later write took the source, or an erasure removed it
+            except ErasureUnfinished:  # an erasure may reach it: it goes as one deletes it
+                await _drop_restored(org, ns, uri, restored)
             except (LegalHoldError, HoldsUnreadableError) as e:
                 if newest.superseded_at is None:
                     log.info("knowledge.restore: %s kept restored: %s", uri, e.code)
                     return False
     await _relist(doc, ingestions, at)
     return True
+
+
+async def _drop_restored(org: str, ns: str, uri: str, restored: int) -> None:
+    """The row this call wrote back deleted, as an erasure deletes every row it reaches.
+    Under the Postgres authority the restored head and any delivery of it go first, so no
+    publication brings the row back."""
+    with governance_journal.not_journalled("knowledge.restore_undo"):
+        await documents_repo.drop_committed(org, ns, uri, restored)
+        await restore_repo.delete_row(org, ns, uri, restored)
 
 
 async def _relist(doc: DocumentRow, ingestions: list[int], at: datetime) -> None:

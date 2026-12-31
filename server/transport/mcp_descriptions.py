@@ -672,8 +672,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "chains, facts past valid_to, expired rows, stale attestations, file "
         "anchors the code index lost), info (unsourced low-confidence rows). "
         "`keys` scopes every check to the keys you wrote. "
-        "`healthy` is errors == 0; `strict=true` also requires zero "
-        "warnings. Each `detail` names the op that fixes it."
+        "`healthy` is errors == 0 with no error check skipped; `strict=true` also "
+        "requires zero warnings and no warning check skipped. Each `detail` names the op "
+        "that fixes it."
     ),
     "mentor.brief": (
         "The store's advice to one agent, with the evidence: what this agent "
@@ -693,8 +694,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "unembedded rows, hand-rolled index rows, leases stored as memories, episodic "
         "blobs, version churn and more vector rows than the scan ceiling; each finding "
         "carries a share, sample keys (never values) and the recipe remedy. `healthy` is "
-        "no critical finding. Run it before reshaping a namespace or when recall abstains "
-        "on facts you know you wrote."
+        "no critical finding, with every rule that could find one run. Run it before "
+        "reshaping a namespace or when recall abstains on facts you know you wrote."
     ),
     "namespace.list_mine": (
         "List namespaces the caller is a member of (own + granted). "
@@ -798,11 +799,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         'an admin wants to add someone — "add bob@example.com as writer on X". '
         "A handle that owns an active namespace or holds a live grant, or an email "
         "verified for an account, is granted at once; any other email gets "
-        "a single-use invitation link to pass on (emailed only to an address an "
-        "account of the org signs in with, when the server sends mail), or, where "
-        "sign-in is single sign-on only, a grant as typed; any other "
-        "handle is refused. A request with no token, which only auth off serves, "
-        "grants any other handle or email as typed."
+        "a single-use invitation link to pass on, which an account accepts. The "
+        "answer's signs_up says whether the link also signs a new account up (its "
+        "maker is an org admin, or self-signup is open in the org); where the server "
+        "sends mail, such a link is emailed to the address, and any other only to an "
+        "address an account signs in with. Where sign-in is single sign-on only, the "
+        "email is granted as typed instead. Any other handle is refused. A request "
+        "with no token, which only auth off serves, grants any other handle or email "
+        "as typed."
     ),
     "grants.list_invites": (
         "List a namespace's open invitations: the address, role, maker and expiry "
@@ -1035,15 +1039,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         'remember this" or "where did this memory come from".'
     ),
     "memory.dedup_list": (
-        "List memories the dedup worker flagged as semantically near-"
-        "duplicates of each other (pending manual resolution). Use when "
-        "an admin wants to review dedup queue."
+        "List duplicate memories by original for admin review. Skip groups with "
+        "ambiguous_ids. Compare the original with each copy before deciding."
     ),
     "memory.dedup_resolve": (
-        "Resolve one pair from memory.dedup_list: pass its `canonical_id` "
-        "and a `duplicates[].memory_id` as `duplicate_id`; keep_canonical, "
-        "keep_duplicate or keep_both. Call when the user reviews dedup "
-        "queue entries and decides on each."
+        "Decide a pair from memory.dedup_list. Send canonical_id, canonical_key "
+        "as confirm_canonical_key, the copy's memory_id as duplicate_id and "
+        "pair_revision as if_match_pair. Choose keep_canonical, keep_duplicate "
+        "or keep_both."
     ),
     "memory.dedup_collapse": (
         "Collapse every duplicate pair of the namespace onto its canonical "
@@ -1919,9 +1922,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     # ---- Conflicts (contradicting memories) ----
     "conflicts.list": (
-        "List unresolved conflicts: memories flagged as contradicting "
-        "another, each with its peers' ids in `conflict_with`. Read it "
-        "before settling one with conflicts.resolve."
+        "List unresolved conflicts and the memory IDs in each row's `conflict_with`. "
+        "Check one pair with conflicts.propose_revision before settling it with conflicts.resolve."
+    ),
+    "conflicts.propose_revision": (
+        "Get a suggestion for `memory_id` and `peer_id` without changing memory "
+        "and check both sources and dates before deciding. "
+        "Use IDs from conflicts.list. Omit `peer_id` to consider all visible peers. "
+        "Suggestions use pins and matching keys. "
+        "Read `note` if there is no suggestion. Ask the owner which fact stands."
     ),
     "conflicts.resolve": (
         "Settle one pair with `peer_id` or omit it for all flagged peers of `memory_id`. "
@@ -2095,9 +2104,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # One paragraph: the compact and plugin profiles keep the first paragraph alone, and
     # the bundle is how a session reads a directory.
     "code.read": (
-        "Read path:start-end or path + [[start,end]]. Pin ranges with `expected_commit`. "
-        "`prefix` reads one bundle within `token_budget`, whole files or outlines with top bodies. "
-        "`count_only` sizes it."
+        "Read `ranges` as path:start-end strings or path + [[start,end]]. "
+        "Omit `token_budget` for ranges. Pin with `expected_commit`. "
+        "For one bundle use `prefix` with `token_budget`. `count_only` sizes it."
     ),
     "code.files": (
         "Indexed files by NAME: an rg-style glob "
@@ -2263,11 +2272,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "says what was cut and how to narrow."
     ),
     "code.context_pack": (
-        "Briefing at the START of a task, instead of exploring file by file. "
-        "`task` (a change to make, e.g. 'add a new tracker op', or a whole issue): "
-        "where it lives, the files such a change also touches, merged PRs "
-        "that made one, related tests. `pr_number`: a merged PR's precomputed "
-        "pack (files, callers, tests). Neither: a repo orientation map."
+        "For repository orientation use {} once. Answer from the returned tour of "
+        "entry points, call paths, numbered source and tests. In JavaScript read "
+        "`result.structuredContent.context`. Follow up only for a missing requirement. "
+        "Use `task` for a specific change or `pr_number` for a merged PR."
     ),
     "code.review_brief": (
         "A merged PR's review brief, built at merge (and again on a read of "
@@ -2733,7 +2741,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "with `conflict`, and the answer names each kind (`kind`). A kind gives its "
         "total, why its rows wait, the op and role that settle them (`settle_op`, "
         "`settle_role`) and the lowest role it is listed to (`listing_role`); "
-        "`correction` counts for a caller below admin the corrections that caller opened. "
+        "`correction` counts for an admin the namespace's corrections and for a writer "
+        "the ones that writer opened. "
         "`kinds` names the kinds to list (omitted: "
         "all; `[]`: totals only). `items` are memory rows, each kind's most served key "
         "first, with who verified the row and its served reads over `window_days`, never its "
@@ -3204,11 +3213,12 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         f"`presence: true` also takes a `repo_group`{_GROUP_SOURCE}."
     ),
     "code.grep": (
+        "Find `pattern` in indexed code and tests. "
         "Batch exact code and test literals with path_globs. Keep default bodies for edits; "
         "the `lead` lists callers, tests, PRs. "
         "For excerpts, set `include_body: false` and `context_lines`. "
-        "Omitted match text is in its excerpt. "
         "Use mode=files for paths only and regex=true for RE2.\n\n"
+        "Omitted match text is in its excerpt. "
         "Scope with `path_prefix` or `path_globs`. "
         "For locations, set `include_body: false`, `context_lines: 0`. "
         "Use code.search for behavior, code.edit_context for a known definition. "
@@ -3391,7 +3401,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
         "order that starts with the conflicts; the answer names each kind (`kind`). "
-        "Corrections count for a caller below admin only those that caller opened. "
+        "An admin is counted the namespace's corrections, a writer only the ones that "
+        "writer opened. "
         "A call lists one kind at most: "
         "with no `kinds` it returns no rows and each "
         "kind's `total`, with why it waits and the role that settles it (`settle_role`) "

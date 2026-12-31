@@ -14,7 +14,9 @@ from server.code.app.search.priors import (
     _STEM_BOOST_CAP,
     _apply_fusion_signals,
     asks_for_docs,
+    asks_for_implementation,
     asks_for_tests,
+    preview_caller_boost_allowed,
 )
 from server.code.domain.units import CodeUnit
 from server.core.diagnostics import public_log
@@ -149,7 +151,30 @@ def test_test_intent_query_is_not_penalized() -> None:
 def test_ci_intent_spares_ci_workflow_paths() -> None:
     hook = _u("ci/jobs/scripts/workflow_hooks/filter_job.py", 0.030)
     out = _apply_fusion_signals([hook], "how does CI skip jobs for changed files")
-    assert out[0].score >= 0.030  # never demoted (ci/ isn't noise-dir anyway)
+    assert out[0].score >= 0.030  # the question names CI, so the workflow is not demoted
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "[CI crash] Parser aborts when opening an empty archive",
+        "Uploads retry locally but stop in CI. Which delay does the client use?",
+    ],
+)
+def test_a_report_can_name_ci_as_the_setting(query: str) -> None:
+    test = _u("tests/transport.py", 0.031)
+    impl = _u("src/transport.py", 0.030)
+    assert asks_for_implementation(query)
+    assert not preview_caller_boost_allowed(query, None)
+    assert _apply_fusion_signals([test, impl], query)[0].path == impl.path
+
+
+def test_ci_in_the_title_of_a_long_report_keeps_the_head_rule(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 4)
+    query = "[CI crash] Client stops during a large upload"
+    assert asks_for_tests(query)
+    assert not asks_for_implementation(query)
+    assert not preview_caller_boost_allowed(query, None)
 
 
 def test_implementation_query_still_demotes_tests() -> None:

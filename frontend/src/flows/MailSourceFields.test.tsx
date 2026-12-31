@@ -453,7 +453,7 @@ describe("a mail source's card", () => {
     vi.clearAllMocks();
   });
 
-  const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, platformAdmin: false, closed: false };
+  const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, orgAdmin: false, closed: false };
   const LIST = "news@example.com";
   const ROOM = "room@example.com";
   const verdict = (address: string, over: Record<string, unknown>) => ({

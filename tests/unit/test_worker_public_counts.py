@@ -20,6 +20,7 @@ COUNTS = {
     "silent_over_day": 4,
     "narrowed_for_a_person": 3,
     "narrowed_unasked": 5,
+    "narrowed_unrecorded": 2,
 }
 
 

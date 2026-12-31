@@ -433,14 +433,18 @@ _WRITE = re.compile(
 
 
 def returned_copies(
-    sources: Mapping[str, str], names: Mapping[str, set[str]], trees: dict[str, ast.Module]
+    sources: Mapping[str, str],
+    names: Mapping[str, set[str]],
+    trees: dict[str, ast.Module],
+    *,
+    share: bool,
 ) -> dict[bytes, str]:
     matches: dict[bytes, str] = {}
     if not any(_WRITE.search(source) for source in sources.values()):
         return matches
-    # A later call check may visit the same module. Keep extra trees only
-    # for small builds and discard them with the other construction state.
-    share = sum(map(len, sources.values())) <= 512 * 1024
+    # A later dispatch or declaration check may need the same tree. Use the
+    # catalog's shared parse budget or the smaller limit for other builds.
+    share = share or sum(map(len, sources.values())) <= 512 * 1024
     for path, source in sources.items():
         keys = _file_copies(source, names[path], trees, path, share)
         if keys is None:

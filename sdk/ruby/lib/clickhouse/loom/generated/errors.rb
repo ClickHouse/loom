@@ -440,6 +440,16 @@ module ClickHouse
       CODE = "DATE_RANGE_EMPTY"
     end
 
+    # `DEDUP_AMBIGUOUS_ID`: Server code
+    class DedupAmbiguousId < Error
+      CODE = "DEDUP_AMBIGUOUS_ID"
+    end
+
+    # `DEDUP_PAIR_CHANGED`: Server code
+    class DedupPairChanged < Error
+      CODE = "DEDUP_PAIR_CHANGED"
+    end
+
     # `DEDUP_PAIR_NOT_FOUND`: Server code
     class DedupPairNotFound < Error
       CODE = "DEDUP_PAIR_NOT_FOUND"
@@ -518,6 +528,11 @@ module ClickHouse
     # `EMBEDDING_KEY_CONFLICT`: Server code
     class EmbeddingKeyConflict < Error
       CODE = "EMBEDDING_KEY_CONFLICT"
+    end
+
+    # `EMBEDDING_ROUTE_HELD`: HTTP 503. 503 — an org's embedding route did not serve a call that carries its stored text, and the route's fallback to the deployment's embedding provider is off, so nothing was sent: the route is held by a…
+    class EmbeddingRouteHeld < Error
+      CODE = "EMBEDDING_ROUTE_HELD"
     end
 
     # `EMBED_TIMEOUT`: HTTP 503. 503 — the query embedding did not answer within `memory_search_embed_bound_s` on any attempt.
@@ -615,7 +630,7 @@ module ClickHouse
       CODE = "HOST_REFUSED"
     end
 
-    # `IDEMPOTENT_CONFLICT`: HTTP 409. 409 — the idempotency key was sent before with another body: the write it keyed is already recorded.
+    # `IDEMPOTENT_CONFLICT`: HTTP 409. 409 — the idempotency key was sent before with another body, or with the same body for a person audience that resolves to another person or narrows the read otherwise: the write it keyed is recorded.
     class IdempotentConflict < Error
       CODE = "IDEMPOTENT_CONFLICT"
     end
@@ -708,6 +723,11 @@ module ClickHouse
     # `INVALID_SCOPE`: Server code
     class InvalidScope < Error
       CODE = "INVALID_SCOPE"
+    end
+
+    # `INVITE_EMAIL_MISMATCH`: Server code
+    class InviteEmailMismatch < Error
+      CODE = "INVITE_EMAIL_MISMATCH"
     end
 
     # `KEY_HOLDS_FACT`: Server code
@@ -995,11 +1015,6 @@ module ClickHouse
       CODE = "ORDER_RECENT_NEEDS_A_WORD"
     end
 
-    # `ORG_DELETE_GRACE`: HTTP 409. 409 — `org.delete` names an org suspended less than `LOOM_ORG_DELETE_GRACE_DAYS` ago, with no `immediate` (docs/architecture/cells.md, "Deleting an org").
-    class OrgDeleteGrace < Error
-      CODE = "ORG_DELETE_GRACE"
-    end
-
     # `ORG_EXISTS`: HTTP 409. 409 — `org.create` or a sign-up names an org that already exists here (docs/architecture/cells.md, "The org directory").
     class OrgExists < Error
       CODE = "ORG_EXISTS"
@@ -1030,12 +1045,7 @@ module ClickHouse
       CODE = "ORG_NOT_PLACED"
     end
 
-    # `ORG_NOT_SUSPENDED`: HTTP 409. 409 — `org.delete` names an org that is not suspended: a platform admin suspends an org with org.update before deleting it (docs/architecture/cells.md, "Deleting an org").
-    class OrgNotSuspended < Error
-      CODE = "ORG_NOT_SUSPENDED"
-    end
-
-    # `ORG_REGISTRY_REQUIRED`: HTTP 409. 409 — `org.delete` on a first cell whose org registry is not required yet: a deleted org has no live row, and only a required registry refuses an org with none (docs/architecture/cells.md, "The org…
+    # `ORG_REGISTRY_REQUIRED`: HTTP 409. 409 — `org.delete` on a cell whose org registry is not required yet: a deleted org has no live row, and only a required registry refuses an org with none (docs/architecture/cells.md, "The org…
     class OrgRegistryRequired < Error
       CODE = "ORG_REGISTRY_REQUIRED"
     end
@@ -1160,7 +1170,7 @@ module ClickHouse
       CODE = "PROVIDER_UNAVAILABLE"
     end
 
-    # `PUBLICATION_PENDING`: HTTP 503. 503: the write is committed and the delivery worker publishes its rows; it is not to be made again.
+    # `PUBLICATION_PENDING`: HTTP 503. 503: the write is committed and its rows follow; do not repeat the call: send again only the entries in `refused_entries`; for `outcome_unknown` or `not_tried`, read the key first.
     class PublicationPending < Error
       CODE = "PUBLICATION_PENDING"
     end
@@ -1380,7 +1390,7 @@ module ClickHouse
       CODE = "SELF_SERVICE_OFF"
     end
 
-    # `SELF_SIGNUP_DISABLED`: Server code
+    # `SELF_SIGNUP_DISABLED`: HTTP 404. 404 — a sign-up (`POST /v1/auth/self-signup` or `/v1/auth/agent-signup`) makes no account: self-signup is off, or the invitation link sent with it admits no sign-up.
     class SelfSignupDisabled < Error
       CODE = "SELF_SIGNUP_DISABLED"
     end
@@ -1809,6 +1819,8 @@ module ClickHouse
       "CURSOR_VERSION_UNKNOWN" => CursorVersionUnknown,
       "DATABASE_SPELLING_LOST" => DatabaseSpellingLost,
       "DATE_RANGE_EMPTY" => DateRangeEmpty,
+      "DEDUP_AMBIGUOUS_ID" => DedupAmbiguousId,
+      "DEDUP_PAIR_CHANGED" => DedupPairChanged,
       "DEDUP_PAIR_NOT_FOUND" => DedupPairNotFound,
       "DEFAULT_NAMESPACE_REFUSED" => DefaultNamespaceRefused,
       "DEFINITION_CEILING" => DefinitionCeiling,
@@ -1825,6 +1837,7 @@ module ClickHouse
       "EGRESS_REFUSED" => EgressRefused,
       "EMAIL_IN_USE" => EmailInUse,
       "EMBEDDING_KEY_CONFLICT" => EmbeddingKeyConflict,
+      "EMBEDDING_ROUTE_HELD" => EmbeddingRouteHeld,
       "EMBED_TIMEOUT" => EmbedTimeout,
       "EMPTY_PREDICATE" => EmptyPredicate,
       "ENTRY_LEASE_NOT_HELD" => EntryLeaseNotHeld,
@@ -1863,6 +1876,7 @@ module ClickHouse
       "INVALID_IDENTIFIER" => InvalidIdentifier,
       "INVALID_LINK_RULES" => InvalidLinkRules,
       "INVALID_SCOPE" => InvalidScope,
+      "INVITE_EMAIL_MISMATCH" => InviteEmailMismatch,
       "KEY_HOLDS_FACT" => KeyHoldsFact,
       "KEY_IN_USE" => KeyInUse,
       "KEY_TAKEN" => KeyTaken,
@@ -1920,14 +1934,12 @@ module ClickHouse
       "ONE_REPO_REQUIRED" => OneRepoRequired,
       "OP_NOT_ON_MCP" => OpNotOnMcp,
       "ORDER_RECENT_NEEDS_A_WORD" => OrderRecentNeedsAWord,
-      "ORG_DELETE_GRACE" => OrgDeleteGrace,
       "ORG_EXISTS" => OrgExists,
       "ORG_MISMATCH" => OrgMismatch,
       "ORG_MOVING" => OrgMoving,
       "ORG_NAME_RETIRED" => OrgNameRetired,
       "ORG_NOT_FOUND" => OrgNotFound,
       "ORG_NOT_PLACED" => OrgNotPlaced,
-      "ORG_NOT_SUSPENDED" => OrgNotSuspended,
       "ORG_REGISTRY_REQUIRED" => OrgRegistryRequired,
       "ORG_REGISTRY_UNAVAILABLE" => OrgRegistryUnavailable,
       "ORG_SIGNUP_DISABLED" => OrgSignupDisabled,

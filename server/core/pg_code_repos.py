@@ -253,6 +253,16 @@ async def active_counts(orgs: Sequence[str]) -> dict[str, int]:
     return {str(r["org"]): int(r["n"]) for r in rows}
 
 
+async def held_by(org: str) -> bool:
+    """Whether `org` holds a row, active or removed: a removal keeps it."""
+    await _copied()
+    if pg.unstorable(org):
+        return False
+    return bool(
+        await pg.fetchval("SELECT EXISTS (SELECT 1 FROM loom.code_repos WHERE org = $1)", org)
+    )
+
+
 async def row(org: str, namespace: str) -> dict[str, Any] | None:
     """The namespace's head row, every column; None for none."""
     await _copied()
@@ -289,6 +299,23 @@ async def registered_namespaces(org: str) -> frozenset[str]:
         org,
     )
     return frozenset(str(r["namespace"]) for r in rows)
+
+
+async def registered_namespaces_of(orgs: Sequence[str]) -> dict[str, frozenset[str]]:
+    """`registered_namespaces` of each of `orgs`, in one statement."""
+    await _copied()
+    storable = [org for org in orgs if not pg.unstorable(org)]
+    if not storable:
+        return {}
+    rows = await pg.fetch(
+        "SELECT org, namespace FROM loom.code_repos"
+        " WHERE org = ANY($1::text[]) AND active AND row_kind <> 'access'",
+        storable,
+    )
+    found: dict[str, set[str]] = {}
+    for r in rows:
+        found.setdefault(str(r["org"]), set()).add(str(r["namespace"]))
+    return {org: frozenset(names) for org, names in found.items()}
 
 
 async def restricted(org: str) -> set[tuple[str, str]]:

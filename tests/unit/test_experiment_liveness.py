@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 
 from server.core import pg_lease
+from server.core.errors import ErasureUnfinished
 from server.core.paths import REPO_ROOT
 from server.memory import store as memory_repo
 from server.memory.app import kind_status
@@ -585,13 +586,9 @@ class _Embedder:
         return [[0.1, 0.2, 0.3] for _ in texts]
 
 
-@pytest.mark.parametrize("follow_up_fails", [False, True])
-def test_bulk_set_hears_its_batch_once(
-    monkeypatch: pytest.MonkeyPatch, follow_up_fails: bool
-) -> None:
-    from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
+def bulk_write_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real bulk write over a store that holds nothing."""
     from server.memory.app import bulk_set, session_summary
-    from server.memory.app.extract import handler
 
     async def none(*_a: Any, **_k: Any) -> Any:
         return None
@@ -611,6 +608,17 @@ def test_bulk_set_hears_its_batch_once(
     monkeypatch.setattr("server.memory.store.usage.record_usage_event", none)
     for name in ("write_entity_vectors", "write_entity_edges", "write_entity_triples"):
         monkeypatch.setattr(bulk_set, name, none)
+
+
+@pytest.mark.parametrize("follow_up_fails", [False, True])
+def test_bulk_set_hears_its_batch_once(
+    monkeypatch: pytest.MonkeyPatch, follow_up_fails: bool
+) -> None:
+    from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
+    from server.memory.app import bulk_set
+    from server.memory.app.extract import handler
+
+    bulk_write_stubs(monkeypatch)
     heard: list[tuple[list[str], list[Any]]] = []
 
     async def after_set(rows: Any, heads: Any) -> None:
@@ -824,7 +832,7 @@ def test_the_erasure_step_waiting_for_another_erasure_runs_again(
     from server.erasure.app import saga
     from server.erasure.app.saga_steps import ErasureStepError
 
-    waits = refusals.ErasureUnfinished("Memory intake waits for an unfinished erasure")
+    waits = ErasureUnfinished("Memory intake waits for an unfinished erasure")
     recomputed, raised = _erasure_step(
         monkeypatch, {"a": waits, "b": BackendUnavailableError("ClickHouse is down")}
     )

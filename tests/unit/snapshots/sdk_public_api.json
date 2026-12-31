@@ -257,8 +257,7 @@
           "document_source",
           "document_day",
           "term_kind",
-          "term_name",
-          "mirror_purges"
+          "term_name"
         ],
         "reads": [
           "since",
@@ -404,6 +403,10 @@
           "class": "AuditOps",
           "methods": {
             "list": [
+              "body",
+              "options"
+            ],
+            "mirror_purges": [
               "body",
               "options"
             ],
@@ -2599,6 +2602,10 @@
               "body",
               "options"
             ],
+            "embedding_endpoint": [
+              "body",
+              "options"
+            ],
             "export_ontology": [
               "body",
               "options"
@@ -2671,6 +2678,10 @@
               "body",
               "options"
             ],
+            "set_embedding_endpoint": [
+              "body",
+              "options"
+            ],
             "set_identity_source": [
               "body",
               "options"
@@ -2721,6 +2732,10 @@
               "options"
             ],
             "alias_remove": [
+              "body",
+              "options"
+            ],
+            "remove": [
               "body",
               "options"
             ]
@@ -3812,6 +3827,8 @@
           "memory_id",
           "action",
           "if_match_sha256",
+          "if_version",
+          "if_record_version",
           "outcome",
           "reasoning",
           "alternatives",
@@ -3979,13 +3996,22 @@
             "content_embedding_set": [
               "body"
             ],
+            "credentials_list": [
+              "body"
+            ],
             "discard_model_configuration": [
+              "body"
+            ],
+            "embedding_endpoint_set": [
               "body"
             ],
             "events_tail": [
               "body"
             ],
             "fleet_cost": [
+              "body"
+            ],
+            "model_calls_set": [
               "body"
             ],
             "model_configuration_status": [
@@ -4064,6 +4090,9 @@
               "body"
             ],
             "validate_model_configuration": [
+              "body"
+            ],
+            "vector_search_report": [
               "body"
             ],
             "workers_status": [
@@ -4670,7 +4699,8 @@
           "canonical_id",
           "duplicate_id",
           "decision",
-          "confirm_canonical_key"
+          "confirm_canonical_key",
+          "if_match_pair"
         ],
         "delete": [
           "memory_key",
@@ -4717,7 +4747,8 @@
           "known_as_of",
           "as_of",
           "stated_dates_only",
-          "with_entity_types"
+          "with_entity_types",
+          "include_review_text"
         ],
         "history": [
           "memory_key",

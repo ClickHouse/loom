@@ -351,17 +351,22 @@ async def list_for_doc(
     embedding_model: str,
     ch: _CHClient | None = None,
 ) -> list[ChunkRow]:
-    """All active (non-superseded) chunks for one document, ordered by chunk_idx, hidden
+    """All active (non-superseded) chunks at one address, ordered by chunk_idx, hidden
     ones included: each reader filters by `hidden`. With their label columns, which name a
-    labelled document a reader serves to the audit rows that name it."""
+    labelled document a reader serves to the audit rows that name it. The retirements are
+    read in every namespace the label condition reads, the readable shadow included
+    (`label_scope.read_names`). A person's kept document in the derived shadow beside
+    the shared one in the target is another document at the address: a caller keeps the
+    chunks of the one it serves, by their `namespace`."""
     ch = ch or _default_client()
+    scope = await label_scope.scope(org, [namespace])
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
+        "nss": label_scope.read_names(scope),
         "em": embedding_model,
         "uri": source_uri,
     }
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = label_scope.namespaces_sql(scope, params)
     rows = await ch.query_all(
         f"""
         SELECT org, namespace, source_uri, chunk_idx, content, tags,
@@ -374,7 +379,7 @@ async def list_for_doc(
           AND {names}
           AND embedding_model = {{em:String}}
           AND source_uri = {{uri:String}}
-          AND {_LIVE_OF_MODEL_SQL}
+          AND {live_chunk_sql(namespaces="nss", model="em")}
         ORDER BY chunk_idx ASC
         """,
         params=params,
@@ -1256,11 +1261,17 @@ async def find_chunk_duplicate_clusters(
     """List chunks grouped by `content_sha256` where the cluster spans
     more than one `source_uri` — the boilerplate-overlap signal. Higher
     cardinality than doc clustering, so callers opt in. `exclude` is
-    `find_doc_duplicate_clusters`'s.
+    `find_doc_duplicate_clusters`'s. The retirements are read in every namespace the label
+    condition reads (`label_scope.read_names`).
     """
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    scope = await label_scope.scope(org, [namespace])
+    params: dict[str, Any] = {
+        "org": org,
+        "nss": label_scope.read_names(scope),
+        "lim": int(limit),
+    }
+    names = label_scope.namespaces_sql(scope, params)
     rows = await ch.query_all(
         f"""
         SELECT
@@ -1271,7 +1282,7 @@ async def find_chunk_duplicate_clusters(
         FROM loom.chunks
         WHERE org = {{org:String}}
           AND {names}
-          AND {_LIVE_SQL}
+          AND {live_chunk_sql(namespaces="nss")}
           AND content_sha256 != ''"""
         + _excluded(exclude, params)
         + """
@@ -1334,30 +1345,33 @@ async def count_matching_chunk_hashes(
     """Count live chunks whose `content_sha256` is in `chunk_hashes` and
     that live under a *different* source_uri than the current upsert —
     the boilerplate-overlap signal. Pure metadata; storage stays
-    per-document.
+    per-document. Only the chunks the request's label condition admits count, as
+    `find_doc_by_content_sha256` finds a document, with the retirements of every name the
+    condition reads (`label_scope.read_names`).
     """
     non_empty = [h for h in chunk_hashes if h]
     if not non_empty:
         return 0
     ch = ch or _default_client()
+    scope = await label_scope.scope(org, [namespace])
+    params: dict[str, Any] = {
+        "org": org,
+        "nss": label_scope.read_names(scope),
+        "hashes": non_empty,
+        "ex": excluding_source_uri,
+    }
+    names = label_scope.namespaces_sql(scope, params)
     row = await ch.query_one(
-        """
+        f"""
         SELECT count() AS n
         FROM loom.chunks
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND content_sha256 IN {hashes:Array(String)}
-          AND source_uri != {ex:String}
-          AND """
-        + _LIVE_SQL
-        + """
+        WHERE org = {{org:String}}
+          AND {names}
+          AND content_sha256 IN {{hashes:Array(String)}}
+          AND source_uri != {{ex:String}}
+          AND {live_chunk_sql(namespaces="nss")}
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "hashes": non_empty,
-            "ex": excluding_source_uri,
-        },
+        params=params,
     )
     return int(row["n"]) if row else 0
 

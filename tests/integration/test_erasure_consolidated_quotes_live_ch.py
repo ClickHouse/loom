@@ -5,7 +5,10 @@ the same rows. A summary of a key in a namespace where the user holds none stays
 so do the answers that quoted it. In-process against a live ClickHouse; skips without
 LOOM_CH_HOST. A `namespace` erasure sent to the server deletes the precedents asked in
 the namespace and those whose window names a memory row of it, and moves the org's
-write mark."""
+write mark. A `user_id` erasure sent to the server deletes the cached answers and the
+precedents that list a record of the user under the record's own key, and the org's
+cached responses that list no key. A row step of a `user_id` erasure stamps its rows
+before it reads their keys."""
 
 from __future__ import annotations
 
@@ -20,7 +23,7 @@ from server.erasure.store import census as erasure_census
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_memory as memory_steps
-from server.erasure.store.predicates import UID
+from server.erasure.store.predicates import UID, USER_HIT_KEYS
 from server.memory.store.rows import build_embedding_row
 from tests.integration._resources import past_rate_limit, unique_org
 
@@ -37,11 +40,14 @@ _STEPS = (
     ("ask_precedents.delete", graph_steps.delete_ask_precedents_by_user),
     ("memory.retire", graph_steps.retire_memory_by_user),
 )
+# Two records of the schema `plans` with no memory key: the first user's and another's.
+_SCHEMA_ID = "33333333-3333-4333-8333-333333333333"
+_RECORD_IDS = ("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222")
 
 
-async def _run(name: str, step: Any, org: str, ch: Any) -> None:
+async def _run(name: str, step: Any, org: str, ch: Any) -> int:
     with erasure_mutations.step_scope(name):
-        await step(org, "alice", ch=ch)
+        return int(await step(org, "alice", ch=ch))
 
 
 @pytest.fixture
@@ -297,3 +303,203 @@ async def test_a_namespace_erasure_deletes_the_precedents_that_name_a_memory_row
         parameters={"org": org, "at": receipts[0]["requested_at"]},
     ).result_rows
     assert marks == [(1,)]
+
+
+async def test_a_user_erasure_deletes_the_cached_answers_and_precedents_that_list_a_record_it_deletes(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """`erasure.request` for the user `u1`, sent to the server: the saga's own step reads
+    the keys of the user's records, deletes the answers that list one with two mutations
+    over an array column, and deletes the records. Fails when a cached answer or a
+    precedent that lists only a record of `u1` under the record's own key stays, or when
+    a record of `u2` or an answer that lists it is deleted."""
+    org = unique_org("erlisted")
+    mine, theirs = _RECORD_IDS
+    ch_client.insert(
+        "loom.memory_records",
+        [
+            [mine, org, "a", _SCHEMA_ID, "plans", "u1"],
+            [theirs, org, "a", _SCHEMA_ID, "plans", "u2"],
+        ],
+        column_names=["record_id", "org", "namespace", "schema_id", "schema_name", "user_id"],
+    )
+    ch_client.insert(
+        "loom.llm_response_cache",
+        [
+            ["m", f"{org}-u1", org, "a", "ask_synthesize", "x", [f"record:plans:{mine}"]],
+            ["m", f"{org}-u2", org, "a", "ask_synthesize", "x", [f"record:plans:{theirs}"]],
+        ],
+        column_names=["model", "key", "org", "namespace", "stage", "text", "window_keys"],
+    )
+    ch_client.insert(
+        "loom.memory_ask_precedents",
+        [
+            [org, "a", "a" * 64, "of u1", "x", [f"record:plans:{mine}"]],
+            [org, "a", "b" * 64, "of u2", "x", [f"record:plans:{theirs}"]],
+        ],
+        column_names=["org", "namespace", "precedent_key", "question", "answer", "window_keys"],
+    )
+    records = "SELECT user_id FROM loom.memory_records WHERE org = {org:String}"
+    cache = "SELECT key FROM loom.llm_response_cache WHERE org = {org:String}"
+    prec = "SELECT question FROM loom.memory_ask_precedents WHERE org = {org:String}"
+    assert _column(ch_client, org, records) == ["u1", "u2"]
+    assert _column(ch_client, org, cache) == [f"{org}-u1", f"{org}-u2"]
+    assert _column(ch_client, org, prec) == ["of u1", "of u2"]
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"])
+    body = {"org": org, "scope_type": "user_id", "scope_value": "u1", "requester": "ops@loom.test"}
+    receipt: dict[str, Any] = {}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=180.0) as client:
+        for _ in range(3):  # sent again while a step left rows
+            r = await past_rate_limit(
+                lambda: client.post(
+                    "/v1/erasure.request", json=body, headers={"Authorization": f"Bearer {admin}"}
+                )
+            )
+            assert r.status_code == 200, r.text[:400]
+            receipt = r.json()
+            if receipt["status"] == "completed":
+                break
+    assert receipt["status"] == "completed", receipt
+    assert _column(ch_client, org, records) == ["u2"]
+    assert _column(ch_client, org, cache) == [f"{org}-u2"]
+    assert _column(ch_client, org, prec) == ["of u2"]
+
+
+def _served(ch_client: Any, org: str, name: str, user_id: str) -> list[str]:
+    """The keys of the rows of `user_id` a leg of `memory.ask` reads in the first table
+    of the step `name`: the newest version of each row, unless it is stamped."""
+    table, key, _ = USER_HIT_KEYS[name][0]
+    live = f"SELECT {key} FROM {table} FINAL WHERE org = {{org:String}} AND tombstoned_at IS NULL"
+    return _column(ch_client, org, f"{live} AND user_id = '{user_id}'")
+
+
+@pytest.mark.parametrize(
+    "name, step, bare",
+    [
+        # its rows go with a lightweight delete
+        (
+            "memory_chunks.tombstone",
+            graph_steps.delete_memory_chunks_and_answers_by_user,
+            "delete_memory_chunks_by_user",
+        ),
+        # its rows go with an `ALTER … DELETE`
+        (
+            "records.tombstone",
+            graph_steps.delete_records_and_answers_by_user,
+            "delete_records_by_user",
+        ),
+    ],
+    ids=["chunks", "records"],
+)
+async def test_a_row_step_ended_after_its_rows_delete_and_run_again_leaves_no_answer_that_lists_a_row(
+    ch_client, ch, monkeypatch: pytest.MonkeyPatch, name: str, step: Any, bare: str
+) -> None:
+    """The step on the live tables, each mutation awaited by its state, ended behind its
+    rows delete and run again. Between the first delete of the answers and the rows
+    delete a leg's read of alice's rows runs, and a cached answer and a precedent are
+    stored that list each key it finds. Fails when the two answer tables then hold more
+    than bob's pair, when a row of alice is left, or when a row of bob is stamped or
+    deleted."""
+    org = unique_org("erstamp")
+    mine, theirs = _RECORD_IDS
+    ch_client.insert(
+        "loom.memory_chunks",
+        [
+            [org, "a", "ci", user, session, 3, "x", digit * 64, [0.0] * 3072]
+            for user, session, digit in (("alice", "s1", "1"), ("bob", "s2", "2"))
+        ],
+        column_names=["org", "namespace", "agent", "user_id", "session_id", "chunk_index"]
+        + ["content", "content_sha256", "embedding"],
+    )
+    ch_client.insert(
+        "loom.memory_records",
+        [
+            [mine, org, "a", _SCHEMA_ID, "plans", "alice"],
+            [theirs, org, "a", _SCHEMA_ID, "plans", "bob"],
+        ],
+        column_names=["record_id", "org", "namespace", "schema_id", "schema_name", "user_id"],
+    )
+    listed = {user: _served(ch_client, org, name, user) for user in ("alice", "bob")}
+    assert all(len(keys) == 1 for keys in listed.values()), listed
+    cache_cols = ["model", "key", "org", "namespace", "stage", "text", "window_keys"]
+    prec_cols = ["org", "namespace", "precedent_key", "question", "answer", "window_keys"]
+
+    def store(marker: str, keys: list[str]) -> None:
+        """A cached answer and a precedent that list `keys`."""
+        ch_client.insert(
+            "loom.llm_response_cache",
+            [["m", f"{org}-{marker}", org, "a", "ask_synthesize", "x", keys]],
+            column_names=cache_cols,
+        )
+        ch_client.insert(
+            "loom.memory_ask_precedents",
+            [[org, "a", marker[0] * 64, f"of {marker}", "x", keys]],
+            column_names=prec_cols,
+        )
+
+    for user, keys in listed.items():
+        store(user, keys)
+    rows = getattr(graph_steps, bare)
+
+    async def read_then_deleted(org_: str, user_id: str, *, ch: Any) -> int:
+        if found := _served(ch_client, org_, name, user_id):
+            store("late", found)
+        await rows(org_, user_id, ch=ch)
+        raise RuntimeError("ended")
+
+    with erasure_mutations.saga_scope(f"erasure-{org}"):
+        with monkeypatch.context() as replaced:
+            replaced.setattr(graph_steps, bare, read_then_deleted)
+            with pytest.raises(RuntimeError, match="ended"):
+                await _run(name, step, org, ch)
+        assert await _run(name, step, org, ch) == 0
+    cache = "SELECT key FROM loom.llm_response_cache WHERE org = {org:String}"
+    prec = "SELECT question FROM loom.memory_ask_precedents WHERE org = {org:String}"
+    assert _column(ch_client, org, cache) == [f"{org}-bob"]
+    assert _column(ch_client, org, prec) == ["of bob"]
+    # every stored row of the step's table, stamped or not
+    table = USER_HIT_KEYS[name][0][0]
+    stored = f"SELECT user_id FROM {table} WHERE org = {{org:String}}"
+    assert _column(ch_client, org, stored) == ["bob"]
+    assert _served(ch_client, org, name, "bob") == listed["bob"]
+
+
+async def test_a_user_erasure_deletes_the_orgs_cached_responses_that_list_no_key(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """`erasure.request` for the user `u1`, sent to the server: the saga's cache step
+    deletes the org's cached responses that list no key with a mutation on the server's
+    own table, and the saga's census runs there. Fails when a cached response of the org
+    that lists no key stays, in either namespace, or when one that lists a key of another
+    user or one of another org is deleted."""
+    org, other = unique_org("ernokey"), unique_org("ernokey")
+    ch_client.insert(
+        "loom.llm_response_cache",
+        [
+            ["m", f"{org}-a", org, "a", "x", []],
+            ["m", f"{org}-b", org, "b", "x", []],
+            ["m", f"{org}-k2", org, "a", "x", ["k2"]],
+            ["m", f"{other}-a", other, "a", "x", []],
+        ],
+        column_names=["model", "key", "org", "namespace", "text", "window_keys"],
+    )
+    cache = "SELECT key FROM loom.llm_response_cache WHERE org = {org:String}"
+    assert _column(ch_client, org, cache) == [f"{org}-a", f"{org}-b", f"{org}-k2"]
+    assert _column(ch_client, other, cache) == [f"{other}-a"]
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"])
+    body = {"org": org, "scope_type": "user_id", "scope_value": "u1", "requester": "ops@loom.test"}
+    receipt: dict[str, Any] = {}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=180.0) as client:
+        for _ in range(3):  # sent again while a step left rows
+            r = await past_rate_limit(
+                lambda: client.post(
+                    "/v1/erasure.request", json=body, headers={"Authorization": f"Bearer {admin}"}
+                )
+            )
+            assert r.status_code == 200, r.text[:400]
+            receipt = r.json()
+            if receipt["status"] == "completed":
+                break
+    assert receipt["status"] == "completed", receipt
+    assert _column(ch_client, org, cache) == [f"{org}-k2"]
+    assert _column(ch_client, other, cache) == [f"{other}-a"]

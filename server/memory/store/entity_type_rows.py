@@ -211,7 +211,7 @@ async def entity_types(
     accepted_in, acc = one_of("entity_type", sorted(accepted), "acc")
     scoped, scope_params = scope or ([], {})
     params: dict[str, Any] = {"org": org, "ns": namespace, **acc, **scope_params}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(params, org=org, targets=[namespace], table="loom.memory")
     # The voting rows alone are scoped: every other read of the statement follows them.
     in_scope = "".join(f" AND {clause}" for clause in scoped)
     # The type rows that vote are those of the sampled rows that still hold the value they

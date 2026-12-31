@@ -53,7 +53,7 @@ from server.memory.app.user_corrections_ops import user_corrections_rate
 from server.memory.domain.entity_redecide import WORKER as IDENTITY_PASS
 from server.memory.domain.entity_redecide import Cursor, Summary, furthest
 from server.memory.domain.request_repo import current_request_repo
-from server.memory.store import entity_identity
+from server.memory.store import entity_identity, served
 from server.observability import degradations
 from server.settings import settings
 from server.workers import status_store
@@ -65,12 +65,17 @@ HEALTH_IDENTITY_S: Final = 0.05
 
 
 def _live_sql(label: LabelScope, params: dict[str, Any]) -> str:
-    """The namespace's live rows the request may read (`label`'s namespace condition, its
-    values bound in `params`) joined to their usage and their served reads, whose ledgers
-    hold no label column and so take the namespace names alone."""
-    names = label_scope.namespaces_sql(label, params)
-    keys = label_scope.key_sql(label, params)
-    served_keys = label_scope.key_sql(label, params, alias="d")
+    """The namespace's live rows the request may read (`label`'s namespace condition,
+    rendered for `loom.memory`, so the caller's own rows count, its values bound in
+    `params`) joined to their usage and to their key's served reads (`served.by_key_sql`).
+    The ledgers hold no label column, so they take the namespace names alone, and the usage
+    joins a row by its name and id together: one id can be live under the target and in its
+    shadow, under labels the reader does not hold."""
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
+    keys = label_scope.key_sql(label, params, table="loom.memory")
+    # per key, over every live copy: a read lands on the newest copy, which may be one the
+    # active rows leave out (rejected, a duplicate)
+    served_per_key = served.by_key_sql(label, params, "")
     return f"""
     SELECT m.memory_id AS memory_id, m.memory_key AS memory_key,
            m.memory_type AS memory_type, m.created_at AS created_at,
@@ -82,9 +87,9 @@ def _live_sql(label: LabelScope, params: dict[str, Any]) -> str:
            coalesce(u.used_count, 0) AS used_count,
            coalesce(u.harm_count, 0) AS harm_count,
            u.last_recalled_at AS last_recalled_at,
-           coalesce(s.served_count, 0) AS served_count
+           coalesce(s.served, 0) AS served_count
     FROM (
-        SELECT memory_id, memory_key, memory_type, created_at,
+        SELECT namespace, memory_id, memory_key, memory_type, created_at,
                expires_at, valid_to, invalid_at, pinned, last_reinforced_at,
                length(value) AS value_chars
         FROM loom.memory FINAL
@@ -92,31 +97,14 @@ def _live_sql(label: LabelScope, params: dict[str, Any]) -> str:
           AND tombstoned_at IS NULL AND status = 'active'
     ) AS m
     LEFT JOIN (
-        SELECT memory_id, sum(recall_count) AS recall_count, sum(used_count) AS used_count,
-               sum(harm_count) AS harm_count,
+        SELECT namespace, memory_id, sum(recall_count) AS recall_count,
+               sum(used_count) AS used_count, sum(harm_count) AS harm_count,
                max(last_recalled_at) AS last_recalled_at
         FROM loom.memory_usage_totals
         WHERE org = {{org:String}} AND {keys}
-        GROUP BY memory_id
-    ) AS u ON u.memory_id = m.memory_id
-    LEFT JOIN (
-        -- per key, over every live copy: a read lands on the newest copy, which may be
-        -- one the active rows above leave out (rejected, a duplicate)
-        SELECT k.memory_key AS memory_key, sum(d.served) AS served_count
-        FROM loom.memory_served_daily AS d
-        INNER JOIN (
-            SELECT memory_id, memory_key
-            FROM loom.memory FINAL
-            WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL
-              AND memory_id IN (
-                  SELECT memory_id FROM loom.memory_served_daily
-                  WHERE org = {{org:String}} AND {keys} AND day > {{since:Date}}
-              )
-        ) AS k ON k.memory_id = d.memory_id
-        WHERE d.org = {{org:String}} AND {served_keys}
-          AND d.day > {{since:Date}}
-        GROUP BY k.memory_key
-    ) AS s ON s.memory_key = m.memory_key
+        GROUP BY namespace, memory_id
+    ) AS u ON u.namespace = m.namespace AND u.memory_id = m.memory_id
+    LEFT JOIN ({served_per_key}) AS s ON s.memory_key = m.memory_key
 """
 
 
@@ -263,7 +251,9 @@ async def _live_rows(input: MemoryHealthInput, since: date) -> list[dict[str, An
     if input.events_only:
         return []
     params: dict[str, Any] = {"org": input.org, "since": since}
-    label = await label_scope.scope(input.org, [input.namespace])
+    # A version an open publication request lets the caller read is no live row of the
+    # namespace for its holder: the request asks that it be shown, not that it be counted.
+    label = label_scope.without_requested(await label_scope.scope(input.org, [input.namespace]))
     rows = await get_client().query_all(_live_sql(label, params), params)
     return [dict(r) for r in rows]
 

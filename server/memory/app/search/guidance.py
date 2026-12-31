@@ -66,7 +66,7 @@ from server.memory.domain.search_types import (
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.domain.trust import attests
 from server.memory.domain.use_guidance import UseGuidance, guidance_for_row
-from server.memory.store.reads import guidance_heads, procedure_fields
+from server.memory.store.reads import guidance_heads, judged_heads, procedure_fields
 from server.memory.store.rows import IdentityKey
 from server.memory.store.shared import guidance_heads as shared_guidance_heads
 from server.observability import degradations
@@ -403,10 +403,12 @@ _QUOTED_HIT_TRUST = _HIT_TRUST | {"quote"}
 
 
 def hit_trust_row(hit: _MemorySearchHit, namespace: str, index: int) -> dict[str, Any] | None:
-    """The row `trust_fields` reads for a decision hit: its identity, key, citation and its
-    head's memory id (`hit:<index>` when no head was read); None for a hit that is no
-    decision or whose identity was not read. Read as context.pack reads a hit: an
-    attribute a hit lacks is unread."""
+    """The row `trust_fields` reads for a decision hit: its identity, key, citation, its
+    head's memory id (`hit:<index>` when no head was read) and the version of the stored
+    row its document was built from (`doc_version`), whose review records a shadow-stored
+    decision's first records statement reads; None for a hit that is no decision or whose
+    identity was not read. Read as context.pack reads a hit: an attribute a hit lacks is
+    unread."""
     if hit.memory_type != "decision" or getattr(hit, "_row_identity", None) is None:
         return None
     ns, agent, user_id, session_id, key = doc_key(hit, namespace)
@@ -418,6 +420,7 @@ def hit_trust_row(hit: _MemorySearchHit, namespace: str, index: int) -> dict[str
         "session_id": session_id,
         "memory_key": key,
         "memory_type": "decision",
+        "version": int(getattr(hit, "version", 0) or getattr(hit, "_row_version", 0) or 0),
         "source_resource_id": getattr(hit, "source_resource_id", ""),
     }
 
@@ -540,10 +543,14 @@ async def _head_evidence(
         timeout_s = _required_head_timeout() if current_required or parked else MARK_TIMEOUT_S
     rows: dict[IdentityKey, dict[str, Any]] | None = None
     shared: dict[tuple[str, str], dict[str, Any]] | None = None
+    # A fresh search reads only the heads the request may read, so a version written since
+    # under a set it does not read reads as no head. A parked page tests every head under the
+    # reading caller's condition itself (`_label_denied`), which needs the heads it leaves out.
+    heads = judged_heads if parked else guidance_heads
     if keys or shared_keys or label_keys:
         rows, shared = await asyncio.gather(
             _read_heads(
-                guidance_heads(list(set(keys.values()) | set(label_keys.values()))),
+                heads(list(set(keys.values()) | set(label_keys.values()))),
                 timeout_s=timeout_s,
                 parked=parked,
             ),
@@ -600,7 +607,7 @@ async def label_withheld(
         if timeout_s is None:
             timeout_s = _required_head_timeout()
         rows = await _read_heads(
-            guidance_heads(list(set(keys.values()))), timeout_s=timeout_s, parked=True
+            judged_heads(list(set(keys.values()))), timeout_s=timeout_s, parked=True
         )
     return await _label_denied(input, hits, keys, rows)
 
@@ -626,7 +633,11 @@ async def _label_denied(
     tested = [i for i, hit in enumerate(hits) if i in keys or hit._row_label is not None]
     if not tested and not any(is_shadow(ns) for ns in stored):
         return set()
-    held = await label_scope.scope(input.org, sorted({target_of(ns) for ns in stored}))
+    # No version an open publication request lets in, as a fresh search reads its heads
+    # (`guidance_heads`): no search serves one.
+    held = label_scope.without_requested(
+        await label_scope.scope(input.org, sorted({target_of(ns) for ns in stored}))
+    )
     denied = set()
     for i, hit in enumerate(hits):
         columns: dict[str, Any] | None = None

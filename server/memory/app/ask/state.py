@@ -1,7 +1,8 @@
 """Per-request state of one memory.ask that crosses call boundaries without a
-parameter: the overrides `ask` sets and the synthesizer reads, the telemetry
-the synthesizer writes and the result reads, and whether a synthesis prompt held
-text no memory key names, which the answer's judge reads."""
+parameter: the overrides an ask sets (`pipeline.ask` and `past_time.ask_at`) and the
+synthesizer reads, the telemetry the synthesizer writes and the result reads, and
+whether a synthesis prompt held text no memory key names, which the answer's judge
+reads."""
 
 from __future__ import annotations
 
@@ -31,8 +32,7 @@ _SYNTH_CALLS: contextvars.ContextVar[int] = contextvars.ContextVar(
 )
 
 # Whether a synthesis call of the current ask sent a prompt that held text no memory key
-# names (`synthesis._holds_unkeyed_text` lists the kinds), or printed memory rows while
-# the ask had published no key (`synthesis._unpublished`). ask() clears it, `_synthesize`
+# names (`synthesis._holds_unkeyed_text` lists the kinds). ask() clears it, `_synthesize`
 # sets it, the judge of the ask's answer reads it.
 _UNKEYED_PROMPT: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "memory_ask_unkeyed_prompt", default=False

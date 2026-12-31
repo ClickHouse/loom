@@ -69,9 +69,10 @@ PG_FENCE_SCOPE_VALUE = (
 )
 
 # An erasure still open for a reader that started at `since`: not completed, or completed
-# after it, less the clock margin.
+# after it, less the clock margin. The margin is subtracted before the conversion, as an
+# `Int64` of seconds that is never below the epoch, the first instant a `DateTime` holds.
 UNFINISHED_SINCE = """(status != 'completed'
-    OR completed_at >= fromUnixTimestamp({since:Int64}) - INTERVAL {margin:UInt32} SECOND)"""
+    OR completed_at >= fromUnixTimestamp(greatest({since:Int64} - {margin:UInt32}, 0)))"""
 
 # A saga the recovery worker gave up on, left out when `skip_abandoned`: resumed, it is
 # in progress again. Binds `skip_abandoned` and `abandoned` (ABANDONED_REASON_PREFIX).

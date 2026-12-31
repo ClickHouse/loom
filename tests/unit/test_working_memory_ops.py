@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -27,6 +28,7 @@ from server.memory.app import working_memory as wm_handlers
 from server.memory.domain.labels import LabelSet
 from server.settings import settings
 from server.transport._common import _busy_lease
+from tests.unit.clock_fake import ManualClock, idle_time
 
 # The label of a write that read nothing restricted.
 UNLABELLED = LabelSet((), (), "person", "person")
@@ -515,6 +517,41 @@ async def test_a_failed_check_sends_nothing_inside_the_lease(monkeypatch, op) ->
     assert ch.events == [("take", _LEASE, 0.0), ("read", True, False), ("release",)]
 
 
+@pytest.mark.parametrize("option", ["error", "compact"])
+async def test_an_addition_over_the_default_limit_to_a_missing_block_is_refused_and_stores_nothing(
+    monkeypatch, option: str
+) -> None:
+    """Fails when an addition one character over the default `char_limit`, sent to a
+    missing block, is stored, or is refused with a `detail` other than the size
+    refusal's: a missing block has nothing to archive, so the message names no
+    `on_overflow` option, whatever the one sent. Fails too when one of exactly the
+    default limit is refused."""
+    limit = DEFAULT_CHAR_LIMIT
+    ch = StubCH()
+    _patch_ch(monkeypatch, ch)
+
+    def append(length: int) -> Any:
+        return wm_handlers.handle_working_memory_append(
+            WorkingMemoryAppendInput(**_IDENTITY, addition="y" * length, on_overflow=option),
+            label=UNLABELLED,
+        )
+
+    with pytest.raises(HTTPException) as over:
+        await append(limit + 1)
+    assert over.value.status_code == 422
+    assert over.value.detail == {
+        "code": "WORKING_MEMORY_LIMIT_EXCEEDED",
+        "message": f"working-memory content length {limit + 1} exceeds char_limit {limit}",
+        "value_length": limit + 1,
+        "char_limit": limit,
+    }
+    assert ch.insert_calls == []
+
+    await append(limit)
+    (row,) = ch.insert_calls[0][1]
+    assert (len(row["content"]), row["char_limit"]) == (limit, limit)
+
+
 async def test_a_set_over_its_own_limit_is_refused_before_the_lease(monkeypatch) -> None:
     ch = StubCH()
     _patch_ch(monkeypatch, ch)
@@ -536,12 +573,17 @@ async def test_a_contended_block_is_refused_after_the_lease_wait(
     _patch_ch(monkeypatch, ch)
     monkeypatch.setattr(wm_handlers, "_admission_wait_s", lambda: 0.3)
     memory_insert_keeper.seed(_LEASE, "another-writer")
+    # The admission reads its wait on the loop's clock and on `lease_writes.time`. Both are
+    # one clock that moves only while the call waits, so the wait is 0.3 s on any host.
+    loop = asyncio.get_running_loop()
+    clock = ManualClock(t=loop.time())
+    started = clock.t
+    monkeypatch.setattr(lease_writes, "time", SimpleNamespace(monotonic=clock.monotonic))
 
-    started = asyncio.get_running_loop().time()
-    with pytest.raises(lease_writes.FenceUnavailableError) as refused:
+    with idle_time(loop, clock), pytest.raises(lease_writes.FenceUnavailableError) as refused:
         await _call(op)
 
-    assert asyncio.get_running_loop().time() - started < 0.8
+    assert clock.t - started == pytest.approx(0.3)
     assert (refused.value.kind, refused.value.fence) == ("admission_deadline", _FENCE)
     # The op.refused line names the lease and its holder.
     busy = _busy_lease(refused.value)

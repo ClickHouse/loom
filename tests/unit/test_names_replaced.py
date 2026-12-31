@@ -16,14 +16,16 @@ from typing import Any
 
 import pytest
 
-from server.core import ttl_cache
+from server.core import label_scope, ttl_cache
+from server.core.label_scope import LabelScope
+from server.core.naming import is_reserved_name, shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import correction_plan
 from server.memory.api.models_profile import ProfileAppendInput, ProfileReplaceInput
 from server.memory.app import handlers, names_replaced, past_time, procedure, profile, upstream
 from server.memory.domain import replaced_names
 from server.memory.domain.past_time import Decision
-from server.memory.domain.upstream import Successor, Version
+from server.memory.domain.upstream import Edge, Successor, Version
 from server.memory.store import names_replaced as store
 from server.memory.store import operator_edges
 from server.memory.store.past_time import KeyId
@@ -47,15 +49,23 @@ def _id(key: str) -> KeyId:
 
 class Team:
     """The versions one namespace holds, answered as the statements answer them, and the
-    statements sent."""
+    statements sent. A key is stored in `NS` under no label set unless `stored` names the
+    namespace and label set it is stored under: the list reads a namespace by its name, and
+    a read of versions keeps those the request's label scope of the namespace it names
+    admits. `names` holds every namespace a statement named."""
 
     def __init__(self) -> None:
         self.held: dict[str, list[tuple[Version, str]]] = {}
+        self.stored: dict[str, tuple[str, int]] = {}
         self.naming: list[store.NamingRow] = []
         self.full = False
         self.sent: list[str] = []
+        self.names: set[str] = set()
         self.delay = 0.0
         self.minutes = 0
+
+    def _stored(self, key: str) -> tuple[str, int]:
+        return self.stored.get(key, (NS, 0))
 
     def write(self, key: str, text: str, memory_type: str = "decision", **state: Any) -> None:
         self.minutes += 1
@@ -101,29 +111,44 @@ class Team:
             content_sha256=version.content_sha256,
         )
 
-    async def replaced_rows(self, *_: Any, limit: int) -> list[store.ReplacedRow]:
+    async def replaced_rows(self, _org: str, ns: str, *, limit: int) -> list[store.ReplacedRow]:
         self.sent.append("replaced_rows")
+        self.names.add(ns)
         found = [
             store.ReplacedRow(_id(key), f"id-{key}", held[-1][0].version, 0, len(held))
             for key, held in self.held.items()
-            if len(held) > 1
+            if len(held) > 1 and self._stored(key)[0] == ns
         ]
         return sorted(found, key=lambda row: row.head, reverse=True)[:limit]
 
-    async def read_keys(self, _org: str, _ns: str, keys: Any, **_: Any) -> upstream.KeysRead:
+    async def read_keys(self, org: str, ns: str, keys: Any, **_: Any) -> upstream.KeysRead:
         self.sent.append("read_keys")
+        self.names.add(ns)
         await asyncio.sleep(self.delay)
-        return upstream.KeysRead({k: [v for v, _ in self.held.get(k, [])] for k in keys}, set(), {})
+        label = await label_scope.scope(org, [ns])
 
-    async def read_versions(self, _org: str, _ns: str, asked: Any, **_: Any) -> Any:
+        def admitted(key: str) -> bool:
+            namespace, label_set_id = self._stored(key)
+            return label_scope.admits({"namespace": namespace, "label_set_id": label_set_id}, label)
+
+        return upstream.KeysRead(
+            {k: [v for v, _ in self.held.get(k, [])] if admitted(k) else [] for k in keys},
+            set(),
+            {},
+        )
+
+    async def read_versions(self, _org: str, ns: str, asked: Any, **_: Any) -> Any:
+        self.names.add(ns)
         rows = {(_id(k), v.version): self.row(v, t) for k, vs in self.held.items() for v, t in vs}
         answers = {ref: past_time.KeyAnswer(Decision("value", rows[ref])) for ref in asked}
         return past_time.VersionsRead(answers, {}, {}, None)
 
-    async def rows_today(self, _org: str, _ns: str, ids: Any) -> dict[KeyId, MemoryRow]:
+    async def rows_today(self, _org: str, ns: str, ids: Any) -> dict[KeyId, MemoryRow]:
+        self.names.add(ns)
         return {i: self.row(*self.held[i[3]][-1]) for i in ids if i[3] in self.held}
 
-    async def successor_chains(self, _org: str, _ns: str, ids: Any, **_: Any) -> Any:
+    async def successor_chains(self, _org: str, ns: str, ids: Any, **_: Any) -> Any:
+        self.names.add(ns)
         heads = [held[-1][0] for held in self.held.values()]
         return {
             v.memory_id: (
@@ -134,15 +159,20 @@ class Team:
             if v.memory_id in ids
         }
 
-    async def rows_naming(self, *_: Any, **__: Any) -> tuple[list[store.NamingRow], bool]:
+    async def rows_naming(
+        self, _org: str, ns: str, *_: Any, **__: Any
+    ) -> tuple[list[store.NamingRow], bool]:
         self.sent.append("rows_naming")
+        self.names.add(ns)
         return self.naming, self.full
 
-    async def counted_edges(self, *_: Any, **__: Any) -> list[Any]:
+    async def counted_edges(self, _org: str, ns: str, *_: Any, **__: Any) -> list[Any]:
         self.sent.append("counted_edges")
+        self.names.add(ns)
         return []
 
-    async def version_rows(self, _org: str, _ns: str, refs: Any, **_: Any) -> Any:
+    async def version_rows(self, _org: str, ns: str, refs: Any, **_: Any) -> Any:
+        self.names.add(ns)
         texts = {(_id(k), v.version): t for k, vs in self.held.items() for v, t in vs}
         return {ref: SimpleNamespace(value_text=json.dumps(texts[ref])) for ref in refs}
 
@@ -456,11 +486,129 @@ async def test_a_name_another_later_decision_still_uses_marks_nothing(
     assert bool(found) is marked
 
 
+SHADOW = shadow_of(NS)
+QUEUE = "decisions/job-queue"
+# The label set of the shadow rows the request reads, and of those it does not.
+READ_SET, HIDDEN_SET = 7, 8
+
+
+@pytest.fixture
+def labelled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A loader whose scope of a namespace reads label set `READ_SET` of its shadow, as the
+    loader builds one: a reserved name, a shadow among them, has no shadow of its own."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        readable = [t for t in targets or () if not is_reserved_name(t)]
+        return LabelScope(targets=targets, shadows={shadow_of(t): (READ_SET,) for t in readable})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+def _labelled_noted(text: str = EXPORT) -> names_replaced.Noted:
+    """`NOTE` as a read serves it from the shadow, where a labelled write stored it."""
+    return _noted(text)._replace(ref=upstream.RowRef(SHADOW, *_id(NOTE)))
+
+
+async def test_a_labelled_memory_is_marked_by_its_targets_decisions_under_its_scope(
+    team: Team, labelled: None
+) -> None:
+    """A memory stored in the derived shadow under a label set the request reads names what
+    a decision of the target dropped (`REDIS_URL`), and what a decision of the shadow under
+    a set the request does not read dropped (`RABBITMQ_URL`). Fails when the memory is
+    marked by a list of the shadow confirmed under the shadow's own scope: the list holds
+    every decision of the shadow, whatever its label set, and a scope whose target is the
+    shadow holds none of its sets, so it reads every row of it. The hidden decision would
+    mark the memory with its key, writer and id. The memory is marked as one of its target,
+    by the target's decisions confirmed under the target's scope, and no statement names the
+    shadow."""
+    team.stored[NOTE] = (SHADOW, READ_SET)
+    team.stored[QUEUE] = (SHADOW, HIDDEN_SET)
+    team.write(QUEUE, "Jobs run on RabbitMQ.")
+    team.write(QUEUE, "Jobs run on Kafka.")
+    row = _labelled_noted("Export `REDIS_URL` and `RABBITMQ_URL` before the tests.")
+    found = await names_replaced.marks("o", [row], scope=WHOLE_NAMESPACE, op=OP)
+    marked = found.get(row.ref, names_replaced.RowMarks()).marks
+    assert [(mark.name, mark.namespace, mark.memory_key) for mark in marked] == [
+        ("REDIS_URL", NS, STORE)
+    ]
+    assert SHADOW not in team.names
+
+
+async def test_a_labelled_memory_linked_to_the_decision_takes_no_mark(
+    team: Team, labelled: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the edges a confirmation reads leave out a memory stored in the shadow: an
+    edge is stored under the namespace its call names, the target, so a memory linked to
+    the decision, which has its upstream note, would take a mark too."""
+    team.stored[NOTE] = (SHADOW, READ_SET)
+
+    async def counted_edges(_org: str, ns: str, keys: Any, **_: Any) -> list[Edge]:
+        return [Edge(NOTE, STORE, "depends_on", T0)] if ns == NS and NOTE in keys else []
+
+    monkeypatch.setattr(operator_edges, "counted_edges", counted_edges)
+    row = _labelled_noted()
+    assert await names_replaced.marks("o", [row], scope=WHOLE_NAMESPACE, op=OP) == {}
+    monkeypatch.setattr(operator_edges, "counted_edges", team.counted_edges)
+    found = await names_replaced.marks("o", [row], scope=WHOLE_NAMESPACE, op=OP)
+    assert [mark.memory_key for mark in found[row.ref].marks] == [STORE]
+
+
+async def test_a_kept_version_and_the_shared_one_at_a_key_are_marked_apart(
+    team: Team, labelled: None
+) -> None:
+    """A page that holds a key's shared version, stored in the target, and a person's kept
+    version of it, stored in the shadow under the same identity, as `memory.search` serves
+    a hit for each. Fails when the two are answered as one row of the target: one answer
+    would mark both, the shared text with a name only the kept text uses, spelled as the
+    kept text spells it, and a row that cannot be marked with the other's marks."""
+
+    async def marked(*rows: names_replaced.Noted) -> dict[upstream.RowRef, list[str]]:
+        found = await names_replaced.marks("o", rows, scope=WHOLE_NAMESPACE, op=OP)
+        return {ref: [mark.name for mark in got.marks] for ref, got in found.items()}
+
+    shared, kept = _noted("Start Redis before the tests."), _labelled_noted()
+    assert shared.ref.memory_key == kept.ref.memory_key and shared.ref != kept.ref
+    assert await marked(shared, kept) == {shared.ref: ["Redis"], kept.ref: ["REDIS_URL"]}
+    plain = _noted("Run the tests.")
+    assert await marked(plain, kept) == {kept.ref: ["REDIS_URL"]}
+    floated = kept._replace(stage="undecided")
+    assert await marked(shared, floated) == {shared.ref: ["Redis"]}
+    assert SHADOW not in team.names
+
+
 async def test_a_list_in_use_never_goes_cold(team: Team, clock: Clock) -> None:
     assert await _named() == [("REDIS_URL", "Redis")]
     for _ in range(3 * int(names_replaced.KEEP_S / names_replaced.REFRESH_S)):
         await _refreshed(clock)
         assert _held() == {"redis"}
+
+
+async def test_a_build_reads_as_the_org_s_own_and_not_the_reader_s(
+    team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every reader of the namespace shares its list, so the build's statements carry their
+    own tag, the org's quota key and the org's tenant key, and the reader keeps its own.
+    Fails when the build counts under the `-` tenant key: the builds of every org would
+    then share the slots the tenant reserve leaves one key."""
+    from server.core import ch, tenant_pool
+
+    seen: list[tuple[str, str, str]] = []
+    replaced_rows = team.replaced_rows
+
+    async def noted(org: str, ns: str, *, limit: int) -> list[store.ReplacedRow]:
+        seen.append((ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()))
+        return await replaced_rows(org, ns, limit=limit)
+
+    monkeypatch.setattr(store, "replaced_rows", noted)
+
+    async def read() -> tuple[str, str, str]:
+        ch.set_query_tag("memory.get req-1")
+        ch.set_quota_key("o:alice")
+        assert await _named() == [("REDIS_URL", "Redis")]
+        return ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()
+
+    assert await asyncio.create_task(read()) == ("memory.get req-1", "o:alice", "-")
+    assert seen == [("memory.names_replaced", "o:", "o")]
 
 
 async def test_a_refresh_that_fails_leaves_the_list_as_it_was(
@@ -543,6 +691,25 @@ async def test_a_departure_that_was_undone_dates_no_replacement(
     team.supersede(STORE, "decisions/table")
     (mark,) = (await _marks()).marks
     assert mark.changed_at == team.last(STORE)
+
+
+async def test_a_kept_version_deleted_beside_the_shared_one_dates_the_shared_text_s_return(
+    team: Team,
+) -> None:
+    """The decision's shared version names Redis, its holder's newer kept version beside
+    it names Kafka, the holder deletes the kept version, and the shared row then drops
+    Redis. Fails when the shared text's return at the delete is read by the delete's own
+    version, which holds the kept text: Redis then reads as dropped when the kept version
+    replaced it, before a memory written while Redis stood again."""
+    team.held.clear()
+    team.write(STORE, "Sessions live in Redis.", namespace=NS)
+    team.write(STORE, "Sessions live in Kafka.", namespace=SHADOW)
+    gone = team.last(STORE) + timedelta(seconds=30)
+    team.write(STORE, "Sessions live in Kafka.", namespace=SHADOW, tombstoned_at=gone)
+    team.write(NOTE, EXPORT, "semantic")
+    team.write(STORE, "Sessions live in Postgres.", namespace=NS)
+    (mark,) = (await _marks()).marks
+    assert (mark.name, mark.changed_at) == ("REDIS_URL", team.last(STORE))
 
 
 async def test_a_redaction_dates_no_replacement(team: Team) -> None:

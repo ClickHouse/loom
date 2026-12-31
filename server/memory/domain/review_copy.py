@@ -91,8 +91,9 @@ _BEING_UPDATED: Final = (
     "Being updated from its remaining sources; review it after the update finishes."
 )
 _NO_REVIEWER: Final = (
-    "No one this decision's item admits may review it. An admin of this namespace can "
-    "review it once they can read the item, or a member of the item with writer access can."
+    "No eligible reviewer can read this decision. Check that a namespace writer, an admin "
+    "or a verified participant in the original discussion can read both the source item "
+    "and the namespace."
 )
 # (action, reason) -> the sentence, with {on_list} and {no_emails} from ORIGIN_WORDS and
 # {as_emails} naming the caller's own verified emails. Every pair allowed_actions returns,

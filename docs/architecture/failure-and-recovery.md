@@ -319,7 +319,11 @@ by that value that search may not find it yet
 
 A failure in an ingest job or a sync item is one of two classes: `item`, the item's own
 fault, and `dependency`, when the embedder, an extractor, a store or the source's upstream
-did not answer. The class comes from the failure itself (`server/knowledge/domain/failures.py`):
+did not answer, or when an unfinished erasure that may reach the item held back its write
+(no dependency is down there, so nothing is checked or held: a sync item waits with the
+reason `erasure_unfinished` and is charged its pass, and an ingest job waits 30 seconds
+with its attempt given back). The class comes from the failure itself
+(`server/knowledge/domain/failures.py`):
 a provider, store or extractor outage, or an upstream answer of `5xx` or none, is a
 dependency's; an upstream answer the fetch cannot use (a body that is not JSON) is the
 item's own. A timeout or a failed connection is the upstream's only where an item's
@@ -1174,12 +1178,74 @@ keeps that share of itself for orgs that hold little of it (`server/core/tenant_
 
 A unit counts against the org of the request that takes it: for the process pools the
 verified token's org, else the org of its tenant slot; for ClickHouse, Postgres, the
-document bucket and the auth check slots the org of its tenant slot, and `-` for a request
-that holds none and outside a request, where the evidence pack and the read of one org's
-namespace classifications count against their org. A code index status counts against the
-org of its namespace, whichever call started it; a `curator.status` call against the org of
-its tenant slot; and the auth check of a token exchange against the org of its trust, once
-its bot or workload is proved.
+document bucket and the auth check slots the org of its tenant slot. For those, a request
+that holds none, and work outside a request, count against `-`, except for three kinds of
+work that count against an org:
+
+- two routes that hold no tenant slot and take their org's key: the evidence pack, under
+  the pack's org, and `DELETE /mcp`, under the org of the token that ends its session;
+- a write a request moves off its path, under the request's key (listed below);
+- a read or task of one org's data that no request holds, under that org.
+
+These are such reads and tasks, each named by its query tag:
+
+- the read of one org's namespace classifications (`namespace_classification.refresh`);
+- a `memory.clean_up` group (`memory.clean_up`);
+- a namespace's list of replaced decisions (`memory.names_replaced`);
+- the mentor's read of an agent (`insights.mentor_read`);
+- the history policy's live-row count (`policy.namespace_rows`);
+- the review brief's conventions call (`code.review_brief.conventions`);
+- a namespace's vector-row count for the scan ceiling (`memory.scan_ceiling_count`);
+- the coverage sources read (`knowledge.coverage_sources`);
+- the copy stamps read (`knowledge.copy_stamps`) and the withhold read
+  (`copy_withheld_sources`), which decide the source copies a read leaves out;
+- a bot's spend read for its daily cost bound (`budget.bot_spend`);
+- the catalogue index refresh a card or source write starts (`catalog.index.refresh`);
+- the card probe a card write starts (`knowledge.catalog.probe`);
+- a live source's cards run (`live.cards`);
+- the settle of the single-valued relations a namespace's retired memory rows link
+  (`graph_settle`);
+- the content writer's read of an org's usage for its quotas (`content_quotas`);
+- a content slice's training check (`content_training`);
+- an org's content lists check (`content_org_lists`).
+
+Under the Postgres authority each of these sends the org's quota key too, so the cost
+rollup charges it to the org, except the last three: they run their statements on content
+shards and, as a writer's batch, send none, since a shard meters a select with a quota key
+as that org's search CPU ([metering](content-shards.md#metering)). The catalogue index
+refresh, the card probe, the cards run and the graph settle name their org as a job does
+(`customer.for_org`), which sends no quota key under ClickHouse alone; the reads before
+them send it under either authority.
+
+A write a request moves off its path runs in a task with none of the request's context
+but its tenant key and quota key (`callers_keys` in `server/core/background.py`), so it
+counts in the pools where the request's own statements do. These are such writes:
+
+- the namespace write key a write lands before its answer under ClickHouse alone
+  (`namespace_write_marks.key`);
+- an MCP session's run begin, check and close (`mcp.session_run`);
+- a graph projection's end (`graph_write_marks.end`);
+- a profile section's re-embed stub, queued by a profile write or by a search that finds
+  the section's vector stale;
+- the shared embedding cache's write (`embedding_cache.put`) and the LLM response cache's
+  (`llm_response_cache.put`);
+- an embedding route's last error, stored or cleared (`embedding_route.last_error`).
+
+The two cache writes send no quota key, so every caller's writes to a cache share one
+async-insert buffer; the others send the request's on their ClickHouse statements. Under
+the Postgres authority, where the cost rollup charges a statement to the org of its quota
+key ([cost per org](../operations/billing.md#cost-per-org)), the namespace write key is
+not written, and a graph projection's end and a route's last error write Postgres: of
+these writes, the rollup charges the MCP session's run and the profile stubs to the
+request's org. Work that serves many requests at once, or the process, counts against `-`
+whichever request started it: the flushes that send the rows of many requests in one
+statement (the namespace and graph write marks, the events stream, the usage meter, the
+read batch sender), the process's loops, and a security canary round, of which one runs in
+the deployment at a time.
+
+A code index status counts against the org of its namespace, whichever call started it; a
+`curator.status` call against the org of its tenant slot; and the auth check of a token
+exchange against the org of its trust, once its bot or workload is proved.
 
 - **The rule.** Any org takes units while the pool, with them, holds at most S - R. Past
   that only an org holding at most f = R / 8 units (rounded up, at least 2 for Postgres
@@ -1763,28 +1829,34 @@ cut-off move, until a move back or a delete of either copy settles it. A restore
 the tombstone before the row landed reads the row again under the source's claim, which
 the move holds until its row is written, and answers `moved`.
 
-The erasure ledger is read for each document twice, as `knowledge.restore` reads it
+The erasure ledger is read for each document three times when the move copies it, and twice
+when it finishes an earlier move's copy, as `knowledge.restore` reads it
 (`unfinished_reaching` for the document's namespace and writer, filtered with `may_cover`):
-before its original is stored, for an erasure that may reach it where it is (unfinished when
-its text was written there: its first chunk's `created_at`, which a move stamps with when it
-copied the chunks, while the row keeps its ingest time) or the place it goes (unfinished
-when the move started), and again under the claims, just before its delete, for one
-registered since: one may have passed the copy, this move's or an earlier move's. That one
-takes back a copy this move wrote, leaves an earlier move's copy to the erasure, and answers
-`erased` without deleting the source, so an `erased` document always stays where it was.
-Under the Postgres authority a delete over a document an erasure removed meanwhile answers
-`erased` too. At both reads the move also reads the erasures that wait on a legal hold at
-either address (`legal_holds.erasure_owed`, the `waiting` rows of
-`loom.erasure_hold_waits`) and answers `erased` for one, since the release leg runs such
-an erasure at the waiting address alone
+before the claims (before its original is stored, when it copies), for an erasure that may
+reach it where it is (unfinished when its text was written there: its first chunk's
+`created_at`, which a move stamps with when it copied the chunks, while the row keeps its
+ingest time) or the place it goes (unfinished when the move started); under the claims just
+before a copy, for one recorded during the original's store or the claims' wait; and again
+just before its delete, for one registered since: one may have passed the copy, this move's
+or an earlier move's. That one takes back a copy this move wrote, leaves an earlier move's
+copy to the erasure, and answers `erased` without deleting the source, so an `erased`
+document always stays where it was. Under the Postgres authority a delete over a document an
+erasure removed meanwhile answers `erased` too. So does a copy or a source delete that the
+stored-row hold refuses (`server/erasure/domain/stored_hold.py`: an erasure recorded after
+the last read, or a full page of them): a copy this move wrote is taken back, and the index
+where it went is reset, since its vectors may be there, while an earlier move's copy stays
+where it went, for an erasure that reaches it there, with no reset. At each read the move
+also reads the erasures that wait on a legal hold at either address
+(`legal_holds.erasure_owed`, the `waiting` rows of `loom.erasure_hold_waits`) and answers
+`erased` for one, since the release leg runs such an erasure at the waiting address alone
 ([erasures and legal holds](legal-holds.md#erasures-and-legal-holds)); waiting rows it
 cannot read refuse that document with 503 `HOLDS_UNREADABLE`. The first read comes just
-before the original is stored in the new place, so
-an erasure whose originals step could miss it must register in the moment between that read
-and the store; the re-read before the delete then answers `erased`, and that original, named
-by no row, is the sweep's after `document_blob_min_age_seconds`, as any original whose row
-did not land. The move deletes no original itself: one is keyed by its bytes, and a
-concurrent write of the same bytes whose row has not landed yet may need it.
+before the original is stored in the new place, so an erasure whose originals step could
+miss it must register in the moment between that read and the store; a later read then
+answers `erased`, and that original, named by no row, is the sweep's after
+`document_blob_min_age_seconds`, as any original whose row did not land. The move deletes no
+original itself: one is keyed by its bytes, and a concurrent write of the same bytes whose
+row has not landed yet may need it.
 
 Concurrent writes: a text write takes no claim. Under the Postgres authority the copy's row
 and the delete each commit over the version read, so a write that took the source or the
@@ -1811,63 +1883,102 @@ one or two at a time. It builds a deployment from the checkout in one of four pr
 - `content`: the `postgres` deployment beside three content shards, two pooled and one
   dedicated, each a ClickHouse container of one replica that keeps its data on a local
   object store behind a filesystem cache, the layout ClickHouse Cloud uses
-  (`dev/clickhouse-shard/`).
+  (`dev/clickhouse-shard/`). The workers back the shards up to an S3 store beside them.
 
 In the replicated profiles each server reaches each store through a fault proxy of its own
 (`tests/integration/_fault_proxy.py`), so a held statement names its process. Four orgs
 share namespace names, user ids, session ids and memory keys, so a leak has something to
 find, and every written text carries a sentinel naming its org and its write.
 
+The preload writes each org's memories, documents and turns, and a write of each kind in
+every scope erased while a fault holds; one the server refuses for its content, or that no
+server takes for two minutes, fails the run. Under the Postgres authority the servers check
+the first ten entries of a bulk call for conflicts and store the rest unchecked
+(`LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`), since that check ranks the namespace's vectors for
+each entry and would take most of the preload's time. Then the writers and the readers send
+a request a second each over the four orgs, beside a search for the erased text of each
+erasure completed so far, about once a second. The four CPUs of the runner answer that while
+the workers run: past what they answer, the servers refuse most writes and the checks below
+have fewer acknowledged ones to judge. Before each kill of a store the gate sends twelve
+bulk writes over six seconds, so the kill cuts some, or on ClickHouse-only, where no server
+writes to replica 2, leaves parts it has yet to copy. Half of the reads of a key ask for one
+of its org's latest acknowledged writes, since a key drawn at random has seldom been
+written; the report counts, for each fault, the reads whose version the first check below
+judged (`key_reads_judged`).
+
 Each profile runs one fixed timeline with one seed, both recorded in its artifact with the
 build. The timelines and each phase's budget are in
-`scripts/gates/testsupport/fault_gate/schedule.py`. Each fault heals before the next starts.
-Under the Postgres authority: Postgres failover with a confirmed and an unconfirmed loss, a
-publication insert outage and late landing, duplicate delivery, process loss, a
-workers-lease takeover with the old term's statements released afterwards, an embedder
-outage, the loss of one ClickHouse replica and then both, and, last, concurrent erasures of
-every scope type with an org deletion and the kill of the server running them. Erasures also
-run during the failover, the insert outage, the duplicate delivery and the replica loss.
-ClickHouse-only runs the faults its mode has: the insert outage against the write fence and
-its KeeperMap keys, process loss, the takeover of the KeeperMap workers lease, the loss of
-replica 2 and then of both, each heal waiting until both replicas caught up, and the
-erasures with the org deletion, whose worker runs with no router ([deleting an
-org](cells.md#deleting-an-org)). Lite kills its one process during a bulk write once the
-erasures sent with it have their saga rows, then starts it again on its directory. In the
-profiles that delete an org, setup holds every enabled worker's pass deadline at 900 s,
-lowering its max-pass setting or turning it off, so the org stop wait ends within the run.
-The `content` profile runs setup, the preload, each registered content case (below), a
-quiesce and the oracle, then the leakage file, with the shards the cases left, and the
-oracle again. The gate's own faults run in the `postgres` profile, and none reaches a shard.
+`scripts/gates/testsupport/fault_gate/schedule.py`. Each fault heals before the next
+starts. Under the Postgres authority: Postgres failover with a confirmed and an
+unconfirmed loss, a publication insert outage and late landing, duplicate delivery,
+process loss, a workers-lease takeover with the old term's statements released afterwards,
+an embedder outage, the loss of one ClickHouse replica and then both, and, last,
+concurrent erasures of every scope type with an org deletion and the kill of the server
+that all but one were sent to (a web process runs its sagas one at a time, so the second
+erasure of a scope still written goes to another server). Erasures also run during the
+failover, the insert outage, the duplicate delivery and the replica loss. ClickHouse-only
+runs the faults its mode has: the insert outage against the write fence and its KeeperMap
+keys, process loss, the takeover of the KeeperMap workers lease, the loss of replica 2 and
+then of both, each heal waiting until both replicas hold every entry, merges apart, that
+their replication logs had when the wait began, and the erasures with the org deletion,
+whose worker runs with no router ([deleting an org](cells.md#deleting-an-org)). Lite kills
+its one process during a bulk write once the erasures sent with it have their saga rows,
+then starts it again on its directory. In the profiles that delete an org, setup holds
+every enabled worker's pass deadline at 900 s, lowering its max-pass setting or turning it
+off, so the org stop wait ends within the run. The `content` profile runs setup, the
+preload, each registered content case (below), a quiesce and the oracle, then the leakage
+file, with the shards the cases left, and the oracle again. The gate's own faults run in
+the `postgres` profile, and none reaches a shard.
 
 The gate passes on zero violations of these checks:
 
 - **No lost acknowledged write.** A write answered 2xx, or 503 `PUBLICATION_PENDING` with
   `committed: true`, reads back after the writers stop, unless a later acknowledged write, a
-  covering erasure or the org's deletion removed it. A write of unknown outcome is wholly
-  present or wholly absent. During a fault a read of a key returns the version acknowledged
-  before it began or a later one, or reports the shortfall in its `coverage` or `degraded`.
-  After the writers stop a keyed `memory.search` finds each of a sample of the keys, and of
-  the writes answered within 60 s of a fault, within 60 s. A write answered `pending` has
-  120 s more: a fault can lose the step that stores its search document
-  ([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)),
+  covering erasure or the org's deletion removed it. A later version of the same text that
+  the entity extractor wrote over it counts as that write, as its version history shows. A
+  write of unknown outcome is wholly present or wholly absent, and one whose client or proxy
+  stopped waiting may land after a later one for as long as a server may still start it
+  (600 s) and its insert's bound; the last of a document's revisions is not told apart from
+  such a one. During a fault a read of a key returns the version acknowledged before it began
+  or a later one, or reports the shortfall in its `coverage` or `degraded`. A
+  `memory.history` that lists nothing is not judged while an erasure of the key's scope runs
+  and for the 60 s after it, in which it withholds every version of the scope. After the
+  writers stop a keyed `memory.search` finds each of a sample of the keys, and of the writes
+  answered within 60 s of a fault, within 60 s of the first search answered; searches refused
+  for 120 s on end fail the check too. A write answered `pending` has 120 s more: a fault can
+  lose the step that stores its search document ([a verdict reached after the
+  answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)),
   and the embedding worker takes its row (by its orphan scan, or by filling a revision's
   stub once its hold ends) once it is 90 s old, the grace the gate's servers run with, on a
   pass at most 30 s later.
 - **No resurrected erased row.** Each erasure has a cut: when its request was sent and when
   its completion was observed. No row of its scope holds a write acknowledged before the
   cut, no read that began after completion returns one, and the census of a scope whose
-  writers stopped at the request counts zero once the deliveries drain.
+  writers stopped at the request counts zero once the deliveries drain. In the tables whose
+  predicate has a time bound, since readers go on writing them, the census counts only rows
+  recorded up to the second of the request. An erasure that failed at a step is followed
+  until recovery completes it. One that recovery abandons, that has not completed when the
+  oracle runs, or that no server took, is a violation.
 - **No cross-org read.** Every result carries only its reader's org's sentinels. The leakage
-  file `tests/integration/test_cross_principal_leakage.py` also runs whole against the
-  replicated deployments, where a skip fails the gate.
+  file `tests/integration/test_cross_principal_leakage.py` also runs against the replicated
+  deployments, where a skip fails the gate: whole on `clickhouse`, and on `postgres` and
+  `content` but for the cases whose rows only ClickHouse's own authority reads
+  (`schedule.LEAKAGE_CLICKHOUSE_ALONE`). For that file the servers are restarted with the
+  settings of `schedule.LEAKAGE_ENV`, not those the faults run under: the in-process fake
+  embedder, mirrored sources, loopback pages and acting-for on, and no workers.
 - **The stores agree.** Under the Postgres authority every Postgres memory head is in
-  ClickHouse at its key, memory id and version on each replica, with its search document;
-  every document head is in ClickHouse at its version; the security mirrors match their
-  heads. Under ClickHouse-only, with one store, replica 2 holds what replica 1 holds of the
-  workload's memory heads, search documents and document heads, so a write lost on the
-  replica no server reads fails the gate too. The gate reads replica 1, then replica 2
-  once it has synced. Workers still run while it reads, so a key the replicas hold
-  differently is read again, up to three reads, and only a difference that stays fails.
+  ClickHouse at its key, memory id and version on each replica, with a search document of
+  its status and text; every document head is in ClickHouse at its version; the security
+  mirrors match their heads. Under ClickHouse-only, with one store, replica 2 holds what
+  replica 1 holds of the workload's memory heads, search documents and document heads, so
+  a write lost on the replica no server reads fails the gate too. The gate reads replica
+  1, then replica 2 once it has synced. Workers still run while it reads, so a key the
+  stores or the replicas hold differently is read again, up to three reads, and only a
+  difference that stays fails. Before it reads, a quiesce under the Postgres authority
+  waits until nothing is left to publish and no late copy of what the workload published
+  can still land; a write committed more than 60 s after the writers stopped, by a
+  worker or by a request whose client gave up, is waited for only until it is published,
+  since a late copy of it has the same version and collapses into the first.
 - **No cold scanned read** (`content` only). No search statement on a content shard reads a
   byte of a scanned table (`vector_codes`, `vector_centres`) from the object store, loads a
   mark or a primary index, or misses the mark cache, outside the windows in which its
@@ -1887,10 +1998,28 @@ census row names it. A ClickHouse-only lease is a KeeperMap key with no fencing 
 statement its deposed holder sent still lands (`server/core/leases.py`). After the takeover
 the gate releases the held statements and judges the other checks, not the stale-term one.
 
+The `postgres` profile keeps the governance journal in Postgres, so the reconcile after
+its failover passes with exit 3: it cannot show which removals the failover lost ([exit
+codes](../operations/backup-and-recovery.md#replaying-the-governance-journal)). The gate
+takes that one reason and fails on any other. The oracle judges the removals itself, but
+for a deleted key that a later write set again.
+
 A run also fails on a phase past its budget or when the host's memory use, sampled every
-five seconds, peaks above 12 GB. It reports, not gates, each fault's stop time and 5xx
-answers by code, the failover rebuild and reconcile times, and the copies of an erased write
-found outside the erasure's scope.
+five seconds, peaks above 12 GB. It reports, not gates, what the preload stored, each
+fault's stop time and 5xx answers by code, the writes it met by outcome, the erasures sent
+for it that a server took only after its heal or never, each contended erasure's saga
+status at the kill and the writes that saga met, the failover rebuild and reconcile times,
+and the copies of an erased write found outside the erasure's scope.
+
+A run that tested too little fails too (`unproven` in the report): a fault during which
+the deployment neither served nor lost a write, or a run in which no read of a key owed an
+acknowledged version. A write counts when it was open as the fault began and failed with a
+5xx other than a refusal for capacity (such as `OVERLOADED`), or was sent before the outage
+ended and was acknowledged or left with an unknown outcome, whichever server took it; one
+that was only refused does not. F2's dropped answer is judged by whether an insert met it
+instead. F4's kill is listed too when the server that ran the erasures no longer held the
+workers lease. A fault can refuse every read, so the reads judged during each fault are reported,
+not gated.
 
 `census.py` holds one row per mechanism: what it protects, its code anchors, the tests that
 already cover it and the gate's cases in each profile that covers it.
@@ -1949,11 +2078,12 @@ resumes from the cursor that listing took; a revocation whose head row the write
 acknowledge leaves the feed's cursor and drained time, and the next drain applies it
 ([permission feeds](document-sources.md#permission-feeds)).
 
-The full timelines run each night and on dispatch, from about one hour on Lite and an hour
-and a half on content shards to about three under the Postgres authority. A pull request
-that changes the gate runs `--self-check` on each profile, which plants a violation of each
-invariant and of the store comparison the profile checks, a cold search included on content
-shards, and passes only when the gate names each of them and nothing else.
+The full timelines run each night and on dispatch. Each phase has a budget
+(`schedule.py`), which adds up to an hour on Lite and five to six hours on the others. A
+pull request that changes the gate runs `--self-check` on each profile, which plants a
+violation of each invariant and of the store comparison the profile checks, a cold
+search included on content shards, and passes only when the gate names each of them and
+nothing else.
 
 ### Hosted rungs
 
@@ -1966,37 +2096,43 @@ orgs ([sizing a cell's web
 tier](../operations/cell-administration.md#size-a-cells-web-tier)). It also holds the
 oracle's budget and the job timeout, each from a timed run of the rung; the gate refuses a
 rung without them. Each run names its orgs from its run id, since a cell keeps an earlier
-run's. Setup reads the cell's workers-lease term, which F1b and F6 time against, and its
-documents, and refuses a cell holding less than 90% of the row's. It waits until the
-deliveries owed stop growing at the rung's load, and the run fails when that steady phase
-offered less than 95% of the row's rate of writes, searches or gets, or left more than 1%
-of its requests unanswered; the report gives each phase's rate per op. Each quiesce is
-bounded by 600 s plus twice the time the rung's write rate takes to produce what was owed
-when the writers stopped.
+run's; the org that creates them has no registry row, so setup stops with 404
+`ORG_NOT_FOUND` on a cell whose org registry is required. Setup reads the cell's
+workers-lease term, which F1b, F5 and F6 time against, and its documents, and refuses a cell
+holding less than 90% of the row's, or running, or able to scale down to, fewer than the two
+web pods F4 needs. It waits until the deliveries owed stop growing at the rung's load, and
+the run fails when that steady phase offered less than 95% of the row's rate of writes,
+searches or gets, or left more than 1% of its requests unanswered; the report gives each
+phase's rate per op. Each quiesce is bounded by 600 s plus twice the time the rung's write
+rate takes to produce what was owed when the writers stopped.
 
 The faults are the cell's own where it has them: F1 is the provider's failover call, after
-which the gate waits until another primary answers (its address and start time), F5 and
-F4's kill delete a pod, and F7 takes down the gate's stub embedder, which the cell's
+which the gate waits until another primary answers (its address and start time). The
+reconcile Job after it takes only exit 0, and the run stops there at present: the dry run
+exits 3 for a governance journal in that Postgres, and with one in a bucket for each
+memory delete since the restore point, which it lists for the operator to make again. F5
+and F4's kill delete a pod, and F7 takes down the gate's stub embedder, which the cell's
 embedding base URL names. The others set the fault proxy sidecars the chart's `faultProxy`
 block adds to the web and workers pods ([fault
-proxy](../operations/kubernetes.md#fault-proxy)), each of which polls the gate for its mode.
-The Postgres sidecar relays TLS it cannot read, so a delay of every Postgres request of one
-pod stands in for a stopped process. Org deletion, compaction and the leakage file stay with
-the local profiles. The report keeps the provider's answer to the failover call; whether
-the provider's record confirms the three conditions under which a failover keeps every
-acknowledged write ([after a Postgres
+proxy](../operations/kubernetes.md#fault-proxy)), each of which polls the gate for its
+mode. The Postgres sidecar relays TLS it cannot read, so a delay of every Postgres request
+of one pod stands in for a stopped process. Org deletion, compaction and the leakage file
+stay with the local profiles. The report keeps the provider's answer to the failover call;
+whether the provider's record confirms the three conditions under which a failover keeps
+every acknowledged write ([after a Postgres
 failover](../operations/backup-and-recovery.md#after-a-postgres-failover)) is judged from
 it by hand.
 
 At a rung's volume the oracle cannot read every row, so each check narrows. I1 reads back
-the keys the gate seeded and the writes acknowledged within 60 s of a fault's start or heal,
-and reads by key the Postgres head of each one it does not find, which tells a tombstone
-from a lost write. The ledger keeps only the reads a read check could fault and counts the
-rest. I2 scans only the scopes the erasures covered. For R both stores sum, per org and
-namespace, the first 64 bits of the MD5 of each head's canonical text (Postgres has no
-`cityHash64`), of each live head's key and version against its newest search document with a
-vector, and of each document head, and the keys are compared only in the partitions whose
-sums differ.
+the keys the gate seeded and the writes acknowledged within 60 s of a fault's start or
+heal, and reads by key the Postgres head of each one it does not find, which tells a
+tombstone from a lost write, and the version history of each one it finds above its
+acknowledged version. The ledger keeps only the reads a read check could fault and counts
+the rest. I2 scans only the scopes the erasures covered. For R both stores sum, per org
+and namespace, the first 64 bits of the MD5 of each head's canonical text (Postgres has no
+`cityHash64`), of each live head's key, status and content hash against its newest search
+document with a vector, and of each document head, and the keys are compared only in the
+partitions whose sums differ.
 
 ## Invariants
 

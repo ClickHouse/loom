@@ -65,8 +65,10 @@ settings:
   # Cloud): a stopped Loom process's queries, and the replicas that must each hold a
   # document vector index's graphs before a search reads them. A content search kills a
   # hedge's losing statement on every replica of its content warehouse's cluster of this
-  # name. A server without it answers for itself; '' reads only the connected server. A
-  # ClickHouse of more than one replica sets it to the cluster that holds
+  # name, and an org deletion reads every replica's cache of a dedicated warehouse it
+  # drops there, waiting on a service that does not know the name rather than read one
+  # replica. A server without it answers for itself; '' reads only the connected server.
+  # A ClickHouse of more than one replica sets it to the cluster that holds
   # `loom.chunk_vectors`: under a name the server does not know the gate checks only the
   # server each read reaches, and a cluster with a replica that does not answer leaves
   # every graph cold. [restart]
@@ -621,6 +623,57 @@ settings:
   # (http_client_timeout_s, or llm_request_timeout_s on Bedrock). [live]
   # embedding_retry_total_s: 60.0
 
+  # An org's embedding route (org.set_embedding_endpoint, docs/architecture/
+  # embedding-routes.md): the least cosine each verification canary's vector from the
+  # org's endpoint must reach against the deployment embedder's vector of the same text.
+  # [restart]
+  # embedding_route_min_cosine: 0.99
+
+  # The most calls at once one Loom process sends an org's embedding route; an org admin
+  # picks its route's own number from 1 to this. [restart]
+  # embedding_route_max_concurrency: 32
+
+  # Seconds a process keeps its copy of which namespaces of a routed org the route may
+  # carry: its repositories, and the namespaces whose own admin opted them in. A new
+  # repository leaves the route's scope in another process within it, and an opt-out
+  # stops routing there within it. [live]
+  # embedding_route_scope_refresh_s: 30.0
+
+  # True lets a platform admin admit a loopback host (a range inside 127.0.0.0/8) for
+  # one org's embedding route, reached over plain http: for development and the
+  # integration suite only. [restart]
+  # embedding_route_allow_loopback_http: false
+
+  # Failed calls in a row that open an embedding route's breaker in a process: nothing
+  # is sent to the route while it is open. As many searches' queries in a row the route
+  # does not answer in their short wait send that process's searches to the deployment's
+  # embedder for embedding_route_breaker_open_s. [restart]
+  # embedding_route_breaker_failures: 3
+
+  # Seconds an embedding route's breaker stays open before one call tries the route
+  # again. [live]
+  # embedding_route_breaker_open_s: 30.0
+
+  # Seconds an embedding route's connection has to open. [live]
+  # embedding_route_connect_timeout_s: 1.0
+
+  # Seconds a request's call to an embedding route may take, with no retry. [live]
+  # embedding_route_request_timeout_s: 10.0
+
+  # Seconds a background job's call to an embedding route may take, with no retry.
+  # [live]
+  # embedding_route_job_timeout_s: 30.0
+
+  # Megabytes of reply buffers one process gives the calls to every org's embedding
+  # route at once, each up to about 3.2 MB: 256 runs at most 83 route calls at once.
+  # [live]
+  # embedding_route_reply_buffer_mb: 256
+
+  # Seconds between the re-verifications of every embedding route against the
+  # deployment's vectors; a queued model change, or a content model switch, re-verifies
+  # at once. A route that fails serves nothing until one passes. [live]
+  # embedding_route_recheck_interval_s: 3600.0
+
   # OpenAI's API root, for the Responses API (<root>/responses) and embeddings: point it
   # at an OpenAI-compatible inference gateway in front of OpenAI (its /v1 root).
   # [restart]
@@ -917,13 +970,13 @@ settings:
 
   # ===== Authentication, tokens and identity providers =====
 
-  # Comma-separated login handles and emails promoted to platform_admin: a person listed
-  # reads, writes and administers every standard namespace of every org (not restricted
-  # namespaces, nor repository writes) with no grant there, and passes the
-  # platform-admin routes (the cell automation routes take only a cell's key-proof bot).
-  # A handle matches a password account's subject; an email matches only an IdP-verified
-  # (OIDC) email, never the unverified self-signup address. Empty names nobody here;
-  # `oidc_platform_admin_group` also confers the role. [restart]
+  # Comma-separated login handles and emails whose sign-in also carries platform_admin,
+  # the deployment's operations role, beside the person's own role: it runs the org ops
+  # and the platform-admin routes (the cell automation routes take only a cell's
+  # key-proof bot), and reaches a namespace of another org only through a platform grant
+  # there. A handle matches a password account's subject; an email matches only an
+  # IdP-verified (OIDC) email, never the unverified self-signup address. Empty names
+  # nobody here; `oidc_platform_admin_group` also confers the role. [restart]
   # platform_admins: ""
 
   # True: every operation requires a valid bearer JWT. False (laptop demos only):
@@ -1040,7 +1093,7 @@ settings:
   # identity_index_reconcile_behind_interval_seconds: 60
 
   # IdP group (exact `groups` entry of the verified ID token, or of its UserInfo when
-  # the token has none) whose members sign in as platform_admin, with the reach
+  # the token has none) whose members' sign-in also carries platform_admin, as
   # `platform_admins` describes; a refresh keeps the role while listed, never adds it.
   # Empty = none. [restart]
   # oidc_platform_admin_group: ""
@@ -1278,13 +1331,14 @@ settings:
   # workload_exchanges_per_agent: 300
 
   # Browser self-signup: "off" (endpoint 404s) or "open" (/v1/auth/self-signup claims
-  # the requested namespace as a password account and starts its sign-in session). A
-  # non-loopback bind refuses "open" unless identity_provider is "trust-network",
-  # allow_insecure is set, or oauth_login_provider is "oidc" (which closes sign-up).
-  # [restart]
+  # the requested namespace as a password account and starts its sign-in session). An
+  # org admin's invitation link admits a sign-up in its org either way. A non-loopback
+  # bind refuses "open" unless identity_provider is "trust-network", allow_insecure is
+  # set, or oauth_login_provider is "oidc" (which closes sign-up). [restart]
   # self_signup: "off"
 
-  # Default org for self-signed tokens. [restart]
+  # Default org for self-signed tokens, and the only org a sign-up without an org
+  # admin's invitation link makes accounts in. [restart]
   # self_signup_org: "dev"
 
   # Self-service org sign-up (POST /v1/auth/org-signup): a person names an org and an
@@ -1405,9 +1459,8 @@ settings:
   # auth_security_event_transmitters_json: ""
 
   # Kill switch for restricted namespaces. True requires a token naming the namespace
-  # and a live direct grant, except registered-repository viewer reads by a token that
-  # wields platform_admin (docs/architecture/security.md, who wields platform_admin).
-  # False refuses every restricted read while ingest continues. [restart]
+  # and a live direct grant. False refuses every restricted read while ingest continues.
+  # [restart]
   # restricted_serve: true
 
   # Wait for the `namespace.restricted_access` audit row of each admitted restricted
@@ -3625,7 +3678,8 @@ settings:
   # erasure_reclaim_enabled: true
 
   # Hours from the start of one compaction pass to the start of the next; each pass
-  # applies the deleted mask of every table with masked parts. [live]
+  # applies the deleted mask of every table with masked parts. Content shards take
+  # `content_compaction_interval_hours`. [live]
   # erasure_compaction_interval_hours: 24
 
   # Seconds one erasure step waits for its mutation (submitted with mutations_sync=0,
@@ -3663,8 +3717,10 @@ settings:
 
   # --- org deletion ---
 
-  # Days after an org's suspension before org.delete may delete it; `immediate` with a
-  # reason deletes it sooner. 0 = no grace. [live]
+  # Days from an org.delete call until the org's deletion starts, in which a platform
+  # admin cancels it; a platform admin's `immediate` with a reason starts it at once. 0
+  # = no grace for a platform admin's call; an org admin's always takes at least 1 day.
+  # [live]
   # org_delete_grace_days: 30
 
   # Seconds between passes of the org_delete job, which erases the rows of orgs being
@@ -4482,6 +4538,19 @@ settings:
 
   # --- content shards (Postgres authority) ---
 
+  # Bytes a content shard is registered to hold when `loom content shard add` names no
+  # `--target-bytes`: placement weighs the bytes it stores against them
+  # (docs/architecture/content-directory.md#placement-at-creation). The default, 10^9
+  # chunks at 3,675 B a chunk, is an estimate, not yet measured on a shard. [live]
+  # content_shard_target_bytes: 3675000000000
+
+  # Chunks a content shard holds: an org whose chunks pass a tenth of them while it has
+  # chunks on pooled shards is reported for dedicated shards by `loom content status`,
+  # and by `loom doctor` while it has none
+  # (docs/architecture/content-directory.md#dedicated-shards). The default is an
+  # estimate, not yet measured on a shard. [live]
+  # content_shard_chunks: 1000000000
+
   # Content namespaces of the cell that change embedding model at once
   # (docs/architecture/content-shards.md#a-change-of-model): each holds both models'
   # vectors and codes on its shards until its switch ends. [restart]
@@ -4557,6 +4626,36 @@ settings:
   # is an estimate. [live]
   # content_compaction_group_page: 10000
 
+  # Seconds one pass of the retired-version purge on content shards may run
+  # (docs/architecture/content-shards.md#the-retired-version-purge); a shard it does not
+  # reach, or leaves midway, is purged again at the worker's next look. [restart]
+  # content_retired_purge_pass_seconds: 3600
+
+  # Hours between the starts of the compaction passes on content shards, and within
+  # which a pass rewrites a shard's masked rows out of its parts
+  # (docs/architecture/content-shards.md#the-compaction-bound): a shard of an org whose
+  # PB of source ÷ `content_compaction_pb_a_day` days is longer takes that bound, up to
+  # 720 hours. Read at each look. [live]
+  # content_compaction_interval_hours: 24
+
+  # The PB of source whose plaintext parts the compaction pass rewrites in a day: an org
+  # past it takes a bound of its PB ÷ this many days, so no org rewrites more each day.
+  # [live]
+  # content_compaction_pb_a_day: 12
+
+  # Content shard bytes a PB of source takes, which turn an org's metered stored bytes
+  # into PB of source: 3,675 B a chunk at 4.1×10^10 chunks a PB (an estimate). [live]
+  # content_source_pb_bytes: 150675000000000
+
+  # Days between space passes of a content shard, each of which rewrites the `segments`
+  # partitions whose masked share passed `content_space_pass_masked_share`: sealed rows
+  # whose key is gone are unreadable, so only their space waits for this pass. [live]
+  # content_space_pass_days: 30
+
+  # The share of a `segments` partition's rows a delete masked past which the space pass
+  # rewrites it. The default is an estimate. [live]
+  # content_space_pass_masked_share: 0.2
+
   # The object store prefix the shards of content warehouses that no ClickHouse Cloud
   # service backs up are backed up to (docs/architecture/content-shards.md#backups), as
   # ClickHouse's S3() takes it: https://<bucket>.s3.<region>.amazonaws.com/<prefix>, or
@@ -4608,6 +4707,33 @@ settings:
   # for. Read at each namespace; the default is an estimate. [live]
   # content_restore_queue_page_rows: 10000
 
+  # The insert-time span of a content namespace's rows a move copies and checks in one
+  # statement a table, from the source shard to the target
+  # (docs/architecture/content-shards.md#moving-a-namespace). Read at each range; the
+  # default is an estimate. [live]
+  # content_move_range_seconds: 86400
+
+  # The `postings` rows of a content namespace a move copies in one statement, a range
+  # in the order of their key that ends at the key the source reads that many rows on:
+  # the copy holds the hash of each target row of its range in memory, about 16 bytes a
+  # row. Read at each range; the default is an estimate. [live]
+  # content_move_postings_rows: 20000000
+
+  # The deadline of each statement of a content namespace's move: a range's copy or
+  # check, the read of where a postings range ends, a whole table's copy. Read at each
+  # statement; the default is an estimate. [live]
+  # content_move_statement_seconds: 3600
+
+  # The times a move copies an insert-time range again when its check still finds source
+  # rows the target lacks; past them the run stops and a run started again goes on from
+  # its last finished step. Read at each range. [live]
+  # content_move_check_attempts: 3
+
+  # The native protocol port a move's copy reads the source shard's writer service at,
+  # when the target's is another service; 0 derives it from the service's HTTP port,
+  # 9440 for 8443 (TLS) and 9000 otherwise. Read at each move. [live]
+  # content_move_native_port: 0
+
   # The ClickHouse Cloud API, which the backup configuration of each content warehouse's
   # Cloud service is read from. [restart]
   # content_cloud_api_url: "https://api.clickhouse.cloud"
@@ -4623,6 +4749,19 @@ settings:
   # exhaustive scan answers within the vector leg's scoped p99 with recall@10 of at
   # least 0.995. The default is an estimate of it. [live]
   # content_exhaustive_rows: 1100000
+
+  # Documents the content tier's cutover copies from main's tables to a namespace's
+  # shard at once, every retained version of each with its chunks and vectors; read at
+  # each namespace (docs/architecture/content-shards.md#the-cutover-copy). It bounds the
+  # copy's memory: each chunk's vector is read cut to the content width. The default is
+  # an estimate. [live]
+  # content_cutover_page_documents: 100
+
+  # Members of a source's sync state the content tier's cutover copies from Postgres to
+  # a namespace's shard at once (docs/architecture/content-shards.md#the-cutover-copy);
+  # read at each namespace. It bounds one Postgres read and one shard insert. The
+  # default is an estimate. [live]
+  # content_cutover_page_members: 10000
 
   # JSON: the IVF lists a search probes in a slice
   # (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a
@@ -5029,9 +5168,11 @@ settings:
   # lexical recall is measured across five namespaces. [live]
   # knowledge_content_lexical_completion_more_namespaces: 1600
 
-  # How many of each leg's best a content search fuses by reciprocal rank, whatever the
-  # number of rescoring rounds (docs/architecture/content-shards.md#a-content-search).
-  # [live]
+  # The least of each leg's best a content search fuses by reciprocal rank, whatever the
+  # number of rescoring rounds: it fuses three times the page, at least 20, when that is
+  # more, as knowledge.search does. The vector leg sends at least as many to rescoring,
+  # up to `content_rescore_limit`, and the lexical leg fuses at most the C candidates it
+  # completes (docs/architecture/content-shards.md#a-content-search). [live]
   # knowledge_content_fusion_depth: 100
 
   # Share of an org's code rows the caller's readable namespaces must hold for a
@@ -5444,9 +5585,11 @@ settings:
   # no gap. [live]
   # knowledge_source_feed_listing_max_age_seconds: 604800
 
-  # Changes one read of such a source's permission feed takes before their copies' lists
-  # are written and the feed moves past them; a turn reads on while its time lasts.
-  # [live]
+  # A page of a mirrored Drive source's permission feed in a content namespace gives
+  # each corpus the source reads (each shared drive item's, and the account's own for
+  # its other items) an even share of this many changes, at least 1, and reads it up to
+  # the request that passes the share: at most the share and one request's 1,000 from
+  # each corpus. [live]
   # knowledge_source_feed_changes_per_page: 1000
 
   # Most seconds a source assigned to a worker with mirrored access may trust a copy's
@@ -7010,10 +7153,10 @@ settings:
 
   # --- curator ---
 
-  # The deployment's switch for the curator's scheduled pass, which records what
-  # curator.status counts in each namespace whose curator mode is not `off`. Off, no
-  # namespace's mode runs a pass. [restart]
-  # curator_enabled: false
+  # Scheduled Curator passes. `findings` runs model-free reviews only. True also permits
+  # namespaces in `assist` mode to run and call a model. False stops all passes.
+  # [restart]
+  # curator_enabled: "findings"
 
   # Seconds between two passes of one namespace (at least 3600). The worker checks every
   # 300 s which namespaces are due. [live]
@@ -7646,7 +7789,8 @@ settings:
   # "off" reads the value vector only; "auto" turns it on per namespace when its
   # key-reuse share is at or above memory_search_key_axis_auto_reuse_share (re-read in
   # the background once memory_search_key_axis_auto_ttl_seconds old; a failed first
-  # probe reads as off). A per-request `key_axis` wins. [live]
+  # probe reads as off), and is off for a caller bound below the namespace or whose
+  # labels hide rows of it. A per-request `key_axis` wins. [live]
   # memory_search_key_axis: "auto"
 
   # "auto" key-axis threshold: share of a namespace's keys written more than once. 0.05
@@ -8406,7 +8550,9 @@ settings:
   # names_replaced (100 ms times this; past it a read leaves the field out and names
   # names_replaced_unread). Set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline
   # RTT, name-matching reads keep their clusters and reads name changed upstreams.
-  # [restart]
+  # Values above one also scale the limits for file links (100 ms per query, 200 ms
+  # total) and search preview verification (500 ms) up to twice those limits. A caller's
+  # search deadline still applies. [restart]
   # latency_budget_multiplier: 1.0
 
   # JSON map {op: ms | "<n>x"} over the op budgets table (OP_BUDGETS_P99_MS in

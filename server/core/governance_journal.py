@@ -7,7 +7,10 @@ restrictive record to the governance outbox before its first write (`removal`), 
 restore that reaches a point after it can take the rows out again. Inside the removal its
 ClickHouse inserts are quorum inserts and its mutations wait for every active replica
 (`ch.quorum_writes`). A removal whose head commits in Postgres writes its record in that
-transaction instead (`commit_pending`).
+transaction instead (`commit_pending`), and under the ClickHouse authority a document or
+memory removal has its store write it once the store's own refusals passed, right before
+its first write (`record_pending`: the document store, the memory write fence), so a
+tombstone the store refuses leaves none.
 
 The outbox follows the memory authority: Postgres under the Postgres authority, else
 ClickHouse (`outbox_store`). With no journal store configured no record is written, and
@@ -740,8 +743,21 @@ _PATHS: dict[str, PathRule] = {
         reason=(
             "deletes the rows of versions whose newest head ended them, which the head check "
             "already refuses to every read, and every row of a namespace an erasure gave a "
-            "fresh id, which no directory row names; the head, erasure and drop that ended "
-            "them were recorded"
+            "fresh id, which no directory row names, or an org deletion set dropping; the "
+            "head, erasure, deletion and drop that ended them were recorded"
+        ),
+    ),
+    # The retired-version purge on content shards
+    # (`server/erasure/app/content_retired_purge.py`): every row of a version of an
+    # imported document past the retirement window, or deleted past the restore window.
+    "content.retired_purge": PathRule(
+        "housekeeping",
+        _SHARD_CONTENT,
+        "worker",
+        reason=(
+            "deletes the rows of versions a later version superseded, or a delete ended, "
+            "past the windows main's retired-version purge keeps them for, which the head "
+            "check already serves only to history reads and restores"
         ),
     ),
     # The content shards' compaction pass (`server/erasure/app/content_compaction.py`).
@@ -778,8 +794,8 @@ _PATHS: dict[str, PathRule] = {
         ("worker", "cli"),
         reason=(
             "deletes the batch logs, the term statistics and the org lists' records of a "
-            "namespace an erasure gave a fresh id, once its rows have left its shards; the "
-            "erasure was recorded"
+            "namespace an erasure gave a fresh id or an org deletion dropped, once its rows "
+            "have left its shards; the erasure or the deletion was recorded"
         ),
     ),
     "reembed.delete_old": PathRule(
@@ -1710,7 +1726,7 @@ _governed: ContextVar[frozenset[str]] = ContextVar("governance_written", default
 
 @dataclass
 class _Pending:
-    """The records of a Postgres-held removal, which its head's transaction writes."""
+    """The records of a removal its store writes with its first write (`at_store_write`)."""
 
     changes: list[Change]
     written: bool = False
@@ -1756,17 +1772,22 @@ async def removal(
     user_id: str = "-",
     session_id: str = "-",
     filed_on: FiledOn = "namespace",
-    in_pg_commit: bool = False,
+    at_store_write: bool = False,
 ) -> AsyncIterator[list[str]]:
     """A removal on `path`: its record (one per body of a `paged` list), then the block's
     writes as quorum writes. Yields the record ids ([] with no journal store).
 
-    The records are written before the block runs, unless `in_pg_commit` and the outbox
-    is Postgres's: then the head transaction the block commits writes them
-    (`commit_pending`), a block that writes before that commit, or makes none, writes them
-    first (`record_pending`), and when the block ends with no such commit they are written
-    on the way out, unless the block found it removed nothing (`removed_nothing`). A failed
-    write there never hides the block's own error, which is raised as it was."""
+    The records are written before the block runs, unless `at_store_write`: then the
+    store the block writes through writes them, once its own refusals passed, so a write
+    it refuses leaves none. Under the Postgres authority the head's transaction writes
+    them in its commit (`commit_pending`); under the ClickHouse authority the document
+    store (`documents.insert_many`) and the memory write fence
+    (`handlers._write_tombstone_row`) write them on their own right before their first
+    write (`record_pending`), as does a block that writes before its head's commit or
+    makes none. A caller whose store does neither passes False. When the block ends with
+    no such write, or raises, they are written on the way out, unless the block found it
+    removed nothing (`removed_nothing`). A failed write there never hides the block's own
+    error, which is raised as it was."""
     bodies = [body] if isinstance(body, Mapping) else list(body)
     changes = [
         removal_change(
@@ -1782,7 +1803,7 @@ async def removal(
         )
         for b in bodies
     ]
-    pending = _Pending(changes) if in_pg_commit and outbox_store() == "postgres" else None
+    pending = _Pending(changes) if at_store_write and outbox_store() is not None else None
     rids = [c.record_id for c in changes] if pending is not None else await record(changes)
     token = _pending.set(pending)
     failed = False
@@ -1799,9 +1820,9 @@ async def removal(
 
 
 async def _flush(pending: _Pending, *, failed: bool) -> None:
-    """The record of a Postgres-held removal whose head commit did not write it, or whose
-    transaction may have rolled back after it did: written again (one row per record id),
-    since replaying a restrictive record only restricts."""
+    """The records of a removal whose store did not write them, or whose Postgres
+    transaction may have rolled back after it did: written again (Postgres keeps one row
+    per record id), since replaying a restrictive record only restricts."""
     try:
         await record(pending.changes)
     except Exception as e:  # after a failed removal its own error is raised
@@ -1818,7 +1839,7 @@ async def commit_pending(conn: Any) -> None:
     """Inside a Postgres head transaction: write the innermost removal's pending records on
     `conn`, so the removal and its record commit together. Every commit in the removal
     writes them, so a retried commit after a rollback still carries them. No-op outside a
-    Postgres-held removal."""
+    removal its store records (`at_store_write`)."""
     pending = _pending.get()
     if pending is not None:
         await record(pending.changes, pg_conn=conn)
@@ -1826,11 +1847,18 @@ async def commit_pending(conn: Any) -> None:
 
 
 async def record_pending() -> None:
-    """Inside a Postgres-held removal, before the block's first write when that write
-    precedes its head commit or has none to follow (chunks of a source with no live head):
-    the records are written now, on their own, so no later commit or exit writes them
-    again. A refused write raises GovernanceOutboxUnavailable and drops them too: nothing
-    was removed. No-op in a removal that recorded before its block."""
+    """Inside a removal its store records (`at_store_write`), right before a write that
+    precedes its Postgres head commit or has none to follow (chunks of a source with no
+    live head), and under the ClickHouse outbox before the first write of the document
+    store or of the memory write fence, once their refusals passed: the records are
+    written now, on their own, so no later commit, write or exit writes them again. A
+    refused write raises GovernanceOutboxUnavailable and drops them too: nothing was
+    removed. No-op once this wrote them or the block dropped them (`removed_nothing`), in
+    a removal that recorded before its block, and outside a removal: a memory tombstone
+    that no removal records (a move, the decision cascade, a derived erasure, a version a
+    keyed write supersedes) passes through the write fence without a record. A head
+    commit that carried them (`commit_pending`) may have rolled back, so they are written
+    again after one: Postgres keeps one row per record id."""
     pending = _pending.get()
     if pending is not None and pending.changes:
         try:
@@ -1840,10 +1868,13 @@ async def record_pending() -> None:
 
 
 def removed_nothing() -> None:
-    """Inside a Postgres-held removal whose block removed nothing after all (its store
-    refused the commit before writing anything, or the key had moved on): the records no
-    write carried yet are dropped, so none is written on the way out. No-op in a removal
-    that recorded before its block."""
+    """Inside a removal its store records (`at_store_write`) whose block removed nothing
+    after all (its store refused the write before writing anything, or the key had moved
+    on): the records no write carried yet are dropped, so none is written on the way out.
+    After a head commit carried them (`commit_pending`) it still drops them, so a commit
+    that was refused and rolled back does not have them written again on the way out; one
+    that landed holds them already. No-op once `record_pending` wrote them, and in a
+    removal that recorded before its block."""
     pending = _pending.get()
     if pending is not None:
         pending.changes.clear()

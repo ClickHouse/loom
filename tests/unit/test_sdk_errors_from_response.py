@@ -213,6 +213,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "RESOURCE_NOT_FOUND": NotFound,
     "UNKNOWN_BRANCH": NotFound,  # a 404 with no SDK class: mapped by status
     "NAMESPACE_NOT_FOUND": NotFound,  # a 404 with no SDK class: mapped by status
+    "SELF_SIGNUP_DISABLED": NotFound,  # a 404 with no SDK class: mapped by status
     "PRECONDITION_FAILED": PreconditionFailed,
     # a keyed memory update resent with another body, refused from the revision it wrote
     "IDEMPOTENT_CONFLICT": IdempotentConflict,
@@ -304,8 +305,6 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "REPO_QUOTA": PreconditionFailed,
     "DIRECTORY_RECONCILING": PreconditionFailed,  # its Retry-After says when to ask again
     "ORG_NAME_RETIRED": PreconditionFailed,  # a deleted org's name is never reused
-    "ORG_NOT_SUSPENDED": PreconditionFailed,
-    "ORG_DELETE_GRACE": PreconditionFailed,  # its deletable_at says when to delete it
     "ORG_REGISTRY_REQUIRED": PreconditionFailed,
     "ORG_REGISTRY_UNAVAILABLE": BackendUnavailable,  # no directory here: never retried
     "TENANCY_REFUSED": BackendUnavailable,  # a 503 with no SDK class, never retried

@@ -196,6 +196,29 @@ describe("Header", () => {
     expect(screen.getByRole("button", { name: "New" })).toBeEnabled();
   });
 
+  it("keeps search available when the browser refuses the session read", () => {
+    viewport = 1440;
+    auth.off = false;
+    listMine.mockResolvedValue(jwtOnly);
+    const read = Storage.prototype.getItem;
+    const blocked = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, key) {
+      if (key === "loom_token_v1") throw new DOMException("Blocked by the browser", "SecurityError");
+      return read.call(this, key);
+    });
+    try {
+      const { unmount } = render(<Header />);
+      expect(screen.getByLabelText("Search Loom")).toHaveAttribute(
+        "placeholder",
+        "Search profile, memories, documents…",
+      );
+      unmount();
+    } finally {
+      blocked.mockRestore();
+    }
+    render(<Header />);
+    expect(screen.getByLabelText("Search Loom")).toHaveAttribute("placeholder", "Search or ask a question");
+  });
+
   // The placeholder drawn before the search's body loads makes the body's checks, the
   // token's claims included, so it does not change when the body arrives.
   it("offers asking in the search's placeholder only where the search will, with auth off too", () => {
@@ -346,7 +369,7 @@ it("names a platform admin's opened org and goes back to the token's own", async
     await screen.findByRole("menu", { name: "Signed in as w@example.com, org acme, Platform admin" });
     await userEvent.click(screen.getByRole("menuitem", { name: "Back to org dev" }));
     expect(sessionStorage.getItem("loom_opened_org_v1")).toBeNull();
-    expect(replacePage).toHaveBeenCalledWith("/admin/users");
+    expect(replacePage).toHaveBeenCalledWith("/");
   } finally {
     sessionStorage.clear();
   }

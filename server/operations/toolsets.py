@@ -27,6 +27,7 @@ CREDENTIAL_INPUT_OPS: frozenset[str] = frozenset(
         "knowledge.source.rotate",
         "live.source.add",
         "live.source.rotate",
+        "org.set_embedding_endpoint",
         "org.sso.set",
         "tracker.source.add",
         "tracker.source.inspect",
@@ -193,10 +194,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # Only a person decides what an agent asks to change; the agent reads what waits
         # (memory.change_requests) and asks (memory.suggest_change).
         "memory.change_request_decide",
-        # The Review queue's own views: the suggestions it renders and the allowlist.
-        # conflicts.list and conflicts.resolve stay callable, so an agent with nobody
-        # at a dashboard settles the namespace it administers or owns.
-        "conflicts.propose_revision",
+        # An agent can ask for conflict advice. Managing the queue's exceptions stays
+        # in the dashboard, CLI and SDKs.
         "conflicts.allowlist_list",
         "conflicts.allowlist_remove",
         # Privacy filter config. blacklist.add stays visible (the in-band
@@ -231,6 +230,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # Its SCIM token: the issue answers a credential.
         "org.scim.issue",
         "org.scim.revoke",
+        # Where its embedding calls run: the read of its route; setting one,
+        # org.set_embedding_endpoint, is in CREDENTIAL_INPUT_OPS.
+        "org.embedding_endpoint",
         # Its sign-in connection, whose admin group makes org admins; org.sso.set is in
         # CREDENTIAL_INPUT_OPS.
         "org.sso.get",
@@ -251,6 +253,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # that names a proved alias admits the person. Their proof is person.alias_confirm.
         "person.alias_add",
         "person.alias_remove",
+        # A person's removal from the org: their access ends and their own namespaces are
+        # erased.
+        "person.remove",
         # The operators it lets into its namespaces: a platform grant is its admins' call,
         # and grants.revoke ends one.
         "org.platform_grants",
@@ -298,6 +303,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "erasure.status",
         # Audit + cost dashboards.
         "audit.list",
+        # A platform admin's read of the mirror purges a backup purge needs, from the API or
+        # an SDK.
+        "audit.mirror_purges",
         # A paged browse of read receipts: an admin reads them on the dashboard or with
         # the CLI. A placement for the browse, not an access rule.
         "audit.reads",

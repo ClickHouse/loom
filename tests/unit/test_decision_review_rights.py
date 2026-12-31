@@ -303,6 +303,14 @@ async def test_no_decision_is_unreviewed_on_a_guess(world: World) -> None:
     world.fail = True
     assert await rr.unreviewed(ORG, MIRROR, {"m-c": ITEM_C}) == frozenset()
     assert any(n.startswith("decision_trust: reviewers_unread") for n in degradations.current())
+    with degradations.scoped():
+        assert await rr.unreviewed(ORG, MIRROR, {"m-c": ITEM_C}, for_count=True) == frozenset()
+        assert any(
+            n.startswith("decision_trust: reviewer_count_unread") for n in degradations.current()
+        )
+        assert not any(
+            n.startswith("decision_trust: reviewers_unread") for n in degradations.current()
+        )
     assert await rr.unreviewed(ORG, MIRROR, {"m-x": ""}) == frozenset()
 
 

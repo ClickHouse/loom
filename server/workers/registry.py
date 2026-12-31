@@ -284,6 +284,14 @@ _WORKERS: tuple[_Worker, ...] = (
         3600,
         first_pass_due="first_pass_due",
     ),
+    # Each pass checks which routes are due (`embedding_route_recheck_interval_s`, a
+    # changed space, a failed check): most passes verify none.
+    _Worker(
+        "embedding_route_recheck",
+        "server.identity.workers.embedding_route_recheck",
+        None,
+        60,
+    ),
     # Reads its LIVE switch and interval at each pass; the round runs past the pass.
     _Worker(
         "security_canary",
@@ -1175,8 +1183,10 @@ _WORKERS: tuple[_Worker, ...] = (
     ),
     # Rewrites content shards' parts without the rows deletes masked, removes erased heads
     # past their evidence window and recomputes the centres of slices with an erased version
-    # (Postgres authority: content shards): a look every 600 s; a pass starts once an
-    # `erasure_compaction_interval_hours`, and a shard whose run failed runs at each look.
+    # (Postgres authority: content shards): a look every 600 s; a pass starts once a
+    # `content_compaction_interval_hours`, and a shard whose run failed runs at each look.
+    # A shard's rewrite of its masked parts waits for its compaction bound
+    # (`compaction_bound.due`).
     _Worker(
         "content_compaction",
         "server.erasure.workers.content_compaction",
@@ -1184,6 +1194,18 @@ _WORKERS: tuple[_Worker, ...] = (
         600,
         runs_under="postgres",
         max_pass_setting="content_compaction_pass_seconds",
+    ),
+    # Deletes from each content shard, once a day, the versions of imported documents past
+    # knowledge_retired_version_purge_seconds, and deleted ones past the restore window
+    # (Postgres authority: content shards): a look every 600 s; a shard whose run failed
+    # runs at each look; no statement while the window is 0.
+    _Worker(
+        "content_retired_purge",
+        "server.erasure.workers.content_retired_purge",
+        None,
+        600,
+        runs_under="postgres",
+        max_pass_setting="content_retired_purge_pass_seconds",
     ),
     # Backs up the shards of the content warehouses no ClickHouse Cloud service backs up to
     # content_backup_destination, and deletes the backups no restore in the window needs
@@ -1703,7 +1725,11 @@ def _first_sentence(text: str | None) -> str:
     if head.count("`") % 2 and not sentence.count("`") % 2:
         # The cut falls inside a code span: end before it and the bracket around it.
         head, drop = head[: head.rfind("`")], drop + "(["
-    return head.rstrip(drop) + "…"
+    head = head.rstrip(drop)
+    if re.search(r"(?:^|(?<=[ (\[]))(?:[eE]\.g|[iI]\.e)$", head):
+        # An "e.g." or "i.e." that introduces nothing goes, with the bracket it opens in.
+        head = head[:-3].rstrip(drop + "([")
+    return head + "…"
 
 
 @dataclass(frozen=True)
@@ -1782,6 +1808,10 @@ ORG_FREE_WORKERS: dict[str, str] = {
         "rewrites content shards' parts without the rows deletes masked, and the centres"
         " those rows were averaged into: a deletion"
     ),
+    "content_retired_purge": (
+        "deletes replaced versions of imported-class content documents, and deleted ones past"
+        " the restore window, by age"
+    ),
     "content_backups": "backs up content shards whole and deletes their old backups",
     "org_usage_recount": "corrects each org's usage counters from its live rows; no org's rows",
     "usage_cost_rollup": "meters each org's share of the stores' work from their own records",
@@ -1794,6 +1824,7 @@ _CODE_TIER = _picks("server.code.app.index.compiler_tier.run_tier")
 
 # Every other worker: the reads its pass picks items with, and its per-item checks.
 ORG_PICKS: dict[str, OrgPicks] = {
+    "embedding_route_recheck": _picks("server.identity.workers.embedding_route_recheck.run_pass"),
     "identity_index_reconcile": _picks(
         "server.identity.workers.identity_index_reconcile.run_pass",
         "server.identity.workers.identity_index_reconcile._round",
@@ -2151,6 +2182,14 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "live_promotion": _picks("server.live.workers.promotion.run_pass"),
 }
 
+# The ORG_PICKS workers that write only for a configured repository entry, a registry row
+# or an operator entry: the compiler tiers, whose passes run over `configured_repos`. An
+# org's stop wait leaves them out for an org that never held one
+# (`org_delete.stop_bound_s`); every other code worker counts for every org, as
+# `code_scip_apply` applies the batches a namespace indexed by the CLI alone uploads
+# (tests/unit/test_worker_org_picks.py).
+REPOSITORY_WORKERS = frozenset(n for n, p in ORG_PICKS.items() if p is _CODE_TIER)
+
 # The publication lanes (server/memory/app/pg_lanes.py) follow the same rule: their claim
 # leaves out the refused orgs and each pass step checks its claims (`_Pass.takes`).
 LANE_PICKS = _picks(
@@ -2227,6 +2266,7 @@ NOT_PICKS: dict[str, str] = {
 _MEMORY_RETENTION = ("server.memory.workers.pg_retention_sweep",)
 _KNOWLEDGE_RETENTION = ("server.knowledge.workers.pg_retention_sweep",)
 _ORG_DELETE = ("server.erasure.app.org_delete",)
+_ORG_DELETE_CONTENT = ("server.erasure.app.org_delete", "server.erasure.app.org_delete_content")
 _KEY_RETIRE = ("server.erasure.workers.content_key_retire",)
 
 # The Postgres writes only leader-run code sends (a worker pass or a leader duty, never a
@@ -2289,7 +2329,9 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.identity.store.org_replica.mark_backfilled": ("server.identity.workers.org_backfill",),
     "server.erasure.app.org_delete.run": ("server.erasure.workers.org_delete",),
     "server.erasure.store.org_deletions.start": _ORG_DELETE,
-    "server.erasure.store.org_deletions.save": _ORG_DELETE,
+    "server.erasure.store.org_deletions.save": _ORG_DELETE_CONTENT,
+    # One fenced transaction: the org's content keys deleted and the step saved.
+    "server.erasure.app.org_delete_content.key_step": _ORG_DELETE,
     # These two write only on the `conn` of the batch's fenced transaction.
     "server.erasure.store.org_deletions.raise_quiet": _ORG_DELETE,
     "server.erasure.store.org_scope.delete_pg_batch": _ORG_DELETE,

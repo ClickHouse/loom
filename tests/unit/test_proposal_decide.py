@@ -672,7 +672,7 @@ async def test_a_grade_reads_its_label_scope_once_and_is_marked_alike_whether_a_
     from server.auth import context, fail_closed, namespace_labels
     from server.auth.jwt import AuthInfo
     from server.core import label_scope
-    from server.core.label_scope import LabelScope, Removal
+    from server.core.label_scope import LabelScope
 
     grade = _grading(bench, monkeypatch, "hidden")
     grader = principal(subject="t", service_account=False)
@@ -684,8 +684,8 @@ async def test_a_grade_reads_its_label_scope_once_and_is_marked_alike_whether_a_
         keys.append(namespace_labels.scope_key(org, targets))
         return await namespace_labels.request_scope(org, targets)
 
-    async def removals(_org: str) -> tuple[Removal, ...]:
-        return ()
+    async def removals(_org: str) -> Any:
+        return namespace_labels._Removals(())
 
     async def unverified(
         _auth: AuthInfo, org: str, targets: tuple[str, ...] | None, _removals: Any
@@ -1520,7 +1520,9 @@ async def test_graded_copy_is_published_once_across_member_keys(
     monkeypatch.setattr(team.leases, "holding", lambda *a, **kw: nullcontext(True))
     monkeypatch.setattr(team, "_consents", AsyncMock(return_value=consent))
     # A harm report on the second group must leave the first group eligible.
-    monkeypatch.setattr(team.usage, "usage_totals", AsyncMock(return_value={_id(4): (0, 1, 0)}))
+    monkeypatch.setattr(
+        team.usage, "usage_totals_of", AsyncMock(return_value={("n", _id(4)): (0, 1, 0)})
+    )
     if single or case in ("scheduled", "bounded"):
         monkeypatch.setattr(team.settings, "memory_proposals_scan_cap", 2)
     if case == "ambiguous":

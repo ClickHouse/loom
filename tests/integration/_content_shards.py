@@ -1,12 +1,13 @@
-"""Content shards of a test's own: databases of the test ClickHouse (LOOM_CH_*) registered
-as shards in the content directory, with the content migrations applied, then closed and
-dropped afterwards. The pooled shards' warehouse has a writer and a search service, the test
-ClickHouse under its two loopback names (`127.0.0.1` and `localhost`), as a warehouse's
+"""Content shards of a test's own: databases of the test ClickHouse (LOOM_CH_*) registered as
+shards in the content directory, with the content migrations applied, then marked replaced
+and dropped afterwards. The pooled shards' warehouse has a writer and a search service, the
+test ClickHouse under its two loopback names (`127.0.0.1` and `localhost`), as a warehouse's
 services share its storage; on any other host, which has no second name, and for the
 dedicated shard, the warehouse has one service in both roles. The pooled warehouse's search
-service has 2 to 4 replicas, the dedicated one's 1. `shards` registers them in the
-Postgres the process is configured with; `own_shards` first gives the test a Postgres
-database of its own (LOOM_PG_DSN) as the cell's."""
+service has 2 to 4 replicas, the dedicated one's 1. `shards` registers them in the Postgres
+the process is configured with; `own_shards` first gives the test a Postgres database of its
+own (LOOM_PG_DSN) as the cell's, and takes the chance out of placement's draw
+(`_Likeliest`)."""
 
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ import pytest
 from server.core import (
     ch,
     content_directory,
+    content_load,
     grant_cache,
     namespace_creation,
     pg,
@@ -83,7 +85,6 @@ async def shards(dsn: str) -> AsyncIterator[Shards]:
     databases = (f"{prefix}_a", f"{prefix}_b", f"{prefix}_c")
     dedicated_org = f"it-cd-dedicated-{uuid.uuid4().hex[:8]}"
     registered: list[int] = []
-    found = None
     try:
         async with content_directory.writing() as w:
             await content_directory.register_warehouse(
@@ -103,29 +104,38 @@ async def shards(dsn: str) -> AsyncIterator[Shards]:
         for shard in registered:
             await content_migrate.apply_shard(shard)
         a, b, c = registered
-        found = Shards(dsn, writer, search, (a, b), c, dedicated_org, databases)
-        yield found
+        yield Shards(dsn, writer, search, (a, b), c, dedicated_org, databases)
     finally:
-        if found is not None:
-            # A shared database keeps the rows: closed, no later placement picks them.
-            await found.fetch(
-                "UPDATE loom.content_shards SET state = 'closed' WHERE shard = ANY($1::bigint[])",
-                registered,
-            )
-        host, _, port = writer.rpartition(":")
-        admin = ch.ContentShardClient(host, int(port), "default")
-        await admin.connect_once()
+        # A shared database keeps the rows, also of a setup that failed: replaced, no later
+        # placement picks them, and no pass, backup or boot looks for their dropped databases.
         try:
-            for database in databases:
-                await admin.execute(f"DROP DATABASE IF EXISTS {database} SYNC")
+            async with content_directory.writing() as w:
+                for shard in registered:
+                    await content_directory.set_shard_state(w, shard, content_directory.REPLACED)
         finally:
-            await admin.disconnect()
-        await ch.disconnect_content_shard_clients()
-        content_directory.clear()
+            host, _, port = writer.rpartition(":")
+            admin = ch.ContentShardClient(host, int(port), "default")
+            await admin.connect_once()
+            try:
+                for database in databases:
+                    await admin.execute(f"DROP DATABASE IF EXISTS {database} SYNC")
+            finally:
+                await admin.disconnect()
+            await ch.disconnect_content_shard_clients()
+            content_directory.clear()
 
 
 async def _unsent(org: str, seqs: list[int]) -> None:
     return None
+
+
+class _Likeliest(random.Random):
+    """Placement's draw without chance: the candidate it weighs heaviest, the first
+    registered of equals. A test's namespace placed with no shard named starts on the first
+    pooled shard, or on the less used of shards whose recorded totals tell them apart."""
+
+    def choices(self, population: Any, weights: Any = None, **_: Any) -> list[Any]:
+        return [population[max(range(len(population)), key=lambda i: weights[i])]]
 
 
 async def _org_ids_apart(dsn: str) -> None:
@@ -232,6 +242,7 @@ async def own_shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
         monkeypatch.setattr(pg_mirrors, "_mirrors", {pg_registry.TABLE: pg_registry.MIRROR})
         # The database has no sender: a registry write owes its delivery, unsent.
         monkeypatch.setattr(pg_mirrors, "landed", _unsent)
+        monkeypatch.setattr(content_load, "_RANDOM", _Likeliest())
         grant_cache.clear()
         namespace_creation.clear()
         try:

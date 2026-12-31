@@ -91,6 +91,7 @@ from tests.integration._resources import (
     ch_target,
     ch_target_configured,
     minted_orgs,
+    place_org,
     purge,
     purge_pg,
     remove_worker_sources,
@@ -219,14 +220,15 @@ def require_real_embedder(control_plane_url: str) -> None:
 
 
 @pytest_asyncio.fixture
-async def agent(control_plane_url: str):
-    """A Loom Agent in a unique namespace of `test-org`, authenticated with the
+async def agent(control_plane_url: str, request: pytest.FixtureRequest):
+    """A Loom Agent in a unique namespace of the test module's `ORG`, else of `test-org`
+    (the org of the seeded token), authenticated with the
     `LOOM_API_KEY` the root conftest seeds for every test (or the caller's own)."""
     from loom import Agent
 
     ns = f"test-{os.urandom(4).hex()}"
     async with Agent(
-        org="test-org",
+        org=getattr(request.module, "ORG", "test-org"),
         namespace=ns,
         agent="test-agent",
         base_url=control_plane_url,
@@ -448,6 +450,35 @@ async def _store_state_on_the_shared_loop(
 
 
 @pytest.fixture(autouse=True)
+async def _cell_rows_read(_store_state_on_the_shared_loop: None) -> AsyncIterator[None]:
+    """Against a cell (`LOOM_CELL` set, as the fault gate's leakage phase runs) an op a test
+    runs in this process needs what a server reads at boot and then on a timer
+    (`boot.start_cell_gate`): the deployment's id, without which the router places no org,
+    and the cell's rows, without which every route answers 503. The pool the read opened is
+    closed, since a test may run its op on a loop of its own (`_in_process.run`). No timer
+    reads the rows again here, so for the test this process alone takes them for an hour, and
+    with them the revocation list and the signing keys, whose age the same setting bounds: a
+    test may run an op later after its start than a server lets them age."""
+    from server import boot
+    from server.core import cell, pg, pg_profile
+    from server.settings import settings
+
+    if not (settings.cell and pg.enabled()):
+        yield
+        return
+    cell.set_operator_orgs(boot.operator_orgs)
+    try:
+        if not cell.deployment_id():
+            cell.set_deployment_id(await pg_profile.deployment_id())
+        assert await cell.refresh(), cell.read_error()
+    finally:
+        await pg.close_pool()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(settings, "jwt_revocation_max_stale_seconds", 3600.0)
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _no_dependency_held() -> Iterator[None]:
     """A dependency outage an in-process job or turn confirmed (`dependency_holds`) would
     hold every later pass this process runs: each test ends with none held."""
@@ -483,14 +514,6 @@ def _code_registry_read() -> Iterator[None]:
     repos._registry_loaded = True
     yield
     repos._registry_loaded = before
-
-
-@pytest.fixture(autouse=True, scope="session")
-def _operations_imported() -> None:
-    """The server imports every op at boot (`server.transport.http`); in-process calls
-    import them first too, or the first `code.symbol` lead leg imports the registry for
-    its policy gate inside the call, and the definition's bounded reads time out."""
-    import server.operations.registry  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
@@ -583,8 +606,14 @@ def governance_bypass_none(_purge_minted_orgs: None) -> Iterator[None]:
     from server.auth.jwt import mint_token
 
     org = unique_org("governance-check")
+    place_org(_server_used[0], org)
+    # The op is an org admin's; the platform role adds the deployment's own checks to it.
     token = mint_token(
-        subject="test-suite", org=org, namespaces=["*"], roles=["platform_admin"], ttl_seconds=60
+        subject="test-suite",
+        org=org,
+        namespaces=["*"],
+        roles=["org_admin", "platform_admin"],
+        ttl_seconds=60,
     )
     with httpx.Client(base_url=_server_used[0], timeout=60.0) as c:
         response = c.post(

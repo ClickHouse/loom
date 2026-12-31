@@ -10,7 +10,7 @@ the rows a search pooled, or of the ids they name, scopes each namespace by its 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -19,7 +19,7 @@ from server.core import ch_params, final_reads, label_scope, pg
 from server.core.hashing import hash_text
 from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
+from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.lock import locked_predicate
 from server.memory.domain.protection import protected_sql
 from server.memory.domain.search_types import RowKey
@@ -27,8 +27,14 @@ from server.memory.domain.temporal_sql import DUPLICATE_SQL
 from server.memory.store import pg_memory
 from server.memory.store.embeddings import mirror_status_to_embeddings
 from server.memory.store.lifecycle import insert_versions_over_heads
-from server.memory.store.reads import get_by_id, statuses_by_ids
-from server.memory.store.rows import build_memory_version_row, version_over
+from server.memory.store.reads import heads_by_ids_for_write, statuses_by_ids
+from server.memory.store.rows import (
+    IdentityKey,
+    MemoryRow,
+    build_memory_version_row,
+    identity_key,
+    version_over,
+)
 
 
 def _s(row: Mapping[str, Any], name: str) -> str:
@@ -58,13 +64,41 @@ class OrphanDuplicate:
 
 
 @dataclass(frozen=True, slots=True)
+class DuplicateRef:
+    """The identity and version behind a comparison, with no memory text."""
+
+    memory_id: str
+    identity: IdentityKey
+    created_at: datetime | None
+    version: int
+    held: bool = False
+
+    @property
+    def agent(self) -> str:
+        return self.identity[2]
+
+    @property
+    def memory_key(self) -> str:
+        return self.identity[-1]
+
+    @classmethod
+    def from_row(cls, r: Mapping[str, Any]) -> DuplicateRef:
+        return cls(
+            memory_id=_s(r, "mid"),
+            identity=identity_key(r),
+            created_at=r.get("created_at"),
+            version=int(r["version"]),
+            held=bool(r.get("held")),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class DuplicateCluster:
-    """One canonical id and the duplicates naming it: each duplicate is
-    (memory_id, memory_key, agent, created_at, version)."""
+    """One original ID and the copies that name it."""
 
     canonical_id: str
     dup_count: int
-    dups: tuple[tuple[Any, ...], ...]
+    dups: tuple[DuplicateRef, ...]
     held: bool = False
 
     @classmethod
@@ -73,28 +107,10 @@ class DuplicateCluster:
             canonical_id=_s(r, "canonical_id"),
             dup_count=int(r.get("dup_count") or 0),
             held=bool(r.get("held")),
-            dups=tuple(tuple(d) for d in (r.get("dups") or [])),
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class CanonicalRef:
-    """The display fields of a live canonical row."""
-
-    memory_key: str
-    agent: str
-    created_at: datetime | None
-    version: int
-    held: bool
-
-    @classmethod
-    def from_row(cls, r: Mapping[str, Any]) -> CanonicalRef:
-        return cls(
-            memory_key=_s(r, "memory_key"),
-            agent=_s(r, "agent"),
-            created_at=r.get("created_at"),
-            version=int(r["version"]),
-            held=bool(r.get("held")),
+            dups=tuple(
+                DuplicateRef(str(mid), identity, at, int(version))
+                for mid, identity, at, version in (r.get("dups") or [])
+            ),
         )
 
 
@@ -212,25 +228,33 @@ class SupersededSuccessor:
 
 @dataclass(frozen=True, slots=True)
 class DuplicatePair:
-    """A live duplicate row, the identity it was written under, and the
-    canonical id it names."""
+    """A live duplicate row, the name it is stored under (a labelled row's is the derived
+    shadow's), the identity it was written under, its label columns
+    (`label_scope.DEPENDENT_COLUMNS`, which its search documents copy), and the canonical
+    id it names."""
 
     memory_id: str
+    namespace: str
     memory_key: str
     agent: str
     user_id: str
     session_id: str
     duplicate_of: str
+    label_set_id: int
+    reach_removed: tuple[str, ...]
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> DuplicatePair:
         return cls(
             memory_id=_s(r, "memory_id"),
+            namespace=_s(r, "namespace"),
             memory_key=_s(r, "memory_key"),
             agent=_s(r, "agent"),
             user_id=_s(r, "user_id"),
             session_id=_s(r, "session_id"),
             duplicate_of=_s(r, "duplicate_of"),
+            label_set_id=int(r.get("label_set_id") or 0),
+            reach_removed=tuple(str(e) for e in r.get("reach_removed") or ()),
         )
 
 
@@ -357,10 +381,17 @@ async def find_duplicate_clusters(
     Each cluster is one canonical row plus the duplicates pointing at it.
     Ordered by duplicate count desc; bounded by `limit` clusters and 50
     duplicates per cluster in the groupArray.
+
+    The label condition names `loom.memory`, so the caller's own duplicates of a set read
+    on its own rows are listed, as the worklist's duplicate kind lists them; as a listing
+    that reports on the namespace's rows, it reads no version an open publication request
+    lets in.
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
-    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     rows = await ch.query_all(
         f"""
         SELECT
@@ -372,7 +403,8 @@ async def find_duplicate_clusters(
                 WHERE org = {{org:String}} AND {in_label}
                   AND {DUPLICATE_SQL} AND tombstoned_at IS NULL
             )) AS held,
-            groupArray(50)((memory_id, memory_key, agent, created_at, version)) AS dups
+            groupArray(50)((memory_id, (org, namespace, agent, user_id, session_id, memory_key),
+                            created_at, version)) AS dups
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND {in_label}
@@ -393,17 +425,20 @@ async def canonical_refs(
     memory_ids: list[str],
     *,
     ch: _CHClient | None = None,
-) -> dict[str, CanonicalRef]:
+) -> dict[str, DuplicateRef]:
     """Display fields for a page of duplicate groups, including live, non-active
     originals a person must review individually. No memory text is needed."""
     if not memory_ids:
         return {}
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": memory_ids}
-    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     rows = await ch.query_all(
         f"""
-        SELECT toString(memory_id) AS mid, memory_key, agent, created_at, version,
+        SELECT toString(memory_id) AS mid, org, namespace, agent, user_id, session_id,
+               memory_key, created_at, version,
                ({_HELD} OR status != 'active') AS held
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
@@ -415,7 +450,7 @@ async def canonical_refs(
         """,
         params=params,
     )
-    return {str(r["mid"]): CanonicalRef.from_row(r) for r in rows}
+    return {str(r["mid"]): DuplicateRef.from_row(r) for r in rows}
 
 
 _UUID_RE = re.compile(
@@ -733,14 +768,20 @@ async def find_duplicate_pairs(
     ch: _CHClient | None = None,
 ) -> list[DuplicatePair]:
     """Live `status='duplicate'` rows of a namespace that name a canonical
-    (`duplicate_of != ''`), with the identity the row was written under —
-    the worklist of `memory.dedup_collapse`. Ordered by key
-    so a bounded pass is deterministic; `key_prefix` narrows it."""
+    (`duplicate_of != ''`), with the name each is stored under, the identity it was
+    written under and its label columns — the worklist of `memory.dedup_collapse`. The rows
+    of the derived shadow the request reads are among them. Each stored row is a pair of
+    its own, so a kept version there and the row of the target whose memory_id it shares
+    are two, as are two keys of one name that hold one id. Ordered by key, name and
+    identity, which `FINAL` makes unique, so a bounded pass is deterministic; `key_prefix`
+    narrows it."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace]),
+        await label_scope.where(
+            params, org=org, targets=[namespace], table="loom.memory", requested=False
+        ),
         "tombstoned_at IS NULL",
         "status = 'duplicate'",
         "duplicate_of != ''",
@@ -750,12 +791,11 @@ async def find_duplicate_pairs(
         params["prefix"] = key_prefix
     rows = await ch.query_all(
         f"""
-        SELECT toString(memory_id) AS memory_id, memory_key, agent, user_id, session_id,
-               duplicate_of
+        SELECT toString(memory_id) AS memory_id, namespace, memory_key, agent, user_id,
+               session_id, duplicate_of, label_set_id, reach_removed
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
-        ORDER BY memory_key ASC, version DESC
-        LIMIT 1 BY memory_id
+        ORDER BY memory_key, namespace, agent, user_id, session_id
         LIMIT {{lim:UInt32}}
         """,
         params=params,
@@ -770,22 +810,30 @@ async def clear_duplicate_tag(
     namespace: str,
     duplicate_of: str,
     ch: _CHClient | None = None,
+    skip: Callable[[MemoryRow], bool] | None = None,
 ) -> bool:
     """Flip `namespace`'s `status='duplicate'` row back to 'active' and clear
     `duplicate_of`. Used by `memory.dedup_resolve` decisions
     `keep_duplicate` (the dup wins; it becomes the canonical) and
-    `keep_both` (both stay live as peers).
+    `keep_both` (both stay live as peers). `namespace` is the name the row is stored
+    under, a labelled row's derived shadow, whose head is read current with no label
+    condition (`heads_by_ids_for_write`); `skip(head)` leaves a head the caller may not
+    act on, as one gone.
 
     A new version carrying every column (so `memory_versions`, history and
     rollback record the flip), and the embeddings mirror re-emitted with the
     new status, which is what memory.search reads. False when no live row
-    has that id, or it is no longer a duplicate of `duplicate_of` (resolved or
-    flagged anew since)."""
+    has that id, `skip` leaves it, or it is no longer a duplicate of `duplicate_of`
+    (resolved or flagged anew since)."""
     ch = ch or _default_client()
-    existing = await get_by_id(
-        memory_id, org=org, namespace=namespace, ch=ch, strong=True, scope=WHOLE_NAMESPACE
-    )
-    if existing is None or existing.status != "duplicate" or existing.duplicate_of != duplicate_of:
+    heads = await heads_by_ids_for_write(org, namespace, [memory_id], ch=ch, strong=True)
+    existing = heads.get(memory_id)
+    if (
+        existing is None
+        or (skip is not None and skip(existing))
+        or existing.status != "duplicate"
+        or existing.duplicate_of != duplicate_of
+    ):
         return False
     row = build_memory_version_row(
         existing, status="active", duplicate_of="", version=version_over(existing)

@@ -5524,6 +5524,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::AuditReadsOutput>, crate::CallFailure> {
         self.call("audit.reads", &request, options).await
     }
+    /// Call `audit.mirror_purges`.
+    pub async fn audit_mirror_purges(
+        &self,
+        request: crate::AuditMirrorPurgesInput,
+    ) -> Result<crate::AuditListOutput, crate::Error> {
+        self.audit_mirror_purges_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `audit.mirror_purges` with per-request options and metadata.
+    pub async fn audit_mirror_purges_with_options(
+        &self,
+        request: crate::AuditMirrorPurgesInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AuditListOutput>, crate::CallFailure> {
+        self.call("audit.mirror_purges", &request, options).await
+    }
     /// Call `compliance.export`.
     pub async fn compliance_export(
         &self,
@@ -7012,7 +7030,10 @@ impl crate::Client {
         self.call("org.create", &request, options).await
     }
     /// Call `org.get`.
-    pub async fn org_get(&self, request: crate::OrgGetInput) -> Result<crate::Org, crate::Error> {
+    pub async fn org_get(
+        &self,
+        request: crate::OrgGetInput,
+    ) -> Result<crate::OrgWithDeletion, crate::Error> {
         self.org_get_with_options(request, crate::CallOptions::default())
             .await
             .map(|result| result.data)
@@ -7023,7 +7044,7 @@ impl crate::Client {
         &self,
         request: crate::OrgGetInput,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<crate::Org>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<crate::OrgWithDeletion>, crate::CallFailure> {
         self.call("org.get", &request, options).await
     }
     /// Call `org.list`.
@@ -7066,7 +7087,7 @@ impl crate::Client {
     pub async fn org_delete(
         &self,
         request: crate::OrgDeleteInput,
-    ) -> Result<crate::Org, crate::Error> {
+    ) -> Result<crate::OrgDeleted, crate::Error> {
         self.org_delete_with_options(request, crate::CallOptions::default())
             .await
             .map(|result| result.data)
@@ -7077,7 +7098,7 @@ impl crate::Client {
         &self,
         request: crate::OrgDeleteInput,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<crate::Org>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<crate::OrgDeleted>, crate::CallFailure> {
         self.call("org.delete", &request, options).await
     }
     /// Call `org.admin.add`.
@@ -7151,6 +7172,43 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::OrgModelCallsOutput>, crate::CallFailure> {
         self.call("org.model_calls", &request, options).await
+    }
+    /// Call `org.set_embedding_endpoint`.
+    pub async fn org_set_embedding_endpoint(
+        &self,
+        request: crate::OrgSetEmbeddingEndpointInput,
+    ) -> Result<crate::OrgEmbeddingEndpointOutput, crate::Error> {
+        self.org_set_embedding_endpoint_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.set_embedding_endpoint` with per-request options and metadata.
+    pub async fn org_set_embedding_endpoint_with_options(
+        &self,
+        request: crate::OrgSetEmbeddingEndpointInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgEmbeddingEndpointOutput>, crate::CallFailure> {
+        self.call("org.set_embedding_endpoint", &request, options)
+            .await
+    }
+    /// Call `org.embedding_endpoint`.
+    pub async fn org_embedding_endpoint(
+        &self,
+        request: crate::OrgEmbeddingEndpointInput,
+    ) -> Result<crate::OrgEmbeddingEndpointOutput, crate::Error> {
+        self.org_embedding_endpoint_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.embedding_endpoint` with per-request options and metadata.
+    pub async fn org_embedding_endpoint_with_options(
+        &self,
+        request: crate::OrgEmbeddingEndpointInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgEmbeddingEndpointOutput>, crate::CallFailure> {
+        self.call("org.embedding_endpoint", &request, options).await
     }
     /// Call `org.set_public_grants`.
     pub async fn org_set_public_grants(
@@ -7711,6 +7769,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::AliasConfirmOutput>, crate::CallFailure> {
         self.call("person.alias_confirm", &request, options).await
+    }
+    /// Call `person.remove`.
+    pub async fn person_remove(
+        &self,
+        request: crate::PersonRemoveInput,
+    ) -> Result<crate::PersonRemoveOutput, crate::Error> {
+        self.person_remove_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `person.remove` with per-request options and metadata.
+    pub async fn person_remove_with_options(
+        &self,
+        request: crate::PersonRemoveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::PersonRemoveOutput>, crate::CallFailure> {
+        self.call("person.remove", &request, options).await
     }
     /// Call `delegation.consent_link`.
     pub async fn delegation_consent_link(

@@ -2080,7 +2080,14 @@ The run lists for the operator (`re-issue`):
   ledger too), a document deletion or move (which take its datasets), a held value's or an
   opted-out person's purge, a source removal or retirement and the rest. Each retires what
   was derived from the removed rows through its own path, and this build has no replay of
-  it;
+  it. A blacklist sweep is listed too, one that matched nothing included, since a sweep
+  records whatever it matched. Without the Postgres authority, make it again with
+  `blacklist.add` of the same pattern with `sweep`, or with `blacklist.sweep` where
+  `blacklist.list` still shows the pattern, since the restored blacklist need not hold it.
+  Under the Postgres authority after a Postgres restore, nothing removes the heads the
+  restore brought back yet, and `memory.get` serves them: a sweep matches against
+  ClickHouse, which still holds the sweep's tombstones over them, so a sweep made again
+  matches none of them but those whose delivery the restore brought back parked;
 - every erasure, a session erasure apart, of an org with a legal hold that the run did not
   make again: each one that completed after the hold, by its receipt or by the erasure
   ledger under the Postgres authority, and each one with no completion, which may have
@@ -2267,11 +2274,11 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   restored outbox row says nothing about the table the change was made in.
 - The event is filed where the change's own record was: its namespace, its org (namespace
   `-`) or the deployment (`-`, `-`). `audit.list` shows a namespace's event to that
-  namespace's readers and an org's event to the org's admins and to platform admins. A
-  deployment's event (a revocation lifted, a rate limit, budget or setting raised) is read
-  by a platform admin whose token spans orgs (`*`), naming org `-`; a token of one org that
-  names `-` reads its own org. The report of each run of the restore lists every event for
-  the operator who ran it. A change filed on a namespace the restore lacks is filed on its
+  namespace's readers and an org's event to the org's admins; a token of one org that names
+  `-` reads its own org. A deployment's event (a revocation lifted, a rate limit, budget or
+  setting raised) is read by no token through `audit.list`, since `platform_admin` reaches
+  no org's reads: the report of each run of the restore lists every event for the operator
+  who ran it. A change filed on a namespace the restore lacks is filed on its
   org instead, with `namespace_missing` true, no key in `ids` and an empty `change_id` (a
   request id may name the namespace): that namespace's readers went with it, and the org's
   admins may not read the namespace or what it holds. The report names the namespace, the

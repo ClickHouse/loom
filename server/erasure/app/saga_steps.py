@@ -366,13 +366,25 @@ async def names_the_users(org: str, user_ids: Sequence[str]) -> Callable[[Mappin
     that copy passed, and a failed read raises. A user id that more pairs of handle and
     address name than the spellings read takes (`aliases.TooManySpellings`) is matched
     under the id alone, which every list of a user's spellings holds, so the boot goes
-    on. With no user, no directory read and no task matches."""
+    on, and one warning counts those users. With no user, no directory read and no task
+    matches."""
     spellings: set[str] = set()
+    narrowed = 0
     for user_id in user_ids:
         try:
             spellings.update(await folded_spellings(org, user_id))
         except aliases.TooManySpellings:
             spellings.add(user_id.lower())
+            narrowed += 1
+    if narrowed:
+        log.warning(
+            "erasure: the task copy leaves out the tasks of %d users of org %s under the user "
+            "id alone: more than %d pairs of handle and address name each one; release the "
+            "accounts that store the address without holding it (`loom claim-release`)",
+            narrowed,
+            quoted_name(org),
+            aliases.WHOLE_TIE_ROWS,
+        )
     return pg_steps.names_the_user(sorted(spellings))
 
 
@@ -844,6 +856,10 @@ async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
     )
 
 
+# How many purges in a row may find no mutation to wait for and still leave a key: a purge
+# sends its mutations in two rounds, the entity rows' and then the history's, and each can
+# end before the wait after it reads it.
+_PURGE_ROUNDS: Final = 2
 # The identity of a shared proven-query record: agent, user and session `-`.
 _PROVEN_IDENTITY: Final = ("-", "-", "-")
 
@@ -863,9 +879,10 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     `MutationStillRunning`, and a key the purge after the wait still leaves unconfirmed
     with `MutationsAhead`. Each counts the attempt: a mutation of the step's own or another
     writer's that keeps failing, or other writers' that never leave the tables idle, end
-    the saga abandoned for a person to see. With none of them left, the step purges once
-    more, then fails counting the records left, as a Loom error, whose text the ledger
-    keeps, and the saga runs it again, which finds the key by its history."""
+    the saga abandoned for a person to see. With none of them left, the step purges
+    `_PURGE_ROUNDS` times more, counted again from each purge that confirmed a key, then
+    fails counting the records left, as a Loom error, whose text the ledger keeps, and the
+    saga runs it again, which finds the key by its history."""
     own = (await proven_steps.proven_records(org, await folded_spellings(org, user_id))).own()
     every = [(ns, *_PROVEN_IDENTITY, k) for ns, k in sorted(own)]
     if not every:
@@ -873,7 +890,7 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     saga, _ = current_saga()
     tag = step_tag()
     deadline = time.monotonic() + settings.erasure_mutation_wait_s
-    left, idle = every, False
+    left, idle = every, 0
     while True:
         done = await decision_purge.purge_keys(
             org,
@@ -889,15 +906,17 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
         left = sorted(set(left) - set(done))
         if not left:
             return len(every)
+        if done:
+            idle = 0
         unconfirmed = f"{len(left)} of {len(every)} proven-query records are not confirmed purged"
         if time.monotonic() >= deadline:
             raise MutationsAhead(f"{unconfirmed} within the step's wait for mutations")
         if await _mutations_waited(tag, deadline):
-            idle = False
-        elif idle:
+            idle = 0
+        elif idle >= _PURGE_ROUNDS:
             raise BackendUnavailableError(unconfirmed)
         else:
-            idle = True
+            idle += 1
 
 
 async def _mutations_waited(tag: str, deadline: float) -> bool:
@@ -1559,7 +1578,7 @@ def _left_unread(org: str, written: Sequence[str], one: str, many: str) -> Backe
     many they are and names none, as a Loom error, whose text the ledger keeps. `one` is
     what the text says of one such row, `many` what it says of several after their count.
     The ledger row and the `erasure.failed` audit row carry the text to every reader of a
-    user erasure, an admin of the org among them (`authz.org_wide_admin`), from whom an
+    user erasure, an admin of the org among them (`authz.org_reach`), from whom an
     org-wide read hides some namespaces (`context.org_wide_read_hidden`), and the step
     reads rows of every namespace. So the server log alone names them, in one warning
     written here: the erasure, the org and each row as `written` names it, the leading
@@ -3045,7 +3064,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The copies' search rows again, then the copies: a checkpoint that names
     # `memory_embeddings.tombstone` from a build where it took only the user's own rows
     # leaves the copies' rows to this step.
-    ("shared.tombstone", memory_steps.delete_shared_by_user),
+    ("shared.tombstone", graph_steps.delete_shared_and_answers_by_user),
     # The history a read at a past record time serves a shared copy from.
     ("shared_versions.delete", memory_steps.delete_shared_versions_by_user),
     # The memory index's partitions of every namespace that holds a vector or a memory
@@ -3060,7 +3079,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("capture_inbox.delete", memory_steps.delete_capture_inbox_by_user),
     ("link_suggestions.delete", _step_delete_link_suggestions_by_user),
     ("change_requests.delete", _step_delete_change_requests_by_user),
-    ("memory_chunks.tombstone", memory_steps.delete_memory_chunks_by_user),
+    ("memory_chunks.tombstone", graph_steps.delete_memory_chunks_and_answers_by_user),
     # The memory chunk index's partitions, after the step that removes the chunks they
     # are copies of, and before `memory.retire`, whose rows name the namespaces.
     ("memory_chunk_vectors.drop", _step_drop_memory_chunk_vectors_by_user),
@@ -3077,14 +3096,19 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("graph_links.delete", graph_steps.delete_graph_links_by_user),
     # The answer text that quoted the user's memories or a summary of them: the
     # exact-prompt cache, the precedents and code.ask's answer cache, by the keys each
-    # row was shown. After the summaries' tombstone, so no new answer can quote one.
+    # row was shown. After the summaries' tombstone, so no new answer can quote one. The
+    # cache and the precedents match the user's memory and summary keys and the
+    # current-state observation of each, and the cache step then deletes the org's
+    # responses that list no key; a step that deletes a row an answer lists under the
+    # row's own key (a copy, a chunk, a digest, an entity summary, a record) deletes
+    # those answers itself.
     ("llm_response_cache.delete", graph_steps.delete_llm_response_cache_by_user),
     ("ask_precedents.delete", graph_steps.delete_ask_precedents_by_user),
     ("code_answers.delete", graph_steps.delete_code_answers_by_user),
     # After the cache steps, which read a summary's history.
     ("memory_versions.delete", memory_steps.delete_memory_versions_by_user),
-    ("summaries.tombstone", graph_steps.delete_summaries_by_user),
-    ("records.tombstone", graph_steps.delete_records_by_user),
+    ("summaries.tombstone", graph_steps.delete_summaries_and_answers_by_user),
+    ("records.tombstone", graph_steps.delete_records_and_answers_by_user),
     ("session_outcomes.delete", memory_steps.delete_session_outcomes_by_user),
     # The entity index's partitions of every namespace that holds a vector or a memory row
     # of the user, once its entity rows and summaries are gone, while the memory rows

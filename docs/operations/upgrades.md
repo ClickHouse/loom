@@ -1957,8 +1957,8 @@ loom call org.public_grants org=<org>
 loom call org.set_public_grants org=<org> enabled=true reason="<why>"
 ```
 
-Turning the switch on takes an org admin signed in themselves, or a platform admin; any
-org admin turns it off. A rollback leaves the table, which the previous build ignores.
+Turning the switch on takes an org admin signed in themselves; any org admin turns it off.
+A rollback leaves the table, which the previous build ignores.
 
 ## The speaker erasure request
 
@@ -2363,6 +2363,53 @@ credential drops the enrolments ([rolling upgrades](../architecture/rolling-upgr
 rule 1053); removing bindings does not wait. No step is needed. A rollback leaves the enrolments in each source's options
 until an older build rewrites the source; check them on the source's card after the next
 upgrade.
+
+## Platform admins and tenant content
+
+From this release `platform_admin` is the deployment's operations role and reaches no
+tenant's content but through an instance transfer ([operators and tenant
+content](../architecture/security.md#operators-and-tenant-content)). Before upgrading, check
+what your operators rely on:
+
+- A platform admin's sign-in carries the person's member role beside the role, `writer` or
+  `org_admin` where their org admin row is live, and reaches what that role and their grants
+  reach. It no longer reads every namespace of every org, every repository or the org-wide
+  rollups, nor passes an org admin's checks. An operator who administers an org needs an org
+  admin row there: `loom org admin add --org <org> --subject <account>` on the host, or
+  `org.admin.add` from an org admin of the org.
+- In another org a platform admin reaches a namespace only through a platform grant the
+  org's admins give (`grants.create` to `platform:<subject>`, at most `writer` and `viewer`
+  on a repository, for at most
+  30 days), and each use is audited in the org.
+- A token minted with `--platform-admin` and a platform-admin bot reach no namespace. A
+  script that read tenant data with one needs a token of the org instead:
+  `loom mint-token --org <org> --roles admin --namespaces '*'`, or `--roles org_admin` for a
+  subject with an org admin row.
+- `org.update` with `add_org_admin` answers 409 `org_not_open` in an org that has an admin
+  or holds anyone else's namespace or grant, and an owner claim no longer redeems there, but
+  the host's `loom org admin add --claim`. `remove_org_admin` never removes the last org
+  admin. A platform admin no longer changes an org's admins, sign-in connection, issuers,
+  domains or SCIM tokens, even in an open org: the org admin it adds there signs in and
+  does.
+- `erasure.request` refuses a mirror, a code store or a derived shadow to every caller, and
+  an erasure receipt that touched a mirror answers every caller codes only, with no mirror
+  count.
+- Four calls moved: `audit.list` no longer takes `mirror_purges` (use
+  `audit.mirror_purges`), `credentials.list` refuses `scope: deployment` (use
+  `POST /v1/admin/credentials.list`, which lists the deployment's own credentials and no
+  org's), `knowledge.vector_search_report` refuses a call that names no org (use
+  `POST /v1/admin/vector_search.report` for every org's), and `org.set_model_calls` no
+  longer takes `locked` (use `POST /v1/admin/model_calls.set`). A removed field is named
+  in `ignored_args`.
+- `org_readable` on `code.repo.add`, `code.repo.add_branch` and `code.repo.update` is an
+  org admin's to name, on a token of the org that its principal uses itself; a platform
+  admin's call that names it is refused.
+- The evidence pack is an org admin's: an org admin who is also a platform admin exports
+  the org admin's pack, and no pack has a `canaries` section (`compliance.export` answers
+  422 to `sections` naming it). A round's checks are on
+  `POST /v1/admin/security_canary.results`.
+- The instance transfers (`instance.export`, `instance.import` and their bundle parts) stay
+  platform ops, and a bundle still carries the whole orgs it names, content included.
 
 ## Upgrade procedure
 
@@ -4802,19 +4849,20 @@ question's line and readers (migration 468), the release whose link target check
 removals (migration 475), the release that leaves a person's kept version beside the
 shared version of its key (migration 477), the release that reads a source's disclosure
 option (migration 483), the release that stores a conversation turn drawn from per-item
-reads in its thread's derived shadow (migration 499) and the release that erases the turns
-a capture stores with its facts in a derived shadow (migration 507). A build below
-migration 427 serves a row whose label carries items to every reader its other entries
-admit; a build below the derived release serves a thread title, a link, a facet or a
-derivation record that carries removals to every reader of its namespace; a build below
-the block release reads a block under its namespace alone; a build below the writing
-release stores a bot's write without the label its reads call for; a build below the
-reading release serves labelled rows to every reader of the namespace. The lines below say
-what a build below each later release does. A target at or above migration 507 gets the
-target line alone. Before any rollback, run the check on the build you roll back from,
-with the target build's schema version: the number of its last migration, the
-highest-numbered file in that release's `schemas/migrations/`, which its processes write
-into `loom.instances` as `schema_version`:
+reads in its thread's derived shadow (migration 499), the release that erases the turns a
+capture stores with its facts in a derived shadow (migration 507) and the release that
+erases the chunks an evidence import stores with no user in a derived shadow
+(migration 533). A build below migration 427 serves a row whose label carries items to
+every reader its other entries admit; a build below the derived release serves a thread
+title, a link, a facet or a derivation record that carries removals to every reader of its
+namespace; a build below the block release reads a block under its namespace alone; a
+build below the writing release stores a bot's write without the label its reads call for;
+a build below the reading release serves labelled rows to every reader of the namespace.
+The lines below say what a build below each later release does. A target at or above
+migration 533 gets the target line alone. Before any rollback, run the check on the build
+you roll back from, with the target build's schema version: the number of its last
+migration, the highest-numbered file in that release's `schemas/migrations/`, which its
+processes write into `loom.instances` as `schema_version`:
 
 ```bash
 loom doctor --rollback-to 340
@@ -4858,8 +4906,10 @@ Follow its lines:
 - `rollback_derived_state`, below the derived release, fails while a derived row in
   ClickHouse, or a thread head in Postgres under its authority, carries removals. Title
   those threads again with `conversation.update`, which stores a title with no removals,
-  declassify or erase the documents the other rows came from, or roll forward instead. Its
-  ClickHouse read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
+  declassify or erase the documents the other rows came from, or roll forward instead. A
+  mark episode is not counted: it carries removals only in a derived shadow, and no build
+  below that release reads a shadow document's episodes. Its ClickHouse read waits up to
+  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
 - `rollback_per_item_rows`, below the release whose writes keep a row's per-item entries,
   fails while a shadow row's label set carries them: a build below migration 427 serves
   such a row by its namespaces alone, and a later one below migration 463
@@ -4943,6 +4993,14 @@ Follow its lines:
   leaves the turns stored beside a fact it erases, so either leaves those turns behind and
   passes its census. Its read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Erase
   those sessions first, which deletes both, or roll forward instead.
+- `rollback_import_chunks`, below the release that erases the chunks an evidence import
+  stores with no user in a derived shadow (migration 533), fails while `loom.memory_chunks`
+  holds an imported chunk with no user under a label, in a derived shadow or in its target
+  with a removal: the older build's user erasure matches a chunk in a shadow, and its
+  links, under the shadow's name alone, so it leaves one whose parent row lies in the
+  target and passes its census, and it names a chunk in the target by every link at its
+  session and index, so a chunk a removal hides names and holds the one beside it. Its
+  read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Roll forward instead.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and

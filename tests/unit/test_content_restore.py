@@ -1,13 +1,15 @@
 """A content shard's restore (server/knowledge/app/content_restore.py,
 server/knowledge/store/content_restores.py) without stores: the replay's pages and its order
-across writer buckets, the erasures a batch of unknown outcome is read against, the queue
-rows the drain has nothing to send for, deleted a page at a time, the leases of buckets a
-change of count added, the target a whole shard's run restores into and what it drops
-there, the lost shard's database it drops, told from every serving shard's by its UUID,
-clears of this cell's rows where another cell's namespaces serve from it, or keeps whole
-where its `placement` does not read, a run on a replaced shard that does that step again, a
-per-org run's scratch database and the tables it leaves, the backups a run refuses, what the
-runs mean for the backups, and a restore whose status row is gone.
+across writer buckets, the flip it reads from once a move was set back after the backup, the
+erasures a batch of unknown outcome is read against, the queue rows the drain has nothing to
+send for, deleted a page at a time, the leases of buckets a change of count added, the name
+a refusal gives a namespace a move or a drop runs on, the target a whole shard's run
+restores into and what it drops there, the lost shard's database it drops, told from every
+serving shard's by its UUID, clears of this cell's rows where another cell's namespaces
+serve from it, or keeps whole where its `placement` does not read, a run on a replaced shard
+that does that step again, a per-org run's scratch database and the tables it leaves, its
+refusal of an org with no namespace on the shard, the backups a run refuses, what the runs
+mean for the backups, and a restore whose status row is gone.
 tests/integration/test_content_restore_pg.py restores on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ import pytest
 from server.cli import content as content_cli
 from server.clients import clickhouse_cloud
 from server.core import ch, content_backups, content_directory, content_placement, pg
+from server.core.cell import ORG_MAX_BYTES
 from server.core.content_backups import Backup
 from server.core.content_directory import Entry, Shard, ShardRange, ShardRefused, Warehouse
 from server.erasure.app import content_masking, saga_steps
@@ -34,7 +37,7 @@ from server.knowledge.app import content_restore as restore
 from server.knowledge.app import content_writer, org_lists
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.content_replay import Batch
-from server.knowledge.store import batch_logs, shard_writes
+from server.knowledge.store import batch_logs, content_moves, shard_writes
 from server.knowledge.store import content_backups as backup_store
 from server.knowledge.store import content_restores as store
 from server.knowledge.store.batch_logs import Log
@@ -101,7 +104,7 @@ async def _stream(batches: Iterable[Batch]) -> AsyncIterator[Batch]:
         yield b
 
 
-# -- the replay -----------------------------------------------------------------------------
+# -- step 3: one namespace back -------------------------------------------------------------
 
 
 async def test_every_buckets_batches_go_in_by_when_they_were_logged() -> None:
@@ -212,7 +215,7 @@ def replayed(monkeypatch: pytest.MonkeyPatch) -> _Replay:
 async def test_a_replay_reads_and_inserts_a_page_at_a_time_in_log_order(
     replayed: _Replay,
 ) -> None:
-    out = await restore._replay(object(), _run(), _entry(), [0, 1])  # type: ignore[arg-type]
+    out = await restore._replay(object(), _entry(), [0, 1], AT)  # type: ignore[arg-type]
     # Two buckets share two rows and the page's bytes a read; each read starts after the
     # last row read, until one comes back empty.
     share = settings.content_restore_page_bytes // 2
@@ -235,13 +238,13 @@ async def test_a_replay_page_holds_batches_up_to_their_logged_payload(
 ) -> None:
     # One byte: each batch goes in on its own, in log order.
     monkeypatch.setattr(settings, "content_restore_page_bytes", 1)
-    await restore._replay(object(), _run(), _entry(), [0, 1])  # type: ignore[arg-type]
+    await restore._replay(object(), _entry(), [0, 1], AT)  # type: ignore[arg-type]
     tables = [t for t, _ in replayed.inserted]
     assert tables == ["sync_entries", "segments", "sync_entries", "heads", "heads"]
     # Every payload fits: one page, which inserts each entry's newest logged row alone.
     replayed.inserted.clear()
     monkeypatch.setattr(settings, "content_restore_page_bytes", 1 << 30)
-    await restore._replay(object(), _run(), _entry(), [0, 1])  # type: ignore[arg-type]
+    await restore._replay(object(), _entry(), [0, 1], AT)  # type: ignore[arg-type]
     assert [t for t, _ in replayed.inserted] == ["segments", "heads", "sync_entries", "heads"]
     entries = [r["value"] for t, rows in replayed.inserted if t == "sync_entries" for r in rows]
     assert entries == ["new"]
@@ -252,7 +255,7 @@ async def test_each_buckets_read_is_cut_by_its_share_of_the_payload_bytes(
 ) -> None:
     monkeypatch.setattr(settings, "content_restore_page_rows", 100)
     monkeypatch.setattr(settings, "content_restore_page_bytes", 2)
-    out = await restore._replay(object(), _run(), _entry(), [0, 1])  # type: ignore[arg-type]
+    out = await restore._replay(object(), _entry(), [0, 1], AT)  # type: ignore[arg-type]
     hv = cb.head_version
     # One byte a bucket: each read brings one row, the first of a read always coming back.
     assert [p[1] for p in replayed.pages if p[0] == 0] == [
@@ -269,13 +272,38 @@ async def test_each_buckets_read_is_cut_by_its_share_of_the_payload_bytes(
 async def test_a_batch_of_unknown_outcome_is_read_against_erasures_from_a_margin_before(
     replayed: _Replay,
 ) -> None:
-    out = await restore._replay(object(), _run(), _entry(), [0, 1])  # type: ignore[arg-type]
+    out = await restore._replay(object(), _entry(), [0, 1], AT)  # type: ignore[arg-type]
     # Its log time is the writer's clock, an erasure's completion the service's.
     assert replayed.erasures_since == [AT + 5 * SECOND - restore.LOG_MARGIN]
     ended = replayed.inserted[-1][1][0]
     assert (ended["state"], ended["head_version"]) == ("erased", cb.head_version(3, 0))
     # The erased head counts as a row, not as a batch.
     assert out.rows == 5 and out.batches == 4
+
+
+async def test_a_replay_reads_from_the_flip_of_a_move_set_back_after_the_backup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[tuple[int, str, int, datetime]] = []
+    flips: list[datetime | None] = [None]
+
+    async def set_back_flip(shard: int, org: str, ns_id: int, since: datetime) -> datetime | None:
+        asked.append((shard, org, ns_id, since))
+        return flips[0]
+
+    monkeypatch.setattr(content_moves, "set_back_flip", set_back_flip)
+    run = _run()
+    since = run.backup_started_at - restore.LOG_MARGIN
+    assert await restore._since(run, _entry(), 5) == since
+    assert asked == [(5, "acme", 9, since)]
+    # The backup holds the source copy as a flip before it left it: the logs since an hour
+    # before the flip hold what the target took meanwhile.
+    flipped = run.backup_started_at - 3 * restore.LOG_MARGIN
+    flips[0] = flipped
+    assert await restore._since(run, _entry(), 5) == flipped - restore.LOG_MARGIN
+    # A flip at the backup's start moves nothing: the margin covers it.
+    flips[0] = run.backup_started_at
+    assert await restore._since(run, _entry(), 5) == since
 
 
 async def test_the_hold_rule_follows_the_epochs_and_the_recount_the_rebuilt_bitmaps(
@@ -298,6 +326,7 @@ async def test_the_hold_rule_follows_the_epochs_and_the_recount_the_rebuilt_bitm
         return run
 
     leases = restore._Leases()
+    monkeypatch.setattr(restore, "_since", step("since", AT))
     monkeypatch.setattr(restore, "_replay", step("replay", restore._Replayed()))
     monkeypatch.setattr(restore, "_next_epochs", step("epochs"))
 
@@ -310,10 +339,10 @@ async def test_the_hold_rule_follows_the_epochs_and_the_recount_the_rebuilt_bitm
     monkeypatch.setattr(restore.content_masking, "start_over", step("start_over"))
     monkeypatch.setattr(restore.mirrors, "stale_listings", step("listings"))
     monkeypatch.setattr(restore.permission_feeds, "mark_restored", step("feeds"))
-    monkeypatch.setattr(restore, "_vectors", step("vectors"))
+    monkeypatch.setattr(restore, "spaces_whole", step("vectors"))
     monkeypatch.setattr(restore.content_recount, "recount_now", step("recount"))
-    monkeypatch.setattr(restore, "_settle_queue", step("queue"))
-    monkeypatch.setattr(restore, "_count_unembedded", step("unembedded"))
+    monkeypatch.setattr(restore, "settle_queue", step("queue"))
+    monkeypatch.setattr(restore, "count_unembedded", step("unembedded"))
     monkeypatch.setattr(restore, "_count_documents", step("documents"))
     monkeypatch.setattr(restore.content_term_stats, "refresh_namespace", step("term_stats"))
     monkeypatch.setattr(restore.content_placement, "insert", step("placement"))
@@ -369,7 +398,7 @@ async def test_queue_rows_the_drain_has_nothing_to_send_for_are_deleted_a_page_a
     monkeypatch.setattr(store, "queue_page", queue_page)
     monkeypatch.setattr(restore.embed_queue, "settle", settle)
     monkeypatch.setattr(settings, "content_restore_queue_page_rows", 2)
-    await restore._settle_queue(object(), _entry())  # type: ignore[arg-type]
+    await restore.settle_queue(object(), _entry())  # type: ignore[arg-type]
     # Each read starts after the last row of the one before, whatever it found of it.
     assert asked == [(None, 2), (rows[1], 2), (rows[3], 2), (rows[4], 2)]
     assert settled == [[rows[0]], [rows[2], rows[3]], []]
@@ -398,7 +427,7 @@ async def test_each_queued_models_unembedded_count_is_moved_to_an_exact_read(
     monkeypatch.setattr(restore.vector_store, "backfill", backfill)
     monkeypatch.setattr(restore.vector_store, "count_unembedded", count)
     entry = dataclasses.replace(_entry(), models=("old", "new"))
-    await restore._count_unembedded(object(), entry)  # type: ignore[arg-type]
+    await restore.count_unembedded(object(), entry)  # type: ignore[arg-type]
     assert reads == [("old", "old"), ("new", "new")]
     assert added == [("old", 3, "acme/docs")]
 
@@ -435,7 +464,25 @@ async def test_the_live_document_count_is_moved_to_an_exact_read_of_the_heads(
     assert len(inserted) == 1
 
 
-# -- the leases ---------------------------------------------------------------------------
+# -- step 1: restoring, the leases and the state check ------------------------------------
+
+
+async def test_a_namespace_whose_row_is_gone_is_left_out_of_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kept, gone = _entry(), dataclasses.replace(_entry(), namespace="gone")
+
+    @contextlib.asynccontextmanager
+    async def writing() -> AsyncIterator[object]:
+        yield object()
+
+    async def start_restore(_w: Any, e: Entry) -> Entry | None:
+        # Its org was deleted after the run read the shard's namespaces.
+        return None if e.namespace == "gone" else e
+
+    monkeypatch.setattr(content_directory, "writing", writing)
+    monkeypatch.setattr(content_directory, "start_restore", start_restore)
+    assert await restore._start([kept, gone], _run()) == [kept]
 
 
 async def test_the_leases_of_buckets_a_change_of_count_added_are_taken_too(
@@ -465,7 +512,27 @@ async def test_the_leases_of_buckets_a_change_of_count_added_are_taken_too(
     assert sorted(handed_back) == [[0, 1], [2, 3]]
 
 
-# -- a whole shard's target ---------------------------------------------------------------
+def test_a_namespace_a_move_or_a_drop_runs_on_is_refused_by_its_quoted_name() -> None:
+    """A restore refuses a namespace in a state it cannot restore, and its text names the
+    org and the namespace as one quoted name (`quoted_scope`)."""
+    with pytest.raises(ShardRefused) as refused:
+        restore._check_states([_entry(), _entry(state="dropping")])
+    assert str(refused.value) == "namespace 'acme/docs' is dropping: retry after it"
+
+
+def test_a_refused_namespace_whose_name_cannot_be_listed_is_named_by_its_ids() -> None:
+    """The longest org name a cell records leaves `<org>/<namespace>` past the bound on a
+    listed name. The refusal then writes the directory row's ids after `(name not shown)`,
+    so it tells the namespace from the others on the shard."""
+    unlisted = dataclasses.replace(_entry(state="dropping"), org="o" * ORG_MAX_BYTES)
+    with pytest.raises(ShardRefused) as refused:
+        restore._check_states([_entry(), unlisted])
+    assert str(refused.value) == (
+        "namespace (name not shown) with (org_id, ns_id) (7, 9) is dropping: retry after it"
+    )
+
+
+# -- a whole shard ------------------------------------------------------------------------
 
 LOST = Shard(5, "pooled", "", "old", "shard_5", "closed", 1 << 40)
 
@@ -579,7 +646,11 @@ async def test_a_cloud_restore_drops_only_the_other_shards_it_brought(
     async def finish(run: store.Run, step: str) -> store.Run:
         return run
 
+    async def held_pairs(_c: Any, _tables: Any) -> set[tuple[int, int]]:
+        return set()
+
     monkeypatch.setattr(restore.content_migrate, "apply_shard", nothing)
+    monkeypatch.setattr(store, "held_pairs", held_pairs)
     monkeypatch.setattr(content_directory, "writer_client", nothing)
     monkeypatch.setattr(restore, "_on", on)
     monkeypatch.setattr(content_placement, "every", no_rows)
@@ -839,6 +910,14 @@ async def test_the_restored_copy_keeps_only_the_namespaces_the_run_restores(
     async def finish(run: store.Run, step: str) -> store.Run:
         return run
 
+    async def held_pairs(c: str, tables: Any) -> set[tuple[int, int]]:
+        assert (c, tables) == ("new.shard_5", content_masking.DROPPED_TABLES)
+        # The namespace the run restores, an id `_keep_placed` deletes by its `placement`
+        # row, and two of which the copy has no row: a move copied them before its flip,
+        # and its row is gone with its org.
+        return {(7, 9), (8, 5), (7, 20), (12, 30)}
+
+    monkeypatch.setattr(store, "held_pairs", held_pairs)
     monkeypatch.setattr(pg, "connection", connection)
     monkeypatch.setattr(content_directory, "named_ns_ids", named_ns_ids)
     monkeypatch.setattr(org_lists, "after_shard_restore", after_shard_restore)
@@ -852,12 +931,13 @@ async def test_the_restored_copy_keeps_only_the_namespaces_the_run_restores(
     await restore._restore_database(_run(target=9), LOST, "new", "shard_5", report)
     # The copy is the target's own database: the run keeps it.
     assert warehouses["dropped"] == []
-    assert report.dropped == 5
+    assert report.dropped == 7
     # The org lists' sets of this cell's orgs with rows in the backup go; another cell's
     # org's set is that cell's.
     assert sets == [{7: "acme", 8: "beta"}]
     assert lost_database["deleted"] == [
-        ("new.shard_5", [(7, 1), (7, 2), (7, 3), (7, 4), (8, 5), (9, 6), (11, 7)])
+        ("new.shard_5", [(7, 1), (7, 2), (7, 3), (7, 4), (8, 5), (9, 6), (11, 7)]),
+        ("new.shard_5", [(7, 20), (12, 30)]),
     ]
     assert named == [{1, 2, 5}]
     # An id no directory row names loses this cell's rows of it; one placed elsewhere in
@@ -910,24 +990,6 @@ async def test_a_lost_database_another_cell_serves_from_loses_only_this_cells_ro
     assert await restore.leftover(LOST) is None
 
 
-async def test_a_namespace_whose_row_is_gone_is_left_out_of_the_run(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    kept, gone = _entry(), dataclasses.replace(_entry(), namespace="gone")
-
-    @contextlib.asynccontextmanager
-    async def writing() -> AsyncIterator[object]:
-        yield object()
-
-    async def start_restore(_w: Any, e: Entry) -> Entry | None:
-        # Its org was deleted after the run read the shard's namespaces.
-        return None if e.namespace == "gone" else e
-
-    monkeypatch.setattr(content_directory, "writing", writing)
-    monkeypatch.setattr(content_directory, "start_restore", start_restore)
-    assert await restore._start([kept, gone], _run()) == [kept]
-
-
 # -- one org ------------------------------------------------------------------------------
 
 
@@ -945,6 +1007,26 @@ def test_a_per_org_run_keeps_the_orgs_epochs_and_usage_rows() -> None:
         "writer_epochs",
         "metering",
     }
+
+
+async def test_an_org_with_no_namespace_on_the_shard_is_refused_by_its_quoted_name(
+    warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A per-org run on a shard that holds none of the org's namespaces is refused before
+    it starts, and the text names the org as a quoted name (`quoted_name`)."""
+    warehouses["registry"] = _registry([LOST])
+
+    async def open_run(_shard: int, _org: str) -> store.Run | None:
+        return None
+
+    async def on(_shard: int, _org: str = "") -> list[Entry]:
+        return []
+
+    monkeypatch.setattr(store, "open_run", open_run)
+    monkeypatch.setattr(restore, "_on", on)
+    with pytest.raises(ShardRefused) as refused:
+        await restore.restore_org(5, "acme")
+    assert str(refused.value) == "org 'acme' has no namespace on shard 5"
 
 
 # -- the backup a run restores ------------------------------------------------------------
@@ -1023,7 +1105,7 @@ async def test_the_runs_mark_the_shards_backups_skip_and_when_each_was_restored(
     assert found.ended == {8: AT, 3: AT + SECOND}
 
 
-# -- a restore's status ---------------------------------------------------------------------
+# -- a restore's status and the postings' presence read -------------------------------------
 
 
 class _Admin:

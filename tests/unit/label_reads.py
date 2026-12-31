@@ -18,10 +18,10 @@ keyword; a field given by a name or by position, or a parameter annotated otherw
 of each statement builder it calls (a function `analyse` is told builds a statement around
 the condition its caller hands it), so a caller that hands a builder the plain namespace
 term is a read without the condition. A function is guarded when it calls a `label_scope`
-condition (`where`, `where_pg`, `terms`, `fill`, `filled`, `namespaces_sql`,
-`pg_namespaces`, `admits`, `admits_row`, `kept_rows`), asks for a labelled org scope
-(`resolve_org_scope` or `every_namespace_scope` with `labelled=True`), calls a guarded
-function that reads no labelled table itself (a condition builder, in its module or
+condition (`where`, `where_stored`, `where_pg`, `terms`, `fill`, `filled`,
+`namespaces_sql`, `pg_namespaces`, `admits`, `admits_row`, `kept_rows`), asks for a labelled
+org scope (`resolve_org_scope` or `every_namespace_scope` with `labelled=True`), calls a
+guarded function that reads no labelled table itself (a condition builder, in its module or
 imported), or is nested in a guarded function. A `fill` or `filled` whose statements, as
 far as the function's own strings and the module strings they name show them, hold the
 `/*key*/` place and no `/*label*/` or `/*newest_label*/` one renders the names alone, as
@@ -57,8 +57,9 @@ _NAMED = re.compile(r"^loom\.(\w+)$")
 _FIELD = re.compile(r"\{(\w+)\}")
 # A namespace term of the read's own, beside the helper's condition.
 OWN_TERM = re.compile(r"\bnamespace\s*(?:=|IN)\s*\{", re.IGNORECASE)
-# The table a `FROM` or `JOIN` reads, when it names one (not a subquery or a name).
-_SOURCE = re.compile(r"\b(?:FROM|JOIN)\s+(?:loom\.(\w+))?", re.IGNORECASE)
+# The table a `FROM` or `JOIN` reads, when it names one or a constant that does (not a
+# subquery).
+_SOURCE = re.compile(r"\b(?:FROM|JOIN)\s+(?:loom\.(\w+)|\{(\w+)\})?", re.IGNORECASE)
 _SELECT = re.compile(r"\bSELECT\b", re.IGNORECASE)
 # The calls that apply the condition; not `key_sql`, which filters by the names alone, nor
 # `scope`, which only computes the condition. A `fill` or `filled` applies it when its
@@ -67,6 +68,7 @@ _FILLS = frozenset({"fill", "filled"})
 _CONDITIONS = _FILLS | frozenset(
     {
         "where",
+        "where_stored",
         "where_pg",
         "terms",
         "namespaces_sql",
@@ -117,6 +119,8 @@ class Module:
     # (class, field) -> the text each module-level instance of the class gives the field
     fields: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     imported: dict[str, tuple[str, str]] = field(default_factory=dict)  # alias -> (module, name)
+    # a name of the module's (its own or imported) -> the table it names, once analysed
+    named: dict[str, str] = field(default_factory=dict)
     modules: dict[str, str] = field(default_factory=dict)  # alias -> module
     functions: list[Function] = field(default_factory=list)
 
@@ -234,7 +238,11 @@ def parse(name: str, path: str, source: str) -> Module:
                     module.imported.setdefault(alias.asname or alias.name, (base, alias.name))
                 continue
             if fn is not None:
-                if isinstance(child, ast.JoinedStr | ast.Constant):
+                # An f-string's literal parts are read within its whole text, never apart: a
+                # part after a formatted value holds a term without the FROM it follows.
+                if isinstance(child, ast.JoinedStr | ast.Constant) and not isinstance(
+                    node, ast.JoinedStr
+                ):
                     text = _text(child)
                     if text is not None:
                         fn.texts.append(text)
@@ -302,7 +310,7 @@ def _tables_of(text: str, named: dict[str, str]) -> set[str]:
     return found & TABLES
 
 
-def _callees(fn: Function, by_key: dict[tuple[str, str], list[Function]]) -> list[Function]:
+def callees(fn: Function, by_key: dict[tuple[str, str], list[Function]]) -> list[Function]:
     """The functions `fn` calls: a module's own, or one nested in `fn` or in a function
     that encloses it. A call never names a method, or a function nested in another
     one, which a builtin, a parameter or a local of the same name would otherwise
@@ -333,6 +341,7 @@ def analyse(modules: Iterable[Module], builders: Collection[str] = ()) -> dict[s
         for name, text in m.constants.items():
             if hit := _NAMED.match(text):
                 named[name] = hit[1]
+        m.named = named
         # A module-level string names what it says and what the strings it uses say.
         reads = {name: _tables_of(text, named) for name, text in m.constants.items()}
         for alias, (source, original) in m.imported.items():
@@ -363,12 +372,12 @@ def analyse(modules: Iterable[Module], builders: Collection[str] = ()) -> dict[s
         for fn in m.functions:
             by_key.setdefault((m.name, fn.name), []).append(fn)
     functions = [fn for m in index.values() for fn in m.functions]
-    callees = {id(fn): _callees(fn, by_key) for fn in functions}
+    called = {id(fn): callees(fn, by_key) for fn in functions}
     changed = True
     while changed:
         changed = False
         for fn in functions:
-            for g in callees[id(fn)]:
+            for g in called[id(fn)]:
                 if g.key in builders and not g.tables <= fn.tables:
                     fn.tables |= g.tables
                     changed = True
@@ -381,7 +390,7 @@ def analyse(modules: Iterable[Module], builders: Collection[str] = ()) -> dict[s
                 or (fn.parent is not None and fn.parent.guarded)
                 or any(
                     g.guarded and not g.tables
-                    for g in callees[id(fn)]
+                    for g in called[id(fn)]
                     if (g.module, g.name) not in ROW_FILTERS
                 )
             ):
@@ -437,23 +446,48 @@ def own_term(fn: Function, module: Module) -> bool:
         text = module.constants[name]
         texts.append(text)
         todo += [n for n in _FIELD.findall(text) if n in module.constants]
-    return fn.own_term or any(_holds_term(t) for t in texts)
+    return fn.own_term or any(_holds_term(t, module.named) for t in texts)
 
 
-def _holds_term(text: str) -> bool:
+def _holds_term(text: str, named: dict[str, str]) -> bool:
     """Whether `text` holds a namespace term on a labelled read: a term counts unless it
-    names no alias and every `FROM` and `JOIN` of its `SELECT` (from the nearest one
-    before it) names a table without labels, as a directory row read beside the labelled
-    ones does. A term after a join of a labelled table and one without labels counts."""
+    names no alias and every `FROM` and `JOIN` of its `SELECT` names a table without
+    labels, as a directory row read beside the labelled ones does. Its `SELECT` is the
+    nearest one before it within the parentheses that enclose it (else within the next
+    ones out), and its sources are those of that `SELECT`'s own parentheses: a term after
+    a subquery is the outer read's. A source names a table directly or through a name
+    (`named`); a subquery or another name names none. A term after a join of a labelled
+    table and one without labels counts."""
+    group, outer = _groups(text)
     selects = [m.start() for m in _SELECT.finditer(text)]
-    sources = [(m.start(), m[1]) for m in _SOURCE.finditer(text)]
+    sources = [(m.start(), m[1] or named.get(m[2] or "")) for m in _SOURCE.finditer(text)]
     for term in OWN_TERM.finditer(text):
-        start = max((at for at in selects if at < term.start()), default=0)
-        read = [table for at, table in sources if start <= at < term.start()]
+        g = group[term.start()]
+        before = [at for at in selects if at < term.start()]
+        while g and not any(group[at] == g for at in before):
+            g = outer[g]
+        start = max((at for at in before if group[at] == g), default=0)
+        read = [t for at, t in sources if start <= at < term.start() and group[at] == g]
         unlabelled = bool(read) and all(t is not None and t not in TABLES for t in read)
         if text[term.start() - 1 : term.start()] == "." or not unlabelled:
             return True
     return False
+
+
+def _groups(text: str) -> tuple[list[int], dict[int, int]]:
+    """The parentheses that enclose each position of `text`, as a group number (0 outside
+    every one, a new number at each `(` until its `)`), and the group each group is in."""
+    at: list[int] = []
+    outer: dict[int, int] = {}
+    stack = [0]
+    for ch in text:
+        if ch == "(":
+            outer[len(outer) + 1] = stack[-1]
+            stack.append(len(outer))
+        at.append(stack[-1])
+        if ch == ")" and len(stack) > 1:
+            stack.pop()
+    return at, outer
 
 
 # A module that can read a table, name one, or guard a read: the others are not parsed.

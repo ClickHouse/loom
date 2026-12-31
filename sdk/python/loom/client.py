@@ -118,6 +118,14 @@ class AuditOps:
         """`audit.list`."""
         return cast("_ops.AuditListOutput", await self._agent.call("audit.list", body, **options))
 
+    async def mirror_purges(
+        self, body: _ops.AuditMirrorPurgesBody | None = None, /, **options: Any
+    ) -> _ops.AuditListOutput:
+        """`audit.mirror_purges`."""
+        return cast(
+            "_ops.AuditListOutput", await self._agent.call("audit.mirror_purges", body, **options)
+        )
+
     async def reads(
         self, body: _ops.AuditReadsBody | None = None, /, **options: Any
     ) -> _ops.AuditReadsOutput:
@@ -4721,9 +4729,11 @@ class OrgOps:
         """`org.create`."""
         return cast("_ops.OrgClaimed", await self._agent.call("org.create", body, **options))
 
-    async def delete(self, body: _ops.OrgDeleteBody | None = None, /, **options: Any) -> _ops.Org:
+    async def delete(
+        self, body: _ops.OrgDeleteBody | None = None, /, **options: Any
+    ) -> _ops.OrgDeleteOutput:
         """`org.delete`."""
-        return cast("_ops.Org", await self._agent.call("org.delete", body, **options))
+        return cast("_ops.OrgDeleteOutput", await self._agent.call("org.delete", body, **options))
 
     async def domain_add(
         self, body: _ops.OrgDomainAddBody | None = None, /, **options: Any
@@ -4759,6 +4769,15 @@ class OrgOps:
             await self._agent.call("org.domain.verify", body, **options),
         )
 
+    async def embedding_endpoint(
+        self, body: _ops.OrgEmbeddingEndpointBody | None = None, /, **options: Any
+    ) -> _ops.OrgEmbeddingEndpointOutput:
+        """`org.embedding_endpoint`."""
+        return cast(
+            "_ops.OrgEmbeddingEndpointOutput",
+            await self._agent.call("org.embedding_endpoint", body, **options),
+        )
+
     async def export_ontology(
         self, body: _ops.OrgExportOntologyBody | None = None, /, **options: Any
     ) -> _ops.NamespaceExportOntologyOutput:
@@ -4768,9 +4787,11 @@ class OrgOps:
             await self._agent.call("org.export_ontology", body, **options),
         )
 
-    async def get(self, body: _ops.OrgGetBody | None = None, /, **options: Any) -> _ops.Org:
+    async def get(
+        self, body: _ops.OrgGetBody | None = None, /, **options: Any
+    ) -> _ops.OrgGetOutput:
         """`org.get`."""
-        return cast("_ops.Org", await self._agent.call("org.get", body, **options))
+        return cast("_ops.OrgGetOutput", await self._agent.call("org.get", body, **options))
 
     async def identity_source(
         self, body: _ops.OrgIdentitySourceBody | None = None, /, **options: Any
@@ -4905,6 +4926,15 @@ class OrgOps:
             "_ops.OrgScimRevokeOutput", await self._agent.call("org.scim.revoke", body, **options)
         )
 
+    async def set_embedding_endpoint(
+        self, body: _ops.OrgSetEmbeddingEndpointBody | None = None, /, **options: Any
+    ) -> _ops.OrgEmbeddingEndpointOutput:
+        """`org.set_embedding_endpoint`."""
+        return cast(
+            "_ops.OrgEmbeddingEndpointOutput",
+            await self._agent.call("org.set_embedding_endpoint", body, **options),
+        )
+
     async def set_identity_source(
         self, body: _ops.OrgSetIdentitySourceBody | None = None, /, **options: Any
     ) -> _ops.OrgIdentitySourceOutput:
@@ -5009,6 +5039,14 @@ class PersonOps:
         return cast(
             "_ops.PersonAliasRemoveOutput",
             await self._agent.call("person.alias_remove", body, **options),
+        )
+
+    async def remove(
+        self, body: _ops.PersonRemoveBody | None = None, /, **options: Any
+    ) -> _ops.PersonRemoveOutput:
+        """`person.remove`."""
+        return cast(
+            "_ops.PersonRemoveOutput", await self._agent.call("person.remove", body, **options)
         )
 
 

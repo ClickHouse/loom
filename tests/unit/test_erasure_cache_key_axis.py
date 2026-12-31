@@ -3,20 +3,26 @@ cache, the precedents and the communities; `memory.redact` deletes cached
 text by key; `agent_events.scrub` scrubs the memory key and the identifier
 entries of `args`; a namespace erasure deletes the precedents asked in the namespace or
 naming a memory row of it, and a user and a namespace saga move the org's write mark
-around their steps. CH-free — statements are read back from recording stubs — but for
-the one case that runs the namespace step's statements on clickhouse-local."""
+around their steps; a user step that deletes a row a window lists under the row's own
+key stamps the row, then deletes the cached answers and precedents that list it. CH-free
+— statements are read back from recording stubs — but for the cases that run a step's
+statements on clickhouse-local."""
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 
 import server.erasure.app.saga as h
 import server.memory.store as memory_repo
+from server.core.ch_params import FIELD_BYTES
 from server.core.naming import shadow_of
 from server.erasure.app import owner_notices
 from server.erasure.app.saga_steps import (
@@ -33,7 +39,7 @@ from server.erasure.store import steps_memory as memory_steps
 from server.llm import cache as lc
 from server.llm.cache import CachedLLMClient, cache_key
 from server.memory.store.history import HistoryTarget
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec
 from tests.unit.test_llm_response_cache import _CH, _Inner, _mem, _settle
 
 
@@ -76,6 +82,9 @@ class _RecCH:
 # the history, paired with the user's (namespace, src:key); its shape is pinned below.
 # What it matches: tests/integration/test_erasure_consolidated_quotes_live_ch.py.
 _QUOTED_KEYS = erasure_predicates.USER_QUOTED_KEY_LIST
+# What the two answer steps bind and the census counts their tables by: each quoted key
+# and the current-state observation of it. The code answers keep the quoted keys.
+_LISTED_KEYS = erasure_predicates.USER_LISTED_KEY_LIST
 
 
 def test_the_quoted_keys_read_the_summaries_rows_and_history_by_the_users_pairs() -> None:
@@ -211,10 +220,19 @@ def test_registry_gives_the_three_tables_a_user_predicate_and_an_owner() -> None
         "graph_links.delete",
     }
     by_table = {s.table: s for s in erasure_census._CENSUS}
-    assert by_table["loom.llm_response_cache"].user_pred == f"hasAny(window_keys, {_QUOTED_KEYS})"
-    assert by_table["loom.memory_ask_precedents"].user_pred == (
-        f"hasAny(arrayConcat(window_keys, cited_keys), {_QUOTED_KEYS})"
+    assert _LISTED_KEYS == (
+        f"arrayFlatten(arrayMap(k -> [k, concat('observation:', k)], {_QUOTED_KEYS}))"
     )
+    # the cache by key, or by an empty list stored up to the recorded second
+    assert by_table["loom.llm_response_cache"].user_pred == (
+        f"(hasAny(window_keys, {_LISTED_KEYS}) OR "
+        "(empty(window_keys) AND created_at <= {recorded_at:DateTime}))"
+    )
+    assert by_table["loom.memory_ask_precedents"].user_pred == (
+        f"hasAny(arrayConcat(window_keys, cited_keys), {_LISTED_KEYS})"
+    )
+    assert f"hasAny(memory_keys, {_QUOTED_KEYS})" in by_table["loom.code_answers"].user_pred
+    assert "observation:" not in by_table["loom.code_answers"].user_pred
     # the graph tables stay namespace-only: ownership is not re-derivable after the links go
     assert by_table["loom.entity_edges"].user_pred is None
 
@@ -222,15 +240,15 @@ def test_registry_gives_the_three_tables_a_user_predicate_and_an_owner() -> None
 def test_cache_and_precedent_user_deletes_match_by_window_key_within_the_org() -> None:
     ch = _RecCH(count=3, keys=["k1", "k2"])
     n = asyncio.run(graph_steps.delete_llm_response_cache_by_user("o", "alice", ch=ch))
-    assert n == 3
+    assert n == 6  # three by key, then three that list none
     # the keys are read with the census's own subquery, then bound
     ((read_sql, read_params),) = ch.reads
-    assert read_sql == f"SELECT {_QUOTED_KEYS} AS keys" and read_params == {
+    assert read_sql == f"SELECT {_LISTED_KEYS} AS keys" and read_params == {
         "org": "o",
         "uid": "alice",
     }
-    ((count_sql, count_params),) = ch.queries
-    ((mut_sql, mut_params),) = ch.commands
+    (count_sql, count_params), _ = ch.queries
+    (mut_sql, mut_params), _ = ch.commands
     assert count_sql == (
         "SELECT count() AS n FROM loom.llm_response_cache WHERE org = {org:String} "
         "AND hasAny(window_keys, {keys:Array(String)})"
@@ -244,7 +262,7 @@ def test_cache_and_precedent_user_deletes_match_by_window_key_within_the_org() -
 
     ch = _RecCH(count=1, keys=["k1"])
     asyncio.run(graph_steps.delete_ask_precedents_by_user("o", "alice", ch=ch))
-    assert ch.reads == [(f"SELECT {_QUOTED_KEYS} AS keys", {"org": "o", "uid": "alice"})]
+    assert ch.reads == [(f"SELECT {_LISTED_KEYS} AS keys", {"org": "o", "uid": "alice"})]
     sql, _ = ch.commands[0]
     assert sql.startswith(
         "ALTER TABLE loom.memory_ask_precedents DELETE WHERE (org = {org:String} "
@@ -254,6 +272,52 @@ def test_cache_and_precedent_user_deletes_match_by_window_key_within_the_org() -
     ch = _RecCH(count=1)
     assert asyncio.run(graph_steps.delete_ask_precedents_by_user("o", "alice", ch=ch)) == 0
     assert ch.commands == [] and ch.queries == []
+    # the code answers name memories alone: they are read by the quoted keys
+    ch = _RecCH(count=1, keys=["k1"])
+    asyncio.run(graph_steps.delete_code_answers_by_user("o", "alice", ch=ch))
+    assert ch.reads == [(f"SELECT {_QUOTED_KEYS} AS keys", {"org": "o", "uid": "alice"})]
+
+
+def test_a_user_erasure_deletes_the_orgs_cached_responses_that_list_no_key_after_those_it_deletes_by_key() -> (
+    None
+):
+    """Fails when the cache step of a user erasure sends no delete of the org's cached
+    responses that list no key, sends it before its deletes by key or once a slice of
+    keys, sends it only for a user who has a key, or bounds it by the recorded second."""
+    count = "SELECT count() AS n FROM loom.llm_response_cache WHERE org = {org:String} AND "
+    delete = "ALTER TABLE loom.llm_response_cache DELETE WHERE (org = {org:String} AND "
+    by_key, no_key = "hasAny(window_keys, {keys:Array(String)})", "empty(window_keys)"
+
+    def sent_for_no_key(sql: str, params: dict[str, Any]) -> None:
+        # the command goes on with the tag term and the settings, and binds the tag
+        assert sql.startswith(f"{delete}{no_key})")
+        assert params["org"] == "org-a" and not {"keys", "recorded_at"} & set(params)
+
+    ch = _RecCH(count=2, keys=["k1"])
+    assert asyncio.run(graph_steps.delete_llm_response_cache_by_user("org-a", "u1", ch=ch)) == 4
+    assert ch.queries == [
+        (count + by_key, {"org": "org-a", "keys": ["k1"]}),
+        (count + no_key, {"org": "org-a"}),
+    ]
+    (keyed_sql, keyed_params), last = ch.commands
+    assert keyed_sql.startswith(f"{delete}{by_key})") and keyed_params["keys"] == ["k1"]
+    sent_for_no_key(*last)
+    # a user with no key: the one statement
+    ch = _RecCH(count=2)
+    assert asyncio.run(graph_steps.delete_llm_response_cache_by_user("org-a", "u1", ch=ch)) == 2
+    assert ch.queries == [(count + no_key, {"org": "org-a"})]
+    (only,) = ch.commands
+    sent_for_no_key(*only)
+    # keys that take two slices: a delete by key for each slice, then the one statement
+    long_keys = ["k" * (FIELD_BYTES // 2), "m" * (FIELD_BYTES // 2)]
+    ch = _RecCH(count=2, keys=long_keys)
+    assert asyncio.run(graph_steps.delete_llm_response_cache_by_user("org-a", "u1", ch=ch)) == 6
+    assert [sql for sql, _ in ch.queries] == [count + by_key, count + by_key, count + no_key]
+    assert [p.get("keys") for _, p in ch.queries] == [[long_keys[0]], [long_keys[1]], None]
+    *keyed, last = ch.commands
+    assert all(sql.startswith(f"{delete}{by_key})") for sql, _ in keyed)
+    assert [p["keys"] for _, p in keyed] == [[long_keys[0]], [long_keys[1]]]
+    sent_for_no_key(*last)
 
 
 def test_communities_leave_when_only_the_users_memories_linked_the_entity() -> None:
@@ -292,8 +356,15 @@ def test_census_user_scope_counts_the_three_tables_with_the_step_predicates() ->
         )
     )
     by_table = {sql.split("FROM ")[1].split()[0]: sql for sql, _ in ch.queries}
+    bound = {sql.split("FROM ")[1].split()[0]: params for sql, params in ch.queries}
     assert out["loom.llm_response_cache"] == 0
     assert "hasAny(window_keys," in by_table["loom.llm_response_cache"]
+    # the responses that list no key count up to the second the erasure was recorded in
+    assert (
+        "empty(window_keys) AND created_at <= {recorded_at:DateTime}"
+        in by_table["loom.llm_response_cache"]
+    )
+    assert "recorded_at" in bound["loom.llm_response_cache"]
     assert "hasAny(arrayConcat(window_keys, cited_keys)," in by_table["loom.memory_ask_precedents"]
     assert (
         "(namespace, entity) IN (SELECT namespace, entity FROM ("
@@ -306,6 +377,7 @@ def test_census_user_scope_counts_the_three_tables_with_the_step_predicates() ->
     assert (
         "namespace = {ns:String}" in by_table["loom.llm_response_cache"]
         and "hasAny" not in by_table["loom.llm_response_cache"]
+        and "empty(" not in by_table["loom.llm_response_cache"]
     )
 
 
@@ -315,16 +387,36 @@ def test_census_user_scope_counts_the_three_tables_with_the_step_predicates() ->
 
 
 def test_redact_by_key_statements_are_org_scoped_has_lookups() -> None:
+    """The delete of the cached answers, and of the precedents, that list a key matches
+    the key across the org, and the number it answers is of the rows an ask of the
+    redacted memory's namespace stored, read by the statement that counts them all."""
     ch = _RecCH(count=2)
-    n = asyncio.run(memory_repo.delete_llm_response_cache_by_key("o", "user_employer", ch=ch))
-    assert n == 2
+    every_row = ch.query_one
+
+    async def counted(sql: str, params: Any = None) -> dict[str, int]:
+        return {**(await every_row(sql, params)), "reported": 1}
+
+    ch.query_one = counted  # type: ignore[method-assign]
+    n = asyncio.run(
+        memory_repo.delete_llm_response_cache_by_key("o", "user_employer", namespace="n", ch=ch)
+    )
+    assert n == 1
+    ((count_sql, count_params),) = ch.queries
+    assert count_sql.startswith("SELECT count() AS n, countIf(namespace = {ns:String}) AS reported")
+    assert count_params["ns"] == "n"
     sql, params = ch.commands[0]
     assert sql.startswith(
         "ALTER TABLE loom.llm_response_cache DELETE WHERE org = {org:String} AND has(window_keys, {key:String})"
     )
     assert params["org"] == "o" and params["key"] == "user_employer"
     ch = _RecCH(count=1)
-    asyncio.run(memory_repo.delete_ask_precedents_by_key("o", "user_employer", ch=ch))
+    n = asyncio.run(
+        memory_repo.delete_ask_precedents_by_key("o", "user_employer", namespace="n", ch=ch)
+    )
+    assert n == 0, "the stand-in's count names no row of the namespace"
+    ((count_sql, count_params),) = ch.queries
+    assert count_sql.startswith("SELECT count() AS n, countIf(namespace = {ns:String}) AS reported")
+    assert count_params["ns"] == "n"
     assert "has(arrayConcat(window_keys, cited_keys), {key:String})" in ch.commands[0][0]
 
 
@@ -358,6 +450,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         events.append("read")
         return SimpleNamespace(
             memory_id=_MEMORY,
+            namespace="n",
             version=9,
             pinned=False,
             locked_until=None,
@@ -365,6 +458,9 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
             redacted_at=None,
             content_sha256="d" * 64,
         )
+
+    async def _heads(identity, key, *, scope, strong):
+        return [await _head(identity, key)]  # the key's head under its own name alone
 
     async def _scope(org, ns, role, *, hides_answer=True, files_row=False):
         return True
@@ -382,20 +478,25 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         return {""}
 
     deleted: list[tuple[str, str, str]] = []
+    counted_in: list[str] = []  # the namespace whose rows each delete counts
 
-    async def _cache(org, key, *, ch=None):
+    async def _cache(org, key, *, namespace, ch=None):
         deleted.append(("cache", org, key))
+        counted_in.append(namespace)
         return 2
 
-    async def _prec(org, key, *, ch=None):
+    async def _prec(org, key, *, namespace, ch=None):
         deleted.append(("prec", org, key))
+        counted_in.append(namespace)
         return 1
 
-    async def _code(org, key, *, ch=None):
+    async def _code(org, key, *, namespace, ch=None):
         deleted.append(("code", org, key))
+        counted_in.append(namespace)
         return 3
 
     monkeypatch.setattr(memory_repo, "find_history_target", _find)
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", _heads)
     monkeypatch.setattr(memory_repo, "get_by_key_for_write", _head)
 
     scrubbed: list[tuple[Any, ...]] = []
@@ -450,10 +551,10 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     monkeypatch.setattr(memory_repo, "delete_ask_precedents_by_key", _prec)
     monkeypatch.setattr(memory_repo, "delete_code_answers_by_key", _code)
     monkeypatch.setattr("server.memory.app.link_suggestions.scrub_redacted", _no_suggestions)
-    purged: list[tuple[str, str, list[tuple[str, str, str, str]]]] = []
+    purged: list[tuple[str, list[str], list[tuple[str, str, str, str]]]] = []
 
-    async def _purge_requests(org, namespace, keys, *, ch=None):
-        purged.append((org, namespace, list(keys)))
+    async def _purge_requests(org, namespaces, keys, *, ch=None):
+        purged.append((org, list(namespaces), list(keys)))
 
     monkeypatch.setattr("server.memory.store.change_requests.purge_keys", _purge_requests)
     inp = SimpleNamespace(
@@ -464,8 +565,10 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         redacted_by="ops",
     )
     out = await cur.handle_memory_redact(inp)
-    # the model response cache's rows and code.ask's cached answers
+    # the model response cache's rows and code.ask's cached answers, and the precedents,
+    # counted in the redacted memory's namespace
     assert out.redacted is True and out.cache_rows_deleted == 5 and out.precedent_rows_deleted == 1
+    assert counted_in == ["n", "n", "n"]
     # The key and the live head the handler checked go with the scrub, for its
     # transaction to recheck.
     key = ("o", "n", "a", "u", "s", "user_employer")
@@ -485,7 +588,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         ("prec", "o", "user_employer"),
     ]
     # The requests agents made to change the key go too: one may quote the redacted text.
-    assert purged == [("o", "n", [("a", "u", "s", "user_employer")])]
+    assert purged == [("o", ["n", "n~derived"], [("a", "u", "s", "user_employer")])]
 
 
 # ---------------------------------------------------------------------------
@@ -779,3 +882,584 @@ async def test_a_user_saga_moves_the_orgs_write_mark_before_its_first_step_and_a
     calls.clear()
     await h._saga_user_id("org-a", "u1", completed=steps, row={})
     assert calls == [mark, mark]
+
+
+# ---------------------------------------------------------------------------
+# a user erasure: a step that deletes a row a window lists under the row's own key
+# deletes the cached answers and the precedents that list it
+# ---------------------------------------------------------------------------
+
+_CACHE = "loom.llm_response_cache"
+_RECORD = "11111111-1111-4111-8111-111111111111"
+_OTHER_RECORD = "22222222-2222-4222-8222-222222222222"
+# (the step, the stamp and the bare step it runs in `graph_steps`, the keys its read answers)
+_ROW_STEPS = [
+    ("shared.tombstone", "tombstone_shared_by_user", "delete_shared_by_user", ["shared-k1"]),
+    (
+        "memory_chunks.tombstone",
+        "tombstone_memory_chunks_by_user",
+        "delete_memory_chunks_by_user",
+        ["chunk:s1:3"],
+    ),
+    (
+        "summaries.tombstone",
+        "tombstone_summaries_by_user",
+        "delete_summaries_by_user",
+        ["entity_summary:acme", "summary:s1"],
+    ),
+    (
+        "records.tombstone",
+        "tombstone_records_by_user",
+        "delete_records_by_user",
+        [f"record:plans:{_RECORD}"],
+    ),
+]
+
+
+def _recorded_step(
+    monkeypatch: pytest.MonkeyPatch, name: str, stamp: str, bare: str
+) -> tuple[list[Any], Callable[[_RecCH], Awaitable[int]]]:
+    """The step `name` of `USER_STEPS` for u1 of org-a on recording stand-ins, and their
+    log: "stamp" where the stamp `stamp` ran, which answers seven and refuses to run once
+    a key was read; "keys" where the copies' keys were read, which are those the client
+    answers; each delete on an answer table as (the step name it ran under, the table,
+    its predicate, the keys it bound), counted as one row; and "rows" where the bare step
+    `bare` ran, counted as five."""
+    log: list[Any] = []
+
+    async def delete_scoped(table: str, *, org: str, scope_where: str, params: Any, ch: Any) -> int:
+        assert org == "org-a"
+        log.append((erasure_mutations.current_saga()[1], table, scope_where, list(params["keys"])))
+        return 1
+
+    async def stamped(org: str, user_id: str, *, ch: Any) -> int:
+        assert (org, user_id) == ("org-a", "u1")
+        assert not ch.reads and "keys" not in log
+        log.append("stamp")
+        return 7
+
+    async def rows(org: str, user_id: str, *, ch: Any) -> int:
+        assert (org, user_id) == ("org-a", "u1")
+        log.append("rows")
+        return 5
+
+    async def copy_keys(org: str, user_id: str, *, ch: Any) -> list[str]:
+        log.append("keys")
+        return list(ch.keys)
+
+    monkeypatch.setattr(graph_steps, "delete_scoped", delete_scoped)
+    monkeypatch.setattr(graph_steps, stamp, stamped)
+    monkeypatch.setattr(graph_steps, bare, rows)
+    monkeypatch.setattr(graph_steps, "user_copy_keys", copy_keys)
+    step = dict(USER_STEPS)[name]
+
+    async def run(ch: _RecCH) -> int:
+        with erasure_mutations.step_scope(name):
+            return await step("org-a", "u1", ch=ch)
+
+    return log, run
+
+
+@pytest.mark.parametrize("name, stamp, bare, keys", _ROW_STEPS, ids=[s[0] for s in _ROW_STEPS])
+async def test_a_user_step_deletes_the_cached_answers_and_precedents_that_list_a_row_it_deletes(
+    monkeypatch: pytest.MonkeyPatch, name: str, stamp: str, bare: str, keys: list[str]
+) -> None:
+    """Fails when a step of `USER_STEPS` that deletes a row a window lists under the
+    row's own key deletes its rows alone, deletes the answers on one side of its rows
+    only, sends its second pass under the first's step name, reads the keys of another
+    table or user than `USER_HIT_KEYS` names, reads a key before it stamps its rows, or
+    adds the stamp's count to its own."""
+    log, run = _recorded_step(monkeypatch, name, stamp, bare)
+    ch = _RecCH(keys=keys)
+    assert await run(ch) == 9
+    answers = [
+        (_CACHE, erasure_predicates.WINDOW_KEYS_IN, keys),
+        (_PRECEDENTS, erasure_predicates.PRECEDENT_KEYS_IN, keys),
+    ]
+    # the copies' reader is replaced by one that logs its read
+    read = ["keys"] if name == "shared.tombstone" else []
+    # the stamp, the keys, then the answers before the rows under the step's name, and
+    # after them under a name of its own
+    assert log == [
+        "stamp",
+        *read,
+        *((name, *answer) for answer in answers),
+        "rows",
+        *((f"{name}#after", *answer) for answer in answers),
+    ]
+    # one read of the keys for each table of the step (the copies' reader is replaced)
+    entries = erasure_predicates.USER_HIT_KEYS.get(name, ())
+    assert bool(entries) == (name != "shared.tombstone")
+    for (sql, params), (table, _, _) in zip(ch.reads, entries, strict=True):
+        assert " AS keys FROM " + table + " WHERE org = {org:String} AND " in sql
+        assert params == {"org": "org-a", "uid": "u1"}
+    # no key: the stamp and the rows, and no statement on either answer table
+    log.clear()
+    assert await run(_RecCH()) == 5
+    assert log == ["stamp", *read, "rows"]
+
+
+async def test_a_user_step_sends_keys_longer_than_one_bound_field_a_slice_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a step that runs `delete_answers_listing` binds a key list longer than
+    one bound field whole, leaves a key out of its slices, or sends a slice to one answer
+    table or on one side of its rows only."""
+    name = "memory_chunks.tombstone"
+    log, run = _recorded_step(
+        monkeypatch, name, "tombstone_memory_chunks_by_user", "delete_memory_chunks_by_user"
+    )
+    keys = [letter * 30_000 for letter in "abc"]
+    assert len(format_bind_value(keys).encode()) > FIELD_BYTES
+    # two slices on two tables in two passes, and the rows
+    assert await run(_RecCH(keys=keys)) == 13
+    answers = [
+        (_CACHE, erasure_predicates.WINDOW_KEYS_IN),
+        (_PRECEDENTS, erasure_predicates.PRECEDENT_KEYS_IN),
+    ]
+    assert log[0] == "stamp"
+    middle = log.index("rows")
+    for step, sent in ((name, log[1:middle]), (f"{name}#after", log[middle + 1 :])):
+        # each slice on the cache, then on the precedents, under the pass's step name
+        assert [entry[:3] for entry in sent] == [(step, *answer) for answer in answers] * 2
+        slices = [part for *_, part in sent[::2]]
+        assert [part for *_, part in sent[1::2]] == slices
+        assert len(slices) == 2 and [key for part in slices for key in part] == keys
+        assert all(len(format_bind_value(part).encode()) <= FIELD_BYTES for part in slices)
+
+
+def _chunk_of(org: str, user_id: str, session_id: str) -> str:
+    return (
+        "INSERT INTO loom.memory_chunks (org, namespace, agent, user_id, session_id,"
+        " chunk_index, content_sha256, content, embedding_model)"
+        f" VALUES ('{org}', 'a', 'ci', '{user_id}', '{session_id}', 3, repeat('c', 64), 'x', 'm')"
+    )
+
+
+def _digest_of(org: str, user_id: str, session_id: str) -> str:
+    return (
+        "INSERT INTO loom.session_summaries (org, namespace, agent, user_id, session_id,"
+        f" summary_text, embedding_model) VALUES ('{org}', 'a', 'ci', '{user_id}',"
+        f" '{session_id}', 'x', 'm')"
+    )
+
+
+def _entity_of(org: str, user_id: str, entity: str, *, tombstoned: bool = False) -> str:
+    return (
+        "INSERT INTO loom.entity_summaries (org, namespace, agent, user_id, entity,"
+        f" summary_text, embedding_model, tombstoned_at) VALUES ('{org}', 'a', 'ci',"
+        f" '{user_id}', '{entity}', 'x', 'm', {'now()' if tombstoned else 'NULL'})"
+    )
+
+
+def _record_of(
+    org: str, user_id: str, record_id: str, schema_name: str, memory_key: str = ""
+) -> str:
+    return (
+        "INSERT INTO loom.memory_records (record_id, org, namespace, schema_id, schema_name,"
+        f" memory_key, user_id) VALUES ('{record_id}', '{org}', 'a',"
+        f" '33333333-3333-4333-8333-333333333333', '{schema_name}', '{memory_key}', '{user_id}')"
+    )
+
+
+# (the row's marker, its org, the keys it lists): one cached answer and one precedent each
+_LISTING = [
+    ("a", "org-a", ["k1"]),
+    ("b", "org-a", ["chunk:s1:3"]),
+    ("c", "org-a", ["summary:s1"]),
+    ("d", "org-a", ["entity_summary:acme"]),
+    ("e", "org-a", [f"record:plans:{_RECORD}"]),
+    ("f", "org-a", ["shared-k1"]),
+    ("g", "org-a", ["observation:k1"]),
+    ("h", "org-a", ["chunk:s2:3"]),
+    ("i", "org-a", [f"record:plans:{_OTHER_RECORD}", "entity_summary:team"]),
+    ("j", "org-b", ["chunk:s1:3"]),
+    ("k", "org-a", [f"record:record:{_RECORD}"]),
+    ("l", "org-a", []),
+]
+
+
+def _answers_listing(marker: str, org: str, keys: list[str]) -> tuple[str, str]:
+    """A cached answer and a precedent that list `keys`. Each precedent takes a key of its
+    own, so no merge folds two of them, and lists `keys` as its window or as its
+    citations, by its marker."""
+    column = "window_keys" if marker in "acegik" else "cited_keys"
+    return (
+        f"INSERT INTO {_CACHE} (model, key, org, namespace, stage, text, window_keys)"
+        f" VALUES ('m', '{marker}', '{org}', 'a', 'ask_synthesize', 'x', {keys!r})",
+        f"INSERT INTO {_PRECEDENTS} (org, namespace, precedent_key, question, answer,"
+        f" {column}) VALUES ('{org}', 'a', repeat('{marker}', 64), '{marker}', 'x', {keys!r})",
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_keys_read_from_a_users_rows_select_the_answers_that_list_them(
+    tmp_path: Path,
+) -> None:
+    """The key reads and the two deletes as real SQL. Fails when a key expression of
+    `USER_HIT_KEYS` differs from the key its leg lists the row under, when a read answers
+    a key of another user or org, when the entity summary read leaves out a tombstoned
+    row's, when the listed keys lack the current-state observation of a key, or when
+    `delete_answers_listing` skips one of the two tables, deletes an answer of another
+    org or one that lists no key it was given."""
+    from server.erasure.store import scope_reads
+
+    ch = KeptCH(
+        tmp_path,
+        ddl("memory"),
+        ddl("memory_versions"),
+        ddl("memory_records"),
+        ddl("llm_response_cache"),
+        ddl("memory_ask_precedents"),
+        ddl_less_vector_codec("memory_chunks"),
+        ddl_less_vector_codec("session_summaries"),
+        ddl_less_vector_codec("entity_summaries"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, memory_key, version)"
+        " VALUES ('org-a', 'a', 'ci', 'u1', 'k1', 1)",
+        # of each table a row of u1, one of u2, and one of u1 in another org under a key
+        # no row of u1 in org-a has; the chunks have no parent
+        _chunk_of("org-a", "u1", "s1"),
+        _chunk_of("org-a", "u2", "s2"),
+        _chunk_of("org-b", "u1", "s2"),
+        _digest_of("org-a", "u1", "s1"),
+        _digest_of("org-a", "u2", "s2"),
+        _digest_of("org-b", "u1", "s2"),
+        # u1's entity summary is tombstoned: the read answers its key as any other
+        _entity_of("org-a", "u1", "acme", tombstoned=True),
+        _entity_of("org-a", "u2", "team"),
+        _entity_of("org-b", "u1", "team"),
+        # u1's records: under a memory key, under none, and under none with no schema name
+        _record_of("org-a", "u1", _RECORD, "plans", "k1"),
+        _record_of("org-a", "u1", _RECORD, "plans"),
+        _record_of("org-a", "u1", _RECORD, ""),
+        _record_of("org-a", "u2", _OTHER_RECORD, "plans"),
+        _record_of("org-b", "u1", _OTHER_RECORD, "plans"),
+        *(statement for row in _LISTING for statement in _answers_listing(*row)),
+    )
+
+    async def hit_keys(step: str) -> list[str]:
+        return await scope_reads.user_hit_keys(step, "org-a", "u1", ch=ch)
+
+    # each key as its leg builds it, for u1's rows of org-a alone
+    chunks = await hit_keys("memory_chunks.tombstone")
+    summaries = await hit_keys("summaries.tombstone")
+    records = await hit_keys("records.tombstone")
+    assert chunks == ["chunk:s1:3"]
+    assert summaries == ["entity_summary:acme", "summary:s1"]
+    assert records == ["k1", f"record:plans:{_RECORD}", f"record:record:{_RECORD}"]
+    listed = await scope_reads.user_listed_keys("org-a", "u1", ch=ch)
+    assert listed == ["k1", "observation:k1"]
+
+    async def left() -> tuple[str, str]:
+        cache = await ch.query_all(f"SELECT key AS k FROM {_CACHE} ORDER BY k")
+        precedents = await ch.query_all(f"SELECT question AS k FROM {_PRECEDENTS} ORDER BY k")
+        return "".join(r["k"] for r in cache), "".join(r["k"] for r in precedents)
+
+    keys = [*chunks, *summaries, *records, "shared-k1"]
+    assert await graph_steps.delete_answers_listing("org-a", keys, ch=ch) == 14
+    # the observation of k1, u2's chunk and record, the other org's row and the empty one
+    assert await left() == ("ghijl", "ghijl")
+    assert await graph_steps.delete_answers_listing("org-a", keys, ch=ch) == 0
+    # the keys the answer steps bind select the row that lists the observation
+    assert await graph_steps.delete_answers_listing("org-a", listed, ch=ch) == 2
+    assert await left() == ("hijl", "hijl")
+
+
+# (the row's marker, its org, its namespace, the keys it lists, when it was stored): the
+# times are read from the clock of the run, since the table drops a row a week old.
+_AN_HOUR_AGO, _NOW = "now() - INTERVAL 1 HOUR", "now()"
+_CACHED = [
+    ("a", "org-a", "a", ["k1"], _AN_HOUR_AGO),
+    ("b", "org-a", "a", [], _AN_HOUR_AGO),
+    ("c", "org-a", "b", [], _AN_HOUR_AGO),
+    ("d", "org-b", "a", [], _AN_HOUR_AGO),
+    ("e", "org-a", "a", ["k2"], _AN_HOUR_AGO),
+    ("f", "org-a", "a", [], _NOW),
+]
+
+
+def _cached(marker: str, org: str, namespace: str, keys: list[str], stored: str) -> str:
+    return (
+        f"INSERT INTO {_CACHE} (model, key, org, namespace, text, window_keys, created_at)"
+        f" VALUES ('m', '{marker}', '{org}', '{namespace}', 'x', {keys!r}, {stored})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_user_step_and_its_census_select_the_orgs_cached_responses_that_list_no_key(
+    tmp_path: Path,
+) -> None:
+    """The cache step of a user erasure and the census entry of its table as real SQL,
+    for an erasure recorded half an hour before the run. Fails when the step leaves a
+    cached response of the org that lists no key, whenever it was stored, or deletes one
+    of another org or one that lists a key of another user; and when the census counts a
+    response that lists no key stored after the recorded second, or counts none the step
+    selects among those stored up to it."""
+    ch = KeptCH(
+        tmp_path,
+        ddl("memory"),
+        ddl("memory_versions"),
+        ddl("llm_response_cache"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, memory_key, version)"
+        " VALUES ('org-a', 'a', 'ci', 'u1', 'k1', 1)",
+        *(_cached(*row) for row in _CACHED),
+    )
+    entry = next(s for s in erasure_census._CENSUS if s.table == _CACHE)
+
+    async def counted() -> int:
+        row = await ch.query_one(
+            f"SELECT count() AS n FROM {_CACHE} WHERE org = {{org:String}} AND {entry.user_pred}",
+            {"org": "org-a", "uid": "u1", "recorded_at": erasure_mutations.recorded_at()},
+        )
+        return int(row["n"])
+
+    async def left() -> str:
+        rows = await ch.query_all(f"SELECT key AS k FROM {_CACHE} ORDER BY k")
+        return "".join(r["k"] for r in rows)
+
+    with erasure_mutations.recorded_scope(datetime.now(UTC) - timedelta(minutes=30)):
+        # the one that lists k1 and the two of org-a that list none, stored by then
+        assert await counted() == 3
+        # those three and the one stored since
+        assert await graph_steps.delete_llm_response_cache_by_user("org-a", "u1", ch=ch) == 4
+        assert await left() == "de"
+        assert await counted() == 0
+        assert await graph_steps.delete_llm_response_cache_by_user("org-a", "u1", ch=ch) == 0
+
+
+# ---------------------------------------------------------------------------
+# a user erasure: a row step stamps its rows before it reads their keys
+# ---------------------------------------------------------------------------
+
+# The tables a row step deletes from and stamps no row of.
+_NOT_STAMPED = (
+    "loom.memory_record_fields",
+    "loom.memory_record_conflicts",
+    "loom.memory_record_versions",
+    "loom.memory_embeddings",
+    "loom.shared_versions",
+)
+
+
+def _mutations(commands: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, str, str, Any]]:
+    """Each mutation of `commands` as (its table, its command up to the WHERE, its WHERE,
+    its bound values), less the tag and the stamp's time, which a run again changes."""
+    sent = []
+    for sql, params in commands:
+        head, _, rest = sql.partition(" WHERE (")
+        where = rest.rsplit(") AND ({erasure_mutation_tag:String}", 1)[0]
+        bound = {k: v for k, v in params.items() if k not in ("now", "erasure_mutation_tag")}
+        sent.append((head.split()[2], head, where, bound))
+    return sent
+
+
+@pytest.mark.parametrize("name, stamp, bare, keys", _ROW_STEPS, ids=[s[0] for s in _ROW_STEPS])
+async def test_a_row_steps_stamp_binds_the_predicate_and_the_slices_of_its_delete(
+    name: str, stamp: str, bare: str, keys: list[str]
+) -> None:
+    """Fails when the stamp of a row step sets another column than `tombstoned_at`,
+    selects other rows than the step's delete of the same table does (another predicate
+    behind `org = {org:String} AND tombstoned_at IS NULL`, other bound values, a slice
+    more or less: the chunk stamp without the summaries' slices), counts with `FINAL`, or
+    sends a statement on a table the step deletes from without a stamp."""
+    # one row answers every read: a (namespace, key) of the user and a summary of it
+    row = {"namespace": "a", "memory_key": "k1", "ns": "a", "agent": "ci", "user_id": "-"}
+    ch = _RecCH(rows=[{**row, "session_id": "-", "id": _RECORD}])
+    stamped = await getattr(graph_steps, stamp)("org-a", "u1", ch=ch)
+    stamps = _mutations(ch.commands)
+    assert stamps and stamped == 3 * len(stamps)
+    tables = {table for table, _, _ in erasure_predicates.USER_HIT_KEYS.get(name, ())}
+    assert {table for table, *_ in stamps} == (tables or {"loom.shared"})
+    for table, head, _, _ in stamps:
+        assert head == f"ALTER TABLE {table} UPDATE tombstoned_at = {{now:DateTime}}"
+    # one count for each stamp, of the stored rows
+    assert len(ch.queries) == len(stamps) and not any("FINAL" in sql for sql, _ in ch.queries)
+    sent = [sql for sql, _ in (*ch.reads, *ch.queries, *ch.commands)]
+    assert not any(table in sql for sql in sent for table in _NOT_STAMPED)
+
+    # the deletes the bare step sends on the same client, of the tables the stamp names
+    ch.commands.clear()
+    await getattr(graph_steps, bare)("org-a", "u1", ch=ch)
+    deletes = [sent for sent in _mutations(ch.commands) if sent[0] in {t for t, *_ in stamps}]
+    scope = "org = {org:String} AND "
+    assert all(where.startswith(scope) for _, _, where, _ in deletes)
+    assert [(table, where, bound) for table, _, where, bound in stamps] == [
+        (table, f"{scope}tombstoned_at IS NULL AND {where.removeprefix(scope)}", bound)
+        for table, _, where, bound in deletes
+    ]
+
+
+def _copy_of(org: str, user_id: str, key: str) -> str:
+    return (
+        "INSERT INTO loom.shared (org, namespace, memory_key, value, promoted_from, version)"
+        f" VALUES ('{org}', 'a', '{key}', 'x', ['{org}/a/ci/{user_id}/-/k1'], 1)"
+    )
+
+
+# The rows of a user in a row step's tables as a leg of `memory.ask` reads them: (the
+# table, the key a window lists a row under, the predicate of a user's rows).
+_LEGS = {
+    "shared.tombstone": (("loom.shared", "memory_key", erasure_predicates.PROMOTED_FROM_USER),),
+    **{
+        step: tuple((table, key, erasure_predicates.UID) for table, key, _ in entries)
+        for step, entries in erasure_predicates.USER_HIT_KEYS.items()
+    },
+}
+# By row step: the tables it runs on, and a row of u1 and one of u2 in each it stamps.
+_STEP_ROWS = {
+    "shared.tombstone": (
+        ddl("memory"),
+        ddl("memory_versions"),
+        ddl("shared"),
+        ddl_less_vector_codec("memory_embeddings"),
+        _copy_of("org-a", "u1", "shared-k1"),
+        _copy_of("org-a", "u2", "shared-k2"),
+    ),
+    "memory_chunks.tombstone": (
+        ddl("memory"),
+        ddl("memory_versions"),
+        ddl_less_vector_codec("memory_chunks"),
+        _chunk_of("org-a", "u1", "s1"),
+        _chunk_of("org-a", "u2", "s2"),
+    ),
+    "summaries.tombstone": (
+        ddl_less_vector_codec("session_summaries"),
+        ddl_less_vector_codec("entity_summaries"),
+        _digest_of("org-a", "u1", "s1"),
+        _digest_of("org-a", "u2", "s2"),
+        _entity_of("org-a", "u1", "acme"),
+        _entity_of("org-a", "u2", "team"),
+    ),
+    "records.tombstone": (
+        ddl("memory_records"),
+        ddl("memory_record_fields"),
+        ddl("memory_record_conflicts"),
+        ddl("memory_record_versions"),
+        _record_of("org-a", "u1", _RECORD, "plans"),
+        _record_of("org-a", "u2", _OTHER_RECORD, "plans"),
+    ),
+}
+# The keys of u2's rows above, by row step.
+_OTHER_KEYS = {
+    "shared.tombstone": ["shared-k2"],
+    "memory_chunks.tombstone": ["chunk:s2:3"],
+    "summaries.tombstone": ["entity_summary:team", "summary:s2"],
+    "records.tombstone": [f"record:plans:{_OTHER_RECORD}"],
+}
+
+
+async def _served(ch: KeptCH, step: str, user_id: str) -> list[str]:
+    """The keys of the rows of `user_id` a leg reads in the tables of `step`: the newest
+    version of each row, unless it is stamped."""
+    found: list[str] = []
+    for table, key, user_rows in _LEGS[step]:
+        rows = await ch.query_all(
+            f"SELECT {key} AS k FROM {table} FINAL "
+            f"WHERE org = {{org:String}} AND tombstoned_at IS NULL AND {user_rows}",
+            {"org": "org-a", "uid": user_id},
+        )
+        found += [str(r["k"]) for r in rows]
+    return sorted(found)
+
+
+async def _stored(ch: KeptCH, step: str, user_id: str) -> int:
+    """The rows of `user_id` stored in the tables of `step`, stamped or not."""
+    total = 0
+    for table, _, user_rows in _LEGS[step]:
+        row = await ch.query_one(
+            f"SELECT count() AS n FROM {table} WHERE org = {{org:String}} AND {user_rows}",
+            {"org": "org-a", "uid": user_id},
+        )
+        total += int(row["n"])
+    return total
+
+
+async def _answers_left(ch: KeptCH) -> tuple[str, str]:
+    """The markers of the cached answers and of the precedents stored."""
+    cache = await ch.query_all(f"SELECT key AS k FROM {_CACHE} ORDER BY k")
+    precedents = await ch.query_all(f"SELECT question AS k FROM {_PRECEDENTS} ORDER BY k")
+    return "".join(r["k"] for r in cache), "".join(r["k"] for r in precedents)
+
+
+async def _run_step(name: str, ch: KeptCH) -> int:
+    with erasure_mutations.step_scope(name):
+        return await dict(USER_STEPS)[name]("org-a", "u1", ch=ch)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("name, stamp, bare, keys", _ROW_STEPS, ids=[s[0] for s in _ROW_STEPS])
+async def test_a_row_step_ended_after_its_rows_delete_and_run_again_leaves_no_answer_that_lists_a_row(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    stamp: str,
+    bare: str,
+    keys: list[str],
+) -> None:
+    """The step as real SQL, ended behind its rows delete and run again. Between the
+    first delete of the answers and the rows delete, a leg's read of u1's rows runs, and
+    a cached answer and a precedent are stored that list each key it finds. Fails when
+    the two answer tables then hold more than u2's pair, when a row of u1 is left, or
+    when a row of u2 is stamped or deleted."""
+    ch = KeptCH(
+        tmp_path,
+        ddl("llm_response_cache"),
+        ddl("memory_ask_precedents"),
+        *_STEP_ROWS[name],
+        *_answers_listing("a", "org-a", keys),
+        *_answers_listing("h", "org-a", _OTHER_KEYS[name]),
+    )
+    assert await _served(ch, name, "u1") == keys
+    rows = getattr(graph_steps, bare)
+
+    async def read_then_deleted(org: str, user_id: str, *, ch: KeptCH) -> int:
+        if found := await _served(ch, name, user_id):
+            for statement in _answers_listing("y", org, found):
+                await ch.execute(statement)
+        await rows(org, user_id, ch=ch)
+        raise RuntimeError("ended")
+
+    with monkeypatch.context() as replaced:
+        replaced.setattr(graph_steps, bare, read_then_deleted)
+        with pytest.raises(RuntimeError, match="ended"):
+            await _run_step(name, ch)
+    assert await _run_step(name, ch) == 0
+    assert await _answers_left(ch) == ("h", "h")
+    assert await _stored(ch, name, "u1") == 0
+    assert await _served(ch, name, "u2") == _OTHER_KEYS[name]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_row_step_run_again_reads_the_keys_of_its_stamped_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chunk step as real SQL, ended before its rows delete, behind a cached answer
+    and a precedent stored that list u1's chunk, and run again. Fails when the run again
+    leaves out the key of a row an earlier run stamped, so the stored pair or the chunk
+    stays, or when it deletes u2's pair."""
+    name = "memory_chunks.tombstone"
+    ch = KeptCH(
+        tmp_path,
+        ddl("llm_response_cache"),
+        ddl("memory_ask_precedents"),
+        *_STEP_ROWS[name],
+        *_answers_listing("h", "org-a", _OTHER_KEYS[name]),
+    )
+
+    async def stored_then_ended(org: str, user_id: str, *, ch: KeptCH) -> int:
+        for statement in _answers_listing("y", org, ["chunk:s1:3"]):
+            await ch.execute(statement)
+        raise RuntimeError("ended")
+
+    with monkeypatch.context() as replaced:
+        replaced.setattr(graph_steps, "delete_memory_chunks_by_user", stored_then_ended)
+        with pytest.raises(RuntimeError, match="ended"):
+            await _run_step(name, ch)
+    # u1's chunk is stored, stamped, and no leg reads it
+    assert await _stored(ch, name, "u1") == 1 and await _served(ch, name, "u1") == []
+    assert await _answers_left(ch) == ("hy", "hy")
+    # the chunk and the two answers that list it
+    assert await _run_step(name, ch) == 3
+    assert await _answers_left(ch) == ("h", "h")
+    assert await _stored(ch, name, "u1") == 0
+    assert await _served(ch, name, "u2") == _OTHER_KEYS[name]

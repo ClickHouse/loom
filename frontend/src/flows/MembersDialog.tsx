@@ -14,7 +14,6 @@ import { needsRole } from "../lib/namespaceRole";
 import { allows } from "../lib/canCall";
 import { useRoleRead } from "../lib/useGrantRows";
 import { manageLine } from "../lib/callReason";
-import { invalidateShared } from "../lib/sharedReads";
 import { toast, toastError, toastErrorLine } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { renewReaders } from "./renewReaders";
@@ -508,8 +507,8 @@ export function MembersDialog({
   const readsSources =
     canManage && (!!manage || allows("viewer", held) || (held === null && (administers || allows("viewer", ownRole))));
   const copies = useImportedCopies(org, namespace, open && readsSources);
-  // Whether the org's public grants are on, read by whoever may read the switch (an org or
-  // platform admin): a public grant is offered only while they are.
+  // Whether the org's public grants are on, read by whoever may read the switch (an org
+  // admin): a public grant is offered only while they are.
   const readsPublicSwitch = open && isCollection && hasOrgAdminClaim(whoami);
   const publicSwitch = usePublicGrantsSwitch(org, readsPublicSwitch);
   // Named by its label (a repository's "owner/name @ branch", a collection's title), else
@@ -911,7 +910,7 @@ export function MembersDialog({
                             !(await confirmAction({
                               title: `Withdraw your ${roleWord(r.requested_role)} request on ${name}?`,
                               // Reading the members takes a role held here, a claim no grant caps
-                              // (a `*` claim, platform authority), the creator's grant of a
+                              // (a `*` claim), the creator's grant of a
                               // delegated token or of a service account that inherits it, or an
                               // org-readable repository: withdrawing keeps each.
                               message: withdrawWords({ held: true, kind }),
@@ -923,9 +922,6 @@ export function MembersDialog({
                           try {
                             await withdrawRequest(org, namespace);
                             toast(`Withdrew ${roleWord(r.requested_role)} request`, "ok");
-                            // The shared list_mine read still holds the request, which the
-                            // pending-request notice and the picker show.
-                            invalidateShared("mine:");
                             load();
                           } catch (e) {
                             toastError("Cancel failed", e);

@@ -3,7 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { setSavedNamespace } from "../api";
-import { invalidateShared } from "../lib/sharedReads";
+import { forgetShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { toast } from "../components/Toast";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
@@ -18,7 +18,7 @@ import {
   takenLine,
   useNameTaken,
 } from "../lib/memoryProtection";
-import { NAMESPACE_NAME } from "../lib/namespace";
+import { isOwnPlace, NAMESPACE_NAME } from "../lib/namespace";
 
 interface Props {
   open: boolean;
@@ -120,7 +120,7 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
       // shown next (the picker, Namespaces in your org): it holds a new name's admin grant.
       setIdentity({ ...identity, namespace: trimmed });
       setSavedNamespace(trimmed);
-      invalidateShared("mine:");
+      forgetShared(`mine:${identity.org}`);
       onCreated?.(trimmed);
       reset();
       onOpenChange(false);
@@ -203,6 +203,12 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
               Writer and admin joins always need approval. Turn this on if even viewers should be reviewed first.
             </p>
           </div>
+        )}
+        {nameValid && !isOwnPlace(trimmed, whoami?.subject) && (
+          <p className="text-xs text-text-muted">
+            Curator checks shared memory for issues daily by default. It calls no model and leaves proposals for review.
+            Change this in Team settings.
+          </p>
         )}
         {person && (
           <Checkbox

@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import copy
 import secrets
 import time
 from collections.abc import Iterable, Iterator, Mapping, MutableMapping
@@ -303,6 +304,9 @@ class RequestWork:
     # Facts a request reads once and shares between its reads, by name (`memo`). Kept with
     # the bag, so none outlives the request, and out of the repr.
     memos: dict[str, dict[Any, Any]] = field(default_factory=dict, repr=False)
+    # What the blocks that keep the request's memos apart under one name share, by that
+    # name (`kept_apart`). Kept with the bag, as `memos` is.
+    apart: dict[str, KeptApart] = field(default_factory=dict, repr=False)
     # The vector legs the request ran (`note_vector_leg`), at most _MAX_VECTOR_LEGS, each
     # `namespace|class|scope|method|skipped|would_skip|stage` with `-` for no reason: the
     # threshold watch counts each scope's reads, and those a filter or a version
@@ -310,6 +314,11 @@ class RequestWork:
     # namespace an admin sets, never a row, so a row whose arguments are withheld, or a
     # mirror-marked one, keeps them (`event_args.private_vector_legs`).
     vector_legs: list[str] = field(default_factory=list)
+    # The key axis each namespace's memory search legs took (`note_key_axis`): False once
+    # any leg of it ranked without the axis. The search's `retrieval_work.key_axis` reports
+    # them, so it names what the legs did, not what the cache or the setting says by the
+    # time it answers.
+    key_axis: dict[str, bool] = field(default_factory=dict)
 
     def mark(self, name: str, *, since: float | None = None) -> float:
         now = time.perf_counter()
@@ -599,7 +608,10 @@ class Served:
     there; the reply names their targets. `capped`: each of them whose statements judged
     its sets in SQL, with the entries the request holds, which every set served there is
     made of. `items`: each mirrored document served (`note_served_item`). `item_sets`: the
-    item set of each task or run line whose text is served (`note_served_item_set`)."""
+    item set of each task or run line whose text is served (`note_served_item_set`).
+    `aside`: the targets of rows a shared read noted beside the reply's own
+    (`note_served_aside`); the record takes them with their label columns, and they stay
+    out of `namespaces`, so a reply that noted no row keeps its fallback."""
 
     namespaces: set[str] = field(default_factory=set)
     unknown: bool = False
@@ -611,6 +623,7 @@ class Served:
     capped: dict[str, set[str]] = field(default_factory=dict)
     items: set[ItemRef] = field(default_factory=set)
     item_sets: set[int] = field(default_factory=set)
+    aside: set[str] = field(default_factory=set)
 
 
 # The running content read's served namespaces; None outside one. A note mutates the set and
@@ -663,10 +676,33 @@ def note_served_row(
     row adds the `<ns>#<inc>` of each of its removals, or without them a target row its
     target's fallback."""
     served = _served.get()
-    if served is None or not namespace:
-        return
+    if served is not None and namespace:
+        served.namespaces.add(naming.target_of(namespace))
+        _note_label(served, namespace, label_set_id, reach_removed)
+
+
+def note_served_aside(
+    namespace: str, *, label_set_id: int | None, reach_removed: Iterable[str] | None
+) -> None:
+    """Note one row a shared read serves, as `note_served_row` does, but beside the rows
+    the reply notes (`Served.aside`): the record takes its target, its label set and its
+    removals, and a reply that noted no row of its own still records every set its label
+    scopes admit (`run_reads`). For a read many replies make, whichever rows they note and
+    in whatever order: the note can only add to what the record takes."""
+    served = _served.get()
+    if served is not None and namespace:
+        served.aside.add(naming.target_of(namespace))
+        _note_label(served, namespace, label_set_id, reach_removed)
+
+
+def _note_label(
+    served: Served,
+    namespace: str,
+    label_set_id: int | None,
+    reach_removed: Iterable[str] | None,
+) -> None:
+    """What a served row's label columns add to `served` (`note_served_row`)."""
     shadow = naming.is_shadow(namespace)
-    served.namespaces.add(naming.target_of(namespace))
     if shadow:
         if label_set_id:
             served.label_sets.add((namespace, int(label_set_id)))
@@ -818,9 +854,9 @@ def platform_access_held() -> Iterator[set[tuple[str, str]]]:
 
 def note_platform_access(org: str, namespace: str) -> None:
     """Keep that a platform grant admitted the caller on (org, namespace)
-    (`authz._platform_grant_admits`): the call leaves one `namespace.platform_access` audit
-    row per pair, however many checks admitted it. Kept also while diagnostics hide the
-    bag; inside `platform_access_held`, kept in that block's set instead; nothing outside a
+    (`authz._check_other_org`): the call leaves one `namespace.platform_access` audit row
+    per pair, however many checks admitted it. Kept also while diagnostics hide the bag;
+    inside `platform_access_held`, kept in that block's set instead; nothing outside a
     request."""
     held = _platform_held.get()
     if held is not None:
@@ -1093,12 +1129,59 @@ def audience_label_lookups() -> dict[tuple[str, str], asyncio.Future[Any]]:
 
 def memo(name: str) -> dict[Any, Any]:
     """The request's memo `name`: one dict shared by every read of the request that names
-    it, so a fact read once is not read again. Outside a request, a fresh dict kept
-    nowhere."""
+    it, so a fact read once is not read again. Inside `memos_apart`, the block's copy of
+    it. Outside a request, a fresh dict kept nowhere."""
     bag = _current.get()
     if bag is None:
         return {}
-    return bag.memos.setdefault(name, {})
+    apart = _memos_apart.get()
+    if apart is None:
+        return bag.memos.setdefault(name, {})
+    if name not in apart:
+        apart[name] = copy.deepcopy(bag.memos.get(name, {}))
+    return apart[name]
+
+
+# Inside `memos_apart`: by name, the block's copies of the request's memos.
+_memos_apart: contextvars.ContextVar[dict[str, dict[Any, Any]] | None] = contextvars.ContextVar(
+    "loom_request_memos_apart", default=None
+)
+
+
+@dataclass
+class KeptApart:
+    """What every block of a request that keeps its memos apart under one name shares: its
+    copies of the request's memos, by name (`memos_apart`), and those of the memos bound to
+    the principal it read as (`context.request_memos_apart`), None before a block took
+    them."""
+
+    memos: dict[str, dict[Any, Any]] = field(default_factory=dict)
+    principal: Any = None
+
+
+def kept_apart(name: str) -> KeptApart | None:
+    """What every block of the request that keeps its memos apart under `name` shares; kept
+    with the bag, so none outlives the request. None where no bag is bound, where each
+    block keeps its own."""
+    bag = _current.get()
+    return None if bag is None else bag.apart.setdefault(name, KeptApart())
+
+
+@contextmanager
+def memos_apart(shared: str | None = None) -> Iterator[None]:
+    """Inside the block, in this task and the tasks it starts, each memo of the request
+    (`memo`) is a copy of the request's, taken whole the first time the block asks for it:
+    a read inside takes the answers the request's reads learned, and what it learns stays
+    in the block. For work whose reads the rows a caller may not read decide (a write's
+    citation, `namespace_labels.citing`): a later read of the request runs the statements
+    it would have run had the block not run. With `shared`, the copies are those of every
+    block of the request under that name (`kept_apart`), which read and fill them as one."""
+    held = None if shared is None else kept_apart(shared)
+    token = _memos_apart.set({} if held is None else held.memos)
+    try:
+        yield
+    finally:
+        _memos_apart.reset(token)
 
 
 def note_live_legs(legs: Iterable[Any]) -> None:
@@ -1173,8 +1256,8 @@ def note_repeat_unknown() -> None:
     can tell: it was sent with an idempotency key on an op that replays, whose store has
     not answered yet (`gates.key_sent`, until `note_key_read`), or it was refused as a
     repeat of a call whose answer is not known: an idempotency key whose first request
-    still runs or was sent with other arguments, an assistant turn key whose answer runs
-    or completed. Nothing outside a request."""
+    still runs, was sent with other arguments or was answered for another audience, an
+    assistant turn key whose answer runs or completed. Nothing outside a request."""
     bag = _current.get()
     if bag is not None:
         bag.repeat_unknown = True
@@ -1247,10 +1330,55 @@ def withhold_store_parts() -> None:
     `Server-Timing`: the request asked for rows that may be a per-item copy or decision
     its caller is not admitted to. The bytes read tell a row a skip index finds and the
     check then refuses from no row, however the check itself is counted, so every answer
-    of such a request leaves them out, whether or not anything was refused."""
+    of such a request leaves them out, whether or not anything was refused. Inside private
+    work (`diagnostics.private_work`), whose statements the request does not count, it
+    holds nothing back: a private check of a row the caller may not read must not tell by
+    the answer's diagnostics that it ran."""
+    if codes_only():
+        return
     for bag in (_current.get(), _http_owner.get()):
         if bag is not None:
             bag.store_parts_withheld = True
+
+
+async def withhold_store_parts_in(org: str) -> None:
+    """`withhold_store_parts` for a read of `org` at a key, an id, a block's identity or an
+    address whose condition reads no label column, when `org` may hold a row not every reader of
+    its namespace reads (`label_scope.may_hold_labelled_rows`, a yes when its label state
+    cannot be read): a read under the plain filter, whose merged granule can hold rows of a
+    derived shadow sorted beside its namespace (`withhold_store_parts_under`), and a read
+    or a write's read that takes the rows whatever its caller reads, where what it takes,
+    and what the write does next, can follow a row its caller is not served. In an org with
+    no label set and no removal entry every reader reads every row at the key, and the
+    answer keeps its figures. Outside a request and inside private work there is nothing
+    to hold back and nothing is read."""
+    if codes_only() or (_current.get() is None and _http_owner.get() is None):
+        return
+    if await label_scope.may_hold_labelled_rows(org):
+        withhold_store_parts()
+
+
+async def withhold_store_parts_under(org: str, scope: label_scope.LabelScope) -> None:
+    """Hold the request's store figures back for a read of `org` at keys, ids or a block's
+    identity under `scope`, decided by the scope and the org before the read, whatever it finds. A
+    read whose condition reads a label column (`LabelScope.reads_labels`) prunes by the
+    names alone and applies the condition after the merge, so the rows and bytes it reads
+    grow with a row at the key its caller is not served, a version of another label set in
+    the shadow; `Server-Timing` and the ledger row would tell that version from no version:
+    it holds them back (`withhold_store_parts`). Any other read, under the plain filter of
+    its targets, over a derived shadow's own name, which keeps every row there, or with a
+    write's own-writer clause, which reads every shadow, holds them back where the org may
+    hold a labelled row (`withhold_store_parts_in`). The plain filter names no shadow, but
+    a table sorts by namespace name, so once its parts merge, a granule at the edge of a
+    namespace's rows can hold rows of a derived shadow sorted beside it, and a read at a
+    key there reads them too, their values' bytes included, whatever key it asks: no
+    condition prunes inside a granule. The org check covers every shadow, beside
+    whichever namespace it sorts. An org that holds no labelled row holds no shadow row,
+    and its reads keep their figures."""
+    if scope.reads_labels:
+        withhold_store_parts()
+    else:
+        await withhold_store_parts_in(org)
 
 
 def store_parts_withheld() -> bool:
@@ -1375,6 +1503,21 @@ def note_accepted() -> None:
     bag = current()
     if bag is not None and bag.accepted_at is None and _step.get() is None:
         bag.accepted_at = time.perf_counter()
+
+
+def note_key_axis(namespace: str, on: bool) -> None:
+    """A memory search leg over `namespace` ranked with the key axis (`on`) or without it.
+    No bag bound: nothing happens."""
+    bag = current()
+    if bag is not None:
+        bag.key_axis[namespace] = bag.key_axis.get(namespace, True) and on
+
+
+def key_axis_taken() -> dict[str, bool]:
+    """The key axis the request's memory search legs took, by namespace (`note_key_axis`);
+    empty with no bag bound."""
+    bag = current()
+    return {} if bag is None else dict(bag.key_axis)
 
 
 def note_vector_leg(

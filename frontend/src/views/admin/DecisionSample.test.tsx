@@ -12,7 +12,7 @@ import { SAMPLES_ABSENT } from "../../lib/decisionStrataWords";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { urlParam, useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
-import { labelItem, labels, NO_SAMPLE_DRAWN, NO_TASK, sample } from "../../test/decisionStrata";
+import { labelItem, labels, NO_SAMPLE_DRAWN, NO_TASK, progress, sample } from "../../test/decisionStrata";
 import { queueRow } from "../../test/reviewQueue";
 import { DiscussionReviewTab } from "./DiscussionReview";
 
@@ -133,7 +133,9 @@ describe("Sample mode on the picked namespace", () => {
     expect(option).toHaveAttribute("aria-disabled", "true");
     // styles.css gives it the button group's disabled look.
     expect(option).toHaveAttribute("data-unavailable", "group");
-    expect(option).toHaveAccessibleDescription("Needs writer on team. An admin of it can grant that.");
+    expect(option).toHaveAccessibleDescription(
+      "Sample is unavailable. Needs writer on team. An admin of it can grant that.",
+    );
     await user.click(option);
     expect(urlParam("decisions_mode")).toBeNull();
     await waitFor(() => expect(listReviewQueue).toHaveBeenCalled());
@@ -376,6 +378,21 @@ describe("Sample mode on the picked namespace", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it("an admin's progress says how many decision reviews it could not read now", async () => {
+    seed("admin");
+    const unread = progress({ precision_unread: 1 });
+    vi.mocked(decisionSample).mockResolvedValue(sample({ origins: { meeting: unread, chat: unread } }));
+    show();
+    await screen.findByRole("table", { name: "Progress by origin" });
+    // The decisions still count as drawn: only their reviews were not read.
+    expect(
+      screen.getByText(
+        "2 decision reviews could not be read because an access check could not be made now. Read the task again after the source syncs.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/left out/)).toBeNull();
   });
 
   it("an admin follows each origin's progress, and Close task asks before it closes", async () => {

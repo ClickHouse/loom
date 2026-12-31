@@ -54,6 +54,7 @@ from server.core.label_scope import LabelScope
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.core.vectors.index import domain as vi
 from server.knowledge.app import coverage_tally, vector_index_read
+from server.llm.embedding_route import Reads
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.app import retrieval
 from server.memory.app.retrieval import memory_vector_leg
@@ -114,6 +115,7 @@ def _ctx(*, top_k: int = 2, planes: tuple[str, ...] = ("fact", "chunk")) -> Sear
         pool_top_k=10,
         endpoint="",
         prompt_template="",
+        reads=Reads.of("acme", ("k",)),
         actual_work={"vector_queries": 0},
     )
 
@@ -1320,8 +1322,8 @@ async def test_a_memory_label_count_that_cannot_judge_its_sets_counts_nothing(
     async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
         return LabelScope(targets=targets, org=org)
 
-    async def no_removals(org: str) -> tuple[()]:
-        return ()
+    async def no_removals(org: str) -> Any:
+        return namespace_labels._Removals(())
 
     async def vector_search(q: SearchQuery) -> list[SearchHit]:
         if q.label is not None and q.label.shadows_only:

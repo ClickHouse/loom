@@ -72,13 +72,21 @@ for every admin whose label admits its row; while the move holds it in both, it 
 once, as the namespace's. Its item still names the per-item copy it was first said in,
 which no reader is admitted to once its source is collection-wide, so it is listed to no
 one, counted in `hidden_items`, not claimed, and, as a per-item item, counted in no
-figure, the stored report's or any caller's. A decision of the namespace's own item that
-a narrowing moved whole into the mirror
-([narrowing a source](../../architecture/decision-lineage.md#narrowing-a-source)) keeps
-its id and key there and is now a per-item decision: its review is read there and counts,
-in `precision_reviewed` and in a report's answer, only for a caller the list of the item
-it now governs from admits, never in the stored report. Its item is listed to no one,
-counted in `hidden_items`, and not claimed, since the namespace no longer serves its row.
+figure, the stored report's or any caller's. A narrowing takes a decision of the
+namespace's own documents out of the namespace into the mirror, with its edges and review
+records: whole, with its id, or a part of it copied under a new id
+([narrowing a source](../../architecture/decision-lineage.md#narrowing-a-source)). Each
+precision item of the namespace is read in the mirror too, by its key and id, whatever the
+key. An item drawn before then names the decision at the key it left: one that moved whole
+and kept its key, as it does until every live server moves it under an item's key, and as
+a decision of an item's key does when narrowed back to that item (one a widening brought
+into the namespace), is read in the mirror at that key, and is listed and counted as the
+decision in the mirror is below. Any other such item names a key and id no store holds: it
+is listed to no one, counted in `hidden_items`, not claimed, and its review counts in no
+figure. The decision in the mirror, whatever its key, is a decision drawn from the mirror
+whose item names the namespace's document it was first said in: it is listed, and its
+review is read and counts, in `precision_reviewed` and in a report's answer, only for a
+caller the list of the item it governs from admits, never in the stored report.
 
 A precision item is a mined decision, named by the document it was first said in and that
 document's revision. A labelling item is a document pinned at the revision live at the
@@ -134,9 +142,11 @@ the caller reads them (`precision_reviewed`): a review of a decision the namespa
 counts while the caller's label admits its row, and one of a decision its mirror stores
 only while the lists that admit the decision admit the caller, so an admin those lists
 refuse reads the count as with no review, as an admin whose label leaves a decision out
-does. A check of the lists that cannot read them answers 503 rather than count, and a
-draw, which reads its answer's progress before it stores the task, answers 503
-`mirror_unread` then and stores nothing.
+does. A decision whose review in the mirror was left unread because a copy's access
+could not be checked now, and on which no review read stands, is counted in
+`precision_unread`. A check of the lists that cannot read them answers 503 rather than
+count, and a draw, which reads its answer's progress before it stores the task, answers
+503 `mirror_unread` then and stores nothing.
 Progress also reads the documents drawn, the linked documents joined to sets,
 `short`, and `left`: the items of the namespace whose address holds no live document the
 caller's own read serves now, so a document the caller's label leaves out, or a copy the
@@ -288,8 +298,8 @@ decision of the namespace's own items that `precision_reviewed` counts, one whos
 document is gone included. The review of a per-item item's decision, read where the
 decision is stored, in the namespace or in the item's mirror, counts only in a report's
 answer to a caller its item's list admits ([per-item items](#per-item-items)), and so
-does the review of a decision of the namespace's own item that a narrowing moved into the
-mirror. A people
+does the review of a decision of the namespace's own documents that a narrowing took
+into the mirror. A people
 figure counts each kept decision whose mined version stated the field, and counts it as a
 miss when a standing correction (`decision.review`) changed that field on the way to the
 decision's current content. A field a correction set that the mined version did not state
@@ -407,7 +417,7 @@ decisions the list of the item each governs from admits the caller to
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)). It
 names in `caller_counted` how many of those items and decisions enter a figure: a
 precision item a review stands on, an item of the namespace's own whose decision a
-narrowing moved into the mirror included, a labelling item with a settled gold decision
+narrowing took into the mirror included, a labelling item with a settled gold decision
 recall counts, and a per-item decision that pairs with one. A labelling item whose settled gold
 is empty, or a decision that pairs with no gold, moves no figure and is not counted.
 While `caller_counted` is above 0, the answer's figures, `by_source` and `below_gate`
@@ -416,7 +426,26 @@ Those checks count and serve nothing: they mark no answer, and their reads, the 
 decisions included, are counted in no part of `Server-Timing`, so every caller the lists
 refuse gets the same answer whatever per-item decisions quote the task's documents. A
 check whose read fails answers 503 and stores no report: a count it did not take would
-read as a refusal. No reply names a per-item item's address.
+read as a refusal. A copy past its source's recheck age that gets no live answer from its
+source is neither counted nor refused. The answer leaves out each per-item item drawn
+from it, each sampled decision governed from it, and each per-item item quoted by a
+per-item decision governed from it, whose gold then reads neither as found nor as missed,
+unless the namespace's read keeps that decision too under its key and id, as while a move
+holds it in both stores. `caller_unchecked` counts the items a figure might count once
+the copy is confirmed: a precision item drawn from such a copy, whatever its review, and
+one only its decision's governing copy left out while no review read stands on it, since
+the review of a decision the mirror stores is read only for a caller the lists admit;
+and a labelling item whose gold holds a decision recall counts. One quoted by an
+unchecked decision is an item the report scores, live at its pinned revision. One left
+out for its own copy counts while it is not marked drifted: the check reads a copy's
+stored row before it can withhold it and refuses a removed one, so a withheld copy's
+document was stored when the check read it. The report takes only the copy's address
+from that read, so whether it is still at its pinned revision is not known. No name in
+its text is read either, so its labels settle as they would were every name they
+compare the same person's: two labels that mark its owner at different spans count it.
+`get` answers 0, and each origin's progress counts the reviews it left unread in
+`precision_unread`; a later read, after the source syncs, reads those reviews. No reply
+names a per-item item's address.
 
 The answer adds per-item items only from the namespace's one live mirror, the one whose
 per-item decisions a read of the namespace folds in, and per-item decisions only from
@@ -424,8 +453,21 @@ it. With several live mirrors, or until every live server reads per-item decisio
 adds none and counts no per-item decision, so its figures are the stored ones: with no
 decision read, a per-item item's gold would read as missed. A per-item item drawn from
 another mirror is not added either. A draw takes the per-item documents of every live
-mirror in each state, so their items count in no figure until the namespace has one live
-mirror again.
+mirror in each state; their items count, in a caller's answer, once the mirror they were
+drawn from is the namespace's one live mirror and every live server reads per-item
+decisions.
+
+A decision a widening moves from the namespace's mirror into the namespace is held in
+both, under one key and memory id, from its copy until the mirror's copy is purged
+([path changes](../../architecture/decision-lineage.md#path-changes)). Once the switch to
+collection-wide is stored, no access list admits the source's per-item copies, so a
+report's answer adds neither the per-item document nor a decision that quotes it. A
+report whose checks admitted the copy before the switch was stored can read the decision
+in both stores, and matches it at most once: its answer adds no per-item decision that
+the caller's read of the namespace keeps under its key and memory id, so the namespace's
+copy is the one matched, as a draw takes it, and `caller_counted` counts it as it counts
+the namespace's other decisions. For a caller whose read hides the namespace's copy, the
+mirror's copy counts. The stored report counts neither.
 
 ## From a terminal
 
@@ -445,7 +487,9 @@ $ loom suites decisions sample --namespace <ns> --status
 
 Without `--apply`, the draw prints the rule it would send, each field left out marked as
 its default; with it, the task's id and `rule_text`. `--status` prints the task's state,
-its rule, each origin's progress and when it was last reported.
+its rule, each origin's progress and when it was last reported, and how many decision
+reviews could not be read because an access check could not be made now
+(`precision_unread`), to read the task again after the source syncs.
 
 A labeller claims sets, writes an item's label file, edits it and submits it:
 
@@ -491,7 +535,9 @@ $ loom suites decisions sample --namespace <ns> --close --apply
 
 `report` prints a table per origin, each figure with its counts, value, interval and
 state, then the figures per source, the origins below the gate and the origins Loom's
-public stratum passed. It changes no setting, so it takes no `--apply`. Against a server
+public stratum passed. A report that left items out because a copy's access could not
+be checked now says how many (`caller_unchecked`), to run the report again after the
+source syncs. It changes no setting, so it takes no `--apply`. Against a server
 that does not have these operations, each command that calls the server prints "This
 server does not have decision labelling yet." and exits 1.
 
@@ -506,7 +552,9 @@ it needs.
 - **Draw and close.** An admin of the namespace draws a task with **Draw a sample** in
   either place. The dialog starts at the defaults above, every source a draw takes and
   no seed, and after the draw shows the rule's sentence. Both places show each origin's
-  progress and **Close task**, which asks first.
+  progress and **Close task**, which asks first. Progress that left decision reviews
+  unread because an access check could not be made now says how many, to read the task
+  again after the source syncs.
 - **Review sampled decisions.** In Sample mode a writer takes sampled decisions with
   **Take 5 decisions**. A meeting or chat decision opens the tab's own decision row with
   its review actions; a decision the queue does not list (an email, issue or document
@@ -547,10 +595,12 @@ it needs.
   prints on it. The stored latest report shows with when it was computed. A report that
   added items and decisions not every admin reads, the per-item ones the admin's access
   list admits and those that carry a label the admin's label admits, says how many, and
-  that the stored report leaves them out. For the namespace's admins, the
-  **Decision quality** card under **This namespace's memory** on the Health page shows
-  the stored report's decision precision and recall per origin, which count no per-item
-  item or decision and none that carries a label, and never computes one.
+  that the stored report leaves them out, and one that left items out because a copy's
+  access could not be checked now says how many, to run the report again after the
+  source syncs. For the namespace's admins, the **Decision quality** card under
+  **This namespace's memory** on the Health page shows the stored report's decision
+  precision and recall per origin, which count no per-item item or decision and none
+  that carries a label, and never computes one.
 
 A writer reaches Decision labelling from **Decision labelling** in a shared collection's
 menu on the Documents page, and from Sample mode's **Label documents**. Decision

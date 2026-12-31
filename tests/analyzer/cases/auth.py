@@ -46,10 +46,15 @@ async def _auth(ch: RecordingCH, c: dict[str, Any]) -> None:
     await jit.accounts_naming(ORG, "alice@x.io")
     await jit._ever_granted(ORG, {"namespace": NS, "owner": "alice"})
     await service_accounts.inheriting_tokens_of(ORG, "alice@x.io")
-    # What a subject revocation reads where more pairs name its subject than the whole
-    # read takes: the pairs whose email is verified, and the handles stored in any case.
+    # What a subject revocation reads beside the whole read: where more pairs name its
+    # subject than that read takes, the pairs whose email is verified, and on every call
+    # the handles stored in any case.
     await aliases.spellings(ORG, "alice@x.io", verified_only=True)
     await aliases.account_handles(ORG, "alice")
+    # Whether a person's address names a Loom principal: of the whole org, and as an
+    # administrator of some namespaces can tell (their grants and ledger, then the accounts).
+    await aliases.held_by_loom_principal(ORG, "alice@x.io")
+    await aliases.held_by_loom_principal(ORG, "alice@x.io", namespaces=[NS])
     # An account's standing: its registry rows by owner, and its grants by the spellings
     # that hold them. A delegated token's creator, then a connected account's owner.
     spellings, holders = ["alice", "alice@x.io"], ["alice@x.io"]

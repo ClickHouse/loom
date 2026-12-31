@@ -6,10 +6,11 @@ password sign-in.
 `document_host` serves the documents. `public_client_server` starts a server that requires
 a token, runs the authorization code flow, lets bots read as people, and fetches documents
 from that host alone: its address is in `outbound_hosts_allowlist` and in
-`oauth_client_metadata_private_hosts`, and its certificate is the one the server trusts
-(`SSL_CERT_FILE`). `authorize` signs a person in and answers the page they are shown,
-`approve` sends their Approve and answers the code, `tokens` the token answer for the code
-(`redeem` its access token alone), and `refresh` the answer to a refresh.
+`oauth_client_metadata_private_hosts`, and the server trusts its certificate beside those
+of the environment's `SSL_CERT_FILE`, such as a cell router's. `authorize` signs a person in
+and answers the page they are shown, `approve` sends their Approve and answers the code,
+`tokens` the token answer for the code (`redeem` its access token alone), and `refresh` the
+answer to a refresh.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 import secrets
 import ssl
@@ -32,8 +34,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
-from tests.integration._cell_each_fleet import tls_pair
 from tests.integration._spawn import loom_server
+from tests.integration._tls_pair import tls_pair
 
 # Where the client sends the person back. Nothing serves it: the test reads the code off
 # the redirect.
@@ -103,14 +105,19 @@ def document_host(home: Path) -> Iterator[DocumentHost]:
 @contextmanager
 def public_client_server(host: DocumentHost) -> Iterator[str]:
     """The base URL of a Loom server that fetches documents from `host` alone, as the
-    module docstring says."""
+    module docstring says. It also trusts the certificates of this process's
+    `SSL_CERT_FILE`, such as a cell router's."""
+    trusted = host.certificate.with_name("trusted.pem")
+    inherited = os.environ.get("SSL_CERT_FILE")
+    texts = [p.read_text() for p in (host.certificate, *([Path(inherited)] if inherited else []))]
+    trusted.write_text("".join(texts))
     env = {
         "LOOM_AUTH_REQUIRED": "true",
         "LOOM_OAUTH_ENABLED": "true",
         "LOOM_AUTH_DELEGATION_ENABLED": "true",
         "LOOM_OUTBOUND_HOSTS_ALLOWLIST": "127.0.0.1",
         "LOOM_OAUTH_CLIENT_METADATA_PRIVATE_HOSTS": "127.0.0.1",
-        "SSL_CERT_FILE": str(host.certificate),
+        "SSL_CERT_FILE": str(trusted),
     }
     with loom_server("public-client", env) as base:
         yield base

@@ -32,8 +32,8 @@ class MemoryMoveInput(_Identity, PerItemInput, AudienceInput):
 
     The destination row takes the source's value, type, tags, entities,
     confidence, validity and provenance pointer unless an override below says
-    otherwise; the source row becomes a `status='duplicate'` redirect to it
-    (`keep_redirect`, default) or is tombstoned. A source that is already a
+    otherwise; the source row becomes a `status='duplicate'` redirect to it for the new
+    row's readers (`keep_redirect`, default) or is tombstoned. A source that is already a
     redirect answers 409 `ALREADY_REDIRECTED`. A requirement, hypothesis, experiment or
     decision source that holds a kind status or set-aside tag answers 503 `OVERLOADED`
     (`retry_after_s` 30, nothing written) while a replica runs a build that drops them.
@@ -78,9 +78,9 @@ class MemoryMoveInput(_Identity, PerItemInput, AudienceInput):
     source_resource_id: str = Field(default="", description="Default: the source's.")
     keep_redirect: bool = Field(
         default=True,
-        description="true: the old key stays readable (`memory.get(from_key)` "
-        "returns the old row with `canonical_key = to_key`; `follow: true` "
-        "serves the new row). false: the old key is tombstoned instead.",
+        description="true: the old key redirects to the new row for the new row's readers "
+        "(`memory.get(from_key)` returns the old row with `canonical_key = to_key`; "
+        "`follow: true` serves the new row); false: the old key is tombstoned instead.",
     )
     if_match_sha256: str = Field(
         default="",
@@ -111,8 +111,10 @@ class MemoryMoveOutput(AudienceEcho):
     from_key: str
     # Echo of the destination key.
     to_key: str
-    # True when the source row now redirects to the destination; False when it
-    # was tombstoned (`keep_redirect: false`) or nothing was written (dry run).
+    # True when the old key now redirects to the destination, only for the destination's
+    # readers where its label is narrower; False when the source was tombstoned
+    # (`keep_redirect: false`, or where a narrower redirect would replace a person's kept
+    # version of the old key) or nothing was written (dry run).
     redirected: bool
     # The destination row (empty / 0 on a dry run).
     memory_id: str = ""
@@ -144,9 +146,11 @@ class MemoryMoveOutput(AudienceEcho):
     # written one second after that removal, so it reads as a fresh re-link that settles
     # its notes on every row at the new key.
     edges_refreshed: list[CarriedEdge] = Field(default_factory=list)
-    # True when the old key keeps the edges out of it, because other live rows remain
-    # there or the write merged into a row the store already held; false when it had none
-    # or they were removed from it with its last live row.
+    # True when the old key keeps the edges out of it because another live row the caller
+    # may read remains there, or because the write merged into a row the store already
+    # held. False when no live row the caller may read keeps them: the old key had none,
+    # they were removed from it with its last live row, or only a row the caller may not
+    # read still rests on them.
     old_edges_kept: bool = False
     # How many other live rows at the new key, among those the caller may read, rest on
     # the carried edges.

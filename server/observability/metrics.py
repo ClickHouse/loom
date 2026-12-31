@@ -186,6 +186,7 @@ _labels_derivation_skipped: Any = None
 _labels_per_item_checks: Any = None
 _labels_per_item_check_capped: Any = None
 _labels_items_gone: Any = None
+_labels_supersede_left_live: Any = None
 _write_token_run_excluded: Any = None
 _write_derivation_declared_complete: Any = None
 _write_derived_from_mirror: Any = None
@@ -1367,7 +1368,7 @@ def _init_run_instruments(meter: Any) -> None:
     global _run_reads_label_fallback, _write_derivation_missing, _write_label_declared_empty
     global _write_token_run_excluded, _write_derivation_declared_complete
     global _labels_derivation_skipped, _labels_per_item_checks, _labels_per_item_check_capped
-    global _write_derived_from_mirror, _labels_items_gone
+    global _write_derived_from_mirror, _labels_items_gone, _labels_supersede_left_live
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -1454,13 +1455,16 @@ def _init_run_instruments(meter: Any) -> None:
     )
     # Namespaces a reply's record took without their served rows' label columns, one per
     # namespace and reply, which it records from what any row of the namespace could
-    # carry, by kind (`shadow`, `target`): a read path that does not select the columns
-    # shows here.
+    # carry, by kind (`shadow`, `target`) and op. A receipted answer's items count on
+    # each reply; past them, a read outside the receipts wrapper that does not select the
+    # columns, a receipted handler that notes a row without them in a namespace no item
+    # names, a replayed stored answer, and a handler that served nothing for an op with no
+    # `run_reads._SERVED_IN` entry count, and `op` names the op.
     _run_reads_label_fallback = meter.create_counter(
         name="loom.run.reads_label_fallback",
         description=(
             "Namespaces a reply's record took from their labels for want of their rows' "
-            "label columns, by kind"
+            "label columns, by kind and op"
         ),
         unit="1",
     )
@@ -1476,7 +1480,8 @@ def _init_run_instruments(meter: Any) -> None:
     )
     # Writes stored as content from outside Loom (`labels: []`, or a declaration that adds
     # no namespace to a run that read nothing), by op and declaration: `external`, or
-    # `implicit` for an ingest write whose runs recorded no read.
+    # `implicit` for an ingest write, or a memory.move with a value, whose runs recorded
+    # no read.
     _write_label_declared_empty = meter.create_counter(
         name="loom.write.label_declared_empty",
         description="Writes stored as content from outside Loom, by op and declaration",
@@ -1535,6 +1540,17 @@ def _init_run_instruments(meter: Any) -> None:
         description=(
             "Writes drawn from per-item reads, by outcome and writer kind, counted as the "
             "item set is stored, a write a later check refuses included"
+        ),
+        unit="1",
+    )
+    # Versions under the other name that a write's caller is not served, left live because
+    # the process already ran its bound of their tombstones (`labels.supersede_hidden`), by
+    # op: each stays live until the key's next keyed write or delete.
+    _labels_supersede_left_live = meter.create_counter(
+        name="loom.labels.supersede_left_live",
+        description=(
+            "Hidden versions under the other name left live past the process's bound of "
+            "their tombstones, by op"
         ),
         unit="1",
     )
@@ -3965,6 +3981,7 @@ def record_document_anchoring(*, outcome: str, ms: float, rows_written: int) -> 
         pass
 
 
+@public_only
 def record_anchor_marks(raised: int, *, cleared: Mapping[str, int]) -> None:
     """Count the mark parts one write wave opened and closed (`how`: a close reason, a
     closed set)."""
@@ -4781,13 +4798,13 @@ def count_run_reads_recorded(rows: int) -> None:
 
 
 @public_only
-def count_run_reads_label_fallback(kind: str) -> None:
+def count_run_reads_label_fallback(kind: str, op: str) -> None:
     """Count one namespace a reply's record took without its rows' label columns, by kind
-    (`shadow`, `target`)."""
+    (`shadow`, `target`) and the op that served the reply."""
     if _run_reads_label_fallback is None:
         return
     try:
-        _run_reads_label_fallback.add(1, attributes={"kind": kind})
+        _run_reads_label_fallback.add(1, attributes={"kind": kind, "op": op})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -4879,6 +4896,18 @@ def count_write_token_run_excluded(op: str) -> None:
         return
     try:
         _write_token_run_excluded.add(1, attributes={"op": op})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_labels_supersede_left_live(op: str, versions: int) -> None:
+    """Count the hidden versions under the other name one write left live past the bound of
+    their tombstones."""
+    if _labels_supersede_left_live is None or versions <= 0:
+        return
+    try:
+        _labels_supersede_left_live.add(versions, attributes={"op": op})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -5280,8 +5309,10 @@ def _init_org_delete_instruments(meter: Any) -> None:
     # No org attribute: one series each, however many orgs are deleted.
     _org_delete_waiting = meter.create_gauge(
         name="loom.org_delete.waiting_orgs",
-        description="Orgs due for the org_delete job's ClickHouse delete past the 1,000 a pass "
-        "names, left for the next pass",
+        description="Orgs left for the org_delete job's next pass: due for its ClickHouse delete "
+        "past the 1,000 a pass names, whose content key step ran out of its time, whose content "
+        "shard step waits, or that a partition drop or the batch logs held at the ClickHouse "
+        "delete with no round counted",
         unit="1",
     )
     _org_delete_stuck = meter.create_gauge(

@@ -25,6 +25,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -478,6 +479,50 @@ async def test_a_failed_check_is_logged_and_a_stop_ends_it_quietly(
     assert "stopped with its lease" in caplog.text
 
 
+async def test_the_writers_check_runs_as_the_orgs_own_and_not_the_batchs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A training belongs to no batch: the writer starts its check (`_check_training`) in a
+    task of its own, whose statements carry their own tag and the org's tenant key, and the
+    batch keeps its own. They send no quota key: a content shard meters a select with one as
+    that org's search CPU, and a synchronous write's batch runs in its caller's task. Fails
+    when the check counts under the `-` tenant key, as the trainings of every org would
+    then share the slots the tenant reserve leaves one key, and when the writer starts it
+    in the batch's context, which carries the caller's quota key."""
+    from server.core import ch, tenant_pool
+    from server.knowledge.app import content_writer as cw
+
+    seen: list[tuple[str, str, str]] = []
+
+    async def check(_t: Any) -> None:
+        seen.append((ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()))
+
+    monkeypatch.setattr(vt, "check", check)
+    monkeypatch.setattr(cw.org_lists, "start_check", lambda _entry: None)
+    # The fields of a writer bucket the training start reads: the lowest bucket on shard 5.
+    bucket = SimpleNamespace(
+        entry=ENTRY,
+        bucket=0,
+        name="content-writer:7:9:0",
+        lease=SimpleNamespace(nonce=NONCE, held=True),
+        stopping=False,
+        training=None,
+        training_checked=float("-inf"),
+        training_again=False,
+    )
+
+    async def batch() -> tuple[str, str, str]:
+        ch.set_query_tag("knowledge.write req-1")
+        ch.set_quota_key("acme:alice")
+        cw._check_training(bucket, _Shard())  # type: ignore[arg-type]
+        assert bucket.training is not None
+        await bucket.training
+        return ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()
+
+    assert await asyncio.create_task(batch()) == ("knowledge.write req-1", "acme:alice", "-")
+    assert seen == [("content_training", "", "acme")]
+
+
 async def test_a_check_whose_bucket_lost_its_lease_reads_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -548,7 +593,8 @@ async def test_a_cancelled_trainings_k_means_holds_the_lock_until_its_thread_end
 
     monkeypatch.setattr(vector_lists, "train", train)
     lock = await vt.training_lock()
-    task = asyncio.create_task(vt._k_means(_trainer(), lock, np.zeros((1, 2), np.int8), 1, 1))
+    drawn = np.zeros((1, 2), np.int8)
+    task = asyncio.create_task(vt._k_means(_trainer().raise_if_stopped, lock, drawn, 1, 1))
     await asyncio.to_thread(started.wait, 5)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -616,6 +662,61 @@ async def test_a_training_holds_the_lock_for_its_sample_and_k_means_alone(
         ("recompute", False),
     ]
     assert [table for table, _ in shard.done] == ["vector_centres", "vector_centres"]
+
+
+async def test_the_cutovers_training_codes_nothing_and_holds_the_lock_for_its_sample_and_k_means(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the cutover's first training of a slice re-lists or recomputes (its
+    caller codes and then recomputes), or holds the lock past its k-means."""
+    path = _lock_path(monkeypatch, tmp_path)
+    seen: list[tuple[str, bool]] = []
+    _fake_steps(monkeypatch, lambda name: seen.append((name, _locked(path))))
+    shard = _Shard()
+    assert await vt.train_uncoded(shard, ENTRY, "m", 5000) == 1  # type: ignore[arg-type]
+    assert seen == [("sample", True), ("k-means", True)]
+    assert not _locked(path)
+    centres, complete = shard.done
+    assert centres[0] == complete[0] == "vector_centres"
+    assert [(r["generation"], r["complete"], r["rows"]) for r in complete[1]] == [(1, 1, 5000)]
+
+
+async def test_the_cutovers_training_cancelled_in_k_means_holds_the_lock_until_its_thread_ends(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a cancelled await of the cutover's k-means lets the training lock go while
+    its thread still holds the sample."""
+    path = _lock_path(monkeypatch, tmp_path)
+    started, finish = threading.Event(), threading.Event()
+
+    async def width(*_a: Any) -> int:
+        return 2
+
+    async def sample(*_a: Any, **_k: Any) -> np.ndarray:
+        return np.ones((40, 2), dtype=np.int8)
+
+    def train(*_a: Any, **_k: Any) -> vector_lists.Trained:
+        started.set()
+        finish.wait(5)
+        raise RuntimeError("ended")
+
+    monkeypatch.setattr(store, "width", width)
+    monkeypatch.setattr(store, "sample", sample)
+    monkeypatch.setattr(vector_lists, "train", train)
+    shard = _Shard()
+    task = asyncio.create_task(vt.train_uncoded(shard, ENTRY, "m", 5000))  # type: ignore[arg-type]
+    await asyncio.to_thread(started.wait, 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert _locked(path)
+    finish.set()
+    for _ in range(100):
+        if not _locked(path):
+            break
+        await asyncio.sleep(0.01)
+    assert not _locked(path)
+    assert shard.done == []
 
 
 def _sample_only(monkeypatch: pytest.MonkeyPatch, sample: Any) -> None:

@@ -22,6 +22,8 @@ import { must } from "../../test/must";
 import { reviewDecision, type ReviewResult } from "../../api/decisionReview";
 import { listReviewQueue, type ReviewQueuePage } from "../../api/reviewQueue";
 import { queueRow } from "../../test/reviewQueue";
+import { repositoryText } from "../../test/opNames";
+import { worklistKindLabel } from "../assistant/cards/WorklistBody";
 import { decidedLine, onlyAnswerReports, OTHER_KINDS, ReviewQueue, useConflictDecisions } from "./ReviewQueue";
 import { useFactResolves } from "./CuratorDraftReview";
 import { ApiError } from "../../lib/errors";
@@ -717,6 +719,11 @@ describe("ReviewQueue", () => {
       },
       /Check the subject and dates/,
     ],
+    [{ action: "nothing", reason: "low_confidence", confidence: 0.42 }, /confidence was too low/i],
+    [{ action: "nothing", reason: "different_sessions" }, /separate anonymous sessions/i],
+    [{ action: "nothing", reason: "different_fact", same_entity: false }, /updates the same fact/],
+    [{ action: "nothing", reason: "low_confidence", peer_sha256: "changed" }, /changed since the comparison/],
+    [{ action: "nothing", reason: "different_sessions", memory_sha256: undefined }, /cannot verify both versions/],
     [{ action: "nothing", reason: "different_measures" }, /a count and a duration/],
     [{ action: "nothing", reason: "different_targets" }, /Check each claim.*Allow both only if all the claims/],
     [{ action: "flag", reason: "different_targets" }, /Check each claim.*Allow both only if all the claims/],
@@ -3094,6 +3101,19 @@ describe("ReviewQueue", () => {
     seed("ns-a", "viewer");
     render(<ReviewQueue />);
     await waitFor(() => expect(tabNames()).toEqual(["Decisions1"]), WAIT);
+    expect(
+      await screen.findByText(
+        "You can review a private decision if you took part in the original discussion and can still read the source.",
+        {},
+        WAIT,
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        "Check a decision against its source before confirming it. Use Edit and confirm… to correct the details or change the owner.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText("A writer of ns-a decides the rest.")).toBeNull();
   });
 
   // Fails if the Decisions tab's kind filter follows the reader to another tab.
@@ -4342,7 +4362,13 @@ describe("ReviewQueue", () => {
       if (missing === "hidden" || missing === "capped") {
         expect(screen.queryByText(/Counts unavailable for/)).toBeNull();
       } else {
-        const list = missing === "both" ? "" : missing === "links" ? " (links and kinds)" : " (change requests)";
+        // A list is named as the tab heads it.
+        const list =
+          missing === "both"
+            ? ""
+            : missing === "links"
+              ? " (Kinds and links Loom suggested)"
+              : " (Changes agents ask for)";
         expect(screen.getByText(/Counts unavailable for/)).toHaveTextContent(
           `Counts unavailable for Suggestions${list}. Open the list to check for work.`,
         );
@@ -4491,9 +4517,9 @@ describe("ReviewQueue", () => {
     await waitFor(() => expect(tabNames()).toEqual(["Other2"]), WAIT);
   });
 
-  // Fails when a kind with no tab of its own waits unseen, or its rows do not say why they
-  // wait and open where they are settled.
-  it("lists what waits with no tab of its own under Other, each row opening where it is settled", async () => {
+  // Fails when a kind the queue counts with no tab of its own waits unseen, or its rows do
+  // not say why they wait and open where they are settled.
+  it("lists what it counts with no tab of its own under Other, each row opening where it is settled", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     vi.mocked(readReviewWork).mockResolvedValue(counted({ review: 1 }, "writer"));
     vi.mocked(namespaceWorklist).mockResolvedValue({
@@ -4535,6 +4561,18 @@ describe("ReviewQueue", () => {
     expect(vi.mocked(namespaceWorklist).mock.calls[0][1]).toMatchObject({ kinds: OTHER_KINDS, limit: 20 });
     await userEvent.click(screen.getByRole("button", { name: "Open refund_window in the Review queue" }));
     await waitFor(() => selected(/Owners & review dates/), WAIT);
+  });
+
+  // Fails when Other lists a kind whose section the Other bullet of the dashboard page does
+  // not name by its heading, or the bullet names a section Other does not list. The kinds
+  // and their headings are read as the page reads them, whatever form declares them.
+  it("is named section by section in the Other bullet of the dashboard page", async () => {
+    const page = await repositoryText("docs", "features/dashboard.md");
+    // A checkout without the docs tree has no page to hold.
+    if (page === null) return;
+    const bullet = /^- \*\*Other\*\*: [^(]*\(([^)]*)\)/m.exec(page);
+    const named = (bullet?.[1] ?? "").replace(/\s+/g, " ").split(/, | and /);
+    expect(named.sort()).toEqual(OTHER_KINDS.map(worklistKindLabel).sort());
   });
 
   // Fails when the Review queue stops counting the Slack channels that wait for their
@@ -4656,7 +4694,7 @@ describe("ReviewQueue", () => {
     expect(screen.getByRole("heading", { name: "Still open after the resolver pass" })).toBeVisible();
     expect(
       screen.getByText(
-        "These totals count memories. One memory can belong to several pairs. The resolver can skip pinned memories, reach its retry limit or leave no saved comparison when confidence is low. Bulk updates need a saved comparison of both current values.",
+        "These totals count memories. One memory can belong to several pairs. The resolver can skip pinned memories or reach its retry limit. Open a pair to see any saved explanation. Bulk updates need a verified comparison of both current values.",
       ),
     ).toBeVisible();
     expect(screen.queryByText(/caller-written|Cosine-only|backlog/i)).toBeNull();
@@ -9433,6 +9471,199 @@ describe("ReviewQueue", () => {
     render(<ReviewQueue />);
     expect(await screen.findByText(/^Needs viewer on ns-a\./, {}, WAIT)).toBeVisible();
     expect(listAutoResolved).not.toHaveBeenCalled();
+  });
+
+  describe("a failed membership check", () => {
+    async function open(whoami = person) {
+      const { listMine } = await import("../../api");
+      const mine = vi.mocked(listMine);
+      mine.mockClear().mockRejectedValueOnce(new Error("down"));
+      vi.mocked(readReviewWork).mockResolvedValue(counted({ duplicate: 3 }));
+      window.history.replaceState(null, "", `${QUEUE}?tab=duplicates`);
+      act(() => {
+        useStore.setState({
+          identity: { org: ORG, namespace: "ns-a", agent: "loom-ui" },
+          whoami,
+          myNamespaces: null,
+        });
+      });
+      render(<ReviewQueue />);
+      await screen.findByText("Couldn't check your access to ns-a.", {}, WAIT);
+      expect(listMemoryDuplicates).not.toHaveBeenCalled();
+      expect(listDocumentDuplicates).not.toHaveBeenCalled();
+      expect(listMemoryAgents).not.toHaveBeenCalled();
+      expect(screen.getByRole("tab", { name: /Duplicates/ })).toHaveTextContent(/^Duplicates$/);
+      return { mine, retry: screen.getByRole("button", { name: "Retry access check" }) };
+    }
+
+    it.each(["admin", "writer", "viewer"] as const)("reopens only the lists for the %s role", async (role) => {
+      const { mine, retry } = await open();
+      mine.mockResolvedValueOnce([member("ns-a", role)]);
+      await userEvent.click(retry);
+      await waitFor(() => expect(retry).not.toBeInTheDocument(), WAIT);
+      selected(/Duplicates/);
+      expect(address()).toBe(`${QUEUE}?tab=duplicates`);
+      expect(mine).toHaveBeenCalledTimes(2);
+      if (role === "admin") {
+        await waitFor(() => expect(listMemoryDuplicates).toHaveBeenCalled(), WAIT);
+        expect(listDocumentDuplicates).toHaveBeenCalled();
+      } else {
+        if (role === "writer") {
+          expect(await screen.findByText("Near-duplicates to merge", {}, WAIT)).toBeVisible();
+        } else {
+          expect(await screen.findByText(/^Needs writer on ns-a\./, {}, WAIT)).toBeVisible();
+          expect(listMemoryAgents).not.toHaveBeenCalled();
+        }
+        expect(listMemoryDuplicates).not.toHaveBeenCalled();
+        expect(listDocumentDuplicates).not.toHaveBeenCalled();
+      }
+      expect(readReviewWork).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([false, undefined])(
+      "rechecks a refused link after the last role expired and its replacement failed (%s)",
+      async (read) => {
+        const { listMine } = await import("../../api");
+        const { recoverMemberships } = await import("../../lib/recoverMemberships");
+        const mine = vi.mocked(listMine).mockClear();
+        const whoami = { ...person, roles: ["ORG_ADMIN"], namespaces: ["ns-a"], reads_org: true };
+        const tokenRow = (token_role: "admin" | "viewer") =>
+          Object.assign([{ ...member("ns-a", "viewer"), role: "jwt" as const, token_role }], {
+            token_roles_read: true,
+          });
+        window.history.replaceState(null, "", `${QUEUE}?tab=duplicates`);
+        vi.mocked(readReviewWork).mockResolvedValue(counted({ duplicate: 3 }));
+        useStore.setState({
+          identity: { org: ORG, namespace: "ns-a", agent: "loom-ui" },
+          whoami,
+          myNamespaces: null,
+        });
+        mine.mockResolvedValueOnce(tokenRow("viewer"));
+        await recoverMemberships(ORG);
+        useStore.getState().setMyNamespaces(null);
+        mine.mockRejectedValueOnce(new Error("unavailable"));
+        render(<ReviewQueue />);
+        await waitFor(() => expect(mine).toHaveBeenCalledTimes(2), WAIT);
+        const retry = await screen.findByRole("button", { name: "Retry access check" }, WAIT);
+        expect(listMemoryDuplicates).not.toHaveBeenCalled();
+        mine.mockResolvedValueOnce(Object.assign([], read === undefined ? {} : { token_roles_read: read }));
+        await userEvent.click(retry);
+        expect(await screen.findByText(/still couldn't check/i, {}, WAIT)).toBeVisible();
+        expect(listMemoryDuplicates).not.toHaveBeenCalled();
+        mine.mockResolvedValueOnce(tokenRow("admin"));
+        await userEvent.click(retry);
+        await waitFor(() => expect(listMemoryDuplicates).toHaveBeenCalled(), WAIT);
+        expect(retry).not.toBeInTheDocument();
+      },
+    );
+
+    it("keeps focus when checking the replacement sign-in fails again", async () => {
+      const { retry, mine } = await open();
+      mine.mockRejectedValueOnce(new Error("Verification still pending"));
+      const signIn = await import("../../lib/tokenElsewhere");
+      let finish!: () => void;
+      const waiting = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const check = vi.spyOn(signIn, "retrySignInCheck").mockReturnValueOnce(waiting);
+      onTestFinished(() => {
+        check.mockRestore();
+      });
+      await userEvent.click(retry);
+      expect(retry).toHaveFocus();
+      await act(async () => {
+        useStore.setState({ whoami: { authenticated: true, subject: person.subject, org: ORG } });
+      });
+      await act(async () => {
+        finish();
+      });
+      expect(await screen.findByText(/still couldn't check/i, {}, WAIT)).toBeVisible();
+      expect(screen.getByRole("button", { name: "Retry access check" })).toHaveFocus();
+    });
+
+    it.each([false, undefined])(
+      "asks again after a delegated token gets an active row without a role answer (%s)",
+      async (read) => {
+        const { mine, retry } = await open({ ...person, delegated: true });
+        const row = member("ns-a", "admin");
+        mine.mockResolvedValueOnce(
+          Object.assign([{ ...row, token_role: null }], read === undefined ? {} : { token_roles_read: read }),
+        );
+        await userEvent.click(retry);
+        expect(retry).toBeInTheDocument();
+        expect(await screen.findByText(/still couldn't check/i, {}, WAIT)).toBeVisible();
+        expect(listMemoryDuplicates).not.toHaveBeenCalled();
+        expect(listDocumentDuplicates).not.toHaveBeenCalled();
+        expect(listMemoryAgents).not.toHaveBeenCalled();
+        mine.mockResolvedValueOnce(
+          Object.assign([{ ...row, token_role: "admin" as const }], { token_roles_read: true }),
+        );
+        await userEvent.click(retry);
+        await waitFor(() => expect(listMemoryDuplicates).toHaveBeenCalled(), WAIT);
+        expect(mine).toHaveBeenCalledTimes(3);
+        expect(retry).not.toBeInTheDocument();
+      },
+    );
+
+    it.each(["pending", "missing", "none", "added"] as const)(
+      "does not retry a %s grant on a delegated token",
+      async (kind) => {
+        const { mine, retry } = await open({ ...person, delegated: true });
+        const row = member("ns-a", "admin");
+        if (kind === "pending") row.status = "pending";
+        if (kind === "added") row.added = true;
+        const rows = kind === "missing" ? [] : [row];
+        mine.mockResolvedValueOnce(Object.assign(rows, { token_roles_read: kind === "none" }));
+        await userEvent.click(retry);
+        await waitFor(() => expect(retry).not.toBeInTheDocument(), WAIT);
+        expect(mine).toHaveBeenCalledTimes(2);
+        expect(listMemoryDuplicates).not.toHaveBeenCalled();
+        expect(listDocumentDuplicates).not.toHaveBeenCalled();
+      },
+    );
+
+    it("keeps the retry after another failure and leaves access closed", async () => {
+      const { mine, retry } = await open();
+      mine.mockRejectedValueOnce(new Error("down"));
+      await userEvent.click(retry);
+      expect(await screen.findByText(/still couldn't check/i, {}, WAIT)).toBeVisible();
+      expect(mine).toHaveBeenCalledTimes(2);
+      expect(listMemoryDuplicates).not.toHaveBeenCalled();
+      expect(listMemoryAgents).not.toHaveBeenCalled();
+      mine.mockResolvedValueOnce([member("ns-a", "admin")]);
+      await userEvent.click(retry);
+      await waitFor(() => expect(listMemoryDuplicates).toHaveBeenCalled(), WAIT);
+      expect(retry).not.toBeInTheDocument();
+    });
+
+    it.each(["person", "namespace", "newer roles", "invalidation"])(
+      "drops a late admin answer after a change of %s",
+      async (change) => {
+        const { mine, retry } = await open();
+        let release!: (rows: MyNamespaceEntry[]) => void;
+        const pending = new Promise<MyNamespaceEntry[]>((resolve) => {
+          release = resolve;
+        });
+        mine.mockReturnValueOnce(pending);
+        await userEvent.click(retry);
+        await userEvent.click(retry);
+        expect(mine).toHaveBeenCalledTimes(2);
+        act(() => {
+          if (change === "newer roles") useStore.getState().setMyNamespaces([member("ns-a", "viewer")]);
+          if (change === "person") useStore.setState({ whoami: { ...person, subject: "another" } });
+          if (change === "namespace")
+            useStore.setState({ identity: { org: ORG, namespace: "ns-b", agent: "loom-ui" } });
+          if (change === "invalidation") resetNamespaceRoleCache();
+        });
+        await act(async () => {
+          release([member("ns-a", "admin"), member("ns-b", "admin")]);
+          await pending;
+        });
+        expect(listMemoryDuplicates).not.toHaveBeenCalled();
+        expect(listDocumentDuplicates).not.toHaveBeenCalled();
+        expect(useStore.getState().myNamespaces?.some((row) => row.role === "admin")).not.toBe(true);
+      },
+    );
   });
 
   it("says on the Auto-resolved tab a link opens that the role could not be read, and reads nothing", async () => {

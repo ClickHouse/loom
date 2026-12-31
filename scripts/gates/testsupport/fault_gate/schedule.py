@@ -17,7 +17,7 @@ from __future__ import annotations
 import random
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 PROFILES = ("postgres", "clickhouse", "lite", "content")
 # The gate's cases: the faults, the invariants (I4 on content shards alone) and the
@@ -28,7 +28,50 @@ CASES = (
 )
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
-JOB_TIMEOUT_MIN = {"postgres": 200, "clickhouse": 185, "lite": 80, "content": 105}
+JOB_TIMEOUT_MIN = {"postgres": 360, "clickhouse": 360, "lite": 80, "content": 360}
+# The leakage file, serial, and the servers stopped and started before and after it. The five
+# ClickHouse servers of `content` share the runner's CPUs.
+LEAKAGE_MIN = {"postgres": 115, "clickhouse": 130, "content": 190}
+LEAKAGE_RESTARTS_MIN = 4
+# When the file is killed: with the restarts, a tenth past the phase's budget, and within the
+# job's timeout.
+LEAKAGE_KILL_MIN = {
+    profile: 1.1 * minutes - LEAKAGE_RESTARTS_MIN for profile, minutes in LEAKAGE_MIN.items()
+}
+# The cases whose seed writes rows only ClickHouse's own authority reads. They skip under
+# Postgres, and a skip fails the phase, so the profiles on Postgres leave them out; the
+# `clickhouse` profile runs the file whole.
+LEAKAGE_CLICKHOUSE_ALONE = (
+    "test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone",
+    "test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summary",
+    "test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_read_its_source",
+    "test_finding_link_lapsed_removal_answers_as_missing",
+    "test_finding_confirm_hidden_record_answers_as_missing",
+)
+# The preload's minutes for 100,000 memories and 20,000 chunks on a runner's four CPUs, under
+# ClickHouse alone, where it took 20 to 27, and under the Postgres authority, where the calls are
+# smaller and it took 27, and 32 beside the content shards.
+PRELOAD_MIN = 35
+PRELOAD_PG_MIN = 40
+
+
+class Preload(NamedTuple):
+    """The preload's calls in flight, of every kind, and the memories of one
+    memory.bulk_set."""
+
+    calls: int
+    entries: int
+
+
+# Under the Postgres authority a call's rows not published within its lease (5 s) are sent
+# again and the publication falls behind for good, so its calls are few and small. A hosted
+# rung's org has 50 memories a namespace, one call's.
+PRELOAD = Preload(calls=4, entries=500)
+PRELOAD_PG = Preload(calls=2, entries=100)
+PRELOAD_HOSTED = Preload(calls=8, entries=50)
+# An oracle of the replicated profiles, which took 11 to 19 minutes on a runner. It reads back
+# the preload's 5,000 documents, one a call.
+ORACLE_MIN = 25
 # A worker pass deadline the org stop wait can wait out within F4.
 MAX_DEADLINE_S = 900.0
 # The lease TTL's floor (catalog: supervisor_lease_ttl_s ge=24); two terms are 48 s.
@@ -64,6 +107,15 @@ KEYS_PER_SCOPE = 64
 # The servers' signing root, which the workload mints its tokens under.
 JWT_SECRET = "ci-only-fault-gate-jwt-secret-0123456789abcdef"
 
+# The settings the servers take for the leakage file alone: its cases on mirrored sources, on
+# a page a loopback host serves and on a delegated read skip or fail without theirs, and the
+# assistant's cost budget refuses a call to the stub embedder, a provider with no price.
+LEAKAGE_ENV = {
+    "LOOM_EMBEDDING_PROVIDER": "fake",
+    "LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED": "true",
+    "LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS": "127.0.0.1",
+    "LOOM_AUTH_DELEGATION_ENABLED": "true",
+}
 # Every server's settings in every profile, beside the store addresses (deployment.py): the
 # tenant-isolation job's (ci.yml, `tenant-isolation`), with the gate's changes.
 _COMMON_ENV: dict[str, str] = {
@@ -82,9 +134,12 @@ _COMMON_ENV: dict[str, str] = {
     "LOOM_CODE_ORG": "ci",
     "LOOM_CODE_NAMESPACE": "code-ci",
     "LOOM_CODE_REPO": "example/ci",
-    # The stub embedder (embedder.py) answers fake-ngram-1024 vectors.
+    # The stub embedder (embedder.py) answers this model's vectors. Under a name without
+    # `fake` the servers would calibrate it as a real model, to thresholds at which facts
+    # that share no more than a few words conflict, and the leakage file's fixtures refuse
+    # to embed with it.
     "LOOM_EMBEDDING_PROVIDER": "compatible",
-    "LOOM_EMBEDDING_MODEL": "fault-gate-stub",
+    "LOOM_EMBEDDING_MODEL": "fake-ngram-1024",
     "LOOM_EMBEDDING_DIM": "1024",
     # The least the boot accepts beside the 30 s revocation cache and keyring refresh: S.
     "LOOM_JWT_REVOCATION_MAX_STALE_SECONDS": "90",
@@ -110,6 +165,10 @@ _POSTGRES_ENV: dict[str, str] = {
     "LOOM_SQL_SURFACE_PG_HOST": "primary:5432",
     "LOOM_PG_CONTENT_KEY_RETIRE_INTERVAL_S": "60",
     "LOOM_ROUTER_PLACEMENTS_PER_MINUTE": "600",
+    # Each entry checked for conflicts ranks its namespace's vectors. The preload's small
+    # calls would have every entry checked, 75 minutes on a runner. The writers' calls have
+    # three entries, all checked.
+    "LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES": "10",
 }
 # The profiles in which a search document can follow its write's answer.
 _CLICKHOUSE_ALONE_ENV: dict[str, str] = {
@@ -139,12 +198,15 @@ def gate_env(profile: str) -> dict[str, str]:
 class Step:
     """One step of a phase, run in order at `at_s` seconds from the phase's start or later
     (0: as soon as the step before it ends). `opens` names the fault it starts, `closes` the
-    fault it heals; `after` names an event the step waits for first."""
+    fault it heals. `restores` names the fault whose outage this step ends, where its heal
+    is a later step that waits for the recovery; `after` names an event the step waits for
+    first."""
 
     name: str
     at_s: float = 0.0
     opens: str = ""
     closes: str = ""
+    restores: str = ""
     after: str = ""
     args: Mapping[str, Any] = field(default_factory=dict)
 
@@ -154,6 +216,18 @@ class Phase:
     name: str
     budget_min: float
     steps: tuple[Step, ...] = ()
+
+
+# How long before a kill of a store the burst's first call goes. Its calls are spread over
+# it, and a call takes a second to six, so the kill finds some at each step of a write.
+BURST_S = 6
+
+
+def _burst(kill_at_s: float, server: str = "A") -> Step:
+    # Writes in flight for the kill in the next step: the writers' own rate leaves about
+    # none. On ClickHouse-only no server writes to replica 2: they leave parts it must copy.
+    args = {"calls": 4, "entries": 10, "server": server, "spread_s": BURST_S}
+    return Step("bulk_burst", kill_at_s - BURST_S, args=args)
 
 
 def _erase(at_s: float, fault: str) -> Step:
@@ -171,26 +245,28 @@ def timeline(seed: int, profile: str) -> tuple[Phase, ...]:
 def _postgres(victim: int) -> tuple[Phase, ...]:
     return (
         Phase("setup", 20),
-        Phase("preload", 8, (Step("preload"), Step("workload_start"))),
+        Phase("preload", PRELOAD_PG_MIN, (Step("preload"), Step("workload_start"))),
         Phase(
             "F1a",
             4,
             (
                 _erase(10, "F1a"),
-                Step("kill_primary", 15, opens="F1a"),
+                _burst(16),
+                Step("kill_primary", 16, opens="F1a"),
                 Step("promote"),
                 Step("switch_pg"),
-                Step("rebuild_standby", closes="F1a"),
+                Step("rebuild_standby", restores="F1a", closes="F1a"),
             ),
         ),
         Phase(
             "F1b",
-            6,
+            10,
             (
+                _burst(15),
                 Step("kill_primary", 15, opens="F1b"),
                 Step("promote"),
                 Step("switch_pg"),
-                Step("stop_loom"),
+                Step("stop_loom", restores="F1b"),
                 Step("wait_two_terms"),
                 Step("read_replay_point"),
                 Step("rebuild_standby"),
@@ -222,7 +298,7 @@ def _postgres(victim: int) -> tuple[Phase, ...]:
                 ),
                 Step("stop_holder", 2),
                 Step("wait_new_term"),
-                Step("pass_holder"),
+                Step("pass_holder", restores="F6"),
                 Step("cont_holder", closes="F6"),
                 Step("check_stale_term_writes"),
             ),
@@ -240,21 +316,23 @@ def _postgres(victim: int) -> tuple[Phase, ...]:
             "F8",
             5,
             (
-                Step("kill_replica", 0, opens="F8a", args={"replica": 2}),
+                _burst(BURST_S, server="B"),
+                Step("kill_replica", BURST_S, opens="F8a", args={"replica": 2}),
                 Step("switch_b_to_ch1"),
-                _erase(5, "F8a"),
-                Step("start_replica", 60, args={"replica": 2}),
+                _erase(BURST_S + 5, "F8a"),
+                Step("start_replica", BURST_S + 60, restores="F8a", args={"replica": 2}),
                 Step("switch_b_back", after="replica_answers", closes="F8a"),
+                _burst(150),
                 Step("kill_both_replicas", 150, opens="F8b"),
-                Step("start_both_replicas", 180, closes="F8b"),
+                Step("start_both_replicas", 180, restores="F8b", closes="F8b"),
             ),
         ),
         Phase("quiesce 1", 10, (Step("quiesce"),)),
-        Phase("oracle 1", 9, (Step("oracle"),)),
-        _leakage(),
+        Phase("oracle 1", ORACLE_MIN, (Step("oracle"),)),
+        _leakage("postgres"),
         _f4(registry=True),
         Phase("quiesce 2", 10, (Step("quiesce"),)),
-        Phase("oracle 2", 10, (Step("oracle"),)),
+        Phase("oracle 2", ORACLE_MIN, (Step("oracle"),)),
         Phase("teardown", 2),
     )
 
@@ -267,7 +345,7 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
     and the leakage file runs after it, once the writers stopped."""
     return (
         Phase("setup", 20),
-        Phase("preload", 8, (Step("preload"), Step("workload_start"))),
+        Phase("preload", PRELOAD_MIN, (Step("preload"), Step("workload_start"))),
         _f2(),
         _f5(victim, after=""),
         Phase(
@@ -282,37 +360,35 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
                 ),
                 Step("stop_holder", 2),
                 Step("wait_new_term"),
-                Step("pass_holder"),
+                Step("pass_holder", restores="F6"),
                 Step("cont_holder", closes="F6"),
             ),
         ),
         # Every server reaches replica 1, as a self-hosted replicated cluster must
         # (docs/architecture/clickhouse.md, "What sequential consistency covers"), so F8a
-        # loses the other one. Each heal waits until both replicas caught up; R compares
-        # them once the writers stop.
+        # loses the other one. Each heal waits until both replicas hold what their logs
+        # held when the wait began; R compares them once the writers stop.
         Phase(
             "F8",
             6,
             (
-                Step("kill_replica", 0, opens="F8a", args={"replica": 2}),
-                _erase(5, "F8a"),
-                Step("start_replica", 60, args={"replica": 2}),
+                _burst(BURST_S),  # leaves parts replica 2 has yet to copy
+                Step("kill_replica", BURST_S, opens="F8a", args={"replica": 2}),
+                _erase(BURST_S + 5, "F8a"),
+                Step("start_replica", BURST_S + 60, restores="F8a", args={"replica": 2}),
                 Step("wait_caught_up", closes="F8a", args={"fault": "F8a"}),
+                _burst(150),
                 Step("kill_both_replicas", 150, opens="F8b"),
-                Step("start_both_replicas", 180),
+                Step("start_both_replicas", 180, restores="F8b"),
                 Step("wait_caught_up", closes="F8b", args={"fault": "F8b"}),
             ),
         ),
         Phase("quiesce 1", 10, (Step("quiesce"),)),
-        Phase("oracle 1", 9, (Step("oracle"),)),
+        Phase("oracle 1", ORACLE_MIN, (Step("oracle"),)),
         _f4(registry=False),
         Phase("quiesce 2", 10, (Step("quiesce"),)),
-        Phase(
-            "leakage",
-            16,
-            (Step("restart_bc", args={"workers": "off"}), Step("leakage")),
-        ),
-        Phase("oracle 2", 10, (Step("oracle"),)),
+        _leakage("clickhouse"),
+        Phase("oracle 2", ORACLE_MIN, (Step("oracle"),)),
         Phase("teardown", 2),
     )
 
@@ -326,12 +402,12 @@ def _content(_: int) -> tuple[Phase, ...]:
 
     return (
         Phase("setup", 22),
-        Phase("preload", 8, (Step("preload"), Step("workload_start"))),
+        Phase("preload", PRELOAD_PG_MIN, (Step("preload"), Step("workload_start"))),
         *(case.phase for case in content_cases.CASES.values()),
         Phase("quiesce", 10, (Step("quiesce"),)),
-        Phase("oracle 1", 10, (Step("oracle"),)),
-        _leakage(),
-        Phase("oracle 2", 10, (Step("oracle"),)),
+        Phase("oracle 1", ORACLE_MIN, (Step("oracle"),)),
+        _leakage("content"),
+        Phase("oracle 2", ORACLE_MIN, (Step("oracle"),)),
         Phase("teardown", 2),
     )
 
@@ -354,15 +430,18 @@ def _lite(_: int) -> tuple[Phase, ...]:
             "F5",
             6,
             (
+                Step("wait_judged", 0, args={"fault": "F5"}),
                 Step("bulk_burst", 0),
                 _erase(2, "F5"),
+                # Writes in flight for the kill: the first burst can end while the sagas
+                # register. Half a second, so the kill still finds the sagas running.
                 Step(
-                    "kill_server",
+                    "bulk_burst",
                     5,
-                    opens="F5.lite",
                     after="sagas_registered",
-                    args={"name": "A"},
+                    args={"calls": 2, "entries": 10, "spread_s": 0.5},
                 ),
+                Step("kill_server", 5.5, opens="F5.lite", args={"name": "A"}),
                 Step("restart_killed", closes="F5.lite"),
             ),
         ),
@@ -378,11 +457,11 @@ def _f2() -> Phase:
         5,
         (
             Step("ch_delay", 0, opens="F2.outage", args={"match": "INSERT", "delay_s": 60.0}),
-            Step("ch_pass", 60),
+            Step("ch_pass", 60, restores="F2.outage"),
             Step("wait_holds_released", 60, closes="F2.outage", args={"delay_s": 60.0}),
             Step("ch_delay", 125, opens="F2.late", args={"match": "INSERT", "delay_s": 8.0}),
             _erase(135, "F2"),
-            Step("ch_pass", 185),
+            Step("ch_pass", 185, restores="F2.late"),
             Step("wait_holds_released", 185, closes="F2.late", args={"delay_s": 8.0}),
             Step("drop_guarded_insert", 200, opens="F2.drop"),
             Step("wait_dropped", closes="F2.drop"),
@@ -393,16 +472,21 @@ def _f2() -> Phase:
 
 def _f5(victim: int, *, after: str) -> Phase:
     """A web worker of server A killed during a bulk_set burst, then the lease holder's
-    process group (under the Postgres authority, during a delivery pass)."""
+    process group (under the Postgres authority, during a delivery pass, which a burst gives
+    rows to deliver). The phase ends once a running server holds the lease, since F6 stops its
+    holder. Its budget holds the wait for the pass, two boots and the lease's term; on a
+    runner, beside the writers, a boot takes about 80 s, and the phase took 6 minutes."""
     return Phase(
         "F5",
-        3,
+        9,
         (
             Step("bulk_burst", 0),
             Step("kill_web_worker", 5, opens="F5.web", args={"worker": victim}),
             Step("restart_server_a", closes="F5.web"),
+            *((_burst(60),) if after else ()),
             Step("kill_holder", 60, opens="F5.holder", after=after),
             Step("restart_killed", closes="F5.holder"),
+            Step("wait_holder"),
         ),
     )
 
@@ -419,9 +503,9 @@ def _f4(*, registry: bool) -> Phase:
             *first,
             Step("wait_holder"),
             Step("suspend_and_delete_d"),
-            Step("erase_f4", opens="F4.kill"),
+            Step("erase_f4"),
             Step("cut_erasure_statement"),
-            Step("kill_holder", 20),
+            Step("kill_eraser", 20, opens="F4.kill"),
             Step("restart_killed", closes="F4.kill"),
             Step("restart_bc_reclaim", after="org_d_left_wait"),
             Step("wait_f4_done"),
@@ -429,16 +513,16 @@ def _f4(*, registry: bool) -> Phase:
     )
 
 
-def _leakage() -> Phase:
-    """tests/integration/test_cross_principal_leakage.py whole, with no workers on B and C
-    while it runs, as in the tenant-isolation job."""
+def _leakage(profile: str) -> Phase:
+    """tests/integration/test_cross_principal_leakage.py, against servers restarted as the
+    tenant-isolation job runs its own, and with acting-for on, which that job leaves off."""
     return Phase(
         "leakage",
-        17,
+        LEAKAGE_MIN[profile],
         (
-            Step("restart_bc", args={"workers": "off"}),
+            Step("restart_for_leakage"),
             Step("leakage"),
-            Step("restart_bc", args={"workers": "auto"}),
+            Step("restart_after_leakage"),
         ),
     )
 
@@ -475,7 +559,7 @@ def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
             (
                 _erase(10, "F1a"),
                 Step("failover", 15, opens="F1a"),
-                Step("wait_resumed"),
+                Step("wait_resumed", restores="F1a"),
                 Step("wait_sync_standby", closes="F1a"),
             ),
         ),
@@ -484,7 +568,7 @@ def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
             20,
             (
                 Step("failover", 15, opens="F1b"),
-                Step("stop_loom"),
+                Step("stop_loom", restores="F1b"),
                 Step("wait_two_terms"),
                 Step("read_replay_point"),
                 Step("wait_sync_standby"),
@@ -516,6 +600,9 @@ def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
                 Step("wait_pods_ready", closes="F5.web"),
                 Step("delete_holder_pod", 120, opens="F5.holder", after="delivery_pass"),
                 Step("wait_pods_ready", closes="F5.holder"),
+                # The replacement pod has the deleted one's name, so the holder's name does
+                # not tell them apart; the lease's term does.
+                Step("wait_new_term"),
             ),
         ),
         Phase(
@@ -529,7 +616,7 @@ def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
                     args={"store": "pg", "delay_s": 2.0 * lease_ttl_s},
                 ),
                 Step("wait_new_term"),
-                Step("pass_holder"),
+                Step("pass_holder", restores="F6"),
                 Step("wait_released", closes="F6", args={"delay_s": 2.0 * lease_ttl_s}),
             ),
         ),
@@ -548,7 +635,7 @@ def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
             (
                 Step("cut_clickhouse", 0, opens="F8"),
                 _erase(5, "F8a"),
-                Step("ch_pass", 30, closes="F8"),
+                Step("ch_pass", 30, restores="F8", closes="F8"),
             ),
         ),
         Phase("quiesce 1", 0, (Step("quiesce"),)),
@@ -558,9 +645,9 @@ def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
             30,
             (
                 Step("workload_start"),
-                Step("erase_f4", opens="F4.kill"),
+                Step("erase_f4"),
                 Step("cut_erasure_statement"),
-                Step("delete_eraser_pod", 20),
+                Step("delete_eraser_pod", 20, opens="F4.kill"),
                 Step("wait_pods_ready", closes="F4.kill"),
                 Step("wait_f4_done"),
             ),
@@ -629,7 +716,7 @@ class Op:
     key: str
 
 
-# Writes and reads by share, about 20 a second each over the four orgs.
+# Writes and reads by share, at workload.py's WRITES_PER_S and READS_PER_S over the four orgs.
 WRITE_OPS = (
     ("memory.set", 40),
     ("memory.update_by_id", 15),

@@ -12,13 +12,14 @@ row for a sealed head change; a version whose source key nothing keeps gets no r
 erased. The embedding drain embeds a held version's queued chunks after the erasure, through
 either hold's key, and ends the unheld version's. A held step cut after its key transaction
 runs again to the same end. A user erasure skips a held document with a `hold_waits` row and
-the release leg runs it once the hold is released. A restore from a backup taken before
-those erasures brings the wait and the `held_keys` row back from the batch logs and ends the
-unheld versions again. The masking pass reads no holds and masks a held namespace as any
-other, which leaves what a reader opens. Holds that name more targets than one form field
-carries keep and erase as a few do, and tens of thousands of targets run each statement
-under a memory cap. Holds that cannot be read stop every step, which leaves the namespace as
-it was."""
+the release leg runs it once the hold is released, and runs more waits of a namespace than
+its page in one pass. A restore from a backup taken before those erasures brings the wait
+and the `held_keys` row back from the batch logs and ends the unheld versions again. The
+masking pass reads no holds and masks a held namespace as any other, which leaves what a
+reader opens. Holds that name more targets than one form field carries keep and erase as a
+few do, and tens of thousands of targets run each statement under a memory cap. Holds that
+cannot be read stop every step, which leaves the namespace as it was. The release leg reads
+the holds let go in key order from the one its start picks, wrapping round to the first."""
 
 from __future__ import annotations
 
@@ -59,7 +60,7 @@ from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.legal_holds import Hold, Target
 from server.knowledge.domain.segments import Segment
 from server.knowledge.domain.sources import source_tag
-from server.knowledge.store import pg_legal_holds, shard_writes
+from server.knowledge.store import hold_keys, pg_legal_holds, shard_writes
 from server.knowledge.store import shard_holds as shard_store
 from server.settings import settings
 from tests.integration._content_shards import Shards, writer_shards
@@ -333,6 +334,42 @@ async def test_a_document_hold_keeps_its_version_through_a_held_keys_row(
     assert await _text(org, HELD) is None
 
 
+async def test_the_read_of_the_holds_let_go_starts_where_its_number_picks_and_wraps_round(
+    shards: Shards,
+) -> None:
+    first, second = sorted([unique_org("ch-ring-a"), unique_org("ch-ring-b")])
+    mine = [(first, "docs", 1), (first, "docs", 2), (second, "docs", 1), (second, "lab", 3)]
+    # A hold with an active record is no part of the read, wherever its key sorts.
+    await _place(first, 9)
+    keys = [*mine, (first, "docs", 9)]
+    try:
+        await pg.execute(
+            "INSERT INTO loom.content_hold_keys (org, namespace, hold_no) "
+            "SELECT * FROM unnest($1::text[], $2::text[], $3::integer[])",
+            [k[0] for k in keys],
+            [k[1] for k in keys],
+            [k[2] for k in keys],
+        )
+        async with pg.connection() as conn:
+            ring = await hold_keys.let_go(conn, 10_000, 0)
+            assert ring == sorted(ring)
+            assert [k for k in ring if k[0] in (first, second)] == mine
+            at = ring.index(mine[2])
+            turned = ring[at:] + ring[:at]
+            assert await hold_keys.let_go(conn, 10_000, at) == turned
+            # A start past the number of holds wraps round it, and the limit bounds the read.
+            assert await hold_keys.let_go(conn, 2, len(ring) + at) == turned[:2]
+            assert await hold_keys.let_go(conn, 2, len(ring) - 1) == [ring[-1], ring[0]]
+            # The largest start a pass sends: the ring turned at its remainder.
+            top = 2**63 - 1
+            at = top % len(ring)
+            assert await hold_keys.let_go(conn, 2, top) == (ring[at:] + ring[:at])[:2]
+    finally:
+        await pg.execute(
+            "DELETE FROM loom.content_hold_keys WHERE org = ANY($1::text[])", [first, second]
+        )
+
+
 async def _drain_rows(entry: content_directory.Entry, table: str, uri: str) -> int:
     """The document's rows in `table`, `embed_queue` or `vectors`, on its shard."""
     shard = await content_directory.writer_client(entry.shard_of(doc_address(uri)))
@@ -413,6 +450,57 @@ async def test_a_user_erasure_skips_a_held_document_until_the_release_runs_it(
     assert await content_holds.forget_done_waits(shard, now - timedelta(days=1)) == 0
     assert await content_holds.forget_done_waits(shard, now + timedelta(minutes=1)) == 1
     assert await shard.query_all(f"SELECT done FROM {waits}", ids) == []
+
+
+async def test_a_release_runs_more_waits_of_a_namespace_than_a_page_in_one_pass(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """More waiting rows of a namespace on one shard than `content_hold_release_page`, which
+    the leg reads a page at a time, round from one it draws: a pass with time runs the user
+    step on each and writes each wait's done row, and the pass after it finds none."""
+    page = 2
+    monkeypatch.setattr(settings, "content_hold_release_page", page)
+    entry = await _namespace("ch-waits")
+    org = entry.org
+    held = [f"doc://drive/plan-{n}" for n in range(5)]
+    writes = [
+        _write(entry, uri, f"ann's plan {n}", user_id="ann", tags=[source_tag("drive")])
+        for n, uri in enumerate(held)
+    ]
+    writes.append(_write(entry, FREE, "ann's notes", user_id="ann"))
+    assert await cw.submit(entry, writes) == [None] * len(writes)
+    # The namespace has one writer bucket, so one shard holds its five waits, over a page.
+    on_shard = Counter(entry.shard_of(doc_address(uri)) for uri in held)
+    assert max(on_shard.values()) > page
+    await _place(org, 1, Target("source", "drive"))
+    saga = str(uuid.uuid4())
+    assert await content_erasure.erase_user(org, "ann", ["ann"], saga=saga) == 1
+
+    async def done_rows() -> dict[int, list[int]]:
+        """Each shard's waits of the namespace: the `done` of each one's newest row."""
+        found: dict[int, list[int]] = {}
+        for shard_id in on_shard:
+            shard = await content_directory.writer_client(shard_id)
+            rows = await shard.query_all(
+                "SELECT done FROM hold_waits FINAL WHERE org_id = {o:UInt64} "
+                "AND ns_id = {n:UInt64}",
+                {"o": entry.org_id, "n": entry.ns_id},
+            )
+            found[shard_id] = [int(r["done"]) for r in rows]
+        return found
+
+    assert await done_rows() == {shard_id: [0] * n for shard_id, n in on_shard.items()}
+    # While the hold is active the leg runs nothing.
+    assert await _finish() == 0
+
+    await _release(org, 1)
+    result = content_holds.Released()
+    await content_erasure.finish_waits(result, FOREVER)
+    assert (result.waits, result.left, result.failed, result.unreadable) == (5, False, [], 0)
+    assert await done_rows() == {shard_id: [1] * n for shard_id, n in on_shard.items()}
+    for uri in held:
+        assert [s for _, s in await _newest(entry, uri)] == ["erased"]
+    assert await _finish() == 0
 
 
 async def test_holds_that_name_more_targets_than_one_field_carries_keep_and_erase_as_few_do(

@@ -31,10 +31,11 @@ if TYPE_CHECKING:
     from server.operations.base import Operation
 
 # The fields an MCP answer fences under any key: on a record copied from outside Loom, or
-# on any. A field fenced only on a record under one key or pair of keys
-# (`UNTRUSTED_FIELDS_UNDER`, `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`,
-# `UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER`) shares its name with fields that are not, so it
-# keeps its schema here and sets no length bound (`tests/unit/test_untrusted_fence.py`).
+# on any. A field fenced only on a record under one key or pair of keys, or beside a field
+# its record is told by (`UNTRUSTED_FIELDS_UNDER`, `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`,
+# `UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER`, `UNTRUSTED_ANY_CLASS_FIELDS_BESIDE`) shares its
+# name with fields that are not, so it keeps its schema here and sets no length bound
+# (`tests/unit/test_untrusted_fence.py`).
 _FENCED_NAMES = frozenset({*UNTRUSTED_TEXT_FIELDS, *UNTRUSTED_ANY_CLASS_FIELDS})
 
 
@@ -428,7 +429,7 @@ def _first_sentence(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     cut = text[:limit]
-    kept = cut.rstrip() + "…"
+    kept = cut.rstrip(" .") + "…"  # no full stop before the ellipsis
     for sep in (". ", "; ", " — ", ", "):
         i = cut.rfind(sep)
         if i >= limit // 2:
@@ -436,8 +437,8 @@ def _first_sentence(text: str, limit: int) -> str:
             break
     if kept.count("`") % 2 and not text.count("`") % 2:
         # The cut falls inside a code span, and half a span names half an identifier:
-        # end before the span and the bracket around it.
-        kept = kept[: kept.rfind("`")].rstrip(",;:—-/([ ") + "…"
+        # end before the span, the bracket around it and a full stop before them.
+        kept = kept[: kept.rfind("`")].rstrip(".,;:—-/([ ") + "…"
     return kept
 
 
@@ -595,11 +596,17 @@ def plugin_plane(schema_profile: str | None) -> str:
     return next((p for p, name in PLUGIN_PLANE_PROFILES.items() if name == profile), "")
 
 
+# URL-only projection for a coding connection with a bound repository.
+CODE_GRAPH_PROFILE = "graph"
+
+
 def resolve_schema_profile(requested: str | None, configured: str | None) -> str:
     default = str(configured or DEFAULT_SCHEMA_PROFILE).lower()
     if default not in SCHEMA_PROFILES:
         default = DEFAULT_SCHEMA_PROFILE
     profile = str(requested or default).lower()
+    if profile == CODE_GRAPH_PROFILE:
+        return "compact"
     return profile if profile in (*SCHEMA_PROFILES, *PLUGIN_SCHEMA_PROFILES) else default
 
 

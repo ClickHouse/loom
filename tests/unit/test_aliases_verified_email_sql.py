@@ -16,7 +16,7 @@ import pytest
 from server.auth import aliases, sso_links
 from server.core import grant_cache
 from server.identity.store import grants
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, RecordedCH, ddl
 
 pytestmark = [
     pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed"),
@@ -492,9 +492,16 @@ async def test_the_verified_owner_is_the_accounts_handle_as_stored(
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
     for typed in ("Hana.Home@X.Example", "hana@corp.example"):
         assert await aliases.verified_owner(ORG, typed) == "Hana@Corp.Example"
+        assert await aliases.verified_handles(ORG, typed) == ["Hana@Corp.Example"]
     # A handle that is no email first, as canonical_subject picks.
     assert await aliases.verified_owner(ORG, "carol@corp.example") == "u-carol"
     assert await aliases.verified_owner(ORG, "bob@corp.example") is None  # unverified
+    # Both accounts that verified carol's address, which person.remove refuses.
+    assert await aliases.verified_handles(ORG, "carol@corp.example") == [
+        "a.carol@corp.example",
+        "u-carol",
+    ]
+    assert await aliases.verified_handles(ORG, "bob@corp.example") == []
 
 
 @pytest.mark.asyncio
@@ -515,6 +522,57 @@ async def test_an_accounts_handle_is_read_as_stored_whatever_its_email(
     assert await aliases.account_handle(ORG, "u-frank") is None  # deactivated
     assert await aliases.account_handle(ORG, "carol@corp.example") is None  # an email alone
     assert await aliases.account_handle(ORG, "nobody") is None
+
+
+@pytest.mark.asyncio
+async def test_the_handles_of_a_name_come_in_order_to_one_past_their_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the statement of `aliases.account_handles` answers a handle twice, a
+    deactivated account's or another org's, the handles in another order than their
+    sort order, or, past `WHOLE_TIE_ROWS`, other handles than the first in that order."""
+    client = _CH(
+        *SETUP,
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, active, created_at, updated_at) VALUES"
+        f" ('{ORG}', 'lee-1', 'lee', '', 'argon2-hash', 1, now(), now()),"
+        f" ('{ORG}', 'lee-2', 'Lee', '', 'argon2-hash', 1, now(), now()),"
+        # A second namespace of one handle, this one with an address.
+        f" ('{ORG}', 'lee-3', 'Lee', 'lee@x.example', 'argon2-hash', 1, now(), now()),"
+        f" ('{ORG}', 'lee-4', 'LEE', '', 'argon2-hash', 1, now(), now()),"
+        f" ('{ORG}', 'lee-5', 'lEE', '', 'argon2-hash', 0, now(), now()),"
+        " ('other', 'lee-6', 'lEe', '', 'argon2-hash', 1, now(), now())",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert await aliases.account_handles(ORG, "lee") == (["LEE", "Lee", "lee"], False)
+    monkeypatch.setattr(aliases, "WHOLE_TIE_ROWS", 2)
+    assert await aliases.account_handles(ORG, "LEE") == (["LEE", "Lee"], True)
+
+
+@pytest.mark.asyncio
+async def test_the_statement_lowers_a_capital_that_the_fold_in_python_may_keep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the statement of `aliases.account_handles` does not answer, for the name
+    U+019B `ee`, the stored handle U+A7DC `ee` after the name itself: `lowerUTF8` lowers
+    U+A7DC to U+019B, and `str.lower` of Python 3.12 keeps it. That row took a place of
+    the statement's bound, so the answer says the directory holds more beside the handle
+    the fold in Python keeps; a Python that lowers the code point cuts the handle as the
+    last in order, and answers the same."""
+    name, capital = "\u019bee", "\ua7dcee"
+    client = RecordedCH(
+        *SETUP,
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, active, created_at, updated_at) VALUES"
+        f" ('{ORG}', 'wide-1', '{name}', '', 'argon2-hash', 1, now(), now()),"
+        f" ('{ORG}', 'wide-2', '{capital}', '', 'argon2-hash', 1, now(), now())",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    monkeypatch.setattr(aliases, "WHOLE_TIE_ROWS", 1)
+    assert await aliases.account_handles(ORG, name) == ([name], True)
+    ((_, params, rows),) = client.answers
+    assert params == {"org": ORG, "low": name}
+    assert rows == [{"owner_email": name}, {"owner_email": capital}]
 
 
 @pytest.mark.asyncio
@@ -842,7 +900,8 @@ async def test_a_revoke_takes_the_rows_its_spellings_reach(
     ("subject", "roles"),
     [
         # Its personal namespace's row names no email; the account's verified one counts.
-        ("u-carol", ["platform_admin"]),
+        # The member role a sign-in carries stays beside it.
+        ("u-carol", ["writer", "platform_admin"]),
         # An unverified email keeps no role, whoever's address it is.
         ("mallory", ["writer"]),
         ("nobody", None),  # no account left: the refresh chain ends
@@ -1046,9 +1105,12 @@ async def test_only_a_verified_alias_is_a_spelling_of_its_person(
     reader = await reader_identity.resolve_reader(ORG, "dave", ch=client)
     assert reader is not None
     assert reader.emails == {"dave@corp.example", "dave@acme.example"}
+    # The proved alias's address names its person, as person.remove resolves it.
+    assert await aliases.verified_handles(ORG, "Dave@Acme.example", ch=client) == ["dave"]
     for address in ("d@acme.example", "old@acme.example"):
         assert await _named(client, address) == [address]
         assert await aliases.canonical_subject(ORG, address, ch=client) == address
+        assert await aliases.verified_handles(ORG, address, ch=client) == []
     # A grant is matched under the accounts' spellings alone, as the grant map reads them.
     assert await aliases.read_aliases(ORG, "dave", client) == ["dave", "dave@corp.example"]
     assert await aliases.read_aliases(ORG, "dave@acme.example", client) == ["dave@acme.example"]

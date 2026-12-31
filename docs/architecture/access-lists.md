@@ -221,19 +221,18 @@ dry run retains renews the read check before the answer is sent, not this filter
 
 A namespace administrator turns this off for one source with `discover_org_wide`
 (`knowledge.source.add`, `knowledge.source.update` sent alone, or
-`knowledge.source.worker_assign`, where a call that leaves it out keeps the held value).
-It is stored as a key of the source's options (`options_json`), in the history bytes of a
-source assigned to a worker, and only when on; a crawl source's selectors are read
-without it, so its approval's scope is unchanged. On a crawl source the call also needs
-`org_admin` or `platform_admin`, as every change of a crawl source does
-(`crawl_sources.require_operator`). On a source assigned to a worker, only the subject
-that assigned it changes it (`SOURCE_MANAGED_BY_REGISTRANT`), as every other change of the
-assignment. A source worker's own registration refuses it
-(`SOURCE_WORKER_OWNED`): its copies are its owner's. `knowledge.source.list` and
-`knowledge.source.inspect` answer each source's `discover_org_wide`, and the
-[governance journal](governance-journal.md) records turning it on as a widening and off
-as a restriction. The class holds no content, and the key is no row of its own, so
-erasure is unchanged.
+`knowledge.source.worker_assign`, where a call that leaves it out keeps the held value). It
+is stored as a key of the source's options (`options_json`), in the history bytes of a
+source assigned to a worker, and only when on; a crawl source's selectors are read without
+it, so its approval's scope is unchanged. On a crawl source the call also needs an org admin
+of the source's org, as every change of a crawl source does
+(`crawl_sources.require_operator`). On a source assigned to a worker, only the subject that
+assigned it changes it (`SOURCE_MANAGED_BY_REGISTRANT`), as every other change of the
+assignment. A source worker's own registration refuses it (`SOURCE_WORKER_OWNED`): its
+copies are its owner's. `knowledge.source.list` and `knowledge.source.inspect` answer each
+source's `discover_org_wide`, and the [governance journal](governance-journal.md) records
+turning it on as a widening and off as a restriction. The class holds no content, and the
+key is no row of its own, so erasure is unchanged.
 
 A links read finds by address only the items it starts from: the item `knowledge.get`
 served and, through `item_links_read.seed_refs`, the items it names, the item a search's
@@ -611,16 +610,18 @@ and `memory.list` picks one row of each key under an agent and session and count
 (`one_per_key`, `KEYS_COUNTED`). A `memory.delete` of a key by such a token, automatic or
 not, also removes the caller's own kept row of the key under the same agent and session,
 after both rows pass the lock, ownership and protection checks, so a store deletes what it
-reads back. A delete Loom makes in process, such as the forget step of
-`memory.set_from_messages`, reaches no kept row. That get and that delete look the kept
-row up alone (`get_by_key`'s `own_kept_only`), so a row of the user they name never hides
-it. The term adds only rows the caller wrote, filed under its own person, inside the label
-scope and the token's read scope, so it crosses no tenant or user boundary, and it stores
-nothing: a build without it reads and deletes such a row only under the person's user. A
-store at `"own"` or `true` against such a build neither reads such a save back under
-another user nor warns of it. During a rolling upgrade, a store's delete that such a build
-serves leaves the kept row, so the store reads the row back from a replica that runs the
-term until it deletes the key again.
+reads back. When the kept row's tombstone is refused once the user's row went (a protection
+placed since the check), or its record cannot be written, the delete answers a plain
+`BACKEND_UNAVAILABLE`, not the refusal, which says nothing changed. A delete Loom makes in
+process, such as the forget step of `memory.set_from_messages`, reaches no kept row. That
+get and that delete look the kept row up alone (`get_by_key`'s `own_kept_only`), so a row
+of the user they name never hides it. The term adds only rows the caller wrote, filed
+under its own person, inside the label scope and the token's read scope, so it crosses no
+tenant or user boundary, and it stores nothing: a build without it reads and deletes such
+a row only under the person's user. A store at `"own"` or `true` against such a build
+neither reads such a save back under another user nor warns of it. During a rolling
+upgrade, a store's delete that such a build serves leaves the kept row, so the store reads
+the row back from a replica that runs the term until it deletes the key again.
 
 A `memory.get`, `memory.list` or `memory.bulk_get`, of the present or of another time,
 that serves a row of a derived shadow written by another principal, whose label set
@@ -1012,15 +1013,12 @@ a sign-in of theirs, from what is stored, never from a token's claim:
   everyone's, there or on a collection above it; or the namespace is their personal one.
   On a restricted namespace only a grant held directly counts, never the one a service
   account reads through its creator;
-- else their org admin row in the org, for a namespace that is not restricted, a
-  repository or a shared collection;
-- else the deployment's platform admin list naming their login handle or a verified email,
-  for a namespace that is not restricted or is a configured repository.
+- else their org admin row in the org, for a namespace that is not restricted, a repository
+  or a shared collection.
 
-The platform admin list is the deployment's. A caller who is not a platform admin is told
-that it names a person's login handle only when the person has a verified email in the
-org: an address with no account in the org is answered as one with no admin role, so a
-namespace admin cannot test names against the list.
+The deployment's platform admin list gives no role in an org, so it admits nobody here. An
+operator's platform grants are the org's to list (`org.platform_grants`), not explained
+here.
 
 While restricted reads are switched off (`LOOM_RESTRICTED_SERVE=false`), a restricted
 namespace admits nobody. Two reads the gate allows are not counted, so the answer is
@@ -1049,10 +1047,9 @@ A mirror holds no stamp and no such withhold, so a mirrored copy is judged by it
 alone.
 
 A namespace admin explains the items of the namespace's shared sources, the ones no person
-owns; a platform admin explains any item, a person's connected source included. Which
-sources the caller may explain is decided from the registry before any document row is
-read, so an item of a personal source costs a namespace admin the same reads, and gets the
-same answer, as an item that does not exist: `item_not_found`.
+owns. Which sources the caller may explain is decided from the registry before any document
+row is read, so an item of a personal source costs a namespace admin the same reads, and
+gets the same answer, as an item that does not exist: `item_not_found`.
 
 Since the admin may name any address, an answer tells them some facts beyond the
 access decision:
@@ -1060,9 +1057,7 @@ access decision:
 - that the item exists, by any code but `item_not_found`;
 - whether the address ties to more than one account (`identity_ambiguous`) and, with a
   copy held, whether the person has a verified email (`no_verified_email`);
-- whether the person is an org admin or a platform admin, when no grant admits them
-  (`org_admin`, `platform_admin`), the second for a person with a verified email in the
-  org unless the caller is a platform admin;
+- whether the person is an org admin, when no grant admits them (`org_admin`);
 - whether a group a copy's list names holds the person (`listed_group`,
   `membership_stale`, `group_cap_exceeded`, `group_cap_unknown`), never which group;
 - whether reads withhold the item (`copy_withheld`), whoever the person is: its source's
@@ -1074,7 +1069,6 @@ access decision:
 | `item_not_found`                    | No such item in the namespace, or one the caller may not explain                                                                                                                                                                                                  |
 | `namespace_grant`                   | A grant gives the person viewer on the namespace, or it is their own                                                                                                                                                                                              |
 | `org_admin`                         | No grant, but the person is an org admin, who reads this namespace                                                                                                                                                                                                |
-| `platform_admin`                    | No grant, but the deployment names the person a platform admin, who reads it                                                                                                                                                                                      |
 | `no_namespace_grant`                | Neither a grant nor an admin role gives the person viewer on the namespace                                                                                                                                                                                        |
 | `not_a_person`                      | A bot, an agent or a group: only a list open to anyone admits it                                                                                                                                                                                                  |
 | `identity_ambiguous`                | The address ties to more than one account, so nothing is judged for it                                                                                                                                                                                            |

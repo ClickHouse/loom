@@ -44,7 +44,7 @@ class AdminRoutes:
         )
 
     async def bots_list(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/bots.list` (org_admin). The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), audience groups, redirect URIs, quota, the sources that map its identity labels (`reads_as`), its use over the last day (`use`) and whether it answered people it could not match to a Loom account over the last 30 days (`answers_unmapped`)."""
+        """`POST /v1/admin/bots.list` (org_admin or platform_admin). The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), audience groups, redirect URIs, quota, the sources that map its identity labels (`reads_as`), its use over the last day (`use`) and whether it answered people it could not match to a Loom account over the last 30 days (`answers_unmapped`)."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/bots.list", json=body or {}
         )
@@ -163,6 +163,18 @@ class AdminRoutes:
             "POST", "/v1/admin/content_embedding.set", json=body or {}
         )
 
+    async def credentials_list(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/credentials.list` (platform_admin). `credentials.list` of the deployment (`scope` deployment), for a platform admin: the deployment's own credentials, never an org's, which its org admins list with the op."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/credentials.list", json=body or {}
+        )
+
+    async def embedding_endpoint_set(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/embedding_endpoint.set` (platform_admin). An org's embedding route as the operator changes it: admit a host for the org (a private one with the address ranges approved for it), hold the route or lift the hold, or clear it, so its calls go to the deployment's embedding provider."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/embedding_endpoint.set", json=body or {}
+        )
+
     async def events_tail(self, body: dict[str, Any] | None = None) -> Any:
         """`POST /v1/admin/events.tail` (platform_admin). Recent rows from `loom.agent_events` for live debugging, of the orgs and namespaces the caller may read."""
         return await self._agent.transport.request_json(
@@ -173,6 +185,12 @@ class AdminRoutes:
         """`POST /v1/admin/fleet.cost` (platform_admin). Top-N tenants by attributed cost over a window, over the orgs the caller may read and, grouped by namespace or agent, the namespaces the caller may read."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/fleet.cost", json=body or {}
+        )
+
+    async def model_calls_set(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/model_calls.set` (platform_admin). `org.set_model_calls` as the operator sends it, a cost and abuse switch: a platform admin also locks or unlocks the setting (`locked`), and switches a locked org back on."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/model_calls.set", json=body or {}
         )
 
     async def model_configuration_status(self, params: dict[str, Any] | None = None) -> Any:
@@ -238,7 +256,7 @@ class AdminRoutes:
         )
 
     async def revoke_subject(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/revoke_subject` (platform_admin). Revoke every token and sign-in session of a subject in `org`, for good, and list the tokens it made there revoked (see `loom revoke-token --subject`)."""
+        """`POST /v1/admin/revoke_subject` (org_admin or platform_admin). Revoke every token and sign-in session of a subject in `org`, for good, and list the tokens it made there revoked (see `loom revoke-token --subject`)."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/revoke_subject", json=body or {}
         )
@@ -331,6 +349,12 @@ class AdminRoutes:
         """`POST /v1/admin/token.mint` (org_admin). Mint a Loom JWT."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/token.mint", json=body or {}
+        )
+
+    async def vector_search_report(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/vector_search.report` (platform_admin). `knowledge.vector_search_report` of every org, or of the one `org` names, for a platform admin: the orgs that refuse the subject the token acts for are left out, and each restricted namespace the caller cannot read, as `fleet.cost` leaves them out."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/vector_search.report", json=body or {}
         )
 
     async def workers_status(self, params: dict[str, Any] | None = None) -> Any:

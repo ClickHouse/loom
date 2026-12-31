@@ -144,6 +144,7 @@ def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(memory_repo, "get_many_by_keys", heads)
     monkeypatch.setattr(disputes, "naive_utc_now", lambda: NOW)
     monkeypatch.setattr(guidance, "guidance_heads", guidance_heads)
+    monkeypatch.setattr(guidance, "judged_heads", guidance_heads)
     degradations.begin()
     return state
 
@@ -1536,7 +1537,7 @@ class _StackCH:
         self.pinned, self.recent = pinned, recent
 
     async def query_all(self, sql: str, **_: Any) -> list[dict[str, Any]]:
-        if sql == usage_counters.TOTALS_BY_ID:
+        if sql == usage_counters.TOTALS_BY_NAME:
             return []
         return [dict(r) for r in (self.pinned if "pinned = 1" in sql else self.recent)]
 

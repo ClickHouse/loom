@@ -1871,7 +1871,7 @@ def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
         "--sender-exclusion",
         action="append",
         default=None,
-        metavar="ADDRESS_OR_@DOMAIN",
+        metavar="EMAIL_OR_@DOMAIN",
         help="A sender whose messages are left out, an address or an @domain; repeatable. "
         "The exclusions given replace the stored list",
     )
@@ -3311,7 +3311,7 @@ def _print_presentable(out: dict[str, Any]) -> None:
 
 
 # What an admin below platform admin is told of a source whose every item is private.
-PRIVATE_ONLY = "platform admins only: every item of the source is private"
+PRIVATE_ONLY = "not shown: every item of the source is private"
 
 
 def unread_counts(unread: dict[str, Any]) -> str:
@@ -4907,9 +4907,9 @@ def _card_lines(body: Mapping[str, Any], out: Mapping[str, Any]) -> list[str]:
         lines += _lifecycle_lines([{"name": out.get("name") or body["name"], "card": card}])
         if "lifecycle" in card and not card["lifecycle"]:
             lines.append("archived: no")
-    stored = card.get("item_tags") or {}
-    for key in body.get("item_tags") or {}:
-        lines.append(f"item tags now: {key}={','.join(stored.get(key) or []) or 'none'}")
+    if (stored := card.get("item_tags")) is not None:  # null on an answer narrowed to an audience
+        for key in body.get("item_tags") or {}:
+            lines.append(f"item tags now: {key}={','.join(stored.get(key) or []) or 'none'}")
     return lines
 
 

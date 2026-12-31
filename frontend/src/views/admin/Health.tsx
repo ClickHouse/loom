@@ -189,6 +189,7 @@ function RetirementCounts({ w }: { w: WorkerRow }) {
   // never narrow a source.
   const kept = last?.narrowed_for_a_person ?? 0;
   const unasked = last?.narrowed_unasked ?? 0;
+  const unrecorded = last?.narrowed_unrecorded ?? 0;
   return (
     <>
       {last && (
@@ -201,6 +202,12 @@ function RetirementCounts({ w }: { w: WorkerRow }) {
         <span className="block mt-0.5">
           Last pass, narrowed sources: {kept} kept {kept === 1 ? "decision" : "decisions"} left for a person, {unasked}{" "}
           {unasked === 1 ? "document" : "documents"} left unasked to be mined again
+        </span>
+      )}
+      {unrecorded > 0 && (
+        <span className="block mt-0.5">
+          Last pass, narrowed sources: {unrecorded} kept {unrecorded === 1 ? "decision" : "decisions"} waiting for a
+          record at {unrecorded === 1 ? "its" : "their"} copy's key in the mirror
         </span>
       )}
       {reading && (
@@ -290,10 +297,10 @@ export function Health() {
   const whoami = useStore((s) => s.whoami);
   const seesWorkers = hasPlatformAdminClaim(whoami);
   const seesOrg = hasOrgAdminClaim(whoami);
-  // Sources lists every source of the org for an org or platform admin, and those of the
+  // Sources lists every source of the org for an org admin, and those of the
   // namespaces they administer for a namespace admin; it is hidden from anyone else.
   const mine = useStore((s) => s.myNamespaces);
-  const seesSources = seesOrg || seesWorkers || administered(whoami, mine, identity.org).length > 0;
+  const seesSources = seesOrg || administered(whoami, mine, identity.org).length > 0;
   // The namespace's section reads memory.health (VIEWER); every repair is ADMIN, as
   // memory.sweep_expired is, and none reads on open. Both are this namespace's, so they stay
   // for every role: a role that cannot read or repair sees the section with what it needs,

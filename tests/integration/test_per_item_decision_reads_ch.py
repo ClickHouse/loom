@@ -45,6 +45,7 @@ from tests.integration._item_decisions import (  # noqa: F401 — fixture reuse
     served,
     store_parts,
     unmined,
+    warmed,
 )
 from tests.integration._per_item_entry import per_item_entry
 from tests.integration.per_item_world import ENG
@@ -96,7 +97,8 @@ async def test_a_listed_reader_reads_its_per_item_decision_and_its_history_by_ke
         unknown = {**asked, "memory_key": key[:-4] + "ffff"}
         for op in ("memory.get", "memory.history"):
             for call in (items.send, items.rpc):
-                got, nobody = await call(who, op, refused), await call(who, op, unknown)
+                got = await warmed(call, who, op, refused)
+                nobody = await warmed(call, who, op, unknown)
                 shown = (who, op, call.__name__)
                 assert masked(got, key) == masked(nobody, unknown["memory_key"]), shown
                 assert store_parts(got) == store_parts(nobody), shown
@@ -143,8 +145,8 @@ async def test_a_list_folds_in_each_reader_s_own_decision_and_counts_none_for_ot
     assert _per_item_keys(after) == [], after
     assert _per_item_keys(await items.call("r", "memory.list", folding)) == []
     for call in (items.send, items.rpc):
-        matched = await call("r", "memory.list", {**folding, "prefix": "decision:"})
-        unmatched = await call("r", "memory.list", {**folding, "prefix": "nothing/"})
+        matched = await warmed(call, "r", "memory.list", {**folding, "prefix": "decision:"})
+        unmatched = await warmed(call, "r", "memory.list", {**folding, "prefix": "nothing/"})
         assert masked(matched) == masked(unmatched), call.__name__
         assert store_parts(matched) == store_parts(unmatched), call.__name__
     counted = {
@@ -176,8 +178,8 @@ async def test_a_full_read_of_refused_decisions_leaves_a_list_as_without_them(
         "limit": 1,
     }
     for call in (items.send, items.rpc):
-        matched = await call("r", "memory.list", {**folding, "prefix": "decision:"})
-        unmatched = await call("r", "memory.list", {**folding, "prefix": "nothing/"})
+        matched = await warmed(call, "r", "memory.list", {**folding, "prefix": "decision:"})
+        unmatched = await warmed(call, "r", "memory.list", {**folding, "prefix": "nothing/"})
         assert masked(matched) == masked(unmatched), call.__name__
         assert store_parts(matched) == store_parts(unmatched), call.__name__
     seen: list[str] = []
@@ -194,8 +196,20 @@ async def test_a_full_read_of_refused_decisions_leaves_a_list_as_without_them(
 
 async def test_audit_filters_that_exclude_sensitive_reads_keep_database_counts(
     items: ItemDecisions,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The resolver, document and term queries cannot match a sensitive read."""
+    """A filter that cannot match a sensitive read keeps the count of a public query."""
+    from server.insights.app import audit
+
+    gate = audit.gate_row
+
+    async def counted_gate(op_name: str) -> None:
+        await gate(op_name)
+        # Page reads are private. Count one statement outside the scan even on a
+        # warm cache, so an absent count means the request withheld it.
+        await audit.get_client().query_one("SELECT 1")
+
+    monkeypatch.setattr(audit, "gate_row", counted_gate)
     for who, filters in (
         ("r", {"event_type": "memory.set"}),
         ("r", {"resolver_memory_ids": ["missing"]}),
@@ -204,6 +218,9 @@ async def test_audit_filters_that_exclude_sensitive_reads_keep_database_counts(
     ):
         page = await items.send(who, "audit.list", {"namespace": ENG, **filters})
         assert page.status_code == 200 and store_parts(page), filters
+    for private in ({}, {"event_type": "memory.sensitive_read"}):
+        page = await items.send("r", "audit.list", {"namespace": ENG, **private})
+        assert page.status_code == 200 and not store_parts(page), private
 
 
 async def test_the_audit_rows_of_a_sensitive_per_item_read_are_listed_to_its_readers_alone(

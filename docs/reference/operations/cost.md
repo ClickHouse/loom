@@ -56,7 +56,7 @@ This namespace's daily upstream spend against its cap.
 | --- | --- | --- |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `user_id` | `str \| None` | The selected logical end user, or None for namespace and org totals. |
-| `spent_24h_usd` | `float \| None` | Upstream spend in USD over the current hour and the 24 before it (org-wide: the last 24 hours); user mode returns null unless the caller is a platform admin without namespace-role restrictions. |
+| `spent_24h_usd` | `float \| None` | Upstream spend in USD over the current hour and the 24 before it (org-wide: the last 24 hours); user mode returns null unless the caller is an org admin of the org. |
 | `cap_usd` | `float` | Effective namespace or named-user cap: namespace override, else server default. 0.0 means uncapped; org-wide rollups are always uncapped. |
 | `cap_source` | `Literal['namespace', 'global', 'namespace_user', 'global_user', 'uncapped', 'org']` | `namespace` / `global` for namespace caps, `namespace_user` / `global_user` for user caps, `uncapped` when disabled, or `org` for an org-wide rollup. |
 | `over_cap` | `bool` | True when real spend reaches the selected cap, even if withheld; false org-wide. |
@@ -134,6 +134,6 @@ Cost rollup over a date window.
 | `total_compute_cpu_s` | `float \| None` | The scope's ClickHouse CPU seconds, each call counted once whatever the grouping (null when `compute` was not read). |
 | `total_estimated_cost_usd` | `float \| None` | The totals' cost at the deployment's unit prices; null when no measure read has a price. |
 | `estimated` | `bool` | True when a measure read has a unit price: every `estimated_cost_usd` is an estimate at those prices. |
-| `compute_from` | `date \| None` | The first day of the window the query log holds on every replica; compute before it is not counted. |
+| `compute_from` | `date \| None` | The first day whose compute is counted: the first day of the window the query log holds on every replica, and for a caller who is not an org admin no day before the org's ledger retention allows. |
 
 <!-- prettier-ignore-end -->

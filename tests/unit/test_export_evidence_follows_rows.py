@@ -27,7 +27,7 @@ import pytest
 import server.memory.store as memory_repo
 from server.core import ch_params, label_scope, request_work
 from server.core.errors import AuthInsufficientError, BackendUnavailableError
-from server.identity.domain.read_scope import ReadFilters, read_filters_bound
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, read_filters_bound
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
 from server.memory.app import chunk_links, evidence_transfer, filled_pages, link_ends
 from server.memory.app.link_ends import Ends
@@ -384,7 +384,7 @@ async def test_the_sessions_a_page_of_links_names_are_bound_a_form_field_at_a_ti
     monkeypatch.setattr(link_ends, "get_client", lambda: _CH())
     keys = [f"summary:{s}" for s in sessions]
     # No session has a digest: every link to one is left out.
-    assert await link_ends.withheld_digests("o", "team", keys) == set(keys)
+    assert await link_ends.withheld_digests("o", "team", keys, scope=WHOLE_NAMESPACE) == set(keys)
     [(sql, params)] = asked
     bound = {name: part for name, part in params.items() if name.startswith("sessions")}
     assert len(bound) > 1 and all(ch_params.fits(part) for part in bound.values())
@@ -404,7 +404,8 @@ async def test_a_link_page_notes_each_link_and_the_rows_read_at_its_ends(
         "theirs": [_row("theirs", "team~derived", label_set_id=8)],
     }
 
-    async def judged(_org: str, _ns: str, keys: Any) -> Ends:
+    async def judged(_org: str, _ns: str, keys: Any, *, scope: ReadFilters) -> Ends:
+        assert scope == WHOLE_NAMESPACE
         return Ends({"secret"} & set(keys), {k: v for k, v in read.items() if k in keys})
 
     stored = [_edge("mine", "anchor"), _edge("theirs", "secret")]
@@ -428,6 +429,7 @@ async def test_a_link_page_notes_each_link_and_the_rows_read_at_its_ends(
 
 def _chunk(index: int, content: str, parent: str = "", user: str = "-") -> dict[str, Any]:
     return {
+        "namespace": "team",
         "session_id": "s",
         "import_user_id": "",
         "chunk_index": index,
@@ -457,17 +459,20 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             assert "loom.memory_chunks" in sql
+            # The chunks the caller admits at the page's positions (`_links_of`).
+            if "AS sha" in sql:
+                return []
             # Every chunk is of session `s`: the cursor's index alone places a page.
             after = params.get("c_idx", -1)
             return [c for c in stored if c["chunk_index"] > after][: params["lim"]]
 
-    async def links(_ch: Any, **_k: Any) -> dict[tuple[str, int, str, str], list[str]]:
+    async def links(_ch: Any, **_k: Any) -> dict[tuple[str, str, int, str, str], list[str]]:
         found = {
-            ("s", 0, "", ""): ["k", "gone"],
-            ("s", 1, "", ""): ["vault"],
-            ("s", 4, "", ""): ["prefs"],
+            ("team", "s", 0, "", ""): ["k", "gone"],
+            ("team", "s", 1, "", ""): ["vault"],
+            ("team", "s", 4, "", ""): ["prefs"],
         }
-        return {("s", i, "", ""): found.get(("s", i, "", ""), []) for i in range(6)}
+        return {("team", "s", i, "", ""): found.get(("team", "s", i, "", ""), []) for i in range(6)}
 
     async def marks(_org: str, _ns: str, keys: Any, **_k: Any) -> memory_repo.EvidenceMarks:
         # `vault`, a row the caller does not read, had a high version.
@@ -511,6 +516,7 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
         1,
         "",
         "",
+        0,
     )
     rest = await evidence_transfer.handle_memory_export_evidence(
         MemoryExportEvidenceInput(
@@ -563,10 +569,13 @@ async def test_a_chunk_page_notes_each_chunk_it_serves_with_its_label_columns(
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            # The chunks the caller admits at the page's positions (`_links_of`).
+            if "AS sha" in sql:
+                return []
             assert "namespace, label_set_id, reach_removed" in sql
             return stored[: params["lim"]]
 
-    async def links(_ch: Any, **_k: Any) -> dict[tuple[str, int, str, str], list[str]]:
+    async def links(_ch: Any, **_k: Any) -> dict[tuple[str, str, int, str, str], list[str]]:
         return {}
 
     async def marks(_org: str, _ns: str, keys: Any, **_k: Any) -> memory_repo.EvidenceMarks:

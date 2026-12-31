@@ -434,8 +434,9 @@ docker exec loom-workers loom code stats --org acme --namespace code-myrepo
 ```
 
 `code backfill` is resumable. `--phase index` parses, chunks and derives
-symbols and edges; `--phase embed` fills pending vectors; `--embed` does both
-in one run. It refuses to embed with the fake embedder unless you pass
+symbols and edges; `--phase embed` fills pending vectors. A full `--embed` does
+both in one run and the repository is searchable when the index phase ends;
+a repair embeds inline. It refuses to embed with the fake embedder unless you pass
 `--allow-fake-embedder` (development only), and exits 2 before indexing when the
 embedding provider refuses the credentials. `--org` and `--namespace` default
 to `LOOM_CODE_ORG` and `LOOM_CODE_NAMESPACE`. The full procedure, the compiler
@@ -1183,10 +1184,10 @@ python scripts/codegen/docs_reference.py
 | `loom sql-access revoke` | Take the user's scope away, then drop the user. | `--user` |
 | `loom sql-access list` | Every granted scope row, by SQL user, with its views. |  |
 | `loom instance` | Move orgs between deployments: export a bundle on the source, import it on the target by a reviewed plan. |  |
-| `loom instance export` | Write the selected orgs' namespaces, accounts, grants, memories and documents into a new bundle directory. | `--org`, `--namespace`, `--out`, `--with-memory-history` |
-| `loom instance import` | Plan a bundle's import against this deployment and print it; with --apply and the plan's digest, write it. | `--bundle`, `--map`, `--expect-plan`, `--apply`, `--dry-run` |
-| `loom instance merge` | Bring another installation's orgs here in one command: fetch its bundle, plan the import, and with --apply and the plan's digest write it. | `--from-lite`, `--from-env`, `--from`, `--from-bundle`, `--from-token-file`, `--org`, `--namespace`, `--with-memory-history`, `--map`, `--work`, `--expect-plan`, `--apply`, `--dry-run` |
-| `loom instance absorb` | Bring every row of another deployment's orgs here, history included: copy while it serves (--live), then a last pass with it stopped lands its accounts and fences it. | `--from-clickhouse`, `--from-postgres`, `--org`, `--as-org`, `--source-secret-file`, `--live`, `--abandon`, `--apply`, `--dry-run` |
+| `loom instance export` | Write the selected orgs' namespaces, accounts, grants, memories and documents into a new bundle directory. | `--org`, `--namespace`, `--out`, `--with-memory-history`, `--with-activity`, `--with-mirrored-turns`, `--wait-for-erasures` |
+| `loom instance import` | Plan a bundle's import against this deployment and print it; with --apply and the plan's digest, write it. | `--bundle`, `--map`, `--expect-plan`, `--defer-wider-access`, `--apply`, `--dry-run` |
+| `loom instance merge` | Bring another installation's orgs here in one command: fetch its bundle, plan the import, and with --apply and the plan's digest write it. | `--from-lite`, `--from-env`, `--from`, `--from-bundle`, `--from-token-file`, `--org`, `--namespace`, `--with-memory-history`, `--with-activity`, `--with-mirrored-turns`, `--wait-for-erasures`, `--defer-wider-access`, `--map`, `--work`, `--expect-plan`, `--apply`, `--dry-run` |
+| `loom instance absorb` | Bring every row of another deployment's orgs here, history included: copy while it serves (--live), then a last pass with it stopped lands its accounts and fences it. | `--from-clickhouse`, `--from-postgres`, `--org`, `--as-org`, `--wait-for-erasures`, `--person-addresses-file`, `--source-secret-file`, `--live`, `--abandon`, `--apply`, `--dry-run` |
 | `loom workers` | The background workers of a running server. |  |
 | `loom workers status` | Print each worker's state, its last pass and what the pass counted, and under the retirement of source copies its reading over 28 days (GET /v1/admin/workers.status; platform administrator). | `--worker`, `--failing`, `--json`, `--server`, `--token`, `--profile` |
 | `loom org` | An org's first admin and its deletion, on this cell or deployment. |  |
@@ -1250,6 +1251,10 @@ python scripts/codegen/docs_reference.py
 | `loom backup restore` | With every server and worker stopped, restore one path per group, all of one migration head, into a fresh database of the source's name: migrate it to that head, restore the groups' tables, print the… | `--from`, `--apply`, `--dry-run` |
 | `loom content` | Operate the content shards of a deployment under the Postgres authority. |  |
 | `loom content restore` | Restore content shard --shard from its backup and the batch logs written since: whole into a new shard, or with --org that org's namespaces in place while the shard's other orgs keep serving. | `--shard`, `--org`, `--backup`, `--warehouse`, `--database`, `--writer`, `--search`, `--cloud-service`, `--apply`, `--dry-run` |
+| `loom content move` | Move content namespace --namespace to shard --to while it serves: its rows copied to the target, its writers stopped for the last copy and its checks, its reads and writes pointed at the target, and… | `--namespace`, `--to`, `--backup`, `--apply`, `--dry-run` |
+| `loom content shard` | Register content shards. |  |
+| `loom content shard add` | Register content shard --database of warehouse --warehouse: pooled, or with --dedicated the shard of one org, which takes that org's new namespaces and no other org's. | `--warehouse`, `--database`, `--dedicated`, `--org`, `--target-bytes`, `--writer`, `--search`, `--cloud-service`, `--apply`, `--dry-run` |
+| `loom content status` | Print each content shard's load as placement reads it (stored bytes against its target, bytes written and search CPU of its newest metered hour), each org whose chunks pass a tenth of a shard's while… |  |
 | `loom restore-drill` | Time a restore of production's native backups on a drill deployment against the recovery time of its capacity class, and record the result on production. |  |
 | `loom restore-drill run` | On a drill deployment (its own empty ClickHouse and Keeper paths, LOOM_CH_DATABASE equal to production's, every worker off): restore every group, reconcile with the governance journal read only… | `--capacity-class`, `--from`, `--report` |
 | `loom restore-drill record` | On production: record a drill report as the deployment's newest restore drill in loom.backup_points, which loom doctor and LoomRestoreDrillFailed read. | `--report` |

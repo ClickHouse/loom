@@ -6,9 +6,9 @@ A per-item decision is orphaned when its active record names a scope and no gove
 The predicate reads the mirror's decision records and heads, and of the lineage edges only
 the orphaned purge's mark: a key whose edge carries it is left out, so a purged set leaves
 the count at once. No edge address or source is read, so a decision whose source was
-removed, or one a narrowing moved into the mirror, is orphaned by the same test. Under the
-Postgres memory authority the statements read ClickHouse's copy of the records and heads,
-as the decision cascade does."""
+removed, or one a narrowing moved or copied into the mirror, is orphaned by the same test.
+Under the Postgres memory authority the statements read ClickHouse's copy of the records
+and heads, as the decision cascade does."""
 
 from __future__ import annotations
 
