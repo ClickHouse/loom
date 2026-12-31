@@ -31,13 +31,35 @@ async def drop_database(c: ch.ContentShardClient, database: str) -> None:
     await c.execute(f"/* content:org_delete_drop */ DROP DATABASE IF EXISTS {database} SYNC")
 
 
-async def drop_cache(c: ch.ContentShardClient) -> None:
+async def drop_cache(c: ch.ContentShardClient, wait_s: float) -> None:
     """Drop the whole filesystem cache of the service behind `c`, on every replica of
     `ch_cluster`, or of the connected server alone with none set. A service that does not
-    know the cluster fails: an erasure does not fall back to one replica."""
+    know the cluster fails: an erasure does not fall back to one replica. On a cluster the
+    drop waits for every replica at most the shorter of `wait_s` and three seconds less than
+    the client's own cut for a DDL statement (`ch.client_cut_s`), and at least a second: one
+    that has not finished by then fails it, and the drop stays queued for that replica."""
+    sql = "/* content:org_delete_cache_drop */ SYSTEM DROP FILESYSTEM CACHE"
     cluster = settings.ch_cluster
-    on = f" ON CLUSTER {quote_identifier(cluster)}" if cluster else ""
-    await c.execute(f"/* content:org_delete_cache_drop */ SYSTEM DROP FILESYSTEM CACHE{on}")
+    if not cluster:
+        await c.execute(sql)
+        return
+    # The client's own cut names no replica, so the DDL bound and its margin end before it.
+    seconds = max(1, int(min(wait_s, ch.client_cut_s("ddl") - 3)))
+    await c.execute(
+        f"{sql} ON CLUSTER {quote_identifier(cluster)}",
+        settings={
+            # 'none' throws as 'throw' does, whatever a profile says, but sends no status
+            # rows first: a timeout after them comes mid-body over HTTP, which the client
+            # takes for a dropped connection and sends the drop again.
+            "distributed_ddl_output_mode": "none",
+            "distributed_ddl_task_timeout": seconds,
+            # The DDL wait checks its bound between polls up to a second apart, and counts
+            # it only from when Keeper queued the task, so three seconds past it lets the
+            # error that names the replicas that did not finish fire first, not a bare
+            # execution timeout.
+            "max_execution_time": seconds + 3,
+        },
+    )
 
 
 async def cached_bytes(c: ch.ContentShardClient) -> tuple[int, int]:

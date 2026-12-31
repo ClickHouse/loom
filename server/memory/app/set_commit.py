@@ -10,7 +10,7 @@ import functools
 import json
 import logging
 import math
-from collections.abc import Awaitable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
@@ -92,7 +92,9 @@ from server.memory.store.pg_memory import (
     MEMORY_ROW,
     SEARCH_DOC,
     Admission,
+    AdmissionContendedError,
     AdmissionMoved,
+    HeadMoved,
     PeerErased,
     heads_unchanged,
     write_recheck,
@@ -554,8 +556,9 @@ async def commit_set_rows(
     moved, the commits in between are added to the verdict's peer rows and
     VerdictStale sends the write back to its verdict. What the head recheck holds the
     write to: `pg_memory.write_recheck`, and the key under the other name than the row's
-    too (`_other_name_guard`)."""
-    compare = bool(w.input.if_match_sha256)
+    too (`_other_name_guard`); a write held to the version it read
+    (`MemorySetInput.held_to_read`), to the very heads it read."""
+    compare = w.input.held_to_read
     held = write_recheck(w.head, rows[0], compare=compare, restates=w.restated)
     guard = _other_name_guard(w)
     beside = {
@@ -653,13 +656,16 @@ async def _lift_before_insert(w: _SetWrite, ch: Any) -> None:
     """Move the row's version just above a delete of the key, or a copy of the row it
     replaces, that committed while it was in flight (`write_fence`); the embedding row is
     built from it afterwards. A write with `if_match_sha256` checked the row the delete
-    removed, so it is refused."""
+    removed, so it is refused. A revision's write (`MemorySetInput._revises`) checked the
+    row of the target, which a delete under the shadow name leaves, and is held to the
+    heads it read under both names by the fence (`_insert_version`), so it is lifted as a
+    write without the precondition is."""
     await lift_before_insert(
         w.input.org,
         w.stored_in,
         [w.memory_row],
         [],
-        conditional=bool(w.input.if_match_sha256),
+        conditional=bool(w.input.if_match_sha256) and w.input._revises is None,
         read=_read(w),
         ch=ch,
     )
@@ -932,6 +938,38 @@ def _read_heads(w: _SetWrite) -> dict[IdentityKey, MemoryRow | None]:
     return heads
 
 
+async def _insert_version(
+    w: _SetWrite,
+    ch: Any,
+    *,
+    on_inserted: Callable[[], None],
+    on_send: Callable[[], None] | None = None,
+) -> None:
+    """The write's version row on ClickHouse, over the heads it read (`_read_heads`): a
+    blacklist sweep's deletion since starts it over (HeadMoved). A revision memory.set
+    writes for memory.update or memory.update_by_id (`MemorySetInput._revises`) is held to
+    those very heads inside the fence (`expected_heads`), as the revision is in place: a
+    write or a delete under either name since its read, which need not wait on the key's
+    lock, starts it over too, with nothing stored, and its read refuses it when the version
+    it revises moved (`write._refuse_moved_revision`), as under Postgres."""
+    heads = _read_heads(w)
+    revises = w.input._revises is not None
+    try:
+        await insert_memory_versions(
+            [w.memory_row],
+            ch=ch,
+            expected_heads=heads if revises else None,
+            read_heads=heads,
+            starts_over=True,
+            on_send=on_send,
+            on_inserted=on_inserted,
+        )
+    except AdmissionContendedError:
+        if not revises:
+            raise
+        raise HeadMoved() from None
+
+
 async def _land_plain_clickhouse(
     w: _SetWrite, ch: Any, *, high: bool, verdict: str = "", stub: dict[str, Any] | None = None
 ) -> int:
@@ -966,14 +1004,7 @@ async def _land_plain_clickhouse(
     try:
         try:
             with traced("ch.insert.memory", table="loom.memory"):
-                await insert_memory_versions(
-                    [memory_row],
-                    ch=ch,
-                    read_heads=_read_heads(w),
-                    starts_over=True,
-                    on_send=mark_sent,
-                    on_inserted=mark_inserted,
-                )
+                await _insert_version(w, ch, on_send=mark_sent, on_inserted=mark_inserted)
             if stub:
                 await _insert_stub(stub, ch)
         finally:
@@ -1244,6 +1275,11 @@ async def conflict_check(
         person_attested=_attested(w),
         source_trace=str(w.memory_row.get("source_trace") or ""),
     )
+    if input._revises is not None and conflict_result.verdict == "merge":
+        # A revision addressed its row: it is stored as the other row's duplicate, unless
+        # it keeps the text of a row a person stands behind, as a revision in place is.
+        found = conflict_result.existing_memory_id
+        conflict_result = replace(conflict_result, verdict="duplicate", duplicate_of_id=found)
     if w.held and conflict_result.verdict != "merge":  # a merge leaves the row as it is
         conflict_result = protection.undemoted(conflict_result, w.existing)
     if w.stored_apart:
@@ -1598,13 +1634,7 @@ async def _insert_row_and_vector(w: _SetWrite, ch: Any, embedding_row: dict[str,
 
     async def _insert_memory() -> None:
         with traced("ch.insert.memory", table="loom.memory"):
-            await insert_memory_versions(
-                [memory_row],
-                ch=ch,
-                read_heads=_read_heads(w),
-                starts_over=True,
-                on_inserted=mark_inserted,
-            )
+            await _insert_version(w, ch, on_inserted=mark_inserted)
 
     async def _insert_embedding() -> None:
         with traced(

@@ -220,6 +220,25 @@ async def test_the_newest_version_of_an_id_is_judged_in_the_having(
         assert NAMES in grouped.split("PREWHERE", 1)[1]
 
 
+async def test_the_statuses_pick_one_entry_an_id_after_the_label_test(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when the statuses read keeps an entry a name for an id the namespace and its
+    derived shadow both hold, or picks the one before the label test, where an entry the
+    scope leaves out would hide the other name's. The pick: an undeleted one, then the
+    newer, then the namespace's own."""
+    ch = RecordingCH(strict=False)
+    await memory_reads.statuses_by_ids(ORG, NS, [MID], scope=WHOLE_NAMESPACE, ch=ch)
+    (statement,) = ch.calls
+    having = " ".join(statement.sql.split()).split(" HAVING ", 1)[1]
+    tested, _, picked = having.partition(" ORDER BY ")
+    assert TESTS in tested
+    assert picked == (
+        "deleted, max(version) DESC, namespace LIMIT 1 BY memory_id"
+        " SETTINGS select_sequential_consistency = 1"
+    )
+
+
 async def test_heads_read_by_id_leave_out_what_the_scope_hides(
     hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

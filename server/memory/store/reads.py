@@ -473,7 +473,11 @@ async def live_heads_of_key(
 # Each id's newest version, without FINAL: memory_id is found by its bloom-filter skip
 # index, which FINAL re-expands to every granule of the key range. The namespace names
 # (`/*key*/`) prune before the versions are resolved; the label condition (`/*label*/`)
-# is tested after, on the newest version's label columns while it reads them.
+# is tested after, on the newest version's label columns while it reads them. Of the
+# entries the condition keeps for an id the namespace and its derived shadow both hold,
+# one answers, picked as a read by id that serves no deleted row picks between the two
+# names' rows (`_row_by_id`): an undeleted one, then the newer, then the namespace's
+# own, whose name sorts first.
 _STATUSES_SQL = """
         SELECT toString(memory_id) AS id,
                argMax(status, version) AS status,
@@ -487,6 +491,8 @@ _STATUSES_SQL = """
         WHERE memory_id IN {ids:Array(UUID)}/*scope*/
         GROUP BY namespace, memory_id
         HAVING /*label*/
+        ORDER BY deleted, max(version) DESC, namespace
+        LIMIT 1 BY memory_id
         SETTINGS select_sequential_consistency = 1
         """
 
@@ -507,11 +513,14 @@ async def statuses_by_ids(
     org: str, namespace: str, ids: list[str], *, scope: ReadFilters, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """[{memory_id, status, superseded_by, expired}] for the ids among `ids` the namespace
-    holds inside `scope`, read strongly; a tombstoned row's status is `deleted`, a row past
-    its expiry the sweep has not reached is `expired`, and an id whose newest version the
-    request's label scope leaves out is absent. An id whose row a write of the same key
-    replaced under another id (two first writes of a key racing each mint one) drops out
-    once the table's parts merge, as a read by id answers found=false."""
+    holds inside `scope`, one entry an id, read strongly; a tombstoned row's status is
+    `deleted`, a row past its expiry the sweep has not reached is `expired`, and an id
+    whose newest version the request's label scope leaves out is absent. An id the
+    namespace and its derived shadow both hold answers with the row a read by id that
+    serves no deleted row picks between the two names: an undeleted one, then the newer,
+    at one version the namespace's own. An id whose row a write of the same key replaced
+    under another id (two first writes of a key racing each mint one) drops out once the
+    table's parts merge, as a read by id answers found=false."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
     label = await label_scope.scope(org, [namespace])
@@ -4612,14 +4621,18 @@ async def live_revisions(
     'size', or '' for a row that is hashed. A citation must match
     the live head a read by key selects within both scopes, including a row in a
     readable shadow. Its id, version and redaction state must still agree.
-    An id-only request cites the newest visible key for each id. Review excludes
+    An id-only request cites the newest visible key for each id, and `ambiguous_id` says
+    whether the id is visible at several keys. Review excludes
     expired rows before choosing the head. Findings can cite them.
     With `noted`, note the served head's label for an audit that names this key. The rows
-    are read under `revision_scope` on loom.memory."""
+    are read under `revision_scope` on loom.memory, whose condition applies to the rows
+    the names prune to, so that scope decides the request's store figures before the read
+    (`request_work.withhold_store_parts_under`)."""
     if not memory_ids and not identities:
         return []
     ch = ch or _default_client()
     label = await revision_scope(org, namespace)
+    await request_work.withhold_store_parts_under(org, label)
     ids_only = bool(memory_ids) and not identities
     # The ID limit must follow the same per-key choice on both stores. Otherwise
     # a copy that lost its key can crowd out the only served key for that ID.
@@ -4635,9 +4648,15 @@ async def live_revisions(
     named: list[str] = []
     visible = f"org = {{org:String}} AND {in_label} AND tombstoned_at IS NULL"
     visible += _revision_expiry(include_expired) + scope_and(scope, params)
-    # Count before choosing a key. A newer copy may lose its key but still
-    # be selected by a write addressed only by ID.
-    copies_of_id = ", count() OVER (PARTITION BY memory_id) > 1 AS ambiguous_id" if ids_only else ""
+    # Count the keys that hold the id before choosing a row per key: a newer copy may
+    # lose its key but still be selected by a write addressed only by ID. A person's
+    # kept version holds the shared row's key and id under the shadow: one key.
+    copies_of_id = (
+        ", uniqExact(agent, user_id, session_id, memory_key) OVER (PARTITION BY memory_id) > 1"
+        " AS ambiguous_id"
+        if ids_only
+        else ""
+    )
     by_copy = bool(memory_ids) and names > 1 and pick_keys
     if memory_ids:
         params["ids"] = list(memory_ids)
@@ -4689,6 +4708,24 @@ async def live_revisions(
         r["hash_withheld"] = _hash_withheld(r, hash_max_bytes)
     hashable = [r for r in rows if not r["hash_withheld"]]
     hashes = await _served_hashes(org, label, hashable, hash_max_bytes, ch, heads, include_expired)
+    _cite_rows(rows, hashes, heads, org=org, namespace=namespace, noted=noted, ids_only=ids_only)
+    return rows
+
+
+def _cite_rows(
+    rows: list[dict[str, Any]],
+    hashes: dict[RevisionKey, str],
+    heads: dict[KeyInNamespace, dict[str, Any]] | None,
+    *,
+    org: str,
+    namespace: str,
+    noted: bool,
+    ids_only: bool,
+) -> None:
+    """Turn `live_revisions`' rows into citations in place: set the served hash, rename `id`
+    to `memory_id`, set `stored_namespace` on an id-only row from another namespace, with
+    `noted` note the served head's label for the audit, and drop the columns a citation
+    does not carry."""
     for r in rows:
         r["content_sha256"] = hashes.get(_revision_key(r), "")
         r["memory_id"] = r.pop("id")
@@ -4702,7 +4739,6 @@ async def live_revisions(
         if ids_only and r["namespace"] != namespace:
             r["stored_namespace"] = r["namespace"]
         del r["namespace"], r["sensitivity"], r["value_len"], r["redacted"]
-    return rows
 
 
 def _hash_withheld(r: dict[str, Any], hash_max_bytes: int) -> str:
@@ -4739,7 +4775,7 @@ async def _served_hashes(
     revisions: list[dict[str, Any]],
     max_bytes: int,
     ch: _CHClient,
-    heads: dict[RowKey, dict[str, Any]] | None,
+    heads: dict[KeyInNamespace, dict[str, Any]] | None,
     include_expired: bool,
 ) -> dict[RevisionKey, str]:
     """The hash memory.get serves for each exact copy of a revision: the hash

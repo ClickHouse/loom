@@ -295,7 +295,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.observe:_mark_session_ready",
             "server.memory.app.period_digest:_skipped_period_keys",
             "server.memory.app.period_digest:_source_memories",
-            "server.memory.app.pipeline:_existing_keys_named",
             "server.memory.app.profile_search:reembed_after_write",
             "server.memory.app.records:_carry_folded_fields",
             "server.memory.app.restore:_restore_embedding_mirror",
@@ -806,6 +805,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.sources:page_addresses",
             "server.knowledge.store.sources:revalidation_page",
             "server.knowledge.store.sources:summaries_moved",
+            "server.knowledge.store.sources:summaries_unlinked",
             "server.knowledge.store.sources:summary_orphans",
             "server.knowledge.store.sources:sync_copies",
             "server.knowledge.store.sources:uploaded_threads",
@@ -827,6 +827,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "every reader of its namespace reads that an offered grant opens, in a collection "
         "at or under the survivor's that the caller reads (`authz.readable_among`): it "
         "serves no row, and it answers an org admin who administers each collection named"
+    ),
+    "server.knowledge.store.documents:_judged_sql": (
+        "the deleted list's term that judges an address across its target and shadow "
+        "whatever label each row carries, as `label_split` does, less another person's kept "
+        "version the request does not read (`unkept_and`): it serves no row, and the list "
+        "applies the request's label condition to the judged row"
     ),
     "server.knowledge.store.documents:item_addresses": (
         "a consolidation's map of one registration's copies to another's, for an org admin "

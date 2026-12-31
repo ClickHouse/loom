@@ -245,10 +245,11 @@ async def finish_waits(result: content_holds.Released, stop_at: float) -> None:
     random, and walks the waits of a namespace with more than a page of them from one drawn
     at random and round once. Every pass reads the waits a hold still names again, so each
     shard has a share of the time left, and each namespace a share of its shard's
-    (`_share`): the waits that outlast one take no time from the walks after theirs, and a
-    walk from a fixed start would never reach the waits after them. `left` is set for a
-    shard or a namespace the time ran out before, and by a walk its share cuts over waits no
-    hold names (`_finish_on`)."""
+    (`_share`): a walk stops after the page that passes its share, so the waits that outlast
+    one take no more than that page from the walks after theirs, and a walk from a fixed
+    start would never reach the waits after them. `left` is set for a shard the time ran out
+    before, for a namespace its shard's share ran out before, and by a walk its share cuts
+    over waits no hold names (`_finish_on`)."""
     shards = _drawn_order(await content_directory.serving_shards())
     for at, shard_id in enumerate(shards):
         if (share := _share(stop_at, len(shards) - at)) is None:

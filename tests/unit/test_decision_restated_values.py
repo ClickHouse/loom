@@ -10,8 +10,10 @@ A defect these fail on: a version refused for a field its caller did not send, o
 memory row is written; one that stores a text holding a number JSON has no token for; a
 restated record that drops a value its field takes or one the version sets itself; a
 value its caller sent, equal to the stored one its field refuses, left out with no
-refusal, or refused once the memory row is written; and a row tagged from a value the
-version leaves out.
+refusal, or refused once the memory row is written; a value the version keeps in another
+form than the stored one refused as its caller's; a row tagged from a value the version
+leaves out, or with a verdict from a stored `success` that is no boolean; and a refused
+value that costs a call of the people extractor.
 """
 
 from __future__ import annotations
@@ -86,15 +88,15 @@ def test_a_version_restates_a_stored_value_its_field_refuses_as_none(
     its caller did not send. The value is left out, so the field is stored `absent`, and
     every other value stays."""
     held = {**_SEEDED, name: stored}
-    restated = svc.restated({**held, "realized_outcome": "ok"}, held)
+    restated = svc.restated({**held, "realized_outcome": "ok"}, sent=["realized_outcome"])
     assert restated == {**_SEEDED, name: None, "realized_outcome": "ok"}
     assert svc.record_fields(restated)[name] == {"state": "absent"}
 
 
 def test_a_version_keeps_what_its_fields_take_and_what_it_sets_itself() -> None:
-    """Fails when a restated record drops a value its field takes, changes a record
-    written over no stored one, or leaves out a value the version sets itself: that one
-    is its caller's, which the record write judges and refuses."""
+    """Fails when a restated record drops a value its field takes, or leaves out a value
+    under a name its caller set, as every name of a first version is: that one is its
+    caller's, which the record write judges and refuses."""
     held = {
         **_SEEDED,
         "confidence": 0.5,
@@ -104,14 +106,12 @@ def test_a_version_keeps_what_its_fields_take_and_what_it_sets_itself() -> None:
         "run_id": "",
         "due": None,
     }
-    assert svc.restated(held, held) == held
-    # Another value than the stored one, and the stored text sent as a number.
+    assert svc.restated(held, sent=()) == held
     for sent in ("nan", float("inf")):
         sets = {**held, "confidence": sent}
-        assert svc.restated(sets, {**held, "confidence": "inf"}) == sets
+        assert svc.restated(sets, sent=["confidence"]) == sets
     first = {**_SEEDED, "confidence": float("inf"), "owner_basis": "guess"}
-    assert svc.restated(first, None) == first
-    assert svc.restated(first, {}) == first
+    assert svc.restated(first, sent=first) == first
 
 
 def test_a_version_keeps_a_value_its_caller_sent_that_equals_the_stored_one() -> None:
@@ -120,20 +120,53 @@ def test_a_version_keeps_a_value_its_caller_sent_that_equals_the_stored_one() ->
     the op answers no refusal for a value its caller sent. A name the caller set stays,
     for the write to judge; the same value under a name it did not set is left out."""
     held = {**_SEEDED, "run_id": "r\ud800", "scope": "a\ud800b", "success": "maybe"}
-    assert svc.restated(held, held, sent=["run_id", "success"]) == {**held, "scope": None}
-    assert svc.restated(held, held, sent=held) == held
+    assert svc.restated(held, sent=["run_id", "success"]) == {**held, "scope": None}
+    assert svc.restated(held, sent=held) == held
 
 
 def test_a_version_restates_the_alternatives_it_keeps_as_the_text_the_record_stores() -> None:
     """Fails when the alternatives a version keeps, a list read from the stored text, are
-    not told as kept: a correction of another field is then refused for an alternative
-    its caller did not send. The list is compared as the text the record stores."""
-    held = {**_SEEDED, "alternatives": "hot\ud800fix\nwait"}
-    kept = {**held, "alternatives": ["hot\ud800fix", "wait"]}
-    assert svc.restated(kept, held) == {**held, "alternatives": None}
-    assert svc.restated(kept, held, sent=["alternatives"]) == kept
+    not judged as that text: a correction of another field is then refused for an
+    alternative its caller did not send. The list is judged as the text the record
+    stores."""
+    kept = {**_SEEDED, "alternatives": ["hot\ud800fix", "wait"]}
+    assert svc.restated(kept, sent=()) == {**_SEEDED, "alternatives": None}
+    assert svc.restated(kept, sent=["alternatives"]) == kept
     taken = {**_SEEDED, "alternatives": ["hotfix", "wait"]}
-    assert svc.restated(taken, {**_SEEDED, "alternatives": "hotfix\nwait"}) == taken
+    assert svc.restated(taken, sent=()) == taken
+
+
+def test_a_version_leaves_out_a_refused_value_in_whatever_form_it_keeps_it() -> None:
+    """Fails when a value a version keeps is told from one its caller set by its equality
+    with the stored value: a composer that strips or rebuilds what it keeps then has a
+    stored value its field refuses judged as its caller's, and the write refuses for a
+    field its caller did not send. Every value outside the names the caller set is the
+    record's, and is left out when its field refuses it."""
+    composed = {
+        **_SEEDED,
+        "category": "deploy\ud800",  # stored with a blank either side
+        "due_text": "next\ud800 week",
+        "owner": "Pri\ud800ya",
+        "outcome": "hotfix",
+    }
+    restated = svc.restated(composed, sent=["outcome"])
+    assert restated == {**composed, "category": None, "due_text": None, "owner": None}
+    svc.check_values(restated)
+
+
+def test_a_decision_write_answers_the_first_refused_value_in_the_order_of_its_fields() -> None:
+    """Fails when the refusal of a record that holds two values their fields refuse stops
+    naming the first in the order the decision's fields are declared: a caller that fixes
+    the field it was told would be told another field for the same call."""
+    two = {**_SEEDED, "run_id": "r\ud800", "alternatives": ["hot\ud800fix"], "due_basis": "guess"}
+    for left_out, field, code in [
+        ((), "alternatives", "BAD_FIELD_VALUE"),
+        (("alternatives",), "run_id", "BAD_FIELD_VALUE"),
+        (("alternatives", "run_id"), "due_basis", "ENUM_VIOLATION"),
+    ]:
+        with pytest.raises(HTTPException) as refused:
+            svc.check_values({k: v for k, v in two.items() if k not in left_out})
+        assert _refused(refused) == (400, code, field)
 
 
 def test_a_decision_write_refuses_a_value_a_field_refuses_before_anything_is_written() -> None:
@@ -256,6 +289,7 @@ async def test_a_copied_version_leaves_out_a_stored_value_its_field_refuses(
             "n",
             _KEY,
             {**_SEEDED, name: stored, "revision": 4},
+            sent=(),
             tags=["decision"],
             said_at=None,
             source_class=None,
@@ -382,3 +416,149 @@ async def test_an_outcome_over_a_stored_category_its_field_refuses_tags_no_categ
     assert json.loads(records["active"]["text"])["category"] is None
     assert records["active"]["readable"]
     assert records["active"]["states"]["category"] == "absent"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", ["no", "yes"])
+async def test_an_outcome_tags_no_verdict_for_a_stored_success_that_is_no_boolean(
+    local: KeptCH, monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """Fails when `decision.outcome` that sends no verdict tags the row from a stored
+    `success` by whether the value is empty: a stored text the field takes, such as
+    `no`, tags the row a success. Every read of a decision takes its verdict from a
+    boolean alone, so the row carries neither tag, and the record keeps the value."""
+    from server.memory.api.models_decision import DecisionOutcomeInput
+    from server.memory.app import decision as h
+
+    await ensure_kind_schema("o", "n", KINDS["decision"])
+    await _held_decision(local, {**_SEEDED, "success": stored})
+    seen = _set_into(local, monkeypatch)
+    await h.handle_decision_outcome(
+        DecisionOutcomeInput(org="o", namespace="n", memory_key=_KEY, realized_outcome="ok")
+    )
+    (row,) = seen
+    assert OUTCOME_KNOWN_TAG in row.tags
+    assert not {SUCCESS_TAG, FAILURE_TAG} & set(row.tags)
+    records = await _records(local)
+    assert json.loads(records["active"]["text"])["success"] == stored
+    assert records["active"]["states"]["success"] == "value"
+
+
+def _counted_people(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The people step of `decision.record` with every server keeping the people fields:
+    its evidence check, which calls the model, and its lookup of the people sent, each
+    named in the list returned when it runs."""
+    from server.memory.app import decision as h
+    from server.memory.domain.decision_people import PersonRef
+
+    calls: list[str] = []
+
+    async def ready() -> bool:
+        return True
+
+    async def passes(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def check(*_a: Any, **_kw: Any) -> Any:
+        calls.append("evidence")
+        return h.decision_evidence.EvidenceVerdicts()
+
+    async def identify_sent(_org: str, named: list[str]) -> dict[str, PersonRef]:
+        calls.append("people")
+        return {name: PersonRef(name) for name in named if name}
+
+    monkeypatch.setattr(h.decision_gates, "people_ready", ready)
+    monkeypatch.setattr(h, "is_primary_session", lambda _auth: False)
+    monkeypatch.setattr(h, "check_blacklist", passes)
+    monkeypatch.setattr(h.decision_evidence, "check", check)
+    monkeypatch.setattr(h.decision_people_resolve, "identify_sent", identify_sent)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_a_record_refused_for_a_value_calls_no_people_extractor(
+    local: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `decision.record` checks its evidence, a model call, before it judges a
+    value of a field the people step does not read: the call is refused all the same,
+    and has paid for the model. It answers the refusal with no call of the people step,
+    and writes neither row nor record."""
+    from server.memory.api.models_decision import EvidenceRef
+    from server.memory.app import decision as h
+
+    await ensure_kind_schema("o", "n", KINDS["decision"])
+    seen = _set_into(local, monkeypatch)
+    calls = _counted_people(monkeypatch)
+    sent = record_input(
+        **_SEEDED,
+        run_id="r\ud800",
+        owner="Dana",
+        evidence=[EvidenceRef(source_uri="zoom://weekly", turn=3)],
+        caused_by=[],
+        influenced_by=[],
+    )
+    with pytest.raises(HTTPException) as refused:
+        await h.handle_decision_record(sent)
+    assert _refused(refused) == (400, "BAD_FIELD_VALUE", "run_id")
+    assert calls == []
+    assert seen == [] and await _records(local) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("values", "field"),
+    [
+        pytest.param(
+            {"alternatives": ["hot\ud800fix"], "run_id": "r\ud800"}, "alternatives", id="two"
+        ),
+        pytest.param({"decision_maker": "m\ud800", "run_id": "r\ud800"}, "run_id", id="a-person"),
+    ],
+)
+async def test_a_record_with_two_refused_values_answers_one_and_stores_nothing(
+    local: KeptCH, monkeypatch: pytest.MonkeyPatch, values: dict[str, Any], field: str
+) -> None:
+    """Fails when the refusal `decision.record` answers for two values their fields
+    refuse changes: the first in the order of the decision's fields, and a field the
+    people step does not read before a person's, since those are judged before that
+    step runs. The wire model refuses such a decision maker, so the input is changed as
+    a caller in process builds it."""
+    from server.memory.app import decision as h
+
+    await ensure_kind_schema("o", "n", KINDS["decision"])
+    seen = _set_into(local, monkeypatch)
+    calls = _counted_people(monkeypatch)
+    sent = record_input(**_SEEDED, caused_by=[], influenced_by=[]).model_copy(update=values)
+    with pytest.raises(HTTPException) as refused:
+        await h.handle_decision_record(sent)
+    assert _refused(refused) == (400, "BAD_FIELD_VALUE", field)
+    assert calls == []
+    assert seen == [] and await _records(local) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_copy_judges_the_fields_it_sets_itself(
+    local: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the write that copies a version leaves out a value the copy set itself
+    as one the copied record stores: the copy is then stored without its scope. A value
+    under a name the copy set is the copy's, refused before anything is written."""
+    from server.memory.app import decision as h
+
+    seen = _set_into(local, monkeypatch)
+    with pytest.raises(HTTPException) as refused:
+        await h.copy_version(
+            "o",
+            "n",
+            _KEY,
+            {**_SEEDED, "scope": "drive/a\ud800b", "origin_item": "drive/a\ud800b"},
+            sent=("scope", "origin_item"),
+            tags=["decision"],
+            said_at=None,
+            source_class=None,
+            source_resource_id="",
+            if_match_sha256="absent",
+            label=None,
+            carried_pin=None,
+        )
+    assert _refused(refused) == (400, "BAD_FIELD_VALUE", "scope")
+    assert seen == [] and await _records(local) == {}

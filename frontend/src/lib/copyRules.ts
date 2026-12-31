@@ -471,7 +471,8 @@ export function scheduleUnavailable(answer: Pick<CopyRuleRun, "truncated">): str
 }
 
 /** What the last run proposed that every reader of the namespace reads, with the writes
- *  that failed when there were any: a labelled proposal is counted for no one. */
+ *  that failed when there were any: a labelled proposal is counted for no one, and a
+ *  failed write only for a reader of the source. */
 export function lastRunCounts(run: Pick<CopyRuleLastRun, "applied" | "failed">): string {
   const failed = whole(run.failed);
   return (
@@ -500,7 +501,8 @@ const RUN_STOPPED: Record<string, string> = {
 /** A failed run is tried again whatever its code; one code says what failed. */
 const RUN_FAILED = "Failed. It is tried again within the hour.";
 const RUN_FAILED_BY: Record<string, string> = {
-  standing_unverified: "Failed: the owner's access could not be checked. It is tried again within the hour.",
+  standing_unverified:
+    "Failed: the owner's access, or the labels that decide what the run reads, could not be checked. It is tried again within the hour.",
 };
 
 /** What the last run's outcome and reason say under its line; null for a run that ran,
@@ -535,9 +537,10 @@ export interface PastRun {
   proposed: number | null;
   /** Null when the record withholds it. */
   held: number | null;
-  failed: number;
+  /** Writes that failed; null when the record withholds it, as a count of the source. */
+  failed: number | null;
   /** True when the server withheld the counts of the rule's source namespace: the
-   *  reader does not read that namespace. */
+   *  reader does not read that namespace, or does not hold every removal entry of it. */
   withheld: boolean;
 }
 
@@ -565,12 +568,12 @@ export function pastRun(subject: Record<string, unknown>): PastRun | null {
   if (typeof rule !== "string" || rule === "" || revision === null) return null;
   // Every reader of the namespace reads the two, with or without the source's counts.
   const made = { trigger: text("trigger"), authorizedBy: text("authorized_by") };
-  const failed = count("failed") ?? 0;
   if (subject.source_counts === WITHHELD) {
     const applied = run ? count("applied") : null;
     if (run && applied === null) return null;
-    return { rule, revision, run, ...made, proposed: applied, held: null, failed, withheld: true };
+    return { rule, revision, run, ...made, proposed: applied, held: null, failed: null, withheld: true };
   }
+  const failed = count("failed") ?? 0;
   const noop = count("noop");
   const refused = count("refused");
   const proposed = count(run ? "applied" : "would_apply");

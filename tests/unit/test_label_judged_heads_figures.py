@@ -4,12 +4,13 @@ back, decided before its first counted statement whatever it finds: `documents.l
 `label_hidden`, `admitted_heads`, `known_uris` and `revision_heads`,
 `document_reads.document_heads` and `document_heads_split` (which read every head through
 `document_reads.served_heads` first), `note_documents`, `readable_heads`,
-`document_state.stored_at`, `knowledge.dataset_get`, `knowledge.get` at an address a native
-withhold leaves out, `knowledge.query`'s live versions, the documents
-`knowledge.source.inspect` names, the items `knowledge.source.consolidate` names, a code
-index page's purpose lines, `facet_dictionaries.served_catalogs` and
-`item_links_read.head_rows`. A read that judges by the request's scope of the target holds
-them back by that scope and the org (`documents.judged_scope`), for a list of no address
+`document_state.stored_at`, `knowledge.dataset_get` and `knowledge.dataset_approve`,
+`knowledge.get` at an address a native withhold leaves out, `knowledge.query`'s
+live versions, the documents `knowledge.source.inspect` names, the items
+`knowledge.source.consolidate` names, a code index page's purpose lines,
+`facet_dictionaries.served_catalogs` and `item_links_read.head_rows`. A
+read that judges by the request's scope of the target holds them back by
+that scope and the org (`documents.judged_scope`), for a list of no address
 too, since a caller may pass what its own read found; a read with no scope before it, a
 write's label read of the documents it cites, judged by a scope built from what it found,
 the live versions a dictionary facet reads, whose condition leaves out a document that
@@ -44,6 +45,8 @@ from server.auth import namespace_labels
 from server.core import ch, label_scope, naming, pg, request_work
 from server.core.label_scope import LabelScope
 from server.knowledge.api.models_knowledge import (
+    KnowledgeDatasetApproveInput,
+    KnowledgeDatasetApproveOutput,
     KnowledgeDatasetGetInput,
     KnowledgeDatasetGetOutput,
     KnowledgeGetInput,
@@ -366,6 +369,17 @@ async def _dataset_get() -> Any:
     return out.model_dump()
 
 
+async def _dataset_approve() -> Any:
+    """`knowledge.dataset_approve` at `URI`, which reads the whole document there as
+    `knowledge.dataset_get` does, under the same scope and hold."""
+    out = await datasets.handle_knowledge_dataset_approve(
+        KnowledgeDatasetApproveInput(
+            org=ORG, namespace=NS, source_uri=URI, dataset_id="d1", snapshot_id="1"
+        )
+    )
+    return out.model_dump()
+
+
 async def _knowledge_get() -> Any:
     """`knowledge.get` at `URI`, whole. Where `URI` holds a hidden document, it carries
     `WITHHELD` too, so the withhold's tags read finds it before any document is read and
@@ -443,6 +457,7 @@ async def _head_rows() -> Any:
 
 
 _NO_DATASET = KnowledgeDatasetGetOutput(found=False).model_dump()
+_NO_APPROVAL = KnowledgeDatasetApproveOutput(found=False).model_dump()
 # The caller writes the namespace, so an address that holds nothing lists no draft.
 _GET_MISSING = KnowledgeGetOutput(found=False, source_uri=URI, drafts=[]).model_dump()
 _NO_PURPOSE = {URI: None, URI2: ""}
@@ -485,6 +500,7 @@ _READERS: dict[str, _Reader] = {
     "document_state.stored_at": _Reader(_stored_at, [address_sha256(URI2)], [address_sha256(URI2)]),
     "document_state.stored_at at a hidden address": _Reader(_stored_at_uri, [], []),
     "knowledge.dataset_get": _Reader(_dataset_get, _NO_DATASET, _NO_DATASET),
+    "knowledge.dataset_approve": _Reader(_dataset_approve, _NO_APPROVAL, _NO_APPROVAL),
     "knowledge.get at a withheld address": _Reader(
         _knowledge_get, _GET_MISSING, _GET_MISSING, withheld=True
     ),
