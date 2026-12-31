@@ -39,7 +39,8 @@ down, the call answers that 503. No model is called and nothing is written. A pr
 computes `CALLS_AT_ONCE` calls at once, one of an org under a tenant reserve, so the
 calls together hold a part of its ClickHouse pool and a call past them waits its turn.
 Before its first read a call decides its store figures by its label scope of the
-namespace and the org (`request_work.scope_and_withhold`), whichever sections it asks.
+namespace and the org (`request_work.scope_and_withhold`), whichever sections it asks
+for.
 The transport admits a namespace admin with a whole-namespace read scope before any read
 here (docs/architecture/curator.md)."""
 
@@ -196,10 +197,8 @@ async def _turn() -> AsyncIterator[None]:
 
 
 async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutput:
-    # Every section, and the setup checks' read of the namespace's documents, prunes by
-    # the names and applies the label condition to the rows it reads, and several hold
-    # nothing on their own: the scope and the org decide the store figures before the
-    # first read, whichever sections are asked.
+    # Several sections read labelled rows by the names and hold nothing on their own: the
+    # scope and the org decide the store figures once, before the first read.
     await request_work.scope_and_withhold(input.org, [input.namespace])
     # The barrier is taken before a turn: a call waiting for ClickHouse to publish holds
     # no part of the pool.

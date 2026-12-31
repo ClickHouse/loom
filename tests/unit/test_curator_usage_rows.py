@@ -11,7 +11,8 @@ shared row's pin. The person, who reads both copies of the id, counts both."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterator
+import contextlib
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from dataclasses import replace
 
 import pytest
@@ -22,6 +23,7 @@ from server.core.label_scope import LabelScope
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.memory.api.models_curator import CuratorPrimer, CuratorStatusInput
 from server.memory.app import curator_status
+from server.memory.app.search import pg_validation
 from server.memory.domain import curator as codes
 from server.memory.store import curator, reads
 from server.observability.event_args import request_work_columns
@@ -443,32 +445,38 @@ async def test_a_primer_alone_reports_the_same_figures_beside_a_pin_the_reader_i
     ],
     ids=["reads a set", "plain, org may hold labels", "plain, org holds none"],
 )
-async def test_the_call_decides_its_figures_before_any_section_reads(
+async def test_the_call_decides_its_figures_before_the_barrier_and_any_section(
     monkeypatch: pytest.MonkeyPatch, scope: LabelScope, possible: bool, held: bool
 ) -> None:
-    """Every section, and the setup checks' read of the namespace's documents, reads by the
-    names and judges the rows after the merge; the primer, the unpin pins, the queue's
-    counts, the stale and the opinion reads hold nothing on their own. So the call decides
-    by its scope of the namespace, then by the org, before any of them runs, whichever
-    sections it asks for. Fails when the hold waits for a section's read."""
+    """Several sections read labelled rows by the names and hold nothing on their own: the
+    primer, the unpin pins, the queue's counts, the stale and the opinion reads. The scope
+    and the org decide the store figures once, before the first read: before the Postgres
+    publication barrier, whose statements and wait count in the request's figures, and
+    before any section. Fails when the hold waits for the barrier or a section's read."""
     _scoped(monkeypatch, scope)
 
     async def check(org: str) -> bool:
         return possible
 
-    seen: list[bool] = []
+    seen: list[tuple[str, bool]] = []
+
+    @contextlib.asynccontextmanager
+    async def barrier(org: str, namespaces: Sequence[str]) -> AsyncIterator[None]:
+        seen.append(("barrier", request_work.store_parts_withheld()))
+        yield
 
     async def status(input: CuratorStatusInput) -> None:
-        seen.append(request_work.store_parts_withheld())
+        seen.append(("sections", request_work.store_parts_withheld()))
 
     monkeypatch.setattr(label_scope, "_labels_possible", check)
+    monkeypatch.setattr(pg_validation, "published_reads", barrier)
     monkeypatch.setattr(curator_status, "_status", status)
     with request_work.http_owner({}):
         request_work.begin()
         await curator_status.handle_curator_status(
             CuratorStatusInput(org=ORG, namespace=NS, sections=["primer"])
         )
-    assert seen == [held]
+    assert seen == [("barrier", held), ("sections", held)]
 
 
 @pytest.fixture
