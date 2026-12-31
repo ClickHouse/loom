@@ -2628,9 +2628,9 @@ async def _decision_narrowing_reads(client: _SettingsRecorder) -> None:
     copies or leaves: whether a decision holds an edge from the source's documents, a
     writer's own edit, read from the key's memory versions and its records in any state,
     the records at a mirror key a copy waits on, what each memory version of a mirror key
-    cites, which tells a mining's records there from a copy's, the mirror's keys a stopped move of the decision whole left its ids at, which the run
-    removes, and the mirror's decision a part is copied into, by its served head and its
-    edges."""
+    cites, which tells a mining's records there from a copy's, the mirror's keys a
+    stopped move of the decision whole left its ids at, which the run removes, and the
+    mirror's decision a part is copied into, by its served head and its edges."""
     n = decision_narrowing
     assert not await n._supported("acme", "team", "notes")
     change = n._Change("acme", "team", "team-items", "notes", "s1", "narrowed:s1:t")

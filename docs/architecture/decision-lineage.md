@@ -2631,27 +2631,28 @@ reader still reads, so it is split by version rather than moved whole.
   both, one bit per decision that every run reads again. A decision whose split would
   lose a writer's own edit is left `edited`, and named: the run reads the edit first
   (`decision_narrowing._edit_lost`), and only a decision with no such edit is left
-  `busy` or `refused` for what an earlier move left in the mirror, or `unrecorded` for
-  the run's own earlier copy of a part waiting on a record, so neither leaves unnamed a
-  decision that a run without the row deciding it names. An edit that cannot be read
-  yet, its memory version not in ClickHouse, leaves the decision `busy` whatever those
-  answer. The one wait that comes first is on a row with no record at the keeping
-  part's key of a decision nothing stays of (above): without that row the decision
-  moves whole with its edit and is not named, so naming it `edited` would name it for
-  the row. For the same reason a decision a widening moved into the collection, whose
-  keeping part's earlier copy holds none of the part's edges, is left `unrecorded`, not
-  named, when its split would lose such an edit (`decision_narrowing._told_apart`): only
-  texts and times tell that copy from a mining's record at the key, stating the part's
-  version said when it was, before the mining's edge lands, and without that record the
-  decision moves whole with its edit. Once that edge lands the key is mined, and the
-  decision moves whole. A decision no widening moved is told apart by its rows'
-  citations, so a mining's revision of its keeping part's earlier copy leaves it
-  `edited`, as a run without that revision does. A decision is left `refused` for what
-  the mirror holds at the key its part's copy or its move goes to (another decision's
-  rows, records or blacklist, a record past its copy's, or a write made there since),
-  such as a decision mined from an item's copy, which that item's list alone reads
-  ([labels](labels.md#mined-decisions)), and `unrecorded` for a row no record states at
-  a part's key. An answer must not depend on a row its caller
+  `busy` or `refused` for what an earlier move left in the mirror, `refused` for the
+  run's own earlier copy of its keeping part holding a record past the copy's, or
+  `unrecorded` for the run's own earlier copy of a part waiting on a record, so none of
+  these leaves unnamed a decision that a run without the row deciding it names. An edit
+  that cannot be read yet, its memory version not in ClickHouse, leaves the decision
+  `busy` whatever those answer. The one wait that comes first is on a row with no record
+  at the keeping part's key of a decision nothing stays of (above): without that row the
+  decision moves whole with its edit and is not named, so naming it `edited` would name
+  it for the row. For the same reason a decision a widening moved into the collection,
+  whose keeping part's earlier copy holds none of the part's edges, is left
+  `unrecorded`, not named, when its split would lose such an edit
+  (`decision_narrowing._told_apart`): only texts and times tell that copy from a
+  mining's record at the key, stating the part's version said when it was, before the
+  mining's edge lands, and without that record the decision moves whole with its edit.
+  Once that edge lands the key is mined, and the decision moves whole. A decision no
+  widening moved is told apart by its rows' citations, so a mining's revision of its
+  keeping part's earlier copy leaves it `edited`, as a run without that revision does. A
+  decision is left `refused` for what the mirror holds at the key its part's copy or its
+  move goes to (another decision's rows, records or blacklist, a record past its copy's,
+  or a write made there since), such as a decision mined from an item's copy, which that
+  item's list alone reads ([labels](labels.md#mined-decisions)), and `unrecorded` for a
+  row no record states at a part's key. An answer must not depend on a row its caller
   cannot read
   ([access follows the source](document-sources.md#access-follows-the-source)). The
   refusal itself stands, whoever made the switch: a copy written over another decision

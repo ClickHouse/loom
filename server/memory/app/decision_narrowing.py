@@ -757,7 +757,9 @@ async def _cited(
     with decision_reads(), own_write_reads():
         versions = await store.key_citations(change.org, change.mirror, target.key)
     firsts = [_first_stating(r, versions) for r in records]
-    before = None if not firsts or None in firsts else max(v.version for v in firsts if v)
+    stating = [v for v in firsts if v is not None]
+    # With a version stating each record, only an older one can change who wrote it.
+    before = max(v.version for v in stating) if stating and len(stating) == len(records) else None
     ids = {v.memory_id for v in versions}
     if target.head is not None:
         ids.add(str(target.head.memory_id))
@@ -825,12 +827,12 @@ async def _fork(
     judged: bool = False,
 ) -> tuple[str, str]:
     """Copy `part` into its decision of the mirror (`_target`, unless the caller read it
-    as `target`): each version oldest first, then the decision's review records, then,
-    last, the part's edges (`_copy_part`). A repeat goes on from the copy an earlier run
-    left, cut off or outgrown by its part since (`_copied`), and takes a whole one
-    (`_whole`) as it is, copying only review records it lacks: `busy` while a version of
-    the key the Postgres authority's journal holds and ClickHouse lacks may judge it
-    (`_cited`). Nothing is copied onto what a move of the decision whole left at that key
+    as `target`; `busy` while a version of the key the Postgres authority's journal holds
+    and ClickHouse lacks may judge it, `_cited`): each version oldest first, then the
+    decision's review records, then, last, the part's edges (`_copy_part`). A repeat goes
+    on from the copy an earlier run left, cut off or outgrown by its part since
+    (`_copied`), and takes a whole one (`_whole`) as it is, copying only review records it
+    lacks. Nothing is copied onto what a move of the decision whole left at that key
     (`_move_left`), which the run removes first (`_moves_left`), so no row of the mirror
     keeps the decision's memory id while the collection holds it: `busy` while any of it
     is there. Nor is a first copy written at a key a decision's link names, or while those
