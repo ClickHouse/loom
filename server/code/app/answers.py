@@ -32,6 +32,7 @@ from server.code.app.answer_excerpts import (
     rendered_code,
     restore_bodies,
     self_contained_call,
+    source_for_pointers,
     text_cost,
 )
 from server.code.app.answers_cache import (
@@ -692,12 +693,18 @@ async def _answer_context(
         )
     memory = await _inject_memory_context(ctx.question, _asking_org(ctx.org))
     units = seeds + extra
-    # A budget is a ceiling. Refilling a page that already fits can bury
-    # the deciding lines under unrelated code.
-    if not limit or _evidence_cost(units, history, memory) <= limit:
+    if not limit:
         return _Evidence(units, history, memory)
+    cost = _evidence_cost(units, history, memory)
     sparse = fill_cards and sum(u.elided for u in seeds) * 2 > len(seeds)
-    if sparse and retrieval.pool and not history and not memory.items:
+    can_restore = sparse and not history and not memory.items and bool(retrieval.pool)
+    if cost <= limit:
+        if can_restore and not extra:
+            source = source_for_pointers(ctx.question, seeds, retrieval.pool[0], limit, cost)
+            if source:
+                return _Evidence([source], history, memory)
+        return _Evidence(units, history, memory)
+    if can_restore:
         direct = named_bodies(ctx.question, seeds, retrieval.pool, limit)
         if direct:
             return _Evidence(direct, history, memory, self_contained_call(ctx.question, direct))

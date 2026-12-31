@@ -120,6 +120,12 @@ def _noise_path(path: str, *, prose: bool = False, preview_match: bool = False) 
     )
 
 
+# A tour is about the repository, not its license, its locale tables or its scripts.
+_ORIENT_PERIPHERAL_RE = re.compile(
+    r"(?:^|/)(?:LICENSE|COPYING|NOTICE|AUTHORS)(?:\.[^/]+)?$"
+    r"|(?:^|/)(?:locales?|i18n|scripts)(?:/|$)",
+    re.I,
+)
 _LOCKFILE_RE = re.compile(
     r"(?:^|/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|"
     r"bun\.lockb?|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock|go\.sum)$"
@@ -409,6 +415,8 @@ def _implementation_factor(
     """Lift an entry file or a named definition once, even when both match."""
     if _LOCKFILE_RE.search(unit.path):
         return _LOCK_PENALTY
+    if orient and _ORIENT_PERIPHERAL_RE.search(unit.path):
+        return _ORIENT_AUX
     if is_ci_or_docs_path(unit.path):
         return _ORIENT_AUX if orient else _AUX_PENALTY
     if unit.symbol and unit.symbol.rsplit("::", 1)[-1].lstrip("_~").lower() in keywords:

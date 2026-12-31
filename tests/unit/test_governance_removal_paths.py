@@ -260,6 +260,7 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.redaction:delete_code_answers_by_key": "memory.redact",
     "server.memory.store.redaction:delete_code_answers_quoting": "code.answer_cache",
     "server.memory.store.redaction:delete_llm_response_cache_by_key": "memory.redact",
+    "server.memory.store.redaction:derived_fact_scrub": "memory.redact",
     "server.memory.store.redaction:key_derivative_scrubs": "memory.redact",
     "server.memory.store.redaction:kind_record_scrubs": "memory.redact",
     "server.memory.store.redaction:run_scrubs": "memory.redact",
