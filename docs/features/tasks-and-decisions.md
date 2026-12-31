@@ -1165,9 +1165,10 @@ names `decision_trust: confirmer_unread`.
 A writer of the namespace, who settles it, is the one shown who left. Below writer, `kind: owner_inactive` answers 403
 `writer_required` only on a namespace with no live mirror read through its items; on one with such a mirror it lists
 the per-item decisions the caller reviews, none when it holds none, and a reader's `kinds` and `review_kinds` name
-`owner_inactive` only on those. A decision a labelled write stored in the namespace's derived shadow is never listed
-under `owner_inactive` or counted in `decision_owner_inactive`, and its row offers neither `correct` nor `accept`:
-`decision.review` answers either with 404 and writes nothing, so it waits for a confirm, a mark or a decline alone. Its
+`owner_inactive` only on those. A decision stored in the namespace's derived shadow is never listed under
+`owner_inactive` or counted in `decision_owner_inactive`, and its row offers neither `correct` nor `accept`:
+`decision.review` refuses either 422 `label_too_wide` with `cause: record` and writes nothing, as `memory.update_by_id`
+and `memory.restore` refuse a revision of such a row, so it waits for a confirm, a mark or a decline alone. Its
 review records count toward its row's filters (`needs_evidence`, `participant_mine`), confirmation, actions, marked view
 and `total` only where made on the version it is served or on another version of its row the caller's labels let them
 read, as every other read of the decision folds them ([where a decision came from](#where-a-decision-came-from)). A
