@@ -33,6 +33,7 @@ from server.core.hashing import served_content_sha256
 from server.core.naming import is_shadow, shadow_of, target_of
 from server.memory.api.models_decision import CorrectFields, DecisionReviewInput
 from server.memory.app import decision_review as dr
+from server.memory.app import decisions as svc
 from server.memory.app import labels, person_identity
 from server.memory.app.decision import WrittenDecision
 from server.memory.domain.decision_people import people_tags, read_people
@@ -132,7 +133,7 @@ class _People:
             head = m.op.head
             if served_content_sha256(head.value) != if_match_sha256:
                 raise dr.HTTPException(409, detail={"code": "PRECONDITION_FAILED"})
-            people.rewrites.append({"payload": payload, **kw})
+            people.rewrites.append({"payload": payload, "tags": tags, **kw})
             people.record, people.record_id = dict(payload), "rec-2"
             m.op.world.heads[MID] = head.model_copy(
                 update={
@@ -425,6 +426,180 @@ async def test_a_new_owner_after_the_review_read_stops_the_correction(
         )
     assert people.record["owner"] == "Bob" and not op.world.records
     assert write.served_sha256(op.head) == sha
+
+
+# A value a record stores that its field refuses, in another form than a review builds
+# when it keeps it: a blank either side, or after a line.
+_OTHER_FORM = [
+    pytest.param("due_text", " next\ud800 week ", id="due-text"),
+    pytest.param("owner", " Pri\ud800ya ", id="owner"),
+    pytest.param("alternatives", "hot\ud800fix \nwait", id="alternatives"),
+]
+
+
+@pytest.mark.parametrize("action", ["correct", "accept"])
+@pytest.mark.parametrize(("name", "stored"), _OTHER_FORM)
+async def test_a_reviewed_version_leaves_out_a_refused_value_it_keeps_in_another_form(
+    people: _People, action: str, name: str, stored: str
+) -> None:
+    """Fails when a correction or an accept keeps a stored value its field refuses in the
+    form it builds (a name or a due text stripped, the alternatives cleaned) and the
+    version takes it for one its caller set: the write then refuses for a field the
+    reviewer did not send. The value is the record's, so the version leaves it out and
+    every value it writes is one its field takes."""
+    if action == "correct":
+        people.record |= {name: stored}
+        await _review(
+            BEN, "correct", if_match_sha256=SHA, fields=CorrectFields(outcome="Keep it a week")
+        )
+    else:
+        people.propose(record_json=json.dumps(PROPOSED | {name: stored}))
+        await _decide(BEN, "accept")
+    (write,) = people.rewrites
+    assert write["payload"][name] is None
+    svc.check_values(write["payload"])
+
+
+async def test_a_correction_that_sends_the_stored_value_its_field_refuses_is_judged(
+    people: _People,
+) -> None:
+    """Fails when a correction that changes one field and sends another as the record
+    stores it leaves that value out as one the version keeps: a value its field refuses
+    is then dropped with no refusal. A field the reviewer gave is the reviewer's, which
+    the decision write judges and refuses."""
+    people.record |= {"alternatives": "hot\ud800fix\nwait"}
+    await _review(
+        BEN,
+        "correct",
+        if_match_sha256=SHA,
+        fields=CorrectFields(outcome="Keep it a week", alternatives=["hot\ud800fix", "wait"]),
+    )
+    (write,) = people.rewrites
+    assert write["payload"]["alternatives"] == ["hot\ud800fix", "wait"]
+    with pytest.raises(dr.HTTPException) as refused:
+        svc.check_values(write["payload"])
+    detail = refused.value.detail
+    assert (refused.value.status_code, detail["code"]) == (400, "BAD_FIELD_VALUE")
+    assert detail["field"] == "alternatives"
+
+
+# The tags of a decision row with an outcome: the server's decision tags, a caller's own
+# and a label the write works out again.
+_ROW_TAGS = [
+    "decision",
+    "decision:category:cache",
+    "decision:outcome-known",
+    "decision:success",
+    "team:core",
+]
+
+
+@pytest.mark.parametrize("action", ["correct", "accept"])
+@pytest.mark.parametrize(
+    ("name", "stored"),
+    [
+        pytest.param("success", "maybe", id="success"),
+        pytest.param("category", "ca\ud800che", id="category"),
+    ],
+)
+async def test_a_reviewed_version_over_a_refused_success_or_category_keeps_the_rows_tags(
+    people: _People, action: str, name: str, stored: str
+) -> None:
+    """A correction and an accept write the version with the tags of the row they read,
+    without the labels the write works out again: over a record whose `success` or
+    `category` its field refuses, the version stores the field `absent` and the row
+    keeps its success and category tags. Fails when either drops or adds a tag."""
+    op = people.m.op
+    label = f"{dr._SERVER_LABELS[0]}low"
+    op.world.heads[MID] = op.head.model_copy(update={"tags": [*_ROW_TAGS, label]})
+    if action == "correct":
+        people.record |= {name: stored}
+        await _review(
+            BEN, "correct", if_match_sha256=SHA, fields=CorrectFields(outcome="Keep it a week")
+        )
+    else:
+        people.propose(record_json=json.dumps(PROPOSED | {name: stored}))
+        await _decide(BEN, "accept")
+    (write,) = people.rewrites
+    assert write["payload"][name] is None
+    assert write["tags"] == _ROW_TAGS
+
+
+async def test_a_correction_over_a_stored_value_its_field_refuses_reaches_the_record_write(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision's record stores values its fields refuse, which the reviewer does not
+    correct. The correction runs through the decision write itself (`rewrite_decision`,
+    its row write stood in for) down to the record write, over a recording client: one
+    row write, then a record with the corrected owner, those fields `absent` and every
+    other value as stored. Fails when the correction is refused for a stored value its
+    caller did not send, or stores one."""
+    from server.memory.app import decision, write
+    from server.memory.app import records as records_app
+    from server.memory.domain.decision_schema import SCHEMA_FIELDS
+    from tests.unit.ch_fake import RecordingCH
+
+    op = people.m.op
+    people.record |= {"confidence": "inf", "scope": "drive/a\ud800b"}
+    op.world.heads[MID] = _decision(
+        agent="alice",
+        source_resource_id="",
+        version=100,
+        value=decision.memory_value(people.record),
+    )
+    people.m.edges.clear()
+    sha = write.served_sha256(op.head)
+    declared = [
+        {
+            "field_name": f["name"],
+            "field_type": f["type"],
+            "required": bool(f.get("required")),
+            "enum_values": list(f.get("enum_values") or []),
+        }
+        for f in SCHEMA_FIELDS
+    ]
+    ch = RecordingCH(strict=False)
+    rows: list[Any] = []
+
+    async def active_schema(org: str, namespace: str, name: str) -> tuple[Any, ...]:
+        return "s1", declared, {str(f["field_name"]): f for f in declared}, ""
+
+    async def save(row: Any) -> Any:
+        rows.append(row)
+        op.world.heads[MID] = op.head.model_copy(update={"value": row.value, "version": 101})
+        return SimpleNamespace(_row=op.world.heads[MID].model_dump())
+
+    async def checked(*args: Any, **kw: Any) -> tuple[str, list[str]]:
+        return "low", []
+
+    async def no(*args: Any, **kw: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(dr, "rewrite_decision", decision.rewrite_decision)
+    monkeypatch.setattr(decision, "live_writer_record", dr.live_writer_record)
+    monkeypatch.setattr(decision, "set_kind_row", save)
+    monkeypatch.setattr(decision, "checked_text", checked)
+    monkeypatch.setattr(decision, "ensure_kind_schema", no)
+    monkeypatch.setattr(decision, "tombstone_kind_records", no)
+    monkeypatch.setattr(decision.decision_gates, "revision_ready", no)
+    monkeypatch.setattr(records_app, "_active_schema", active_schema)
+    monkeypatch.setattr(records_app, "get_client", lambda: ch)
+    await _review(
+        BEN,
+        "correct",
+        if_match_sha256=sha,
+        if_version="100",
+        fields=CorrectFields(owner="Carol"),
+    )
+    assert len(rows) == 1
+    (record,) = ch.inserted("loom.memory_records")
+    stored = json.loads(record["record_json"])
+    assert (stored["confidence"], stored["scope"], stored["owner"]) == (None, None, "Carol")
+    kept = ("category", "scenario", "outcome", "reasoning")
+    assert [stored[k] for k in kept] == [RECORD[k] for k in kept]
+    states = {f["field_name"]: f["value_state"] for f in ch.inserted("loom.memory_record_fields")}
+    assert (states["confidence"], states["scope"]) == ("absent", "absent")
+    assert (states["owner"], states["outcome"]) == ("value", "value")
 
 
 async def test_a_correction_links_a_person_named_verifiably(

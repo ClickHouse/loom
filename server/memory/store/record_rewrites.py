@@ -162,9 +162,9 @@ class StoredField(NamedTuple):
     value_string: str
     value_state: str
     evidence_id: str | None
-    field_type: str = "string"
-    value_number: float = 0.0
-    value_bool: bool = False
+    field_type: str
+    value_number: float
+    value_bool: bool
 
 
 def _params(org: str, namespace: str, schema: str, memory_key: str) -> dict[str, Any]:

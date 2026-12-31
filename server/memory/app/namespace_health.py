@@ -29,6 +29,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any, NamedTuple
 
+from server.core import tenant_pool
 from server.core.datetimes import naive_utc_now
 from server.core.errors import caller_text
 from server.core.single_flight import SingleFlight
@@ -199,6 +200,7 @@ async def _audit(
     org, namespace = key
     set_query_tag("memory.namespace_health")
     set_quota_key(org_quota_key(org))
+    tenant_pool.set_key(org)
     started = time.monotonic()
     retry_s = min(ttl, settings.memory_namespace_health_failure_ttl_s)
     advice_key = stored_advice.AdviceKey(

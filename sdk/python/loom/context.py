@@ -215,6 +215,7 @@ class ContextClient:
         token_budget: int = 2000,
         top_k: int = 5,
         snippet_chars: int | None = None,
+        overflow_pointers: bool = False,
         mode: str = "task",
         startup_pins_only: bool = False,
         include_knowledge: bool = False,
@@ -250,6 +251,8 @@ class ContextClient:
             decisions, knowledge, conversations). `top_k` is likewise bounded 1-20.
           snippet_chars: cap the text around query terms at 40–4,000 characters per
             memory, sharing the section budget. Omit to keep the prefix.
+          overflow_pointers: try short cited lines for memory and knowledge hits
+            that would otherwise fall outside the section budget.
           mode: "startup" | "task" | "debug" | "handoff" — shifts the
             per-section budget mix (e.g. the handoff mode, a session passed to
             another agent, weights working memory and conversations).
@@ -311,6 +314,8 @@ class ContextClient:
                 "include_decisions": include_decisions,
             }
         )
+        if overflow_pointers:
+            payload["overflow_pointers"] = True
         if snippet_chars is not None:
             payload["snippet_chars"] = snippet_chars
         if only_sections:

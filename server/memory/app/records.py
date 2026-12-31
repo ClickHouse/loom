@@ -1029,6 +1029,12 @@ async def _write_in_clickhouse(
     if prior is not None and fold.kept_prior:
         removals = _joined(removals, prior.reach_removed)
     record_json = fold.record_json
+    # Read before the first statement that changes a row, as the field rows are built: a
+    # read that fails writes nothing. The supersede writes no field row, so the rows of
+    # the record it closes read the same on either side of it.
+    rows = await _carry_folded_fields(
+        input, rows, fold, record_id=record_id, version=version, now=now
+    )
     # Supersede prior active state for this logical key before inserting: every
     # write mints a fresh record_id, so without this two writes for the same
     # memory_key both stay 'active'. Close the prior validity interval
@@ -1082,9 +1088,6 @@ async def _write_in_clickhouse(
             ],
         )
     request_work.note_accepted()
-    rows = await _carry_folded_fields(
-        input, rows, fold, record_id=record_id, version=version, now=now
-    )
     with traced("records.fields"):
         await get_client().insert("loom.memory_record_fields", [r | removed for r in rows])
     if fold.conflict_rows:
@@ -1226,7 +1229,11 @@ async def _write_in_postgres(
     Then the writer sends what the commit owes ClickHouse (`record_publish.send_held`). Once
     that send is in, the next memory.record.query sees the record; a write with
     `raise_pending` False also answers when the send failed, and the query finds the record
-    once the publish loop has sent the job."""
+    once the publish loop has sent the job. A keyed write's statements follow the head it
+    reads whatever the caller reads (with a head, the transaction reads its fields and
+    deletes it), so in an org that may hold one its caller is not served the request holds
+    its store figures back (`request_work.withhold_store_parts_in`), as `labels.record_pair`
+    does on ClickHouse."""
     pg.refuse_unstorable(
         {
             "org": input.org,
@@ -1287,6 +1294,7 @@ async def _write_in_postgres(
     retired = False
     with traced("records.commit"):
         if memory_key:
+            await request_work.withhold_store_parts_in(input.org)
             job, written, retired = await pg_records.write(
                 build,
                 org=input.org,
@@ -1594,15 +1602,19 @@ def _restamped_fields(
 
 
 def _restamped(
-    held: record_rewrites.StoredRecord, change: RecordChange, now: datetime
+    held: record_rewrites.StoredRecord,
+    change: RecordChange,
+    record_json: Mapping[str, Any],
+    now: datetime,
 ) -> record_rewrites.Restamp:
-    """The values a rewrite of `held` writes."""
+    """The values a rewrite of `held` writes: the rewritten `record_json`
+    (`_restamped_fields`), and the status and times of `change`, or those stored."""
     status, tombstoned_at = held.status, held.row["tombstoned_at"]
     if change.status is not UNSET:
         status = change.status
         tombstoned_at = now if change.status == "tombstoned" else None
     return record_rewrites.Restamp(
-        record_json=stored_record_json(change.record_json),
+        record_json=stored_record_json(record_json),
         status=status,
         valid_to=held.row["valid_to"] if change.valid_to is UNSET else change.valid_to,
         tombstoned_at=tombstoned_at,
@@ -1668,12 +1680,6 @@ async def restamp_records(
     if swaps and len(todo) < len(changes):
         todo = {}  # a status change lands with the rest of its call or not at all
     now = naive_utc_now()
-    values = {rid: _restamped(stored[rid], c, now) for rid, c in todo.items()}
-    live = (active - set(values)) | {
-        rid for rid, v in values.items() if v.status == "active" and v.tombstoned_at is None
-    }
-    if len(live) > 1 and any(c.status == "active" for c in todo.values()):
-        raise SecondActiveRecordError(f"the key would hold {len(live)} active records")
     rewrites = {
         rid: _restamped_fields(
             c.record_json,
@@ -1685,9 +1691,13 @@ async def restamp_records(
         for rid, c in todo.items()
     }
     values = {
-        rid: v._replace(record_json=stored_record_json(rewrites[rid].record_json))
-        for rid, v in values.items()
+        rid: _restamped(stored[rid], c, rewrites[rid].record_json, now) for rid, c in todo.items()
     }
+    live = (active - set(values)) | {
+        rid for rid, v in values.items() if v.status == "active" and v.tombstoned_at is None
+    }
+    if len(live) > 1 and any(c.status == "active" for c in todo.values()):
+        raise SecondActiveRecordError(f"the key would hold {len(live)} active records")
     inputs = {
         rid: MemoryRecordWriteInput(
             org=org,
@@ -2001,7 +2011,8 @@ async def _records_by_ids(
         order = "ORDER BY updated_at DESC, version DESC"
         visible = f"AND {record_query.SERVED_VERSIONS}"
     else:
-        source, order = "loom.memory_records FINAL", "ORDER BY updated_at DESC"
+        # In no order: memory.record.query serves them in its page's (`_served_page`).
+        source, order = "loom.memory_records FINAL", ""
         visible = "AND tombstoned_at IS NULL"
     if shared:
         # A read for an audience serves the rows written for no one user alone.
@@ -2055,8 +2066,7 @@ async def _records_by_ids(
 # inner read selects while the condition reads them (`/*label_columns*/`):
 # `label_scope.fill` renders all three.
 _ANONYMOUS_RECORDS = """
-SELECT rid, memory_key, mid, record_json, status, valid_at, valid_to, updated_at, version,
-       source_class
+SELECT rid, memory_key, mid, record_json, status, valid_at, valid_to, version, source_class
 FROM (
     SELECT toString(record_id) AS rid, memory_key, toString(memory_id) AS mid, record_json,
            status, valid_at, valid_to, updated_at, toString(version) AS version,
@@ -2068,8 +2078,7 @@ FROM (
     ORDER BY updated_at DESC
     LIMIT 1 BY record_id
 )
-WHERE /*label*/
-ORDER BY updated_at DESC"""
+WHERE /*label*/"""
 _ANONYMOUS_FIELD_STATES = """
 SELECT toString(record_id) AS rid, field_name, value_state
 FROM loom.memory_record_fields
@@ -2102,8 +2111,7 @@ async def _heads_by_ids(
             for f in await get_client().query_all(states_sql, params=params):
                 states.setdefault(str(f["rid"]), {})[str(f["field_name"])] = str(f["value_state"])
             # The read names no schema column: each record is of the schema it was read by.
-            named = [{**r, "schema_name": schema_name} for r in anonymous]
-            rows = sorted([*rows, *named], key=lambda r: r["updated_at"], reverse=True)
+            rows += [{**r, "schema_name": schema_name} for r in anonymous]
     return [_record_out(r, states) for r in rows]
 
 
@@ -2193,15 +2201,20 @@ async def _matching(
 async def _served_page(
     input: MemoryRecordQueryInput, rows: Sequence[Mapping[str, Any]]
 ) -> list[MemoryRecordRow]:
-    """The records of the first `input.limit` of `rows` the request reads, whole."""
+    """The records of the first `input.limit` of `rows` the request reads, whole, in the
+    order of `rows`, which bounded the page (`_build_record_query`): records updated in one
+    second come back from their read by id in any order, and a cut reply's replay serves
+    from a position in this one."""
     page = rows[: input.limit]
-    return await _records_by_ids(
+    at = {str(r["record_id"]): n for n, r in enumerate(page)}
+    served = await _records_by_ids(
         input.org,
         input.namespace,
-        [str(r["record_id"]) for r in page],
+        list(at),
         schema_name=input.schema_name,
         memory_keys=[str(r["memory_key"]) for r in page],
     )
+    return sorted(served, key=lambda r: at[r.record_id])
 
 
 async def handle_memory_record_history(

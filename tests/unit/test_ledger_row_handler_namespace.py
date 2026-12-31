@@ -23,7 +23,7 @@ import inspect
 import json
 import sys
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -1161,6 +1161,13 @@ def test_a_call_by_id_that_finds_no_live_row_leaves_no_namespace_noted(
             assert request_work.mark_mirrored()
         return heads.pop(0) if heads else None
 
+    async def _heads(
+        _org: str, _namespace: str, memory_ids: Sequence[str], **_: Any
+    ) -> dict[str, MemoryRow]:
+        # The shared head a review reads by id (`live_head_by_id` with `shared`).
+        row = await _head()
+        return {} if row is None else dict.fromkeys(memory_ids, row)
+
     async def _ready() -> bool:
         return True
 
@@ -1175,6 +1182,7 @@ def test_a_call_by_id_that_finds_no_live_row_leaves_no_namespace_noted(
     monkeypatch.setattr(memory_repo, "namespaces_of_id", _holders)
     monkeypatch.setattr(authz, "row_reach", _reach)
     monkeypatch.setattr(memory_repo, "get_by_id", _head)
+    monkeypatch.setattr(memory_repo, "heads_by_ids", _heads)
     monkeypatch.setattr(memory_update, "get_client", lambda: object())
     monkeypatch.setattr(decision_review, "review_fleet_ready", _ready)
     monkeypatch.setattr(decision_review, "review_lease", _held)

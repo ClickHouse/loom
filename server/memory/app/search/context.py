@@ -18,6 +18,7 @@ from server.memory.domain.search_types import Looked
 
 if TYPE_CHECKING:
     from server.embedding import Embedder
+    from server.llm.embedding_route import Reads
     from server.memory.app.search.budget import SearchBudget
     from server.memory.app.search.type_check import TypeScope
     from server.memory.domain.query_intent import QueryIntent
@@ -75,6 +76,8 @@ class SearchContext:
     pool_top_k: int
     endpoint: str
     prompt_template: str
+    # The namespaces the search reads with its query's vectors (`scope.query_reads`).
+    reads: Reads
 
     namespace_order: NamespaceOrder = "directory"
     # Under the Postgres authority, each namespace's search overlay (`overlay.admit`).

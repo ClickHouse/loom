@@ -687,6 +687,7 @@ async def _describe(args: argparse.Namespace) -> int:
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
     from server.embedding.embedder import get_embedder
+    from server.llm import embedding_route
     from server.llm.client import get_llm_client, llm_is_fake
     from server.observability import cost_accumulator
     from server.settings import settings
@@ -773,9 +774,11 @@ async def _describe(args: argparse.Namespace) -> int:
             )
         )
         try:
-            # As ingest embeds a chunk's context text: a document, cut as code is.
+            # As ingest embeds a chunk's context text: a document, cut as code is, judged by
+            # the org's embedding route as the repository's text.
             (clipped,) = await clip_for_embedding([ctx], embedder)
-            (vec,) = await embedder.embed_many([clipped])
+            with embedding_route.storing(org, ns):
+                (vec,) = await embedder.embed_many([clipped])
         except Exception as e:  # noqa: BLE001 — one chunk's embed failure skips that chunk
             print(f"  ! embed failed for {path}#{chunk.scope}: {e}", file=sys.stderr)
             return False
