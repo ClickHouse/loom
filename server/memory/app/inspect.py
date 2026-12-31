@@ -297,7 +297,7 @@ def _record_exposure(input: MemoryInspectInput, keys: list[str]) -> None:
 
 async def handle_memory_inspect(input: MemoryInspectInput) -> MemoryInspectOutput:
     run = _Inspect(input)
-    # Each view prunes by the names and applies the label condition to the rows they read:
+    # Each view prunes by the names and applies the label condition to the rows it reads:
     # the scope and the org decide the store figures before the first read.
     await request_work.scope_and_withhold(input.org, [input.namespace])
     async with pg_validation.published_reads(input.org, [input.namespace], run.unpublished):

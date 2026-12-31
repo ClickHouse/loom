@@ -57,7 +57,7 @@ the summary out. They are omitted too for a read by key, id or working-memory bl
 past time too, and for the read of the document `knowledge.get` serves at an address (in
 `knowledge.get`, `knowledge.outline`, `knowledge.synthesize`, `knowledge.bulk_add` or
 `knowledge.citations.check`, among others), under a label scope that can leave a row there
-out, for a list, a count, a search or a report or pass that scans a namespace
+out, for a list, a count, a search, or a report or pass that scans a namespace
 (`memory.inspect`, `memory.outline`, `namespace.audit`, `namespace.validate`,
 `memory.sweep_expired` and `memory.reindex`) under a label scope that can leave a row out,
 and, in an org that may hold a labelled row, for every such read and scan, a write's read
