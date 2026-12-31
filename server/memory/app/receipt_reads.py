@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, time, timedelta
 from typing import Any
 
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.memory.app.served_reads import RECALL_OPS
 from server.memory.domain.read_receipts import (
@@ -164,7 +165,8 @@ async def broad_readers(
     were served in the last `window_days` UTC dates, today among them, or that were
     served on at least `min_days` of those dates: each with its `item_key`, `readers`,
     `sessions` and `days`. The reads counted are the recall operations', the ones a
-    served day is written for."""
+    served day is written for, and the keys those a live row the request's label scope
+    admits holds."""
     first_day = naive_utc_now().date() - timedelta(days=window_days - 1)
     return await receipt_reads.broad_readers(
         org,
@@ -174,4 +176,5 @@ async def broad_readers(
         min_readers=min_readers,
         min_days=min_days,
         limit=limit,
+        label=label_scope.without_requested(await label_scope.scope(org, [namespace])),
     )

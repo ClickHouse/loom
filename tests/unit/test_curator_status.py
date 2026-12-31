@@ -4333,6 +4333,8 @@ async def test_harm_reports_are_read_most_first_and_a_retracted_one_is_not_read(
 async def test_failed_keys_count_the_runs_whose_grade_is_fail_now() -> None:
     ch = LocalCH(
         ddl("agent_runs"),
+        ddl("memory"),
+        *[_fact(n, f"k{n}") for n in (1, 2, 3)],
         # A key a run names twice is relied on by one run.
         _run("r1", "fail", ["k1", "k2", "k1"]),
         _run("r2", "pass", ["k1"]),
@@ -4397,6 +4399,8 @@ async def test_rows_are_read_by_key_and_tag_inside_the_namespace_and_the_statuse
 async def test_served_days_are_counted_over_days_and_not_over_agent_labels() -> None:
     ch = LocalCH(
         ddl("memory_served_daily"),
+        ddl("memory"),
+        *[_fact(n, f"k{n}") for n in range(1, 6)],
         # Three days of the window, one of them under two agent labels.
         _served_on(1, 0),
         _served_on(1, 0, agent="other-reader"),
@@ -4466,6 +4470,8 @@ async def test_broad_readers_counts_readers_sessions_and_days_of_recall_reads(
     reads count, which sessions are distinct and which keys come back."""
     ch = LocalCH(
         ddl("read_receipts"),
+        ddl("memory"),
+        *[_fact(n, key) for n, key in enumerate(("wide", "narrow", "daily", "elsewhere"), 1)],
         # One reader under a user id and under the same name as a token subject, in
         # either case; a second reader in the session id the first one named; a third
         # that named no session.
@@ -6619,6 +6625,144 @@ async def test_a_credit_counts_only_on_a_row_the_caller_is_served(
     assert await store.usage_labelled(ORG, NS, ch=ch) is counted
     used = await store.used_since(ORG, NS, [_id(1)], days=30, ch=ch)
     assert used == ({_id(1): 2} if counted else {})
+
+
+# What a failed run, the served-read log and the read record name under the namespace's
+# name: key `k` and the id of fact 1, relied on by a failed run, served on three days and
+# read by three readers. The rows of fact 1: the namespace's own, only a person's kept
+# version in the shadow, as after a labelled rewrite moved it, one that carries a removal,
+# one deleted, and none.
+_NAMED = (
+    _run("r1", "fail", ["k"]),
+    *[_served_on(1, day) for day in range(3)],
+    *[_receipt("k", who) for who in ("ann", "bob", "cat")],
+)
+_HOLDERS = {
+    "own": (_fact(1, "k"),),
+    "moved": (_fact(1, "k", ns=_SHADOW, label=_READ_SET),),
+    "removed": (_fact(1, "k", removed=[_REMOVAL]),),
+    "deleted": (_fact(1, "k", deleted=True),),
+    "rowless": (),
+}
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("rows", "scope", "counted"),
+    [
+        ("own", _OTHER_SET, True),
+        ("own", None, True),
+        ("moved", _READS_SET, True),
+        ("moved", _OTHER_SET, False),
+        ("moved", None, False),
+        ("removed", _READS_SET, True),
+        ("removed", _HIDES_REMOVAL, False),
+        ("removed", _UNREAD, False),
+        ("deleted", _READS_SET, False),
+        ("rowless", _READS_SET, False),
+    ],
+    ids=[
+        "the namespace's own row",
+        "the namespace's own row, no caller",
+        "kept version, admits the set",
+        "kept version, another set",
+        "kept version, no caller",
+        "removal, held",
+        "removal, unheld",
+        "removal, labels unread",
+        "deleted",
+        "no row",
+    ],
+)
+async def test_a_capped_read_counts_only_what_a_row_the_caller_is_served_holds(
+    monkeypatch: pytest.MonkeyPatch, rows: str, scope: LabelScope | None, counted: bool
+) -> None:
+    """Over the statements: fails when the failed-run keys, the day rule or the breadth
+    read returns a key or an id that no live row the caller is served holds. Each section
+    tells `too_large` or `breadth_unread` by how many of them the read returns, so one
+    hidden from the caller would move that answer."""
+    _scoped(monkeypatch, scope)
+    ch = LocalCH(
+        *MEMORY,
+        ddl("agent_runs"),
+        ddl("memory_served_daily"),
+        ddl("read_receipts"),
+        *_HOLDERS[rows],
+        *_NAMED,
+    )
+    monkeypatch.setattr(receipt_store, "_default_client", lambda: ch)
+    failed = await store.failed_keys(ORG, NS, limit=10, ch=ch)
+    assert failed == ([{"memory_key": "k", "fails": 1}] if counted else [])
+    served = await store.served_days(ORG, NS, window_days=7, min_days=3, limit=10, ch=ch)
+    assert [(r["id"], int(r["days"])) for r in served] == ([(_id(1), 3)] if counted else [])
+    broad = await receipt_reads.broad_readers(
+        ORG, NS, window_days=7, min_readers=3, min_days=3, limit=10
+    )
+    assert [r["item_key"] for r in broad] == (["k"] if counted else [])
+
+
+def _past_the_cap(cap: str) -> LocalCH:
+    """Facts 1 and 2 at keys `k1` and `k2`, named under the namespace's name by what reaches
+    the `cap`: a failed run, three days of the served-read log or three readers in the read
+    record. Fact 1 is the namespace's own, and fact 2 is only held by a person's kept
+    version in the shadow under `_READ_SET`."""
+    named = {
+        "failed keys": [_run("r1", "fail", ["k1", "k2"])],
+        "served days": [_served_on(n, day) for n in (1, 2) for day in range(3)],
+        "breadth": [_receipt(f"k{n}", who) for n in (1, 2) for who in ("ann", "bob", "cat")],
+    }[cap]
+    return LocalCH(
+        *MEMORY,
+        *USAGE,
+        ddl("agent_runs"),
+        ddl("namespaces"),
+        ddl("memory_served_daily"),
+        ddl("read_receipts"),
+        _fact(1, "k1"),
+        _fact(2, "k2", ns=_SHADOW, label=_READ_SET),
+        *named,
+    )
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("cap", ["failed keys", "served days", "breadth"])
+@pytest.mark.parametrize(
+    ("scope", "past"),
+    [(_OTHER_SET, False), (_READS_SET, True), (None, False)],
+    ids=["kept version hidden", "kept version served", "no caller"],
+)
+async def test_a_scan_cap_counts_only_what_the_caller_is_served(
+    monkeypatch: pytest.MonkeyPatch, cap: str, scope: LabelScope | None, past: bool
+) -> None:
+    """Over the statements and the handler under the same scope, with a scan cap of one
+    fact: fails when a key or an id that only a kept version the caller is not served holds
+    counts toward the cap of the failed-run keys (`flagged` turns `too_large`), of the day
+    rule (`pin` turns `too_large`) or of the breadth read (`pin` turns `breadth_unread`)
+    for that caller alone. With no caller, the scope a pass reads under, no kept version is
+    read."""
+    monkeypatch.setattr(store, "SCAN_CAP", 1)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    _scoped(monkeypatch, scope)
+    ch = _past_the_cap(cap)
+    _over_the_tables(monkeypatch, ch)
+    monkeypatch.setattr(receipt_store, "_default_client", lambda: ch)
+    if cap == "failed keys":
+        flagged = (await _status(sections=["flagged"])).flagged
+        assert flagged is not None
+        assert flagged.unavailable == (codes.TOO_LARGE if past else "")
+        listed = [] if past else [("graded_fails", _id(1))]
+        assert [(i.code, i.memory_id) for i in flagged.items] == listed
+        return
+    pin = (await _status(sections=["pin"])).pin
+    assert pin is not None
+    partial = pin.partial.code if pin.partial is not None else ""
+    assert (pin.unavailable, partial) == (
+        codes.TOO_LARGE if past and cap == "served days" else "",
+        codes.BREADTH_UNREAD if past and cap == "breadth" else "",
+    )
+    assert [(i.code, i.memory_id) for i in pin.items] == (
+        [] if past else [("served_often", _id(1))]
+    )
 
 
 # ---------------------------------------------------------------- the drafts decided

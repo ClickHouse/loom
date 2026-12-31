@@ -2637,6 +2637,7 @@ async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
         min_readers=3,
         min_days=3,
         limit=2001,
+        label=LabelScope(targets=(NS,)),
         ch=ch,
     )
 

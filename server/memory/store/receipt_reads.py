@@ -7,9 +7,10 @@ through these fragments, so every such count agrees on who read and which reads 
 and `run_tally` joins the run labels of those receipts to the run rows of the namespaces
 it is given, as `run_comparison` does for two revisions, by the set of them each label
 was served, and `runs_cost` joins the run rows of the two sides to the turns of their
-sessions; `broad_readers` counts the readers of every memory key of a namespace. `readers_by_key`
-names the readers of some memory keys at one content each for a copy rule's `served_to`
-condition, which counts every reader, whichever client made the read. `runs_behind_keys`
+sessions; `broad_readers` counts the readers of every memory key of a namespace that a row
+the request is served holds. `readers_by_key` names the readers of some memory keys at one
+content each for a copy rule's `served_to` condition, which counts every reader,
+whichever client made the read. `runs_behind_keys`
 counts the runs some memory keys were served to and the grades of the newest of them,
 from the run rows of the keys' own namespace. `session_servings` lists the memories one
 coding session was served, and `served_counts` counts them for a page of sessions.
@@ -21,10 +22,12 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
+from server.core import label_scope, request_work
 from server.core.ch import caller_shaped, statement_ceilings, statement_timeout
 from server.core.ch_params import chunks_multi, rendered_width
 from server.core.datetimes import as_aware_utc
 from server.core.hashing import hash_text
+from server.core.label_scope import LabelScope
 from server.core.naming import ANONYMOUS_IDS, SENTINEL
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.session_sql import BY_RUN, BY_SESSION, WINDOW, SessionRows, labelled, own, seen
@@ -308,7 +311,14 @@ _READERS_BY_KEY_SQL = f"""
 # The readers, the sessions and the days of each memory key's recall reads since `since`.
 # The (org, namespace, kind) prefix of the sort key bounds the read to the namespace's
 # memory receipts, and the monthly partitions to the months of the window. A session is
-# one reader's: the same session id under two readers is two.
+# one reader's: the same session id under two readers is two. A receipt names the key a
+# row held when it was served, under the row's name: a row that carries a removal the
+# caller does not hold, or one a labelled rewrite has since moved to the derived shadow,
+# leaves receipts of a key the caller is not served under the namespace's name. So a key
+# counts where the request's label scope admits a live row at it, and neither the list
+# nor the cap moves with such a key. The rows are read by the namespace's names alone, not
+# looked up by the keys the receipts name: that would read the window's receipts twice.
+# The statement's bounds count the rows of both reads.
 _BROAD_READERS_SQL = """
     SELECT item_key,
            uniqExact({reader}) AS readers,
@@ -319,6 +329,9 @@ _BROAD_READERS_SQL = """
       AND ts >= {since:DateTime}
       AND operation IN {recall_ops:Array(String)}
       AND {served}
+      AND item_key IN (
+          SELECT memory_key FROM loom.memory FINAL
+          WHERE org = {org:String} AND /*label*/ AND tombstoned_at IS NULL)
     GROUP BY item_key
     HAVING readers >= {min_readers:UInt32} OR days >= {min_days:UInt32}
     ORDER BY readers DESC, item_key
@@ -649,6 +662,7 @@ async def broad_readers(
     min_readers: int,
     min_days: int,
     limit: int,
+    label: LabelScope,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's memory keys that at least `min_readers` readers
@@ -656,25 +670,33 @@ async def broad_readers(
     the key of the most readers first: each with its `item_key`, `readers`, `sessions`
     (the distinct pairs of reader and session among the reads that named a session) and
     `days`. A read counts when its operation is one of `recall_ops` and no inspecting
-    consumer made it. The statement is refused past `BREADTH_MAX_ROWS` rows or
-    `BREADTH_MAX_SECONDS` seconds."""
+    consumer made it, and a key when `label`, the request's scope of the namespace, admits
+    a live row at it. The rows it reads grow with rows the caller is not served, so the
+    request's store figures are held back by `label`
+    (`request_work.withhold_store_parts_under`). The statement is refused past
+    `BREADTH_MAX_ROWS` rows or `BREADTH_MAX_SECONDS` seconds."""
+    await request_work.withhold_store_parts_under(org, label)
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "since": since,
+        "recall_ops": list(recall_ops),
+        "min_readers": int(min_readers),
+        "min_days": int(min_days),
+        "lim": int(limit),
+        **served_params(),
+    }
+    sql = label_scope.fill(
+        _BROAD_READERS_SQL.replace("{reader}", READER).replace("{served}", SERVED),
+        label,
+        params,
+        table="loom.memory",
+    )
     with (
         statement_timeout(BREADTH_MAX_SECONDS),
         statement_ceilings(max_rows_to_read=BREADTH_MAX_ROWS),
     ):
-        return await (ch or _default_client()).query_all(
-            _BROAD_READERS_SQL.replace("{reader}", READER).replace("{served}", SERVED),
-            params={
-                "org": org,
-                "ns": namespace,
-                "since": since,
-                "recall_ops": list(recall_ops),
-                "min_readers": int(min_readers),
-                "min_days": int(min_days),
-                "lim": int(limit),
-                **served_params(),
-            },
-        )
+        return await (ch or _default_client()).query_all(sql, params=params)
 
 
 async def readers_by_key(

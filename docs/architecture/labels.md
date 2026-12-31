@@ -1119,7 +1119,12 @@ counts where the request's label scope admits, after `FINAL`, a row of its id st
 the name it was recorded under. A kept version's credit adds to the shared row's fact for a
 caller that reads the kept version and counts for nothing for any other, and a scheduled
 pass, which reads under the target's plain filter, counts no credit of the shadow. Those
-reads hold the request's store figures back by their scope, as the reads at ids below do. A
+reads hold the request's store figures back by their scope, as the reads at ids below do,
+before they look at the ids they were asked for. The curator's failed-run keys, its served
+days and its read of the read record (`curator.failed_keys`, `served_days`,
+`receipt_reads.broad_readers`) count a key or an id only where the request's label scope
+admits a live row of it, so no list and no scan cap moves with a key or a fact only a row
+the caller is not served holds, and they hold the figures back by the same scope. A
 retraction reads the namespace's labels under both names and cancels each under the name
 it was recorded under. A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target
@@ -1208,7 +1213,8 @@ and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_reco
 a block not yet sent reads the same with and without hidden decisions), a render of
 working-memory blocks (`working_memory._render_rows`) and the reads `curator.status` makes at
 keys, ids and stored revisions (`curator.rows_by_key`, `rows_by_identity`, `unpinned_ids`,
-`shown_chars` and `cited_evidence`). A write that passes one of them the plain filter of
+`shown_chars`, `cited_evidence`, and the lookups of `failed_keys`, `served_days` and
+`receipt_reads.broad_readers`). A write that passes one of them the plain filter of
 the names it decides on has the figures held back where labels may be, as a read does. The
 curator's reads decide before they look at what they were asked for, an empty list
 included: the keys and ids a section asks for can come from rows the caller is not served,

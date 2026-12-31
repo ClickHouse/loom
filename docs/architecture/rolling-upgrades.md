@@ -30583,20 +30583,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       gate does not check this rule.
 
 1167. **The curator's reads at keys, ids and stored revisions hold the request's store
-      figures back** (no migration, no setting, no wire field; no statement and no stored
-      row changes; `curator.rows_by_key`, `curator.rows_by_identity`,
-      `curator.unpinned_ids`, `curator.shown_chars`, `curator.cited_evidence`,
-      `curator.served_days_of`). N holds them back for each of these reads by the request's
-      label scope, and where the org may hold a labelled row, before the read looks at
-      what it was asked for. So under a scope whose condition reads a label column, and in
-      an org that may hold a labelled row, a `curator.status` call that asks for `stale`,
-      `pin`, `primer` or `unpin` carries no `ch` part in `Server-Timing` on N, and its
-      ledger row no statement figures, unless the section stops before such a read
-      ([store figures](curator.md#store-figures)); N-1 carried both where neither its harm
-      read nor its read of usage labels held them back. The answer is the same on both.
-      While both serve, the same call can carry the part on one replica and not on the
-      other. A rollback needs no step. `tests/unit/test_reads_at_keys_store_figures.py`
-      checks N's side; the mixed-version gate does not check this rule.
+      figures back, and its capped reads count only what the caller is served** (no
+      migration, no setting, no wire field; no stored row changes; `curator.rows_by_key`,
+      `curator.rows_by_identity`, `curator.unpinned_ids`, `curator.shown_chars`,
+      `curator.cited_evidence`, `curator.served_days_of`, `curator.failed_keys`,
+      `curator.served_days`, `receipt_reads.broad_readers`). N holds them back for each of
+      these reads by the request's label scope, and where the org may hold a labelled row,
+      before the read looks at what it was asked for. So under a label scope whose
+      condition reads a label column, and under any scope in an org that may hold a
+      labelled row, a `curator.status` call that asks for `flagged`, `stale`, `pin`,
+      `primer` or `unpin` carries no `ch` part in `Server-Timing` on N, and its ledger row
+      no statement figures, unless the section stops before such a read
+      ([store figures](curator.md#store-figures)). N-1 held them back only where a section
+      listed a fact, whose revisions it read by the scope, or where its harm read or its
+      read of usage labels did. N's statements of the failed-run keys, the served days and
+      the read record add a lookup of the live rows of `loom.memory` the scope admits, and
+      count a key or an id only where such a row holds it. A key or a fact that only rows
+      the caller is not served hold no longer counts toward their scan caps, so N-1 can
+      answer `too_large` for `flagged` or `pin`, or carry `partial: breadth_unread` on
+      `pin`, where N lists. The facts listed under the caps are the same on both. While both
+      serve, the same call can carry the part on one replica and not on the other, and
+      answer `too_large` on one where the other lists. A rollback needs no step.
+      `tests/unit/test_reads_at_keys_store_figures.py` and
+      `tests/unit/test_curator_status.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 

@@ -60,6 +60,7 @@ from server.memory.app import (
     decision,
     move,
     pr_block,
+    receipt_reads,
     working_memory,
 )
 from server.memory.domain.copy_rules import CopyRuleConditions
@@ -78,7 +79,9 @@ from server.memory.store import (
     records,
     upstream_reads,
 )
+from server.memory.store import receipt_reads as receipt_store
 from server.memory.store.reads import WriterKey
+from server.settings import settings
 from server.transport.http import server_timing_header
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read
@@ -231,6 +234,13 @@ SERVED: dict[str, Read] = {
     ),
     "curator shown_chars": lambda ch: curator_store.shown_chars(ORG, NS, [REVISION], ch=ch),
     "curator cited_evidence": lambda ch: curator_store.cited_evidence(ORG, NS, [REVISION], ch=ch),
+    "curator failed_keys": lambda ch: curator_store.failed_keys(ORG, NS, limit=5, ch=ch),
+    "curator served_days": lambda ch: curator_store.served_days(
+        ORG, NS, window_days=7, min_days=3, limit=5, ch=ch
+    ),
+    "curator broad_readers": lambda ch: receipt_reads.broad_readers(
+        ORG, NS, window_days=7, min_readers=3, min_days=3, limit=5
+    ),
 }
 
 # Each read under the request's label scope that only the Postgres authority sends.
@@ -325,6 +335,7 @@ def clickhouse(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(records, "_default_client", client)
     monkeypatch.setattr(upstream_reads, "_default_client", client)
     monkeypatch.setattr(decision, "get_client", client)
+    monkeypatch.setattr(receipt_store, "_default_client", client)
     yield
 
 
@@ -479,6 +490,7 @@ ASKED_FOR_NONE: dict[str, Read] = {
     "shown_chars": lambda ch: curator_store.shown_chars(ORG, NS, [], ch=ch),
     "cited_evidence": lambda ch: curator_store.cited_evidence(ORG, NS, [], ch=ch),
     "served_days_of": lambda ch: curator_store.served_days_of(ORG, NS, [], window_days=7, ch=ch),
+    "used_since": lambda ch: curator_store.used_since(ORG, NS, [], days=30, ch=ch),
 }
 
 
@@ -749,43 +761,74 @@ async def test_a_working_memory_get_beside_a_hidden_block_tells_none(
 HIDDEN_ID = "00000000-0000-0000-0000-000000000003"
 
 
-class _PinCH:
-    """A ClickHouse client over a namespace whose served-read log holds the ids `served`,
-    each on 5 of the last days, whose fact `MID` at key `k` is pinned, and which holds
-    `hidden` rows the request may not read at the ids and keys a read of its memory asks
-    for: a person's kept version of `MID` in the shadow, or a fact that carries a removal
-    the request does not hold. A read of the memory takes them and its condition drops
-    them, so no fact is a pin candidate. A statement reads 4 kB a row it reads, folded
-    into the request as the client folds a statement's summary."""
+HIDDEN_KEY = "h"
 
-    def __init__(self, served: list[str], hidden: int) -> None:
-        self.served, self.hidden = served, hidden
+
+@dataclasses.dataclass(frozen=True)
+class _PinWorld:
+    """What a `pin` section reads in one namespace: the ids the served-read log holds,
+    each on 5 of the last days, the keys the read record holds, each read by 5 readers, and
+    the rows of the memory hidden from the request at the ids and keys a read of it asks
+    for. `HIDDEN_ID` and `HIDDEN_KEY` are a fact and a key only such rows hold."""
+
+    served: tuple[str, ...] = ()
+    read: tuple[str, ...] = ()
+    hidden: int = 0
+
+
+class _PinCH:
+    """A ClickHouse client over a `_PinWorld` whose fact `MID` at key `k` is pinned, so no
+    fact is a pin candidate. A read of the memory takes the hidden rows at what it asks for
+    and its condition drops them; a read of the log or the record keeps a hidden fact or
+    key unless it is judged against the memory rows the request is served. A statement
+    reads 4 kB a row it reads, folded into the request as the client folds a statement's
+    summary."""
+
+    def __init__(self, world: _PinWorld) -> None:
+        self.world = world
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        judged = "loom.memory FINAL" in sql
         if "memory_served_daily" in sql:
-            rows = [{"id": i, "days": 5} for i in self.served]
-            read = len(rows) + 1
+            ids = [i for i in self.world.served if not (judged and i == HIDDEN_ID)]
+            rows = [{"id": i, "days": 5} for i in ids]
+            read = len(self.world.served) + 1 + (self.world.hidden if judged else 0)
+        elif "read_receipts" in sql:
+            keys = [k for k in self.world.read if not (judged and k == HIDDEN_KEY)]
+            rows = [{"item_key": k, "readers": 5, "sessions": 5, "days": 5} for k in keys]
+            read = len(self.world.read) + 1 + (self.world.hidden if judged else 0)
         else:
             pinned = {"id": MID, "memory_key": "k", "agent": "a", "user_id": "-", "session_id": "-"}
             rows = [] if "pinned = 0" in sql else [pinned]
-            read = 1 + self.hidden
+            read = 1 + self.world.hidden
         request_work.note_ch_summary(
             {"read_rows": read, "read_bytes": 4096 * read, "elapsed_ns": 1_000_000}
         )
         return rows
 
 
-# Each pair of namespaces a `pin` section reads: the breadth read's keys, and in each
-# world the ids the served-read log holds and the rows of the memory hidden from the
-# request at what the section asks for.
-PIN_WORLDS: dict[str, tuple[dict[str, tuple[int, int]] | None, dict[str, Any]]] = {
+# Each pair of namespaces a `pin` section reads, with the section's scan cap: alone, and
+# beside rows hidden from the request.
+PIN_WORLDS: dict[str, tuple[int | None, _PinWorld, _PinWorld]] = {
     "a kept version at a pinned fact's key and id": (
-        {"k": (5, 5)},
-        {"alone": ([MID], 0), "beside a hidden row": ([MID], 1)},
+        None,
+        _PinWorld(served=(MID,), read=("k",)),
+        _PinWorld(served=(MID,), read=("k",), hidden=1),
     ),
     "a hidden fact served often": (
         None,
-        {"alone": ([], 0), "beside a hidden row": ([HIDDEN_ID], 1)},
+        _PinWorld(),
+        _PinWorld(served=(HIDDEN_ID,), hidden=1),
+    ),
+    "a hidden fact past the served-days cap": (
+        1,
+        _PinWorld(served=(MID,)),
+        _PinWorld(served=(MID, HIDDEN_ID), hidden=1),
+    ),
+    "a hidden key past the breadth cap": (
+        1,
+        _PinWorld(read=("k",)),
+        _PinWorld(read=("k", HIDDEN_KEY), hidden=1),
     ),
 }
 
@@ -800,34 +843,36 @@ async def test_a_pin_section_beside_a_hidden_row_tells_none(
     scope_of: Callable[[LabelScope], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A `curator.status` call that asks for `pin` reads the rows under the keys its
-    readers read and the facts of the ids they and the served-read log name, hidden ones
-    too, and lists no fact in either world: the answer and `Server-Timing` are the same
-    with and without the hidden row, whether the section asks for the same ids or, where
-    the log names only a hidden fact, for one id more."""
+    """A `curator.status` call that asks for `pin` reads the served-read log, the read
+    record, the rows under the keys its readers read and the facts of the ids they and the
+    log name, hidden ones too, and lists no fact in either world: the answer and
+    `Server-Timing` are the same with and without the hidden rows, whether the section
+    asks for the same ids, for one id more where the log names only a hidden fact, or
+    where a hidden fact or key would take the day rule or the breadth read past its cap."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
     scope_of(scope)
-    broad, worlds = PIN_WORLDS[world]
+    cap, *worlds = PIN_WORLDS[world]
+    if cap is not None:
+        monkeypatch.setattr(curator_store, "SCAN_CAP", cap)
 
     async def running(org: str, ns: str) -> Any:
         return curator_status._Running("off", "off", None, None, [], False)
 
-    async def breadth(*_: Any) -> Any:
-        return broad
-
     monkeypatch.setattr(curator_status, "_running", running)
-    monkeypatch.setattr(curator_status, "_broad_keys", breadth)
     asked = CuratorStatusInput(org=ORG, namespace=NS, sections=["pin"])
-    answers, timing = {}, {}
-    for case, (served, hidden) in worlds.items():
-        ch = _PinCH(served, hidden)
+    answers, timing = [], []
+    for each in worlds:
+        ch = _PinCH(each)
         monkeypatch.setattr(curator_store, "_default_client", lambda ch=ch: ch)
+        monkeypatch.setattr(receipt_store, "_default_client", lambda ch=ch: ch)
         with _request():
-            answers[case] = (await curator_status._status(asked)).pin
-            timing[case] = server_timing_header(1, narrowed=False)
-    assert answers["alone"] == answers["beside a hidden row"]
-    assert answers["alone"] is not None and not answers["alone"].items
-    assert timing["alone"] == timing["beside a hidden row"] == "app;dur=1"
+            answers.append((await curator_status._status(asked)).pin)
+            timing.append(server_timing_header(1, narrowed=False))
+    alone, beside = answers
+    assert alone == beside
+    assert alone is not None and not alone.items and not alone.unavailable
+    assert timing == ["app;dur=1", "app;dur=1"]
 
 
 def _memory(

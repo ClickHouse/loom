@@ -200,9 +200,9 @@ HANDED: dict[str, str] = {
 # ids, the pinned peers' filler, a window's changes, the curator's printed lengths),
 # `filled` (the curator's queue, the vectors' entity spellings, a key's `high` versions, a
 # key's versions at a time, the heads the history lacks, the repository keys
-# `memory.instructions` locates), `namespaces_sql` and `key_sql` (memory.inspect, the mentor's indexed writes,
-# the record history start's writers), `read_names` (a snapshot under Postgres) and
-# `where_pg` and `pg_namespaces` (the Postgres heads by key).
+# `memory.instructions` locates), `namespaces_sql` and `key_sql` (memory.inspect, the
+# mentor's indexed writes, the record history start's writers), `read_names` (a snapshot
+# under Postgres) and `where_pg` and `pg_namespaces` (the Postgres heads by key).
 NAMED = (
     "server.memory.store.ask_precedents:evidence_for",
     "server.memory.app.ask.identity:memory_identity_where for server.memory.app.ask.reader:_trusted_in_pool",
