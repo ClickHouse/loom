@@ -79,7 +79,7 @@ from server.memory.app.set_commit import (
     set_peers,
     settled,
 )
-from server.memory.domain import fact_scope, memory_stage, protection, review_policy
+from server.memory.domain import admission, fact_scope, memory_stage, protection, review_policy
 from server.memory.domain import labels as label_rules
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
@@ -119,19 +119,38 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 MEMORY_SET = "memory.set"
+# What the label of a kind's row refused as stored apart holds, the `{what}` of its text.
+_NAMES_APART: Final = "names namespaces or a person not every reader there reads: {names}"
+_ITEMS_APART: Final = "carries per-item content not every reader there reads"
 # A kind's row refused a label stored apart (`_set_fetch_existing`): its typed record is
 # stored in the namespace, and a redaction pairs a record with the namespace's versions.
 _KIND_ROW_APART: Final = (
     labels.KIND_ROW_STORED + " This write's row would be stored under a label, its own or "
     "that of the version of the key it replaces, that {what}. Nothing was written. Write "
     "the key from a call that reads none of it and is served no labelled version of the "
-    "key, or save the content with memory.set under another type."
+    "key, or save the content with memory.set under a type of no kind and without the "
+    "`decision` tag."
 )
-KIND_ROW_LABEL_TEXT: Final = _KIND_ROW_APART.replace(
-    "{what}", "names namespaces or a person not every reader there reads: {names}"
+KIND_ROW_LABEL_TEXT: Final = _KIND_ROW_APART.replace("{what}", _NAMES_APART)
+KIND_ROW_ITEMS_TEXT: Final = _KIND_ROW_APART.replace("{what}", _ITEMS_APART)
+# A held restatement refused so (`_judge_kind_again`): it keeps the held row's type
+# whatever type it sends (`_as_held`), so it is stored only under a label not stored apart.
+_KIND_ROW_HELD: Final = (
+    labels.KIND_ROW_STORED + " This write restates a protected row of the key, so it keeps "
+    "that row's type whatever type it sends, and its row would be stored under a label, its "
+    "own or that of the version of the key it replaces, that {what}. Nothing was written. "
+    "Write the key from a call that reads none of the label and is served no labelled "
+    "version of the key."
 )
-KIND_ROW_ITEMS_TEXT: Final = _KIND_ROW_APART.replace(
-    "{what}", "carries per-item content not every reader there reads"
+# A held memory.move whose source is stored apart (`_renamed_apart`): its label carries
+# the source's whatever the call reads (`move._carried_label`, `rewritten_label`), so a
+# call that reads none of it stores no such row at that key.
+_KIND_ROW_HELD_MOVE: Final = (
+    labels.KIND_ROW_STORED + " This move restates a protected row of the new key, so it "
+    "keeps that row's type whatever type it sends, and its row would be stored under a "
+    "label, its own or that of the version of the key it replaces, that {what}. Nothing "
+    "was written. The row you move is stored apart under its own label, which a move keeps "
+    "whatever the call reads, so move it to another key."
 )
 
 
@@ -163,21 +182,24 @@ _WRITE_OUTCOME_UNMAPPED = "error"
 
 async def _supersede_other_name(w: _SetWrite) -> None:
     """Tombstone the key's live versions under the other name than the row `w` stored
-    (`labels.supersede_other_name`, which logs a failure and leaves it). A proposal, sent
-    or made one by the review rule and stored as a duplicate too, retires no fact: an
-    accepted version under the other name stays live, which past the proposal's guard
-    (`_refuse_proposal_over_fact`) is one the caller is not served. Under Postgres each
-    tombstone is its own commit, after the row's: a commit's idempotency record names
-    every revision it holds, which a replay of the write answers with, and its erasure and
-    refused-value checks judge every row, so a version the caller is not served would be
-    named to it or refuse its write."""
+    (`labels.supersede_other_name`, which logs a failure and leaves it): those the caller
+    is served on the request, and the rest after the answer as the process's work
+    (`labels.supersede_hidden`, on the request past its bound), so the request sends and
+    counts what a write at a new key does. A proposal, sent or made one by the review rule
+    and stored as a duplicate too, retires no fact: an accepted version under the other
+    name stays live, which past the proposal's guard (`_refuse_proposal_over_fact`) is one
+    the caller is not served. Under Postgres each tombstone is its own commit, after the
+    row's: a commit's idempotency record names every revision it holds, which a replay of
+    the write answers with, and its erasure and refused-value checks judge every row, so a
+    version the caller is not served would be named to it or refuse its write."""
     if w.pair is None:
         return
     # A kept row leaves the shared version as it was.
     others = w.pair.others(w.memory_row["namespace"], kept=labels.is_kept(w.label))
     if w.input.proposed:
         others = tuple(r for r in others if not review_policy.holds_fact(r))
-    await labels.supersede_other_name(others, MEMORY_SET)
+    await labels.supersede_other_name(w.pair.admitted(others), MEMORY_SET)
+    await labels.supersede_hidden(w.pair.hidden_of(others), MEMORY_SET)
 
 
 def served_sha256(row: Any) -> str:
@@ -1706,7 +1728,9 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
 
     input, resolved_memory_type, retyped_from = await _set_resolve_type(input)
     _cfg_task, head, holder, pair, stored_label, asked = await _set_fetch_existing(input, ch)
-    kind_judged = labels.is_kind_row(input.memory_type, input.tags)
+    # Whether the write's own type and tags make a kind's row, before a held head lends
+    # its type (`_judge_kind_again`).
+    own_kind_row = labels.is_kind_row(input.memory_type, input.tags)
     existing = pair.served
     _refuse_moved_revision(input, existing if asked is None else asked.served)
     input, holder = await _over_note(input, existing, holder, ch)
@@ -1746,7 +1770,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
 
     if held and existing is not None:
         input = _as_held(input, existing)
-    if not input._kind_row and not kind_judged:
+    if not input._kind_row and not own_kind_row:
         _judge_kind_again(input, stored_label)
     expires_at = await _set_expiry(input, existing, _cfg_task, resolved_memory_type, held=held)
 
@@ -1770,7 +1794,10 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     review = await _review_outcome(w, ch)
     pin_step = await _agents_pin_step(w, ch)
     try:
-        out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
+        # A version the request is not served counts as one of another text in the pass's
+        # commit, so the write sends what it sends whether or not that version holds its text.
+        with admission.unserved(pair.hidden):
+            out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
     except pg_lease.PublicationPending as e:
         if e.answer is not None:  # read by a bulk write that made this one alone
             _answer_stored(e.answer, w, pin_step)
@@ -1803,14 +1830,21 @@ def _shape_advice(value: Any, memory_type: str) -> list[str]:
 
 
 def _judge_kind_again(input: MemorySetInput, stored_label: Any) -> None:
-    """A held restatement takes the head's type, after `_set_fetch_existing` judged the
-    write by its own: a caller's write it makes a kind's row is judged again, and refused
-    when its label stores it apart. A write of a kind's type was judged there, or is an
-    in-process copy of a stored row."""
+    """A held restatement takes the head's type after `_set_fetch_existing` judged the write
+    by its own. A write whose own type and tags make no kind's row, and which the held head
+    makes one, is judged again here, whether its writer computed `MemorySetInput._kind_row`
+    (false here) or sets none, and refused when its label stores it apart, in a text that
+    offers no other type: `_KIND_ROW_HELD`, or `_KIND_ROW_HELD_MOVE` for memory.move's
+    new row when the row it renames is stored apart (`MemorySetInput._renamed_apart`),
+    whose label no call's reads clear. A writer that set the flag true, memory.move's kept
+    redirect among them, was judged there whatever its own type and tags. A write whose
+    own type and tags already make a kind's row and whose writer sets no flag (an
+    in-process copy of a stored row) is stored where its label puts it."""
     input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
     if input._kind_row and stored_label is not None and stored_label.stored_apart:
-        text = KIND_ROW_LABEL_TEXT if stored_label.names else KIND_ROW_ITEMS_TEXT
-        raise labels.not_carried(text, stored_label.names, cause="record")
+        text = _KIND_ROW_HELD_MOVE if input._renamed_apart else _KIND_ROW_HELD
+        what = _NAMES_APART if stored_label.names else _ITEMS_APART
+        raise labels.not_carried(text.replace("{what}", what), stored_label.names, cause="record")
 
 
 def _answer_stored(out: MemorySetOutput, w: _SetWrite, pin_step: str) -> None:

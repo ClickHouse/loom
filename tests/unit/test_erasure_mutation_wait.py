@@ -1,12 +1,14 @@
 """An erasure step waits on its mutation by polling system.mutations: which failures fail
-the step, which ones ClickHouse retries, and the bound that keeps such a wait inside the
-`erasure_recovery` pass."""
+the step, which ones ClickHouse retries, the bound that keeps such a wait inside the
+`erasure_recovery` pass, and which command a step that sends a statement again waits on."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 import math
+import re
+import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
@@ -14,6 +16,7 @@ from typing import Any
 import pytest
 
 import server.erasure.app.saga as saga
+from scripts.ops import table_rebuild as tool
 from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import mutations as erasure_mutations
@@ -21,7 +24,7 @@ from server.erasure.store import steps_memory as memory_steps
 from server.erasure.workers import recovery
 from server.settings import settings
 from server.workers.registry import pass_deadline_seconds
-from tests.unit.clock_fake import ManualClock, idle_time
+from tests.unit.clock_fake import ManualClock, idle_time, needs_session_loop
 
 
 def _mutation(reason: str = "", *, done: bool = False) -> dict[str, Any]:
@@ -67,11 +70,96 @@ class _CH:
         return self.poll_rows.pop(0) if self.poll_rows else [_DONE]
 
 
+class _Listing:
+    """`system.mutations` as the read of a tag asks it: the commands whose text holds the
+    pattern, the pending alone when the statement asks so, the newest `create_time` first
+    with a tie in listing order, one row. `execute` registers a pending command under the
+    tag it was sent, listed from `lag` reads later, and `query_one` counts 3 rows to
+    mutate."""
+
+    def __init__(self, *, lag: int = 0) -> None:
+        self.lag = lag
+        self.commands: list[dict[str, Any]] = []
+        self.sent: list[str] = []
+        # Each read: the commands it asked for, and the id and `is_done` of the row it
+        # answered (None for no row).
+        self.reads: list[tuple[str, tuple[str, int] | None]] = []
+
+    def add(self, tag: str, *, done: bool, second: int = 0, lag: int = 0) -> str:
+        """Register a command under `tag`, created in `second` and listed from `lag` reads
+        later: its id."""
+        mutation_id = f"{len(self.commands) + 1:010d}"
+        self.commands.append(
+            {
+                "mutation_id": mutation_id,
+                "command": f"DELETE WHERE (org = 'org-a') AND ('{tag}' = '{tag}')",
+                "is_done": int(done),
+                "create_time": second,
+                "listed_from": len(self.reads) + lag,
+            }
+        )
+        return mutation_id
+
+    def finish(self) -> None:
+        for command in self.commands:
+            command["is_done"] = 1
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        return {"n": 3}
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+        tag = str((params or {})["erasure_mutation_tag"])
+        self.sent.append(tag)
+        self.add(tag, done=False, lag=self.lag)
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        assert "FROM system.mutations" in sql
+        pattern = str((params or {})["pat"]).strip("%")
+        pending_only = "is_done = 0" in sql
+        listed = [
+            command
+            for command in self.commands
+            if command["listed_from"] <= len(self.reads)
+            and pattern in command["command"]
+            and not (pending_only and command["is_done"])
+        ]
+        # `ORDER BY create_time DESC LIMIT 1`: the sort is stable, so a tie keeps the
+        # listing order.
+        rows = sorted(listed, key=lambda command: -command["create_time"])[:1]
+        self.reads.append(
+            (
+                "pending" if pending_only else "any",
+                (rows[0]["mutation_id"], rows[0]["is_done"]) if rows else None,
+            )
+        )
+        return [
+            {
+                "mutation_id": command["mutation_id"],
+                "is_done": command["is_done"],
+                "parts_to_do": 1 - command["is_done"],
+                "latest_fail_reason": "",
+                "create_time": command["create_time"],
+            }
+            for command in rows
+        ]
+
+
 def _no_sleep(monkeypatch) -> None:
     async def _zero(_s: float) -> None:
         return None
 
     monkeypatch.setattr(erasure_mutations.asyncio, "sleep", _zero)
+
+
+def _sleep_finishes(monkeypatch, ch: _Listing) -> None:
+    """Each poll sleep ends with every command of `ch` finished."""
+
+    async def _finish(_s: float) -> None:
+        ch.finish()
+
+    monkeypatch.setattr(erasure_mutations.asyncio, "sleep", _finish)
 
 
 async def _wait(ch: _CH, **kw: Any) -> erasure_mutations.MutationRow | None:
@@ -161,11 +249,12 @@ async def test_a_mutation_never_observed_returns_none_after_the_grace(monkeypatc
 
 
 @pytest.fixture
-async def _mutation_clock(monkeypatch) -> AsyncIterator[ManualClock]:
+async def _mutation_clock(request, monkeypatch) -> AsyncIterator[ManualClock]:
     """The loop and the mutation wait on one manual clock, which moves only while every
     task waits: a 1 s poll sleep moves it 1 s, and `asyncio.timeout` reads it. It starts
     on a whole second, so each 1 s and 5 s step lands exactly and the 45 s bound is
     reached on the poll the test expects."""
+    needs_session_loop(request)
     loop = asyncio.get_running_loop()
     with idle_time(loop, ManualClock(t=float(math.ceil(loop.time())))) as clock:
         monkeypatch.setattr(erasure_mutations, "time", clock)
@@ -270,3 +359,109 @@ async def test_a_mutation_out_of_memory_does_not_hold_the_recovery_pass(
     (failed,) = [c for c in checkpoints if c["status"] == "failed"]
     assert failed["row"]["id"] == "e1" and failed["row"]["attempts"] == 1
     assert failed["failure_reason"] == "memory.tombstone: MutationFailed"
+
+
+# The statement of a step that binds the org alone, as a saga runs it.
+_SAGA = "e-1"
+_STEP = "llm_response_cache.delete"
+_TABLE = "loom.llm_response_cache"
+_WHERE = "org = {org:String}"
+_PARAMS = {"org": "org-a"}
+_DIGITS = re.compile(r"[0-9a-f]{32}")
+
+
+def _statement_tag(*, lightweight: bool = False) -> str:
+    """The tag of the statement inside the running saga and step, as each sender names
+    it."""
+    mutation = "LIGHTWEIGHT DELETE" if lightweight else "DELETE"
+    return erasure_mutations.mutation_tag(_TABLE, mutation, _WHERE, _PARAMS)
+
+
+async def _send(ch: _Listing, *, lightweight: bool = False) -> erasure_mutations.MutationRow | None:
+    if lightweight:
+        return await erasure_mutations.run_lightweight_delete(
+            _TABLE, where=_WHERE, params=dict(_PARAMS), ch=ch
+        )
+    return await erasure_mutations.run_mutation(
+        _TABLE, mutation="DELETE", where=_WHERE, params=dict(_PARAMS), ch=ch
+    )
+
+
+@pytest.mark.parametrize(
+    "lightweight", [False, True], ids=["run_mutation", "run_lightweight_delete"]
+)
+async def test_a_statement_sent_again_waits_on_the_command_it_sent(
+    monkeypatch, lightweight: bool
+) -> None:
+    """A finished command of the statement is listed, and the command a run sends is not
+    listed at the first read after the send. Fails when the wait returns on a command the
+    run did not send, or when the sent tag is not the statement's tag followed by 32
+    hexadecimal digits."""
+    ch = _Listing(lag=1)
+    _sleep_finishes(monkeypatch, ch)
+    with erasure_mutations.saga_scope(_SAGA), erasure_mutations.step_scope(_STEP):
+        tag = _statement_tag(lightweight=lightweight)
+        finished = ch.add(tag, done=True)
+        row = await _send(ch, lightweight=lightweight)
+    sent = "0000000002"
+    assert row is not None and row["mutation_id"] == sent != finished and row["is_done"] == 1
+    # the probe, a read that lists no command of the send, and the read that lists it
+    assert ch.reads == [("pending", None), ("any", None), ("any", (sent, 1))]
+    (sent_tag,) = ch.sent
+    assert sent_tag.startswith(tag) and _DIGITS.fullmatch(sent_tag[len(tag) :])
+
+
+async def test_a_command_created_in_the_second_of_a_finished_one_is_the_one_waited_on(
+    monkeypatch,
+) -> None:
+    """The finished command of an earlier send and the command a run sends share their
+    `create_time`, and the listing holds the finished one first. Fails when the wait
+    returns on the finished command, or when a send reads `system.mutations` more often
+    than its probe and its polls."""
+    ch = _Listing()
+    _sleep_finishes(monkeypatch, ch)
+    with erasure_mutations.saga_scope(_SAGA), erasure_mutations.step_scope(_STEP):
+        finished = ch.add(f"{_statement_tag()}{uuid.uuid4().hex}", done=True)
+        row = await _send(ch)
+    sent = "0000000002"
+    assert row is not None and row["mutation_id"] == sent != finished and row["is_done"] == 1
+    # one read of the pending commands, then the sent command pending and, after the poll
+    # sleep that finished it, done
+    assert ch.reads == [("pending", None), ("any", (sent, 0)), ("any", (sent, 1))]
+
+
+async def test_each_send_of_a_statement_carries_its_tag_and_digits_of_its_own(
+    monkeypatch,
+) -> None:
+    """Two runs of a step send its statement, and a further run meets a pending command of
+    it. Fails when two sends carry one tag, when the further run sends beside the pending
+    command, when the rebuild tool keys a sent command by more than its saga, or when a
+    tag outside a saga takes another form."""
+    ch = _Listing()
+    _sleep_finishes(monkeypatch, ch)
+    with erasure_mutations.saga_scope(_SAGA), erasure_mutations.step_scope(_STEP):
+        tag = _statement_tag()
+        for _ in range(2):
+            counted = await erasure_mutations.count_then_mutate(
+                _TABLE,
+                count_where=_WHERE,
+                mutation="DELETE",
+                mutation_where=_WHERE,
+                params=dict(_PARAMS),
+                final=False,
+                ch=ch,
+            )
+            assert counted == 3
+        first, second = ch.sent
+        assert first != second
+        assert all(s.startswith(tag) and _DIGITS.fullmatch(s[len(tag) :]) for s in ch.sent)
+        # a command of the statement another run sent, in a later second
+        pending = ch.add(f"{tag}{uuid.uuid4().hex}", done=False, second=1)
+        row = await _send(ch)
+        assert ch.sent == [first, second]
+        assert row is not None and row["mutation_id"] == pending and row["is_done"] == 1
+    assert tool.mutation_key(ch.commands[0]["command"]) == (
+        "DELETE WHERE (org = 'org-a') AND ('erasure:e-1' = 'erasure:e-1')"
+    )
+    await _send(ch)
+    assert re.fullmatch(r"erasure:[0-9a-f]{32}", ch.sent[2])

@@ -2,17 +2,18 @@
 (LOOM_PG_DSN): a write stores the whole row, versioned by Postgres above the row it
 replaces, and moves the org's grants generation; a versioned write keeps its version and
 yields to a newer row; the reads end a grant at its expiry; the in-use reads see a live
-grant, and an org whose only rows are grants; SCIM's search of every org reads the indexes
-the migration made; the reader counts leave out a service account, an operator and, unless
-asked for, the public; the failover check counts the grant and registry rows naming a user
-written after an erasure; and, with the test ClickHouse (LOOM_CH_*), a user erasure deletes
-the user's rows with its step's mark, blanks the rows the user issued and deletes the frozen
-ClickHouse rows naming the user, a revoke another process writes is refused here within a
-second with no ClickHouse statement on the grants, the boot copy takes every ClickHouse row,
-revoked and pending ones too, skips a subject Postgres cannot store and leaves the
-ClickHouse rows, which a copy after a Postgres restore to before it takes again, a
-person's membership rows and the rows it owns are read from the heads, and so are the
-requests the approvals list reads, a restricted namespace's included."""
+grant, and an org whose only rows are grants; the email-to-org index sees a live grant
+stored under an address; SCIM's search of every org reads the indexes the migration made;
+the reader counts leave out a service account, an operator and, unless asked for, the
+public; the failover check counts the grant and registry rows naming a user written after an
+erasure; and, with the test ClickHouse (LOOM_CH_*), a user erasure deletes the user's rows
+with its step's mark, blanks the rows the user issued and deletes the frozen ClickHouse rows
+naming the user, a revoke another process writes is refused here within a second with no
+ClickHouse statement on the grants, the boot copy takes every ClickHouse row, revoked and
+pending ones too, skips a subject Postgres cannot store and leaves the ClickHouse rows,
+which a copy after a Postgres restore to before it takes again, a person's membership rows
+and the rows it owns are read from the heads, and so are the requests the approvals list
+reads, a restricted namespace's included."""
 
 from __future__ import annotations
 
@@ -22,12 +23,13 @@ import multiprocessing as mp
 import time
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import asyncpg
 import pytest
 
+from server.auth import identity_index
 from server.core import ch, grant_cache, mode_steps, pg, pg_grants, pg_listen
 from server.core.ch import CHClient
 from server.settings import settings
@@ -220,6 +222,24 @@ async def test_the_in_use_reads_see_a_live_grant_and_an_org_of_grants_alone(dsn:
     await pg_grants.write([_grant(org=revoked_only, revoked_at=AT)])
     assert await steps_pg.pg_holds_org(revoked_only)
     assert not await steps_pg.pg_holds_org(unique_org("grants-none"))
+
+
+async def test_the_index_reads_a_live_grant_stored_under_an_address(dsn: str) -> None:
+    """What keeps an address's invited row in the router's index: a live grant of the org
+    under any spelling of the address, never a revoked, ended or pending one."""
+    ended = datetime.now(UTC) - timedelta(minutes=1)
+    await pg_grants.write(
+        [
+            _grant(namespace="live"),
+            _grant(subject="gone@example.com", revoked_at=AT),
+            _grant(subject="ended@example.com", expires_at=ended),
+            _grant(subject="asked@example.com", status="pending"),
+        ]
+    )
+    assert await identity_index.granted(ORG, " ann@EXAMPLE.com ")
+    assert not await identity_index.granted(unique_org("grants-none"), "ann@example.com")
+    for subject in ("gone@example.com", "ended@example.com", "asked@example.com"):
+        assert not await identity_index.granted(ORG, subject)
 
 
 async def test_the_reader_counts_take_the_public_only_while_asked_for(dsn: str) -> None:

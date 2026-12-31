@@ -1,11 +1,13 @@
 """The public source export reads pinned Git trees within fixed bounds."""
 
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from examples.software_factory.evals.flask.historical import FrozenSource, git
+from examples.software_factory.harbor import source_tree
 from examples.software_factory.harbor.source_tree import index_roots, indexed_files, source_files
 
 
@@ -47,6 +49,35 @@ class SourceTreeContracts(unittest.TestCase):
                     with self.assertRaises(PermissionError):
                         source_files(repo, commit, roots)
                     run.assert_not_called()
+
+    def test_source_export_reads_a_bare_mirror_that_another_user_owns(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        repo = base / "repo"
+        (repo / "src").mkdir(parents=True)
+        (repo / "src/a.py").write_text("a")
+        git(repo, "init", "--quiet")
+        git(repo, "add", "-A")
+        git(repo, "-c", "user.name=P", "-c", "user.email=p@example.com", "commit", "-qm", "Base")
+        commit = git(repo, "rev-parse", "HEAD").decode().strip()
+        mirror = base / "mirror.git"
+        git(repo, "clone", "--bare", "--quiet", str(repo), str(mirror))
+        (base / "link").symlink_to(mirror)
+        run = subprocess.run
+        commands = []
+
+        def foreign(command, **kwargs):
+            # Git's own test switch makes the mirror look owned by another user.
+            commands.append(command)
+            kwargs["env"] = {**kwargs["env"], "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
+            return run(command, **kwargs)
+
+        with patch.object(source_tree.subprocess, "run", side_effect=foreign):
+            self.assertEqual(source_files(base / "link", commit, ["src"]), {"src/a.py": "a"})
+        # Each command trusts only the mirror's resolved path, never a wildcard.
+        self.assertTrue(commands)
+        for command in commands:
+            safe = [arg for arg in command if arg.startswith("safe.directory=")]
+            self.assertEqual(safe, [f"safe.directory={mirror}"])
 
     def test_source_tree_rejects_symlinks_and_unbounded_blobs(self):
         def symlink_tree(*args, **kwargs):

@@ -22,6 +22,7 @@ import pytest
 from loom import Agent
 
 from server.cli.sql_access import _login_check
+from server.code.app.index import repo_registry
 from server.core import pg, pg_code_repos, pg_registry
 from server.core.ch import CHClient, get_client
 from server.core.ch_names import database
@@ -50,6 +51,9 @@ _T = datetime(2026, 1, 2, tzinfo=UTC)
 
 @pytest.fixture
 async def ch() -> AsyncIterator[Any]:
+    # The grant command starts before the first registry read. A snapshot another
+    # test loaded would count its registered repositories as operator configuration.
+    repo_registry.reset_for_tests()
     client = get_client()
     await client.connect()
     yield client

@@ -405,14 +405,17 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.facets_present(ORG, NS)
     # A file's live contract facts: the key-diff's read and a deleted file's tombstones
     await repo.live_contracts_for_path(ORG, NS, "src/orders.ts")
-    # The `--contract-facets` orphan sweep's read of the paths the index no longer holds
-    await repo.orphan_contract_paths(ORG, NS, 1800)
+    # The retirement scan's orphan step: the paths whose facet rows outlived their file, and
+    # the files past the size cap that still hold a chunk or symbol
+    await repo.orphan_paths(ORG, NS, "code_test_facets", 1800, 200)
+    await repo.orphan_paths(ORG, NS, "code_contract_facets", 1800, 200)
+    await repo.oversize_leftover_paths(ORG, NS, MODEL, "skipped: ", 1800, 200)
     # Registration facts: the key-diff's read, the fill step's files and its orphan paths
     await repo.live_registrations_for_path(ORG, NS, "src/a.c")
     await repo.registrations_of(ORG, NS, ["get_command"], ("table", "on"), ["src/a.c"])
     await repo.registrations_at(ORG, NS, ["command#1"])
     await repo.files_without_registrations(ORG, NS, ["cpp"], 1, "", 100, 86400)
-    await repo.orphan_registration_paths(ORG, NS, 3600, 2000)
+    await repo.orphan_paths(ORG, NS, "code_registrations", 3600, 2000)
     # The closest-test candidate read (union + whole facet sets)
     await repo.facet_sets_sharing(
         ORG, NS, [("setting", "dialect"), ("engine", "Memory")], limit=400
@@ -435,6 +438,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, embedding_model=MODEL, paths=["src/a.py", "src/b.py"], limit=2001
     )
     await repo.name_candidates(ORG, NS, ["f", "g"])
+    await repo.return_types_for_qualified(ORG, NS, ["pkg::f"])
     await repo.pending_embed_chunks(ORG, NS, MODEL, 3, 100, include_poisoned=tests_flag)
     # The recovery worker's scan for every repo in one statement,
     # keyed above a version watermark, and the keyed FINAL read of what it found

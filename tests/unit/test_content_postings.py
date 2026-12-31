@@ -6,13 +6,14 @@ The lexical leg's plan and the term statistics are in test_content_term_stats.py
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import logging
 import math
 import os
 import random
 import re
-import subprocess
 import sys
 from collections import Counter
 from dataclasses import replace
@@ -39,6 +40,7 @@ from server.knowledge.store import content_postings as store
 from server.knowledge.store import shard_writes
 from server.knowledge.store.content_vectors import unembedded_metric
 from server.workers import leader, pass_context
+from tests._inner_run import run_inner
 from tests.unit import clickhouse_local
 
 KEY = bytes(range(16))
@@ -74,9 +76,8 @@ def test_term_ids_are_pinned_and_the_same_in_every_process() -> None:
         f"print([term_id(w) for w in {list(PINNED)!r}])"
     )
     env = {**os.environ, "PYTHONHASHSEED": "random"}
-    out = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True
-    )
+    out = run_inner([sys.executable, "-c", code], env=env)
+    assert out.returncode == 0, out.stdout + out.stderr
     assert out.stdout.strip() == str(list(PINNED.values()))
     assert postings.CORPUS_TERM not in {postings.term_id(w) for w in PINNED}
 
@@ -384,6 +385,131 @@ def test_the_recount_runs_on_its_interval_within_its_own_deadline(
     assert spec.deadline_seconds() == 900
 
 
+@pytest.mark.parametrize(
+    ("marked", "broken", "refused", "due", "read"),
+    [
+        ({}, set(), [], False, [1, 1, 2, 2, 3, 3]),
+        ({(2, store.UNEMBEDDED)}, set(), [], True, [1, 1, 2, 2, 3, 3]),
+        ({(2, store.RECOUNT)}, set(), [], True, [1, 1, 2, 3, 3]),
+        ({(2, store.RECOUNT), (2, store.UNEMBEDDED)}, set(), ["acme"], False, [1, 1, 2, 2, 3, 3]),
+        ({(2, store.RECOUNT)}, {1}, [], True, [1, 2, 3, 3]),
+        ({(2, store.RECOUNT)}, set(), None, False, []),
+    ],
+    ids=["none", "unembedded", "recount", "org-takes-no-work", "shard-down", "no-org-picked"],
+)
+async def test_the_recount_runs_at_start_only_when_a_namespace_is_marked(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    marked: set[tuple[int, str]],
+    broken: set[int],
+    refused: list[str] | None,
+    due: bool,
+    read: list[int],
+) -> None:
+    """Fails when a start with no mark of an org that takes work on any serving shard still
+    runs a pass, ahead of the due time its last pass set, when a mark a writer left on
+    recovering waits for that due time, when a shard is read past its own first mark, when a
+    shard that does not answer stops it or is skipped without a warning naming it, or when a
+    process that may pick no org reads a shard."""
+    from server.knowledge.workers import content_recount as worker
+
+    caplog.set_level(logging.WARNING, logger=content_recount.__name__)
+    sent: list[int] = []
+
+    async def marks(c: int, pass_name: str = store.RECOUNT) -> list[store.Mark]:
+        sent.append(c)
+        if c in broken:
+            raise ConnectionError("shard down")
+        return [_mark()] if (c, pass_name) in marked else []
+
+    async def serving_shards() -> list[int]:
+        return [1, 2, 3]
+
+    async def writer_client(shard: int) -> int:
+        return shard
+
+    async def work_refused() -> list[str] | None:
+        return refused
+
+    monkeypatch.setattr(store, "marks", marks)
+    monkeypatch.setattr(content_recount.content_directory, "serving_shards", serving_shards)
+    monkeypatch.setattr(content_recount.content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_recount.org_registry, "work_refused", work_refused)
+    monkeypatch.setattr(
+        content_recount.org_registry, "takes_work", lambda org, refused: org not in refused
+    )
+    assert await worker.first_pass_due() is due
+    assert sorted(sent) == read
+    warned = [r.getMessage() for r in caplog.records if "start check" in r.getMessage()]
+    assert warned == [
+        f"content_recount: shard {s} did not answer the start check: ConnectionError('shard down')"
+        for s in sorted(broken)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("hung", "due"),
+    [
+        ({1: "connect"}, True),
+        ({1: "read"}, True),
+        ({1: "read", 2: "connect", 3: "read"}, False),
+    ],
+    ids=["connect", "read", "every-shard"],
+)
+async def test_a_shard_that_hangs_leaves_the_start_check_to_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    hung: dict[int, str],
+    due: bool,
+) -> None:
+    """Fails when a shard that accepts and never answers, at the connect or at a read, holds
+    the start check to the supervisor's bound, which reads "not due" and leaves the mark on
+    shard 3 for the daily pass, or when a shard cut at its own bound is skipped without a
+    warning naming it. The supervisor's bound never fires: no "first_pass_due failed"."""
+    from server.knowledge.workers import content_recount as worker
+    from server.workers import registry, supervisor
+
+    monkeypatch.setattr(supervisor, "FIRST_PASS_DUE_TIMEOUT_SECONDS", 0.4)
+    monkeypatch.setattr(worker, "FIRST_PASS_DUE_TIMEOUT_SECONDS", 0.4)
+    caplog.set_level(logging.WARNING)
+    never = asyncio.Event()
+    read: set[int] = set()
+
+    async def writer_client(shard: int) -> int:
+        if hung.get(shard) == "connect":
+            await never.wait()
+        return shard
+
+    async def marks(c: int, pass_name: str = store.RECOUNT) -> list[store.Mark]:
+        if hung.get(c) == "read":
+            await never.wait()
+        read.add(c)
+        return [_mark()] if (c, pass_name) == (3, store.RECOUNT) else []
+
+    async def serving_shards() -> list[int]:
+        return [1, 2, 3]
+
+    async def work_refused() -> list[str]:
+        return []
+
+    monkeypatch.setattr(store, "marks", marks)
+    monkeypatch.setattr(content_recount.content_directory, "serving_shards", serving_shards)
+    monkeypatch.setattr(content_recount.content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_recount.org_registry, "work_refused", work_refused)
+    monkeypatch.setattr(content_recount.org_registry, "takes_work", lambda org, refused: True)
+    assert await supervisor.first_pass_is_due(registry.worker_spec("content_recount")) is due
+    assert read == {1, 2, 3} - hung.keys()
+    warned = sorted(
+        r.getMessage()
+        for r in caplog.records
+        if "start check" in r.getMessage() or "first_pass_due" in r.getMessage()
+    )
+    assert warned == [
+        f"content_recount: shard {s} did not answer the start check: TimeoutError()"
+        for s in sorted(hung)
+    ]
+
+
 def test_a_recount_steps_through_even_term_ranges_with_its_heavy_terms_in_slices() -> None:
     w = -(-(1 << 64) // 5)
     steps = postings.recount_steps(450, {}, 100, 0, postings.LAST_TERM)
@@ -468,6 +594,9 @@ class Recount:
         self.counts: list[tuple[Any, ...]] = []
         self.now = 0.0
         self.stale = False
+        # The (org, ns_id) of the namespaces a split moved buckets off the shard, waiting
+        # for its drop.
+        self.waiting: set[tuple[str, int]] = set()
         monkeypatch.setattr(
             leader, "current", lambda: SimpleNamespace(fresh=lambda: False) if self.stale else None
         )
@@ -490,6 +619,7 @@ class Recount:
         monkeypatch.setattr(metering_store, "insert", self.insert_count)
         monkeypatch.setattr(content_recount.content_directory, "resolve", self.resolve)
         monkeypatch.setattr(content_recount.content_placement, "rows", self.rows)
+        monkeypatch.setattr(content_recount.content_moves, "undropped_from", self.undropped)
         monkeypatch.setattr(content_recount.content_directory, "writer_client", self.client)
         monkeypatch.setattr(content_recount.org_registry, "work_refused", self.refused)
         monkeypatch.setattr(content_recount.org_registry, "takes_work", lambda org, r: True)
@@ -516,6 +646,10 @@ class Recount:
 
     async def refused(self) -> list[str]:
         return []
+
+    async def undropped(self, shard: int) -> set[tuple[str, int]]:
+        assert shard == 1
+        return self.waiting
 
     async def rows(self, c: int, org_id: int, ns_ids: list[int]) -> dict[int, Any]:
         return {
@@ -1461,6 +1595,23 @@ async def test_the_pass_writes_only_to_active_namespaces_of_orgs_that_take_work(
     result, ctx = await _pass()
     assert fake.sent == [("read", 2, 0)]
     assert result.recounted == 0 and ctx.count == 0
+
+
+async def test_a_namespace_a_split_moved_buckets_off_waits_for_the_drop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The split took the moved documents out of the source's counts at its flip, and their
+    postings stay on the source until its drop: a recount between would count them again.
+    The mark is left for a pass after the drop, which marks the namespace too."""
+    fake = Recount(monkeypatch, _mark(2), _mark(3))
+    fake.waiting = {("acme", 3)}
+    await _pass()
+    assert fake.sent == [("read", 2, 0), ("clear", 2)]
+    # The drop ended: the namespace is read.
+    fake.waiting = set()
+    fake.sent.clear()
+    await _pass()
+    assert ("read", 3, 0) in fake.sent and ("clear", 3) in fake.sent
 
 
 async def test_a_heavy_term_is_read_in_document_slices_less_its_term_df(

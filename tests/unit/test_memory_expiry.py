@@ -881,7 +881,7 @@ async def test_a_candidate_is_expired_from_the_authoritys_head(
     async def _authority(found: list[MemoryRow]) -> list[MemoryRow | None]:
         return [heads[r.memory_key] for r in found]
 
-    monkeypatch.setattr("server.memory.store.lifecycle.authority_heads", _authority)
+    monkeypatch.setattr("server.memory.store.authority_heads", _authority)
     res = await X.run_pass(X.ExpiryConfig(dry_run=True))
     assert (res.scanned, res.moved_skipped, res.tombstoned) == (4, 2, 2)
     assert sorted(s["memory_key"] for s in res.sample) == ["rewritten", "same"]

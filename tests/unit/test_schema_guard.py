@@ -229,6 +229,7 @@ async def test_an_additive_leg_continues_and_the_ledger_names_the_table(
     write-time base; under the guard it does the same, without a code-60
     round trip, and the request's row says which leg went without."""
     from server.memory.app.retrieval import search as ms
+    from server.memory.domain.search_types import SearchQuery
     from server.observability.event_args import request_work_columns
 
     _pending(monkeypatch, [BRANCH])
@@ -236,14 +237,34 @@ async def test_an_additive_leg_continues_and_the_ledger_names_the_table(
     c = _client(fake)
     bag = rw.begin()
 
-    class _Q:
-        org, namespace = "o", "n"
-        reinforcement_weight, reinforcement_half_life_days = 0.5, 30.0
-
-    rows = [{"memory_key": "k1", "rank_score": 0.9, "reinforcement_count": 0}]
-    folded = await ms._fold_reinforcement_into_rows(c, _Q(), rows)
+    q = SearchQuery(
+        org="o",
+        namespace="n",
+        scope="private",
+        agent="a",
+        embedding_model="m",
+        query_vec=[],
+        top_k=1,
+        reinforcement_weight=0.5,
+        reinforcement_half_life_days=30.0,
+    )
+    # A row stored in `n`, so the fold read names it and the guard refuses that read.
+    rows = [
+        {
+            "namespace": "n",
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": "k1",
+            "rank_score": 0.9,
+            "reinforcement_count": 0,
+        }
+    ]
+    folded = await ms._fold_reinforcement_into_rows(c, q, rows)
     assert folded == 0 and rows[0]["rank_score"] == 0.9
-    assert fake.calls == []
+    # No statement on the pending table reaches ClickHouse. The holds read beside the fold
+    # reads a table the service has, and the fold's refusal cuts it.
+    assert not any("loom.memory_reinforcement" in sql for _, sql in fake.calls)
     assert request_work_columns(bag)["schema_skipped"] == "memory_reinforcement"
 
 

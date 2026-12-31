@@ -709,8 +709,12 @@ when no one is known. Every read that serves rows of any type carries them on a 
 the other row reads), read from the decisions' records in one statement per namespace, and leaves out every field not
 stored, `decision_maker` included; a read of the records that fails leaves them all out and names
 `decision_trust: people_unread` in `degraded`, and a read that serves a decision without `origin`, since it could not
-work it out ([where a decision came from](#where-a-decision-came-from)), serves it without them too. A `fields`
-whitelist that names none of them reads no record for them, and one that names only them reads no lineage; a search
+work it out ([where a decision came from](#where-a-decision-came-from)), serves it without them too. A person's kept
+version of a decision carries the people fields of the shared version's record only while the reader may read that
+shared version and it holds the same id: beside a shared version of another id, or one the reader may not read, it
+carries none of them, and its `use_guidance` names no `people_unconfirmed`. A `fields` whitelist that names none of
+them reads no record for them, and one that names only them reads no lineage, and for a kept version the head of its
+shared version beside the records; a search
 reads them for every decision hit, and `search.query`'s `fields` leave them out of the answer alone. One that keeps
 `owner` or `decision_maker` keeps its basis beside it, which the prompt fence reads to tell a name a source gave from
 one a writer gave. A row whose read reads them names in `source_class` the copied class their record is read by
@@ -786,21 +790,33 @@ on the version it is served or on another version of its row the caller's labels
 record names: a review of a person's kept version folds for a reader of that version, not for every reader of the
 revision they share from it, which keeps its text. A share or a relabel writes that revision with the kept version's
 attestation columns, though, and every reader of the revision folds those columns as a confirmation that names the kept
-version's confirmer. On such a decision a review record that names no version folds for no reader. The `confirmation`
-`decision.review` answers is folded the same way, and a person whose earlier confirm folds for no reader has their next
-one recorded, by `decision.review`, `memory.verify` or `stewardship.review`, rather than taken as a repeat. That holds
-where the attestation columns still name them too: the confirmation readers fold from those columns stands on no
-record their read holds, at most a confirm or an upgrade record stored on a version they do not read, so it is no
-repeat, and their withdraw takes back the record behind it. A withdraw that folds for no reader (one an older build
-recorded, or one made on a version the caller no longer reads) leaves the confirmation or mark it took back standing in
-their reads, a mark on a decision that withdraw reopened included: its maker is offered the withdraw again, and it takes
-back that record. A mark that folds for no reader still leaves the decision `rejected`, since the mark wrote its status:
-the decision reads `rejected` with no `marked_wrong`, and no withdraw reopens it: its marker's finds no mark of theirs,
-and a namespace admin's takes back no mark the admin cannot read. When a decision's head has since moved to a label set
-the caller does not read, `memory.related` and `memory.timeline` serve it without them, and a fresh search,
-`context.pack`'s included, leaves out a fact or anchor hit whose head it cannot read, as one whose head is gone. A
-passage hit is still served with its `origin` and people fields, and its `confirmation` reads `unconfirmed`, since the
-confirmation is folded from the head.
+version's confirmer. On such a decision a review record that names no version folds for no reader. The `verified_by` and
+`verified_at` a review writes, which every reader of the revision is served, are projected from the records made on the
+revision's own row at its label set alone, on versions that carry no removal entry the revision does not, so no later
+review writes the kept version's confirmer there, and a review that changes what those records project replaces the
+columns a share carried. The `confirmation` `decision.review` answers is folded the same way, and a person whose earlier
+confirm folds for no reader, or only on their own kept version, has their next one recorded, by `decision.review`,
+`memory.verify` or `stewardship.review`, rather than taken as a repeat. That holds where the attestation columns still
+name them too: the confirmation readers fold from those columns stands on no record their read holds, at most a confirm
+or an upgrade record stored on a version they do not read, so it is no repeat, and their withdraw takes back the record
+behind it. A revoke, or a steward's correction request or request for evidence, clears only a confirmation the caller's
+reads fold, and the record limit (422 `review_history_full`) counts only the records the caller reads, except for a
+withdraw that would reopen the decision. Past the limit among every record of the decision, a review and the background
+leg write from the records every reader of the revision reads, and neither reopens the decision or moves its sources
+back to live, since a mark the caller cannot read may hold it rejected: a withdraw that would reopen it there is refused
+422 `review_history_full`. Its status there moves only towards `rejected`: a mark taken there is final, since its
+maker's withdraw would reopen the decision, and the leg can reject the decision over a mark among those records whose
+withdraw is not among them (made on a version under another label set or carrying a removal entry the revision does not,
+on another row key, or by an older build). A withdraw that folds for no reader (one an older build recorded, or one made
+on a version the caller no longer reads) leaves the confirmation or mark it took back standing in their reads, a mark on
+a decision that withdraw reopened included: its maker is offered the withdraw again, and it takes back that record. A
+mark that folds for no reader still leaves the decision `rejected`, since the mark wrote its status: the decision reads
+`rejected` with no `marked_wrong`, and no withdraw reopens it: its marker's finds no mark of theirs, and a namespace
+admin's takes back no mark the admin cannot read. When a decision's head has since moved to a label set the caller does
+not read, `memory.related` and `memory.timeline` serve it without them, and a fresh search, `context.pack`'s included,
+leaves out a fact or anchor hit whose head it cannot read, as one whose head is gone. A passage hit is still served with
+its `origin` and people fields, and its `confirmation` reads `unconfirmed`, since the confirmation is folded from the
+head.
 
 | `origin`   | The decision                                                                                  |
 | ---------- | --------------------------------------------------------------------------------------------- |
@@ -1153,9 +1169,10 @@ names `decision_trust: confirmer_unread`.
 A writer of the namespace, who settles it, is the one shown who left. Below writer, `kind: owner_inactive` answers 403
 `writer_required` only on a namespace with no live mirror read through its items; on one with such a mirror it lists
 the per-item decisions the caller reviews, none when it holds none, and a reader's `kinds` and `review_kinds` name
-`owner_inactive` only on those. A decision a labelled write stored in the namespace's derived shadow is never listed
-under `owner_inactive` or counted in `decision_owner_inactive`, and its row offers neither `correct` nor `accept`:
-`decision.review` answers either with 404 and writes nothing, so it waits for a confirm, a mark or a decline alone. Its
+`owner_inactive` only on those. A decision stored in the namespace's derived shadow is never listed under
+`owner_inactive` or counted in `decision_owner_inactive`, and its row offers neither `correct` nor `accept`:
+`decision.review` refuses either 422 `label_too_wide` with `cause: record` and writes nothing, as `memory.update_by_id`
+and `memory.restore` refuse a revision of such a row, so it waits for a confirm, a mark or a decline alone. Its
 review records count toward its row's filters (`needs_evidence`, `participant_mine`), confirmation, actions, marked view
 and `total` only where made on the version it is served or on another version of its row the caller's labels let them
 read, as every other read of the decision folds them ([where a decision came from](#where-a-decision-came-from)). A
@@ -1649,8 +1666,12 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   document passed the removals on, from a document unchanged since, gains them when this command runs on that
   document. When the label names a namespace (the document's own label does, or the document is outside the namespace
   the rows go to and not every reader there reads its namespace), nothing is mined and the run exits 1 before any
-  model call, since a decision is stored only where every reader of its namespace may read it. A document of an access
-  mirror is mined into the mirror, where only the people its item's current list admits read its decisions
+  model call, since a decision is stored only where every reader of its namespace may read it. A document whose own
+  label names a namespace or a person, or carries items, is stored apart in the namespace's derived shadow, and the
+  run, served the namespace's own document alone, does not mine it: for an address whose only live document is stored
+  so, the run exits 1 before any model call, its error saying the document is stored apart and naming that address
+  and nothing of the label ([documents stored apart](../architecture/labels.md#mined-decisions)). A document of an
+  access mirror is mined into the mirror, where only the people its item's current list admits read its decisions
   ([per-item decisions](../architecture/decision-lineage.md#per-item-decisions)); the run exits 1 for one sent with
   `--repo` or `--into`, for one run before every live server reads a decision in a mirror, and for a copy of a source
   that may not mine, such as a person's connected account, or that no active source keeps in its namespace's live
@@ -1891,12 +1912,13 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   with no API key set, or no provider configured at all. `LOOM_LLM_PROVIDER=fake` set explicitly runs on it on purpose.
   A run whose every window's model call failed or came back unreadable, or answered nothing and failed when read
   again, reads nothing and retires nothing. The command exits 1 when it could not run on the document (no document, a
-  document of an access mirror sent with `--repo` or `--into`, one run before every live server reads a decision in a
-  mirror, a copy of a source that may not mine, such as a person's connected account, or that no active source keeps
-  in its namespace's live mirror, a label under **Labels** above that names a namespace, cannot be computed, or cannot
-  be stored or read yet, the document written again while the run read it, no chunks, no usable model, a refusal under
-  **Repository** above, the extractor's own rows unreadable before any model call, or in a dry run without their
-  lineage edge yet, the keys its decisions stand at unreadable, no window read), 2 when a write, or a read it needed, was
+  document stored apart in the namespace's derived shadow, a document of an access mirror sent with `--repo` or
+  `--into`, one run before every live server reads a decision in a mirror, a copy of a source that may not mine,
+  such as a person's connected account, or that no active source keeps in its namespace's live mirror, a label under
+  **Labels** above that names a namespace, cannot be computed, or cannot be stored or read yet, the document written
+  again while the run read it, no chunks, no usable model, a refusal under **Repository** above, the extractor's own
+  rows unreadable before any model call, or in a dry run without their lineage edge yet, the keys its decisions stand
+  at unreadable, no window read), 2 when a write, or a read it needed, was
   refused or failed (a dry run's reads count too, and so does a window or a support check the model could not answer
   readably while others were read), or a candidate waits for the label of the decisions its placement or its link
   scopes' search found, or for the decision it would be placed onto while that decision's remaining sources state it

@@ -973,6 +973,84 @@ def test_off_a_terminal_the_preview_prints_no_list_line(
     assert "List them with" not in out
 
 
+# What a hold and a preview answer to a caller whose labels may hide a document of the
+# namespace: every count null, and `counts_withheld`.
+HOLD_WITHHELD = {
+    **HOLD,
+    "coverage": [{**c, "documents": None} for c in HOLD["coverage"]],
+    "documents": None,
+    "deferred_deletions": None,
+    "waiting_erasures": None,
+    "conflicts": None,
+    "counts_withheld": True,
+}
+RUN_WITHHELD = {
+    "deferred_deletions": None,
+    "decisions_deleted": None,
+    "decisions_retired": None,
+    "decisions_kept": None,
+    "erasures": None,
+    "still_held": None,
+    "documents_let_go": None,
+    "let_go_kept": None,
+    "preview_sha256": "d" * 64,
+    "counts_withheld": True,
+}
+WITHHELD = "counts withheld: your labels may hide a document of this namespace"
+
+
+def test_a_hold_that_withholds_its_counts_prints_no_count(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Show, list and place print the targets and why no count is given, never a 0."""
+    wired(
+        (200, {"hold": HOLD_WITHHELD, "documents": [], "next_cursor": None}),
+        (200, {"holds": [HOLD_WITHHELD], "next_cursor": None}),
+        (200, {"placed": True, "hold": HOLD_WITHHELD}),
+        (200, {"placed": False, "hold": HOLD_WITHHELD}),
+    )
+    _, out, _ = _run(capsys, "show", "H-7", "--namespace", "legal")
+    assert out.splitlines()[1:3] == [
+        "Targets: source weekly-planning (live); document Acme MSA (docs://acme-msa.pdf)",
+        f"Covers: {WITHHELD}",
+    ]
+    _, out, _ = _run(capsys, "list", "--namespace", "legal")
+    assert f"Covers: {WITHHELD}" in out and "0 documents" not in out
+    place = ["place", "--namespace", "legal", "--reason", "Matter 2026-14", "--source", "a"]
+    _, out, _ = _run(capsys, *place)
+    assert out.splitlines()[0] == f"Placed legal hold H-7 in legal. Covers: {WITHHELD}."
+    _, out, _ = _run(capsys, *place, "--dry-run")
+    assert out.splitlines()[0] == (
+        "Would cover source weekly-planning (live); document Acme MSA (docs://acme-msa.pdf) "
+        f"({WITHHELD})"
+    )
+
+
+def test_a_preview_that_withholds_its_counts_may_let_something_run(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A withheld preview never reads as one with nothing waiting: it prints the hash to
+    confirm with and how to list the documents, and an applied change says deletions that
+    waited on it start."""
+    wired(
+        (200, {"released": False, "would_run": RUN_WITHHELD, "hold": HOLD_WITHHELD}),
+        (200, {"released": True, "would_run": RUN_WITHHELD, "hold": HOLD_WITHHELD}),
+    )
+    _, out, _ = _run(capsys, "release", "H-7", "--namespace", "legal", "--dry-run")
+    lines = out.splitlines()
+    assert lines[:2] == [
+        "Releasing H-7 (legal, Matter 2026-14) stops preserving its documents.",
+        f"Deletions and erasures waiting on it may start within 15 minutes ({WITHHELD}).",
+    ]
+    assert "List them with: loom holds show H-7 --namespace legal --documents --waiting" in lines
+    assert lines[-1].strip().endswith(f"--confirm H-7 --preview-sha256 {'d' * 64}")
+    confirm = ["--confirm", "H-7", "--preview-sha256", "d" * 64]
+    _, out, _ = _run(capsys, "release", "H-7", "--namespace", "legal", *confirm)
+    assert out.strip() == (
+        f"Released H-7 in legal. Deletions that waited on it start within 15 minutes ({WITHHELD})."
+    )
+
+
 @pytest.mark.parametrize(
     ("conflicts", "documents", "said"),
     [

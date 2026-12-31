@@ -333,7 +333,8 @@ async def test_a_control_read_that_raised_is_unread_not_failed(wired) -> None:
 
 def test_a_description_cut_inside_a_code_span_ends_before_the_span() -> None:
     """Fails when the cut at 240 characters keeps half a code span of a long first
-    sentence. A description whose chunk ends inside a span is kept as cut."""
+    sentence, or a sentence ends at a stop a span holds. A description whose chunk ends
+    inside a span is kept as cut."""
     lead = "Limits " + "word " * 44 + "as"
     whole = (
         f'    DECLARE(UInt64, max_x, 0, R"(\n{lead} `max_threads_for_the_query` allows\n)", 0) \\\n'
@@ -343,6 +344,76 @@ def test_a_description_cut_inside_a_code_span_ends_before_the_span() -> None:
     ends_in_span = f'    DECLARE(UInt64, max_x, 0, R"(\n{lead} `max_threads_for_the_query'
     e = sf.parse_declaration(ends_in_span, "max_x", path="p", chunk_start=1)
     assert e is not None and e.description == lead + " `max_threa…"
+    sentence = "Reads the pair `first. second` of it."
+    assert _described(sentence + " Then more.") == sentence
+
+
+def _described(text: str) -> str:
+    """The description read from a declaration whose raw string holds `text`."""
+    chunk = f'    DECLARE(UInt64, max_x, 0, R"(\n{text}\n)", 0) \\\n'
+    d = sf.parse_declaration(chunk, "max_x", path="p", chunk_start=1)
+    assert d is not None
+    return d.description
+
+
+def test_a_description_cut_by_length_has_no_full_stop_before_its_ellipsis() -> None:
+    """Fails when the cut at 240 characters keeps a full stop before the "…", at a stop
+    inside a token and at one before the bracket of a code span the cut falls inside, or
+    when a description that fits loses its own."""
+    lead = "Limits " + "word " * 45 + "four"
+    assert len(lead + " v1.") == 240
+    assert _described(lead + " v1.2 of the reader and more") == lead + " v1…"
+    lead = "Limits " + "word " * 44 + "as"
+    assert _described(lead + ".(`max_threads_for_the_query` allows)") == lead + "…"
+    assert _described("Limits the threads of one query.") == "Limits the threads of one query."
+
+
+def test_a_description_cut_ends_before_an_e_g_or_i_e_that_introduces_nothing() -> None:
+    """Fails when the cut at 240 characters ends on "e.g" or "i.e", with or without its
+    stop: with the bracket the abbreviation opens in, with a comma after it, and before a
+    code span the cut falls inside."""
+    lead = "Limits " + "word " * 45 + "of"
+    assert (lead + " (e.g., the first")[:240].endswith("(e.g.")
+    assert _described(lead + " (e.g., the first") == lead + "…"
+    lead = "Limits " + "word " * 45 + "ones"
+    assert (lead + " i.e. the first of them")[:240].endswith(" i.e")
+    assert _described(lead + " i.e. the first of them") == lead + "…"
+    lead = "Limits " + "word " * 44 + "as"
+    assert _described(lead + " (e.g. `max_threads_for_the_query` allows") == lead + "…"
+
+
+@pytest.mark.parametrize("mark", list(",;:—-/(["))
+def test_a_description_cut_by_length_ends_on_the_word_before_a_mark(mark: str) -> None:
+    """Fails when the cut at 240 characters keeps the mark that is its last character
+    before the "…": punctuation, or a bracket that opens there."""
+    lead = "Limits " + "word " * 46 + "of"
+    text = lead + mark + " the first of them and more"
+    assert text[239] == mark
+    assert _described(text) == lead + "…"
+
+
+def test_the_first_sentence_does_not_end_at_the_stop_of_e_g_or_i_e() -> None:
+    """Fails when a setting's first sentence ends at the stop of "e.g." or "i.e.", which
+    ends no sentence, or at a line end inside it: a description is wrapped at any width."""
+    assert _described("Sets a label (e.g. `iso:x`). Every process sets one.") == (
+        "Sets a label (e.g. `iso:x`)."
+    )
+    assert _described("Reads one value, i.e. `x`. Then more.") == "Reads one value, i.e. `x`."
+    whole = "Cancels the queries (e.g. `SELECT`) of a client that left"
+    assert _described(whole) == whole
+    assert _described("Limits the threads\nof one query. Then more.") == (
+        "Limits the threads of one query."
+    )
+
+
+def test_a_first_sentence_of_the_limit_is_kept_whole_and_one_character_more_is_cut() -> None:
+    """Fails when the bound on a setting's first sentence moves by one: a sentence of 240
+    characters, stop included, is the description, and one of 241 is cut at 240."""
+    sentence = "Limits " + "word " * 46 + "by."
+    assert len(sentence) == 240
+    assert _described(sentence + " Then more.") == sentence
+    longer = "Limits " + "word " * 46 + "byy."
+    assert _described(longer + " Then more.") == longer[:-1] + "…"
 
 
 def test_plain_string_descriptions_and_alias_declarations_are_found() -> None:
