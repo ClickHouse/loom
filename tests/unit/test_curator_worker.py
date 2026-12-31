@@ -826,10 +826,10 @@ async def test_the_scheduled_pass_counts_the_day_candidates_under_breadth_unread
     async def served_days(org: str, ns: str, **_: Any) -> list[dict[str, Any]]:
         return [{"id": i, "days": 3} for i in ids]
 
-    async def unpinned_ids(org: str, ns: str, asked: list[str], **_: Any) -> set[str]:
-        return set(asked)
+    async def unpinned_ids(org: str, ns: str, asked: list[str], **_: Any) -> set[tuple[str, str]]:
+        return {(ns, i) for i in asked}
 
-    async def served_days_of(org: str, ns: str, asked: list[str], **_: Any) -> dict[str, int]:
+    async def served_days_of(org: str, rows: list[tuple[str, str]], **_: Any) -> dict[str, int]:
         return {}
 
     async def refused(*_: Any, **__: Any) -> Any:
