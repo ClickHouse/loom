@@ -2046,14 +2046,17 @@ class _MarksApart:
     cuts: dict[str, WithheldReason]  # the namespaces the request's audience cut
     mirrored: bool  # it read a mirror
     rechecks_due: bool  # a check left a copy unasked that it would have asked its source about
+    rows: request_work.RowsNoted  # what it noted for the run's record of the reply's reads
 
     def note(self) -> None:
         """Give the request what the read kept off it: its `degraded` entries, the mark of
         a check that could not verify (`fail_closed.note_answered_unverified`), the platform
         grants' admissions for the `namespace.platform_access` audit rows
         (`request_work.note_platform_access`), the audience's cuts, which decide the
-        request's `loom.read.audience` tick (`reach.note_withheld`), and the mark of a read
-        of a mirror (`request_work.mark_mirrored`)."""
+        request's `loom.read.audience` tick (`reach.note_withheld`), the mark of a read
+        of a mirror (`request_work.mark_mirrored`), and what it noted for the run's record
+        of the reply's reads (`request_work.note_rows`): the shadows its label scopes let
+        in, which the reply's names follow, and the rows it served beside the reply's."""
         degradations.restore(self.notes)
         if self.unverified:
             fail_closed.note_answered_unverified()
@@ -2063,6 +2066,7 @@ class _MarksApart:
             reach.note_withheld(name, reason)
         if self.mirrored:
             request_work.mark_mirrored()
+        request_work.note_rows(self.rows)
 
 
 async def _marks_apart(org: str, stored: tuple[str, str]) -> _MarksApart:
@@ -2074,8 +2078,12 @@ async def _marks_apart(org: str, stored: tuple[str, str]) -> _MarksApart:
     and an answer that serves another row, or none, drops it: a check that could not verify
     (`fail_closed.noting_unverified` apart), a `degraded` entry, `marks_unread` included
     (`degradations.scoped`), a platform grant's admission
-    (`request_work.platform_access_held`), an audience cut (`reach.withheld_held`) and the
-    mark of a read of a mirror its item checks make (`request_work.mirror_marks_held`). It
+    (`request_work.platform_access_held`), an audience cut (`reach.withheld_held`), the
+    mark of a read of a mirror its item checks make (`request_work.mirror_marks_held`), and
+    what it notes for the run's record of the reply's reads (`request_work.rows_apart`):
+    the shadows the label scopes of the decisions' namespaces let in, which a reply that
+    noted no row records every readable set of and whose names the reply rewrites
+    (`request_work.note_admitted`), and the rows it serves beside the reply's. It
     builds its label scopes, gate checks and item loads in memos of its own
     (`context.request_memos_apart`): a build notes an unverified check only when it runs,
     and one inside the read keeps its audience cuts off the scope, so a later read of the
@@ -2095,9 +2103,12 @@ async def _marks_apart(org: str, stored: tuple[str, str]) -> _MarksApart:
         reach.withheld_held() as cuts,
         request_work.mirror_marks_held() as mirrors,
         permission_recheck.deferring() as rechecks,
+        request_work.rows_apart() as rows,
     ):
         page, unverified = await fail_closed.noting_unverified(_read_marks(org, stored), apart=True)
-    return _MarksApart(page, unverified, notes, admissions, cuts, mirrors.marked, rechecks.due)
+    return _MarksApart(
+        page, unverified, notes, admissions, cuts, mirrors.marked, rechecks.due, rows
+    )
 
 
 async def _page_marks(

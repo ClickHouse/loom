@@ -1928,12 +1928,15 @@ links read run uncounted holds nothing back.
 
 The marks read `knowledge.get` starts beside its row's read checks the decisions that the
 parse record at the address names, and reads them, before the read knows whether the row
-at the address is the one it serves. Until then it keeps five things off the request
+at the address is the one it serves. Until then it keeps six things off the request
 (`document_reads._marks_apart`): a check of such a decision that could not verify
 (`fail_closed.noting_unverified` with `apart`), a `degraded` entry such as a failed
 decision read, a platform grant's admission (`request_work.platform_access_held`), an
-audience cut (`reach.withheld_held`) and the mark of a read of a mirror that the item
-checks of a decision namespace's label scope make (`request_work.mirror_marks_held`).
+audience cut (`reach.withheld_held`), the mark of a read of a mirror that the item
+checks of a decision namespace's label scope make (`request_work.mirror_marks_held`), and
+what it notes for the run's record of the reply's reads (`request_work.rows_apart`): the
+shadows the label scopes of the decisions' namespaces let in and the rows it serves beside
+the reply's own.
 Inside the read a held mark reads as made (`request_work.mirror_marked`,
 `request_work.http_mirror_marked`); outside it, the request reads its own mark alone.
 They are noted once the answer serves the row at the address. They are dropped when it serves a
@@ -1951,12 +1954,13 @@ under the mirror and keep its outcome for the request. Such a copy is withheld i
 read, and when the answer serves the row at the address and a check left one unasked, the
 marks are read again after the row's read, and that read asks. So the ledger row's status
 and whether it is written as a marked call's, the answer's `degraded`, the
-`namespace.platform_access` and `live.leg` audit rows, the `loom.read.audience` tick and
-an MCP batch entry's answer are the same with and without a hidden document at the
-address. The read's statements still count in the request, whose figures are held back
-as above, and its logs, metrics and spans are recorded, a failed grant read's warning
-included, until its item checks read a mirror; from then on its work is private and they
-are dropped, as in any read of a mirror.
+`namespace.platform_access` and `live.leg` audit rows, the `loom.read.audience` tick, an
+MCP batch entry's answer, the run's record of the reply's reads and the shadow names the
+reply rewrites are the same with and without a hidden document at the address. The read's
+statements still count in the request, whose figures are held back as above, and its
+logs, metrics and spans are recorded, a failed grant read's warning included, until its
+item checks read a mirror; from then on its work is private and they are dropped, as in
+any read of a mirror.
 
 Under a native withhold, the check of an address against it (`copy_freshness.kept`, which
 `served`, `hidden` and `kept_at` call) first reads the tags of every row at its addresses
@@ -5574,9 +5578,16 @@ On a capped shadow, whose statements judge its sets in SQL, a set the loader did
 records every entry the request held there, which that set is made of; a bot's form of the
 person the request reads as, held by its prefix, is recorded as the person's plain entry.
 A reply whose handler noted no row records, for each shadow the request's label scopes
-admitted, every set the request reads there, which over-records and never under-records. A
-reply whose answer holds no row records none of them: a `memory.get` or `knowledge.get`
-that found nothing, a `memory.search` or `knowledge.search` with no hit, an empty
+admitted, every set the request reads there, which over-records and never under-records.
+Those shadows are those of the reads the reply may serve from: a count beside its rows
+notes none (`request_work.uncollected`), and the marks read `knowledge.get` starts before
+it knows which row it serves notes them only once the answer serves the row at the address
+([reading labelled rows](#reading-labelled-rows)). The work a write or a delete runs apart
+from the request on rows its caller is not served (`labels.remove_unserved`, a document's
+removal under the other name) takes the label scope of the namespace the call names, which
+the call's own read takes over any key or address, so it adds no shadow. A reply whose
+answer holds no row records none of them: a `memory.get` or `knowledge.get` that found
+nothing, a `memory.search` or `knowledge.search` with no hit, an empty
 `memory.list` page, a `memory.bulk_get` whose keys all answer missing (for another time,
 each entry `found: false`), an empty `memory.export_evidence` page, an empty
 `memory.history` page or `memory.timeline`, a `memory.related` that found no source, and

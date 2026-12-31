@@ -1597,6 +1597,41 @@ async def test_a_write_removes_a_hidden_document_under_the_other_name_as_private
 
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_hidden_documents_removal_records_what_a_write_at_an_empty_address_does(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when what a `knowledge.upsert` stored in the target over another label's
+    document in its derived shadow leaves on the run's record of the reply's reads
+    (`request_work.collect_served`) differs from a write at an empty address: the
+    document's removal runs apart from the request, its effects' wave over the shadow
+    included (`writes._remove_landed_over`, `document_effects._wave`), and the open marks
+    that wave judges take the target's label scope, whose shadows it lets in are noted as
+    a read under it notes them; the write's own read of the address takes the same scope.
+    The writer reads another set of the shadow."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _upsert_op, postgres=postgres)
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        request_work.note_admitted({SHADOW: (5,)}, {})
+        return label_scope.LabelScope(targets=targets, shadows={SHADOW: (5,)})
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+    async def recorded() -> request_work.Served:
+        with request_work.collect_served() as served:
+            await _sent(seam, _upsert_op)
+        return served
+
+    names[SHADOW][HIDDEN[1]] = _theirs()
+    over_hidden = await recorded()
+    assert names[SHADOW][HIDDEN[1]].superseded_at is not None
+    _emptied(docs, seam, names)
+    assert over_hidden == await recorded()
+    assert over_hidden.admitted == {SHADOW: {5}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
 async def test_a_hidden_documents_removal_logs_notes_and_learns_nothing_of_the_request(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
