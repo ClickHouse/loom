@@ -19,12 +19,19 @@ from server.auth import namespace_labels
 from server.core import label_scope
 from server.core.errors import BadConfigError
 from server.knowledge.domain.removal_request import names_an_address, requester_of
-from server.knowledge.domain.removals import COUNTING_EVENTS, Removal, decision_subject
+from server.knowledge.domain.removals import (
+    COUNTING_EVENTS,
+    ONE_DOCUMENT_EVENTS,
+    Removal,
+    decision_subject,
+)
 from server.observability import audit
 
 PURGED = "knowledge.document.purged"
 REMOVED = "knowledge.document.removed"
 DEFERRED = "knowledge.document.deferred"
+# The rows whose answer the caller's label scope of their namespace decides.
+_DECIDED = COUNTING_EVENTS | ONE_DOCUMENT_EVENTS
 
 
 # The label of the keyed hash a removal's audit row holds a requester's email address as
@@ -70,20 +77,37 @@ async def copies_audited(org: str, namespace: str, uris: Sequence[str]) -> dict[
 
 
 async def counts_served(org: str, rows: Sequence[tuple[str, str]]) -> list[bool]:
-    """For each (event type, namespace) of `rows`, whether its audit row is answered with
-    what it counts and names of the namespace's documents (`removals.COUNTING_EVENTS`):
-    only where the caller's label scope of that namespace leaves none of its rows out, so
-    it holds every removal entry a document there can carry. A row an earlier build wrote,
-    one written where the org held no labelled row, and a purge's receipt, which every
-    build writes with its counts, may count or name a document the caller is not served.
-    Decided by the scope of the row's namespace alone, one scope of the namespaces of such
-    rows; True for a row of any other event, and no scope read without one. A scope whose
-    removals were not read leaves rows out (`summary_unread`), so it answers False."""
-    counting = sorted({ns for event, ns in rows if event in COUNTING_EVENTS})
+    """For each (event type, namespace) of `rows`, whether its audit row is answered whole:
+    with what it counts and names of the namespace's documents (`removals.COUNTING_EVENTS`),
+    and, for a row that names one document there (`removals.ONE_DOCUMENT_EVENTS`), at all
+    (`documents_served`). Only where the caller's label scope of that namespace leaves none
+    of its rows out, so it holds every removal entry a document there can carry. A row an
+    earlier build wrote, one written where the org held no labelled row, a purge's
+    receipt, which every build writes with its counts, and a row of one document, which
+    names no label, may count or name a document the caller is not served. Decided by the
+    scope of the row's namespace alone, one scope of the namespaces of such rows; True for
+    a row of any other event, and no scope read without one. A scope whose removals were
+    not read leaves rows out (`summary_unread`), so it answers False. An answer that serves
+    a row of one document takes the scope here again, outside the page's decision, so the
+    scope notes on the request what it let in (`namespace_labels._note_taken`)."""
+    counting = sorted({ns for event, ns in rows if event in _DECIDED})
     if not counting:
         return [True] * len(rows)
     held = await label_scope.scope(org, counting)
-    return [event not in COUNTING_EVENTS or not held.leaves_out(ns) for event, ns in rows]
+    return [event not in _DECIDED or not held.leaves_out(ns) for event, ns in rows]
+
+
+async def documents_served(org: str, rows: Sequence[tuple[str, str]]) -> list[bool]:
+    """For each (event type, namespace) of `rows`, whether its audit row is served at all:
+    a row that names one document of its namespace by its keyed hash
+    (`removals.ONE_DOCUMENT_EVENTS`) only where `counts_served` answers it whole, since its
+    existence, its hash and the number of such rows would tell a reader of a copy a removal
+    entry hides from it; True for a row of any other event, and no scope read without one.
+    Every reader that leaves out the rows its label scope does not admit applies it beside
+    that filter (`audit_pages.served`, the erasure export's `_label_served`)."""
+    named = [(event, ns) for event, ns in rows if event in ONE_DOCUMENT_EVENTS]
+    whole = iter(await counts_served(org, named))
+    return [next(whole) if event in ONE_DOCUMENT_EVENTS else True for event, _ in rows]
 
 
 def documents_counted(org: str, namespace: str, uris: Sequence[str]) -> dict[str, Any]:

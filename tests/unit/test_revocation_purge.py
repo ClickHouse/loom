@@ -436,6 +436,7 @@ def _receipt(**changed: Any) -> dict[str, Any]:
         "removed": 1,
         "deferred": 0,
         "done_at": "2026-04-01T09:20:00+00:00",
+        "mirrored": False,
         "learned_at": "2026-04-01T09:00:00+00:00",
         "due_by": "2026-04-01T10:00:00+00:00",
         "late": False,

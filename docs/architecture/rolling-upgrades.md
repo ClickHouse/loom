@@ -31709,6 +31709,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_purge_receipt_labels.py` checks N's side; the mixed-version gate does
       not check this rule.
 
+1199. **A row of one document goes only to a reader served every row of its namespace, and a
+      mirrored purge's receipt counts only to an admin** (no migration, no setting, no
+      stored column; one subject key, `mirrored`; `removals.ONE_DOCUMENT_EVENTS`,
+      `removal_audit.documents_served`, `removals.counts_mirror_copies`). N writes every
+      `knowledge.source.copies_purged` receipt with `mirrored`, true when a home the purge
+      walked is the namespace's mirror. N-1 writes none and serves N's row with the key as
+      stored. N's `audit.list`, `audit.mirror_purges`, erasure export and snapshot audit tail
+      serve no `knowledge.document.removed`, `.deferred`, `.purged` or `.rewritten` row and no
+      `erasure.hold_wait.finished` row to a reader whose label scope of the row's namespace
+      leaves a row out, N's document check by day reads none for such a reader, and N's
+      compliance estimate counts none of them; N-1 serves and counts them as stored. N answers
+      a receipt's counts and holds only to an admin of the namespace when the receipt does not
+      say `mirrored: false`, N-1's rows among them; N-1 answers them by the reader's scope
+      alone. While both builds serve, one reader can list such a row, or a receipt's counts,
+      from N-1 and not from N, and two exports or snapshots of one namespace, one from each
+      build, can differ in those rows. A rollback needs no step: N-1 ignores the key.
+      `tests/unit/test_purge_copy_rows_labels.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

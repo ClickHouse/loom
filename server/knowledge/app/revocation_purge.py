@@ -978,8 +978,9 @@ def _receipts_path(
 
 async def _receipt(entry: Revocation) -> None:
     """One `removals.COPIES_PURGED` audit row in the source's namespace, where its admins
-    read the audit log, naming the entry's removal cause and its mechanism. Raises when
-    the row is not written: the entry stays pending."""
+    read the audit log, naming the entry's removal cause and its mechanism, and whether a
+    home it walked is the namespace's mirror (`mirrored`). Raises when the row is not
+    written: the entry stays pending."""
     assert entry.done_at is not None
     cause = entry.removal_cause
     subject = removals.receipt_subject(
@@ -991,6 +992,7 @@ async def _receipt(entry: Revocation) -> None:
         removed=entry.removed,
         deferred=entry.deferred,
         done_at=entry.done_at.isoformat(),
+        mirrored=any(home != entry.namespace for home in entry.homes),
         learned_at=entry.learned_at.isoformat(),
         due_by=entry.due_by.isoformat(),
         late=entry.done_at > entry.due_by,

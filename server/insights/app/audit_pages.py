@@ -1,7 +1,8 @@
 """Pages of the audit reads that serve their caller only some of the rows they read.
 
 `audit.list`, `memory.auto_retirements`, a namespace snapshot's audit tail and an
-`erasure.export` audit section leave out the rows the caller's label scope does not admit
+`erasure.export` audit section leave out the rows the caller's label scope does not admit,
+and the rows that name one document of a namespace whose rows that scope leaves out some of
 (`served`), `memory.auto_retirements` also the records whose every entry its read scope
 leaves out, and a person's export the rows that name the person only where the caller is
 not answered. A page reads on past the rows it leaves out until it holds its rows and one
@@ -39,6 +40,7 @@ from server.core.diagnostics import private_work
 from server.core.errors import CursorInvalidError, ValidationError
 from server.core.hashing import sha256_text
 from server.insights.store.audit import AuditRow
+from server.knowledge.app.removal_audit import documents_served
 from server.observability import degradations
 
 # Where a page starts: strictly after the write of this (ts, request_id).
@@ -91,10 +93,13 @@ def same_write(a: AuditRow, b: AuditRow) -> bool:
 
 async def served(org: str, rows: list[AuditRow]) -> list[AuditRow]:
     """The rows of `rows` the current request is served: those whose labels its label scope
-    admits (`audit_label.served`). Run inside `decided`, whose caller notes the rows it
-    answers (`audit_label.answered`)."""
+    admits (`audit_label.served`), but a row that names one document of its namespace by
+    its keyed hash where that scope of the namespace leaves a row out
+    (`removal_audit.documents_served`). Run inside `decided`, whose caller notes the rows
+    it answers (`audit_label.answered`)."""
     shown = await audit_label.served(org, [r.subject for r in rows])
-    return [r for r, kept in zip(rows, shown, strict=True) if kept]
+    named = await documents_served(org, [(r.event_type, r.namespace) for r in rows])
+    return [r for r, kept, whole in zip(rows, shown, named, strict=True) if kept and whole]
 
 
 async def unseen[T](work: Coroutine[Any, Any, T]) -> T:

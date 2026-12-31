@@ -42,6 +42,7 @@ NAMED = {
     "learned_at": AT.isoformat(),
     "due_by": (AT + timedelta(hours=1)).isoformat(),
     "late": False,
+    "mirrored": False,
 }
 WITHHELD = {**NAMED, "removed": None, "deferred": None, "purged": None}
 
@@ -90,6 +91,7 @@ async def _receipts(monkeypatch: pytest.MonkeyPatch, copy: str) -> list[audit_st
         cause="credential_revoked",
         removed=entry.removed,
         deferred=entry.deferred,
+        mirrored=False,
         actor="worker:knowledge-sync",
         now=AT,
     )
@@ -105,6 +107,7 @@ def _withheld_slack() -> dict[str, Any]:
         "cause": "credential_revoked",
         "mechanism": "revocation",
         "done_at": AT.isoformat(),
+        "mirrored": False,
         "removed": None,
         "deferred": None,
     }

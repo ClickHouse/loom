@@ -644,6 +644,17 @@ collection: it is listed only to a caller the decision's own check admits, on it
 under no audience, as the decision is read, while the decision governs from the item the
 row names by a keyed hash of its address
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)).
+A row that names one document of its namespace by the keyed hash of its address
+(`knowledge.document.removed`, `.deferred`, `.purged` and `.rewritten`, and
+`erasure.hold_wait.finished`) carries no label, though the document may carry a removal
+entry, so it is listed, by `audit.list`, `audit.mirror_purges`, `erasure.export` and the
+audit tail of `namespace.snapshot` alike, only to a caller whose label scope of the row's
+namespace leaves no row out; for any other caller a document check by day matches nothing
+([reading labelled rows](../../architecture/labels.md#reading-labelled-rows)). A
+`knowledge.source.copies_purged` row of a purge that reached the namespace's mirror says
+`mirrored: true`, and its counts and holds go only to an admin of the namespace whom that
+rule serves them; so do those of a row that does not say `mirrored: false`, as an earlier
+build wrote every one.
 
 A row the caller is not served takes no place on a page, and the page answers none of its
 content, time or request id. A page reads on past such rows until it holds `limit` rows or

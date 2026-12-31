@@ -14,6 +14,7 @@ from server.core.ch import own_write_reads
 from server.core.datetimes import to_naive_utc_second
 from server.core.repo_base import _CHClient, _default_client
 from server.insights.domain.compliance import Window
+from server.knowledge.domain.removals import ONE_DOCUMENT_EVENTS
 
 TABLE: Final = "loom.compliance_exports"
 _COLUMNS: Final = (
@@ -115,24 +116,29 @@ async def audit_estimate(
     ch: _CHClient | None = None,
 ) -> int:
     """Bytes the audit section is expected to hold: the rows `audit.list` reads over the
-    window in the caller's scope that carry no labels, each `row_bytes` plus their mean
-    subject's length. A row whose subject names labels (`audit_label.FIELD`, the test
-    `audit_label.served` makes) can be one the caller is not served, so the estimate counts
-    none of them and depends on no row a caller can be refused; a section of labelled rows
-    the caller reads is larger, and the stream's size cap stops it."""
+    window in the caller's scope that carry no labels and name no one document, each
+    `row_bytes` plus their mean subject's length. A row whose subject names labels
+    (`audit_label.FIELD`, the test `audit_label.served` makes), and a row that names one
+    document of its namespace (`removals.ONE_DOCUMENT_EVENTS`), which the caller's scope
+    of that namespace decides (`removal_audit.documents_served`), can be one the caller is
+    not served, so the estimate counts none of them and depends on no row a caller can be
+    refused; a section of such rows the caller reads is larger, and the stream's size cap
+    stops it."""
     ch = ch or _default_client()
     found = await ch.query_one(
         "SELECT count() AS n, avg(length(subject)) AS mean_subject FROM loom.audit_log"
         " WHERE org = {org:String}"
         f"{scope_where}"
         " AND ts >= {since:DateTime64(3)} AND ts < {until:DateTime64(3)}"
-        " AND position(subject, {label_field:String}) = 0",
+        " AND position(subject, {label_field:String}) = 0"
+        " AND event_type NOT IN {one_document:Array(String)}",
         params={
             **scope_params,
             "org": org,
             "since": window.since,
             "until": window.until,
             "label_field": audit_label.FIELD,
+            "one_document": sorted(ONE_DOCUMENT_EVENTS),
         },
     )
     n = int((found or {}).get("n") or 0)

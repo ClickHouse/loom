@@ -15,7 +15,7 @@ export interface SourcePurge {
 }
 
 /** What a receipt says in place of its counts where the server withheld them. */
-export const PURGE_COUNTS_WITHHELD = "counts withheld: your labels may hide a copy";
+export const PURGE_COUNTS_WITHHELD = "counts withheld: they may count a copy you cannot read";
 
 const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
 const copies = (n: number) => `${n.toLocaleString()} ${n === 1 ? "copy" : "copies"}`;
@@ -24,7 +24,8 @@ const copies = (n: number) => `${n.toLocaleString()} ${n === 1 ? "copy" : "copie
  *  (naming the holds the row names) and whether it ran past its due time. A receipt without
  *  `purged` (an earlier purge's) counts its removed copies less the deferred ones. The
  *  server answers `removed` null and no holds to a reader whose labels may hide a copy the
- *  purge counted: the line then says the counts are withheld instead of reading as none. */
+ *  purge counted, and to anyone but a namespace admin when the purge reached the namespace's
+ *  mirror: the line then says the counts are withheld instead of reading as none. */
 export function sourcePurge(row: AuditEntry): SourcePurge {
   const s = parseAuditSubject(row.subject);
   const source = typeof s.source === "string" ? s.source : "";

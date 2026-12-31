@@ -359,6 +359,7 @@ def test_once_no_copy_is_left_one_receipt_names_the_source_and_the_cause(
             "removed": 12,
             "deferred": 0,
             "done_at": done_at,
+            "mirrored": False,
         },
     }
     # The mark is written under the lease right after the row, with the state's maps, not

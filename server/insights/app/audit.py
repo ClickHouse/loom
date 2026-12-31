@@ -34,6 +34,7 @@ from server.knowledge.app.removal_audit import (
     counts_served,
     sha256_hmac,
 )
+from server.knowledge.domain.removals import counts_mirror_copies
 from server.knowledge.domain.source_links import (
     document_addresses,
     is_slack_message_link,
@@ -264,16 +265,22 @@ async def _mirror_match(
     return _match_of(org, stored, mirrors_held, [])
 
 
-async def _document_match(input: AuditListInput, ns: str) -> audit_repo.DocumentMatch:
+async def _document_match(
+    input: AuditListInput, ns: str, *, whole: bool
+) -> audit_repo.DocumentMatch:
     """What the document check of namespace `ns`, admitted by `_document_check`, matches
     rows on. `document` takes each address the value may name (`_addresses_of`). A day
     takes the hashes its `.removed` and `.deferred` rows name, MAX_DAY_DOCUMENTS
     documents at most, with the keyed hash this computes from each sha256 among them
-    (`sha256_hmac`), paired with it."""
+    (`sha256_hmac`), paired with it, and, for a caller whose label scope of `ns` leaves a
+    row out (`whole` false), none, read from no row: those rows are not served to it
+    (`removal_audit.documents_served`), and the answer names each hash it matched on."""
     if input.document is not None:
         addresses = await _addresses_of(input.org, ns, input.document)
         return _match_of(input.org, addresses, (ns,), addresses)
     assert input.document_source is not None and input.document_day is not None
+    if not whole:
+        return audit_repo.DocumentMatch([], [], [], {})
     # Stored lower-case, as every source op reads the name it is given.
     source = normalize_name(input.document_source)
     # A document's rows name it in two forms at most, so twice the cap in hashes holds the
@@ -299,8 +306,9 @@ async def _listed_deletes_matched(org: str, checked: str | None) -> bool:
     The row of a retirement page or of a released hold's delete may count and name a
     document the caller is not served: one an earlier build wrote, before the upgrade or
     beside it, one this build wrote where the org held no labelled row then, and a native
-    source's release delete. Decided from the scope before any row is read; True, reading
-    none, without a document check."""
+    source's release delete. The same answer decides whether a check by day reads the
+    hashes of the day's rows (`_document_match`). Decided from the scope before any row is
+    read; True, reading none, without a document check."""
     if checked is None:
         return True
     return not (await label_scope.scope(org, [checked])).leaves_out(checked)
@@ -370,7 +378,10 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
     branches, only to one `code.repos` lists them to, and what a retirement page's or a
     released hold's `knowledge.delete` row, a removal's row, or a purge's receipt counts
     and names of its namespace's documents only to one whose label scope of that namespace
-    leaves no row out (`removal_audit.counts_served`).
+    leaves no row out (`removal_audit.counts_served`), a receipt that may count a copy in
+    the namespace's mirror only to an admin of the namespace besides
+    (`removals.counts_mirror_copies`), and a row that names one document of its namespace
+    only to one that scope leaves no row out for (`removal_audit.documents_served`).
 
     A page of `org_wide_pages` holds the rows of `limit` rows read, so which served rows
     share one depends on the rows left out: the label filter runs as a page's does
@@ -408,9 +419,16 @@ async def _answered(
         org, events, op="audit.list", filed_under=[r.namespace for r in page], notes=notes
     )
     listed = await listed_namespaces(org, events)
-    # The admins a label settings change names, only to an admin of the row's namespace.
+    # The admins a label settings change names, and the counts of a purge's receipt that
+    # may count a copy in the namespace's mirror, only to an admin of the row's namespace.
+    mirrored = [counts_mirror_copies(r.event_type, r.subject) for r in page]
     admin_of = await administered_namespaces(
-        org, (r.namespace for r in page if names_an_admin(r.event_type, r.subject))
+        org,
+        (
+            r.namespace
+            for r, mirror in zip(page, mirrored, strict=True)
+            if mirror or names_an_admin(r.event_type, r.subject)
+        ),
     )
     served = await counts_served(org, [(r.event_type, r.namespace) for r in page])
     rows = [
@@ -425,11 +443,11 @@ async def _answered(
                     readable_names=readable | {r.namespace},
                     listed_namespaces=listed,
                     names_admins=r.namespace in admin_of,
-                    counts_served=counted,
+                    counts_served=counted and (not mirror or r.namespace in admin_of),
                 ),
             }
         )
-        for r, counted in zip(page, served, strict=True)
+        for r, counted, mirror in zip(page, served, mirrored, strict=True)
     ]
     # `row_hash` covers the stored subject, so a row whose subject leaves a name, a count
     # or an error's text out answers none. The labels alone (`audit_label.without_labels`)
@@ -587,7 +605,8 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         scope_where, bound = org_wide
         params.update(bound)
     # Read after the scope gate: a call a history rule refuses reads no store.
-    document = await _document_match(input, checked) if checked is not None else None
+    whole = await _listed_deletes_matched(input.org, checked)
+    document = await _document_match(input, checked, whole=whole) if checked is not None else None
     matched: dict[str, Any] = {}
     if document is not None:
         matched = _matched(document)
@@ -605,7 +624,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         since=input.since,
         until=input.until,
         document=document,
-        listed_deletes=await _listed_deletes_matched(input.org, checked),
+        listed_deletes=whole,
         term=ontology_term,
         ch=ch,
     )

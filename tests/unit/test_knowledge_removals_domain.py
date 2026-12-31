@@ -113,6 +113,7 @@ RECEIPT_KEYS = {
     "removed",
     "deferred",
     "done_at",
+    "mirrored",
 }
 
 
@@ -126,6 +127,7 @@ def _receipt(**extra: object) -> dict[str, object]:
         removed=12,
         deferred=1,
         done_at="2026-12-23T10:00:00+00:00",
+        mirrored=False,
         **extra,  # type: ignore[arg-type]
     )
 

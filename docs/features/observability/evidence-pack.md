@@ -172,10 +172,12 @@ The plan and the stream refuse the same way:
   `credentials` 400, `governance` 1,024; `residency` is 8,192 for the whole file). The access files are counted from one page each: `grants` is
   `admin.users`' count of users times the grants per user on its first page, `bots` the
   org's bots, `credentials` its first page, and `governance` one row a namespace in scope.
-  The `audit` count takes only the rows whose subject carries no labels (`row_labels`),
-  which every reader of their namespace is served, and each adds its mean subject's
-  length to the 235 bytes: the estimate depends on no row a caller can be refused, so a
-  caller who reads labelled rows gets a file larger than its estimate. A larger pack
+  The `audit` count takes only the rows whose subject carries no labels (`row_labels`)
+  and that name no one document by the keyed hash of its address (such as
+  `knowledge.document.removed`), which a caller's label scope of the row's namespace
+  decides, and each adds its mean subject's length to the 235 bytes: the estimate depends
+  on no row a caller can be refused, so a caller who reads such rows gets a file larger
+  than its estimate. A larger pack
   answers 422 `pack_too_large` with each file's estimate in `sections`. A pack that grows
   past the limit while it streams stops there, the audit file's labelled rows included.
 - **One export per org at a time**: another answers 409 `export_running`.

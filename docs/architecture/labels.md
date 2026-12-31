@@ -1553,13 +1553,39 @@ caller so. A hold that deferred only a hidden copy would name that copy's hold, 
 holds go with the counts. The dashboard's source purges list says such a receipt's counts
 are withheld instead of reading them as none.
 
+A purge can also reach the namespace's mirror, where each copy carries its own access list
+and no label decides who reads it. The receipt says so (`mirrored`, true when a home the
+purge walked is not the source's namespace), and its counts and holds go only to an admin
+of the namespace whose scope leaves no row out, as the source list shows a mirrored
+source's revocation counts to the admin alone; anyone else is answered them as above. A
+receipt that does not say `mirrored: false`, which is every receipt an earlier build wrote,
+is answered so too (`removals.counts_mirror_copies`). The admin check is one a namespace
+for the rows that need it (`administered_namespaces`), and one that cannot be made withholds
+the counts.
+
+Some audit rows each name one document of their namespace by the keyed hash of its address
+(`removals.ONE_DOCUMENT_EVENTS`): the `knowledge.document.removed`, `.deferred` and
+`.purged` row a removal writes for each copy it removed, saw a legal hold defer or purged,
+a speaker erasure's `knowledge.document.rewritten` row and the `erasure.hold_wait.finished`
+row of an erasure's wait on a hold. None of them names a label: a purge's row is written
+once the copy is gone, from its removal record, which holds no label. Such a row's
+existence, its hash and how many there are tell of its copy, so every reader serves it only
+to a caller whose scope of the row's namespace leaves no row out (`removal_audit.documents_served`,
+which `counts_served` decides), beside the label filter: `audit.list`,
+`audit.mirror_purges`, an erasure export and a snapshot's audit tail leave it out
+otherwise, and read on past it as past a labelled row the caller is not served. A
+document check by day finds its documents in the day's `.removed` and `.deferred` rows and
+answers each hash it matched on, so for such a caller it reads none of them and answers
+an empty page. A compliance pack's estimate of its audit file counts none of these rows,
+for any caller, as it counts no labelled row. The cut takes every such row, whichever build
+wrote it. An answer that serves one takes the scope of its namespace again, so the scope
+notes on the request what it let in, as for a labelled row the answer serves.
+
 What these rows still tell such a reader: that a row exists. A retirement writes one row a
 page of up to 500 copies (`ASSIGNED_PAGE`) and a release one a page of up to 500, source
 and decision, so a source whose every copy is hidden from the reader still has rows, a
 source with none has none, and their number steps up every 500 copies. The mail does the
-same. A purge files one receipt whatever it reached, with its source, cause and times. Each
-`knowledge.document.removed`, `.deferred` and `.purged` row a removal for good writes for a
-copy, one a copy, still names its copy; every reader of the namespace reads them.
+same. A purge files one receipt whatever it reached, with its source, cause and times.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
@@ -4376,7 +4402,9 @@ undecided proposals every reader of the destination reads, which carry no label
 `erasure.export` reads no shadow (every export read leaves the reserved names out), but it
 reads the label columns of the memory rows it exports, so its row carries the entry of each
 `high` row there that carries a removal. A subject whose rows carry no label stores no
-`row_labels`.
+`row_labels`. A row that names one document by the keyed hash of its address
+(`removals.ONE_DOCUMENT_EVENTS`) stores none either, and is served only to a caller whose
+scope of its namespace leaves no row out ([reading labelled rows](#reading-labelled-rows)).
 
 A per-item decision is stored in its collection's mirror with no label, and only a reader
 the current list of the item it governs from admits reads it

@@ -1249,7 +1249,10 @@ reader of the namespace reads the row. To a reader whose scope of the namespace 
 row out, `audit.list` and an erasure export answer any `knowledge.delete` row that lists
 its documents with neither, an earlier build's and a native source's too, a snapshot's
 audit tail answers every caller so, and the document check matches none of them
-([labels](labels.md#reading-labelled-rows)).
+([labels](labels.md#reading-labelled-rows)). To such a reader they serve none of the rows
+that name one document by its `address_hmac`, the `.removed`, `.deferred`, `.purged` and
+`.rewritten` rows and an `erasure.hold_wait.finished` row, which carry no label, whoever
+wrote them.
 
 The keyed hash is `removal_audit.address_hmac`: the hex HMAC-SHA-256 of the compact JSON
 `["<org>","<namespace>","<sha256>"]`, where `<sha256>` is the lowercase hex sha256 of the
@@ -1298,7 +1301,8 @@ forms against these hashes and the clear addresses of person deletes, moves and 
 on the `(org, namespace, event_type)` prefix for ten event types; with `document_source`
 and `document_day` it first reads the hashes of that source's `.removed` and `.deferred`
 rows whose item time falls on the day, from the day's start less an hour, since no such
-row is older than its meeting
+row is older than its meeting, and for an admin whose label scope of the namespace leaves a
+row out it reads none and answers an empty page
 ([checking a document](../features/memory/retention-and-erasure.md#checking-whether-a-document-was-deleted)).
 Both need a namespace admin.
 
@@ -2107,9 +2111,12 @@ record was purged then has its vector purge window pulled in to close by the ent
 unfinished mutation held the leg back it can have purged some of the source's, its own
 window closing hours later. One `knowledge.source.copies_purged` audit row in the registry
 namespace is the receipt: the source, the cause, the mechanism, the counts, the times
-(`learned_at`, `due_by`, whether it ran `late`) and the holds that keep the deferrals it
-counted. The counts and the holds take every copy the walk reached, so a reader whose
-labels may hide a row of the namespace is answered them null and none
+(`learned_at`, `due_by`, whether it ran `late`), the holds that keep the deferrals it
+counted, and whether a home it walked is the namespace's mirror (`mirrored`). The counts
+and the holds take every copy the walk reached, so a reader whose labels may hide a row of
+the namespace is answered them null and none, and so is anyone but an admin of the
+namespace when the walk reached the mirror, whose copies carry their own access lists, or
+when the receipt does not say `mirrored: false`
 ([reading labelled rows](labels.md#reading-labelled-rows)). The receipt is filed and the entry written `done` under the sources lease, unless a
 home was added since the walk ended. A pass cut anywhere is run again whole:
 `privacy_remove` writes its records before its tombstones, the next pass reads them, and a

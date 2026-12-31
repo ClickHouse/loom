@@ -152,8 +152,9 @@ from server.identity.app.restricted_access import administered_namespaces
 from server.identity.domain.label_settings_audit import names_an_admin
 from server.insights.app import audit_pages, export_receipts
 from server.knowledge.app import removal_requests
-from server.knowledge.app.removal_audit import counts_served
+from server.knowledge.app.removal_audit import counts_served, documents_served
 from server.knowledge.app.sources_unread import sources_without_reader
+from server.knowledge.domain.removals import counts_mirror_copies
 from server.memory.app.copy_rule_audit import readable_names, scoped_ledger_row
 from server.memory.app.provenance import session_owner, writer_actor
 from server.memory.domain.sensitivity import reads_high
@@ -803,10 +804,15 @@ async def _export_audit_log(
 
 async def _label_served(org: str, rows: list[dict[str, object]]) -> list[dict[str, object]]:
     """The audit rows of `rows` whose labels the caller's label scope admits
-    (`audit_label.served`). Run inside `audit_pages.decided`, whose caller notes the rows
-    it answers (`audit_label.answered`)."""
+    (`audit_label.served`), but a row that names one document of its namespace by its keyed
+    hash where that scope of the namespace leaves a row out
+    (`removal_audit.documents_served`), as `audit.list` leaves them out. Run inside
+    `audit_pages.decided`, whose caller notes the rows it answers (`audit_label.answered`)."""
     shown = await audit_label.served(org, [str(r.get("subject")) for r in rows])
-    return [r for r, kept in zip(rows, shown, strict=True) if kept]
+    named = await documents_served(
+        org, [(str(r.get("event_type")), str(r.get("namespace"))) for r in rows]
+    )
+    return [r for r, kept, whole in zip(rows, shown, named, strict=True) if kept and whole]
 
 
 async def _as_answered(
@@ -829,7 +835,9 @@ async def _as_answered(
     `code.repos` lists them to, and what a retirement page's or a released hold's
     `knowledge.delete` row, a removal's row, or a purge's receipt counts and names of its
     namespace's documents only to one whose label scope of that namespace leaves no row
-    out (`removal_audit.counts_served`). With `notes` false, for rows the call only decides
+    out (`removal_audit.counts_served`), and a receipt that may count a copy in the
+    namespace's mirror only to an admin of the namespace besides
+    (`removals.counts_mirror_copies`). With `notes` false, for rows the call only decides
     about, a restricted namespace a check passes leaves no access row (`readable_names`)."""
     events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
     readable = await readable_names(
@@ -841,13 +849,15 @@ async def _as_answered(
         notes=notes,
     )
     listed = await listed_namespaces(org, events)
-    # The admins a label settings change names, only to an admin of the row's namespace.
+    # The admins a label settings change names, and the counts of a purge's receipt that
+    # may count a copy in the namespace's mirror, only to an admin of the row's namespace.
+    mirrored = [counts_mirror_copies(event, subject) for event, subject in events]
     admin_of = await administered_namespaces(
         org,
         (
             str(r.get("namespace"))
-            for r, (event, subject) in zip(aud_rows, events, strict=True)
-            if names_an_admin(event, subject)
+            for r, (event, subject), mirror in zip(aud_rows, events, mirrored, strict=True)
+            if mirror or names_an_admin(event, subject)
         ),
     )
     served = await counts_served(
@@ -865,10 +875,12 @@ async def _as_answered(
                 readable_names=readable | {str(r.get("namespace"))},
                 listed_namespaces=listed,
                 names_admins=str(r.get("namespace")) in admin_of,
-                counts_served=counted,
+                counts_served=counted and (not mirror or str(r.get("namespace")) in admin_of),
             ),
         }
-        for r, (event, subject), counted in zip(aud_rows, events, served, strict=True)
+        for r, (event, subject), counted, mirror in zip(
+            aud_rows, events, served, mirrored, strict=True
+        )
     ]
     return ledger, audited
 
