@@ -4,6 +4,11 @@ admission (`hosts.vet_host_addresses`) and pinned, with no redirect, no compress
 and a capped reply, and the org's own key as its only credential. Anything but the vectors
 asked for raises `RouteFailure` in Loom's own words, never the endpoint's text
 (docs/architecture/embedding-routes.md).
+
+A process sends a route at most the route's concurrency at once, and runs at most
+`calls_at_once` route calls at once, each holding a reply buffer of up to `reply_cap`
+bytes. A call that cannot start within its timeout for want of either, or that spent most
+of its timeout waiting to start, is busy, not the route's failure.
 """
 
 from __future__ import annotations
@@ -40,18 +45,29 @@ _NUMBER_BYTES = 32
 _REPLY_TARGET = 3 * 1024 * 1024
 # not a setting: the most inputs one request carries, whatever the width
 _MAX_INPUTS = 256
+# Why a call this process had no room to send in time is busy.
+_NO_ROOM = "had no free call in this process in time"
 
 
 class RouteFailure(Exception):
     """The route did not serve a call: `why` is Loom's own wording. `busy` is an answer
-    asking to wait (429, or 503 with Retry-After) for `retry_after_s`: back-pressure of
-    the org's own compute, not an endpoint that changed."""
+    asking to wait (429, or 503 with Retry-After) for `retry_after_s`, or a call this
+    process had no room to send in time: back-pressure, not an endpoint that changed.
+    `timed_out`: the endpoint did not answer within the call's timeout."""
 
-    def __init__(self, why: str, *, busy: bool = False, retry_after_s: float = 0.0) -> None:
+    def __init__(
+        self,
+        why: str,
+        *,
+        busy: bool = False,
+        retry_after_s: float = 0.0,
+        timed_out: bool = False,
+    ) -> None:
         super().__init__(why)
         self.why = why
         self.busy = busy
         self.retry_after_s = retry_after_s
+        self.timed_out = timed_out
 
 
 def route_inputs(dim: int) -> int:
@@ -81,7 +97,7 @@ class _Held:
 
 
 class _Gate:
-    """The calls a process has in flight to one org's route, admitted in arrival order.
+    """The calls a process has in flight to one route, admitted in arrival order.
     A call waits while its own route's `concurrency` are in flight, so after a change the
     calls that started before it and those after it never run more than the larger number
     at once."""
@@ -89,7 +105,7 @@ class _Gate:
     def __init__(self) -> None:
         self.busy = 0
         # Held by the call let in next: a send's next batch waits behind a call that came
-        # first, so a long send cannot keep its slot from the org's other calls.
+        # first, so a long send cannot keep its slot from the route's other calls.
         self.turn = asyncio.Lock()
         self.freed = asyncio.Event()
 
@@ -107,12 +123,23 @@ class _Gate:
             self.freed.set()
 
 
-# (org, host) -> (address, vetted until): the address each route host was pinned to.
-_vetted: dict[tuple[str, str], tuple[str, float]] = {}
-# (org, host, address) -> its client, least recently used first.
-_clients: OrderedDict[tuple[str, str, str], _Held] = OrderedDict()
-# (org, loop) -> the calls a process has in flight to the org's route.
-_gates: dict[tuple[str, int], _Gate] = {}
+# (org, role, host) -> (address, vetted until, admission): the address each route's host
+# was pinned to and the admission it was vetted against. A pin serves only that admission,
+# so one route's pin never vouches for another's, nor for a changed admission.
+_vetted: dict[tuple[str, str, str], tuple[str, float, Admission]] = {}
+# (org, role, host, address) -> its client, least recently used first.
+_clients: OrderedDict[tuple[str, str, str, str], _Held] = OrderedDict()
+# (org, role, loop) -> the calls a process has in flight to the route.
+_gates: dict[tuple[str, str, int], _Gate] = {}
+# (width, loop) -> the route calls a process runs at once, every route's.
+_buffers: dict[tuple[int, int], asyncio.Semaphore] = {}
+
+
+def calls_at_once() -> int:
+    """The most route calls a process runs at once: as many reply buffers of the widest
+    reply (`_REPLY_TARGET` plus its slack) as `embedding_route_reply_buffer_mb` holds."""
+    buffer = settings.embedding_route_reply_buffer_mb * 1024 * 1024
+    return max(1, int(buffer // (_REPLY_TARGET + _REPLY_SLACK)))
 
 
 def _new_client() -> httpx.AsyncClient:
@@ -126,16 +153,17 @@ def _new_client() -> httpx.AsyncClient:
     )
 
 
-def _client(org: str, host: str, address: str) -> _Held:
+def _client(org: str, role: str, host: str, address: str) -> _Held:
     loop = asyncio.get_running_loop()
-    key = (org, host, address)
+    # A client per route: its gate lets in no more calls than the client has connections.
+    key = (org, role, host, address)
     held = _clients.get(key)
     if held is not None and held.loop is loop:
         _clients.move_to_end(key)
         return held
     held = _clients[key] = _Held(_new_client(), loop)
-    # The org's client at another address: its host moved.
-    for old in [k for k in _clients if k[:2] == (org, host) and k != key]:
+    # The route's client at another address: its host moved.
+    for old in [k for k in _clients if k[:3] == (org, role, host) and k != key]:
         _retire(_clients.pop(old))
     while len(_clients) > _MAX_CLIENTS:
         _retire(_clients.popitem(last=False)[1])
@@ -156,12 +184,21 @@ def _close(held: _Held) -> None:
         detached_task(held.client.aclose(), name="embedding-route-client-close")
 
 
-def _gate(org: str) -> _Gate:
-    key = (org, id(asyncio.get_running_loop()))
+def _gate(org: str, role: str) -> _Gate:
+    key = (org, role, id(asyncio.get_running_loop()))
     gate = _gates.get(key)
     if gate is None:
         gate = _gates[key] = _Gate()
     return gate
+
+
+def _buffer() -> asyncio.Semaphore:
+    key = (calls_at_once(), id(asyncio.get_running_loop()))
+    found = _buffers.get(key)
+    if found is None:
+        _buffers.clear()
+        found = _buffers[key] = asyncio.Semaphore(key[0])
+    return found
 
 
 @dataclass(frozen=True)
@@ -172,12 +209,14 @@ class Call:
     org: str
     base_url: str
     key: str
+    # The calls at once this process sends the route.
     concurrency: int
     admitted: Admission
     model: str
     dimensions: int | None
     dim: int
     timeout_s: float
+    role: str = "served"
     # False for a verification's call: a client of its own, closed after, and no gate, so
     # the live route's pool and bound are left as they are.
     pooled: bool = True
@@ -219,14 +258,15 @@ class _Target(NamedTuple):
 
 async def _target(call: Call) -> _Target:
     """The call's endpoint at an address vetted against the org's admission
-    (`hosts.vet_host_addresses`), looked up again at most every `_VET_S`. A host that
-    still resolves to its pinned address keeps it: round-robin DNS answers in a new order,
-    and a new address would move the route to a new client."""
+    (`hosts.vet_host_addresses`), looked up again at most every `_VET_S`, and at once when
+    the call's admission is not the pin's: a revoked or narrowed admission holds from the
+    next call. A host that still resolves to its pinned address keeps it: round-robin DNS
+    answers in a new order, and a new address would move the route to a new client."""
     parts = urlsplit(endpoint_url(call.base_url))
     host = (parts.hostname or "").lower()
-    key = (call.org, host)
+    key = (call.org, call.role, host)
     pinned = _vetted.get(key)
-    if pinned is not None and pinned[1] > time.monotonic():
+    if pinned is not None and pinned[1] > time.monotonic() and pinned[2] == call.admitted:
         address = pinned[0]
     else:
         refusal, addresses = await hosts.vet_host_addresses(
@@ -236,7 +276,7 @@ async def _target(call: Call) -> _Target:
             _vetted.pop(key, None)
             raise RouteFailure(refusal)
         address = pinned[0] if pinned is not None and pinned[0] in addresses else addresses[0]
-        _vetted[key] = (address, time.monotonic() + _VET_S)
+        _vetted[key] = (address, time.monotonic() + _VET_S, call.admitted)
     if why := _plain_http_refusal(parts.scheme, host, address, call.admitted):
         raise RouteFailure(why)
     port = f":{parts.port}" if parts.port else ""
@@ -259,23 +299,28 @@ async def post(call: Call, texts: list[str]) -> tuple[list[list[float]], int]:
     }
     if call.key:
         headers["Authorization"] = f"Bearer {call.key}"
-    if not call.pooled:
-        async with _new_client() as client:
-            body = await _timed(client, target, payload, headers, call, len(texts))
-        return _vectors(body, call, len(texts))
-    held = _client(call.org, target.host, target.address)
-    # A route saved under a higher embedding_route_max_concurrency keeps its number: no more
-    # calls go in than the client has connections, so none times out waiting for one.
-    concurrency = min(call.concurrency, settings.embedding_route_max_concurrency)
-    held.calls += 1
-    try:
-        async with _gate(call.org).slot(concurrency):
-            body = await _timed(held.client, target, payload, headers, call, len(texts))
-    finally:
-        held.calls -= 1
-        if held.retired and not held.calls:
-            _close(held)
-    return _vectors(body, call, len(texts))
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + call.timeout_s
+    count = len(texts)
+    async with _started(call, deadline):
+        # A request left less than half the timeout by its wait to start is not the
+        # route's failure when it runs out.
+        waited = deadline - loop.time() < call.timeout_s / 2
+        if not call.pooled:
+            async with _new_client() as client:
+                body = await _timed(client, target, payload, headers, call, count, deadline, waited)
+            return _vectors(body, call, count)
+        held = _client(call.org, call.role, target.host, target.address)
+        held.calls += 1
+        try:
+            body = await _timed(
+                held.client, target, payload, headers, call, count, deadline, waited
+            )
+        finally:
+            held.calls -= 1
+            if held.retired and not held.calls:
+                _close(held)
+    return _vectors(body, call, count)
 
 
 async def _timed(
@@ -285,15 +330,42 @@ async def _timed(
     headers: dict[str, str],
     call: Call,
     count: int,
+    deadline: float,
+    waited: bool,
 ) -> bytes:
-    """`_send` under the call's timeout, a transport error a RouteFailure."""
+    """`_send` by `deadline` (the loop's time), a transport error a RouteFailure. Running
+    out of time is busy when the call `waited` most of it to start."""
     try:
-        async with asyncio.timeout(call.timeout_s):
+        async with asyncio.timeout_at(deadline):
             return await _send(client, target, payload, headers, call, count)
     except TimeoutError:
-        raise RouteFailure(f"no answer within {call.timeout_s:g} s") from None
+        if waited:
+            raise RouteFailure(_NO_ROOM, busy=True, retry_after_s=1.0) from None
+        raise RouteFailure(f"no answer within {call.timeout_s:g} s", timed_out=True) from None
     except httpx.TransportError as e:
         raise RouteFailure(f"no answer ({type(e).__name__})") from None
+
+
+@contextlib.asynccontextmanager
+async def _started(call: Call, deadline: float) -> AsyncIterator[None]:
+    """Hold a place in the route's gate in this process (a pooled call's: a verification's
+    takes none) and one of the process's reply buffers, waiting at most until `deadline`
+    (the loop's time), which the call's answer shares. A call that waits that long is
+    busy: the route answered nothing wrong, this process has the route's calls in
+    flight."""
+    async with contextlib.AsyncExitStack() as held:
+        try:
+            async with asyncio.timeout_at(deadline):
+                if call.pooled:
+                    # A route saved under a higher embedding_route_max_concurrency keeps its
+                    # number: no more calls go in than the client has connections, so none
+                    # times out waiting for one.
+                    concurrency = min(call.concurrency, settings.embedding_route_max_concurrency)
+                    await held.enter_async_context(_gate(call.org, call.role).slot(concurrency))
+                await held.enter_async_context(_buffer())
+        except TimeoutError:
+            raise RouteFailure(_NO_ROOM, busy=True, retry_after_s=1.0) from None
+        yield
 
 
 async def _send(

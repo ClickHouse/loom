@@ -80,6 +80,8 @@ class OpenAIEmbedder:
     usage_reporter: ClassVar[str] = "server.embedding.openai"
     # A route's answers are kept as the endpoint sends them (`routed`).
     route_unit: ClassVar[bool] = False
+    # The role of the route that stands in for it: the deployment's embedder.
+    route_role: str = "served"
     # Not a setting: the share of the stated limit Loom keeps. cl100k is this model's own
     # tokenizer, so Loom's count is the provider's.
     COUNT_SHARE: ClassVar[float] = 1.0

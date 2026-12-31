@@ -296,10 +296,15 @@ class World:
         }
 
     async def rows_by_keys(
-        self, keys: list[tuple[str, ...]], *, include_tombstoned: bool = False
+        self,
+        keys: list[tuple[str, ...]],
+        *,
+        include_tombstoned: bool = False,
+        judged_under: label_scope.LabelScope | None = None,
     ) -> dict[tuple[str, ...], MemoryRow]:
         """Each key's head, as the store's read of them gives it: a deleted one only with
-        `include_tombstoned`."""
+        `include_tombstoned`. `judged_under` decides only the request's store figures, which
+        this world does not count."""
         if keys:  # the store sends no statement for no key
             self.head_reads.append(list(keys))
         return {
