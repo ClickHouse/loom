@@ -49,7 +49,7 @@ from server.auth import (
     sharing,
 )
 from server.auth.authz import Role
-from server.auth.context import current_auth
+from server.auth.context import caller_in, current_auth
 from server.auth.grant_claims import bot_change
 from server.auth.jwt import AuthInfo
 from server.auth.reader_identity import reader_in
@@ -491,7 +491,7 @@ async def handle_delegation_revoke(input: DelegationRevokeInput) -> DelegationRe
     revoked = not found.revoked and await consent.revoke(
         input.org,
         consent.ConsentKey(found.bot, found.person, found.consent_id),
-        by=subject_in(auth, input.org) if auth is not None else "-",
+        by=caller_in(input.org) or "-",
         reason="delegation_revoked",
     )
     if revoked:

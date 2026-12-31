@@ -162,7 +162,6 @@ const itemState = (state: string | undefined): string | null =>
 /** Why an extractor version's links serve as leads, in words; a state a later server
  *  answers shows as its own words. */
 const AUDIT_STATE: Record<string, string> = {
-  too_few_labels: "Too few labels",
   below_floor: "Below the precision floor",
   undecided: "Undecided",
 };

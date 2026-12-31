@@ -6653,8 +6653,8 @@ async def test_decisions_mined_into_a_namespace_the_caller_cannot_read_stay_out_
     as `--into repo` writes it. A writer of `ns` alone is told of the first only: the
     removal preview (`decisions_of`), the deleted list's counts and ids, and the
     restore's `decisions_restored` count the `trunk` decision in nothing, as for a row
-    that does not exist; the restore still brings it back. A writer of both is told of
-    both."""
+    that does not exist. The restore leaves it retired, and the cascade's next pass over
+    `trunk` brings it back. A writer of both is told of both."""
     from collections import Counter
 
     from server.core.ch import get_client
@@ -6726,8 +6726,17 @@ async def test_decisions_mined_into_a_namespace_the_caller_cannot_read_stay_out_
         out = await call(alone, "knowledge.restore", {"source_uri": uri})
         assert out["restored"] and out["decisions_restored"] == 1, out
         assert out["decisions_not_restored"] == {"replaced": 0, "expired": 0}, out
-    heads = await lineage.rows(org, trunk)
-    assert heads[mined[trunk][0]]["tombstoned_at"] is None
+
+    async def trunk_state() -> tuple[bool, str]:
+        key = mined[trunk][0]
+        (edge,) = await lineage.edges(org, namespace=trunk, memory_key=key)
+        return (await lineage.rows(org, trunk))[key]["tombstoned_at"] is None, edge["state"]
+
+    assert await trunk_state() == (False, "retired")
+    revived: Counter[str] = Counter()
+    await decision_cascade.cascade_namespace(org, trunk, [ns], revived)
+    assert revived["restored"] == 1, revived
+    assert await trunk_state() == (True, "live")
 
 
 def test_a_reviewer_is_told_nothing_of_a_cited_document_they_cannot_read(
@@ -11811,7 +11820,7 @@ def test_skill_get_withholds_evidence_of_a_namespace_the_caller_cannot_read(
     # Positive control: the author is answered both entries, each available.
     seen = ok(s["author"], "skill.get", home, **asked)
     assert seen["evidence"] == [
-        {"position": position, **entry, "available": True}
+        {"position": position, **entry, "available": True, "state": "available"}
         for position, entry in enumerate(entries, 1)
     ]
     assert (seen["evidence_count"], seen["evidence_withheld"]) == (2, False)
@@ -11876,6 +11885,9 @@ def test_skill_usage_tells_a_viewer_nothing_of_a_blocked_draft(
     report = ok(viewer, "skill.usage", home)
     [seen] = report["skills"]
     assert (seen["name"], seen["published_revision"], seen["stale"]) == (name, 1, [])
+    # Check the two public fields before scanning the rest for draft evidence.
+    assert seen.pop("published_evidence_changed_count") == 0
+    assert seen.pop("published_evidence_changed_positions") == []
     secrets = ("evidence", "draft", s["memory_id"], draft["content_sha256"], s["nonce"])
     assert not any(secret in json.dumps(report["skills"]) for secret in secrets)
     assert "evidence" not in report["statement"]
@@ -29949,6 +29961,7 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     from server.auth.jwt import AuthInfo
     from server.core.ch import get_client
     from server.core.errors import AuthInsufficientError
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
     from server.knowledge.app import content_search, glossary_search
     from server.knowledge.domain.access_groups import principals
     from server.knowledge.domain.content_postings import term_id
@@ -29992,7 +30005,14 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     async def search(org: str, **kw: Any) -> Any:
         sent.clear()
         return await content_search.search(
-            org, ["docs"], "payment migration", principals(), limit=5, glossary=True, **kw
+            org,
+            ["docs"],
+            "payment migration",
+            principals(),
+            limit=5,
+            lexical_weight=KnowledgeSearchInput.model_fields["lexical_weight"].default,
+            glossary=True,
+            **kw,
         )
 
     theirs = await search(a)

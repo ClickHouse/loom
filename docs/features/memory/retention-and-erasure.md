@@ -754,23 +754,50 @@ order:
    `/v1/admin/claim_release` does.
 6. Once the releases ran, or one of them failed, every spelling is revoked again up to the
    current time: until the release the person's password and single sign-on link still
-   signed them in, and this ends a token they got that way after step 2. If this
-   revocation fails, the call answers 503 naming the spellings: send it again, and if it
-   answers 404, a platform admin revokes them (`loom revoke-token --subject --org`). When a
-   release failed too, that 503 also names the namespace to release.
+   signed them in, and this ends a token they got that way after step 2. If this revocation
+   fails, the call answers 503 `BACKEND_UNAVAILABLE` naming the spellings, with
+   `reason: "removal_unfinished"`: send the removal again for each, since a release of the
+   person's account unties their email from them, and a platform admin revokes, up to the
+   current time as this step does, with `/v1/admin/revoke_subject` and `issued_before`
+   ([deprovisioning without SCIM](../../operations/sso.md#deprovisioning-without-scim)),
+   each spelling that no removal's answer lists in `subjects`. The host command
+   `loom revoke-token --subject` is no substitute: without `--issued-before` it revokes them
+   for good, and with it the service accounts they created and their connected accounts keep
+   working. While the email still ties the person, the removal of their handle revokes the
+   email too and can leave the email's own removal a 404, which needs no platform admin.
+   When a release failed too, that 503 also names the namespace to release.
+7. The person's grants are revoked again and their namespaces read again: a token they got
+   after step 2 may have registered a namespace, been given a `personal-…` one or been
+   granted one while the call ran. An own namespace this read finds is erased under one more
+   erasure id, released and followed by one more revocation, as in steps 4 to 6, and a
+   shared one is listed in `shared_owned`. When step 5 released the person's account, that
+   release untied their email from them, so each 503 from this step on, and the 403 of a
+   restricted namespace (below), names a removal to send again for each spelling. Other
+   replicas apply step 6's revocation at their next successful refresh, normally within
+   `jwt_revocation_cache_ttl_seconds` (30 s by default) and at most
+   `jwt_revocation_max_stale_seconds` (600 s by default) while their refreshes fail, so
+   until then a token from before it can still make a namespace there after this read: a
+   repeat of the removal sent after that refresh finds it, sent for each spelling the answer
+   lists in `subjects` when step 5 released the account. A sign-in after this step is a new
+   arrival: a repeat of the removal finds the person by what that token made, and
+   deprovisioning them at the identity provider stops it.
 
 The erasures run before the release: the release clears the owner that finds the person's
 own namespaces and the address that ties their spellings, which a retry and a resumed
 erasure read. A call that fails part-way is sent again and repeats each step harmlessly. The
 op is not idempotent, so its 503 is not `retryable` and the SDKs leave that resend to the
-caller, who reads the 503 first. A release that fails answers 503 naming the namespace. One
-cut off after it rewrote the row has not ended the tokens of the bots registered on the
-namespace, and a repeat no longer finds the namespace, or answers 404 once the person holds
-nothing. So send the removal again, and unless its answer lists the namespace in `released`,
-release it with `/v1/admin/claim_release` (the dashboard's **Release a namespace claim**, on
-the Users page). A person's own namespace that is restricted and holds no grant of the
-caller's is refused with 403 before any step: the org admin grants itself access to it, then
-removes the person.
+caller, who reads the 503 first. A release that fails answers 503 naming the namespace, with
+`reason: "removal_unfinished"`, the reason also of an erasure that fails before it answers,
+of a failure of step 7's second revocation or read, and of a check that could not read
+whether the caller reads one of the person's own namespaces (below). A release cut off after
+it rewrote the row has not ended the tokens of the bots registered on the namespace, and a
+repeat no longer finds the namespace, or answers 404 once the person holds nothing. So send
+the removal again, and unless its answer lists the namespace in `released`, release it with
+`/v1/admin/claim_release` (the dashboard's **Release a namespace claim**, on the Users
+page). A person's own namespace that is restricted and holds no grant of the caller's is
+refused with 403 before any step: the org admin grants itself access to it, then removes the
+person. One that step 7 finds is refused before its erasure, and the 403 names a removal to
+send again for each spelling.
 `dry_run: true` answers what the call would revoke and erase, with every count 0, and
 changes nothing; the dashboard lists those namespaces before it asks to confirm.
 
@@ -783,9 +810,9 @@ nothing and hold no grant, a repeat answers 404.
 The answer counts each step (`org_admin_revoked`, `subjects`, `sessions`, `tokens`,
 `grants_revoked`, `released`, `erased_namespaces`) and carries `erasure_ids`, each
 completed: one for the namespace erasure, a second with `erase_rows`, none when the person
-owns no namespace. `erasure.status` reads the receipt of each. `memories_written_left` and
-its `_truncated` flag are read at the call whatever `erase_rows` says, as a `user_id`
-erasure reads them
+owns no namespace, and one more for the own namespaces step 7 finds. `erasure.status` reads
+the receipt of each. `memories_written_left` and its `_truncated` flag are read at the call
+whatever `erase_rows` says, as a `user_id` erasure reads them
 ([memories a person wrote under their own account](#memories-a-person-wrote-under-their-own-account))
 but under the person's verified spellings alone, without the person's own namespaces: what
 the person wrote into shared namespaces stays the org's. The audit row `person.remove`
@@ -854,8 +881,9 @@ flowchart TD
   `steps_completed`. The `erasure_recovery` worker resumes a saga stranded `in_progress`
   or `failed` from its checkpoint. A step waits up to `LOOM_ERASURE_MUTATION_WAIT_S` for
   its mutation, then fails naming it, and the server log names the last failure reason
-  ([a mutation that keeps failing](#a-mutation-that-keeps-failing)). A saga still running
-  a minute before its call's [write
+  ([a mutation that keeps failing](#a-mutation-that-keeps-failing)). A statement a step
+  sends again starts a mutation of its own, and the step waits for that one before it is
+  recorded. A saga still running a minute before its call's [write
   deadline](../../architecture/failure-and-recovery.md#the-write-deadline) stops there:
   the call answers `in_progress` and the worker resumes it. So does a saga whose steps
   all ran when the governance outbox refuses its receipt

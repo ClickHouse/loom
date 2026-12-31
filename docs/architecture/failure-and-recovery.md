@@ -218,10 +218,10 @@ nothing applied or more than 25 pending files, the guard goes idle with one warn
 
 `server/workers/supervisor.py` runs each enabled worker as its own asyncio task:
 
-- **First pass.** A worker whose last pass is recorded runs its first pass at the due time
-  that pass sets, one with none recorded waits `crc32(name) % interval`, and one whose
-  output table is empty runs at once ([how workers run](../reference/workers.md#how-workers-run)
-  gives the whole rule).
+- **First pass.** A worker whose last pass is recorded runs its first pass once the wait
+  that pass chose has passed since it finished, one with none recorded waits
+  `crc32(name) % interval`, and one whose output table is empty runs at once
+  ([how workers run](../reference/workers.md#how-workers-run) gives the whole rule).
 - **Deadline.** A pass past `min(4 × interval, 900 s)`, floored at 60 s (unless the worker
   declares its own), is cancelled and counted as a failure.
 - **Backoff.** A failed pass waits `min(60 s, 2^(n-1) s)`. A pass cut at its deadline, or a
@@ -968,6 +968,32 @@ reconcile --restored postgres --allow-live` also lets two processes run the work
 to T/6 plus the drain, but the old holder's fenced writes match nothing: its row is gone,
 and the next take draws a token above every earlier one.
 
+A workers pod runs its passes on the serving loop the renewals wait for. There a thread
+posts a beat to the loop every T/48 and finds the loop held when a beat has not run within
+T/16, three quarters of a renewal call's T/12: the first beat posted during a hold of T/12
+waits at least that long (`server/workers/loop_hold.py`). The thread writes the hold to the
+pass whose task held the loop and logs one WARNING with the task, its pass and the loop
+thread's stack ([a pass holds the workers' event
+loop](../operations/troubleshooting.md#a-pass-holds-the-workers-event-loop)). A hold that
+stops the thread too (a step that keeps the GIL) is logged once over, with no stack.
+
+A stop with the renewals current (a shutdown, a hand-over) is not a lapse, and its cut
+passes run again at once after a restart, reruns included. A workers child reads no lapse
+either: its passes run in a process of their own and cannot hold the loop or the GIL its
+parent renews on. When a lapse cuts a pass:
+
+- a pass whose own hold ended within T/2 before the cut is recorded `failed` with `LoopHeld`
+  and waits at least its interval, so it lapses the lease once a run while the passes cut
+  with it run again at once;
+- a rerun records its interval when any hold came within T/2, or under ClickHouse-only,
+  where nothing watches the loop and a step that keeps the GIL starves the Keeper renewal
+  thread unseen. So a holder that no cut pass is named for (a request, a sharded worker,
+  which a lapse does not stop) cuts each other pass at most twice a run;
+- any other cut pass runs again at once.
+
+A sharded pass on a workers pod stops only when the pod stands aside, so its cut is never
+`LoopHeld`.
+
 A process stands aside (the holder stops its workers and gives the key up; a contender
 does not ask) while:
 
@@ -1198,6 +1224,9 @@ These are such reads and tasks, each named by its query tag:
 - the review brief's conventions call (`code.review_brief.conventions`);
 - a namespace's vector-row count for the scan ceiling (`memory.scan_ceiling_count`);
 - the coverage sources read (`knowledge.coverage_sources`);
+- the read of an org's extractor serving index (`knowledge.extractor_serving`);
+- a namespace's health audit for its context packs (`memory.namespace_health`);
+- the key axis probe of a namespace's key reuse (`memory.key_axis_probe`);
 - the copy stamps read (`knowledge.copy_stamps`) and the withhold read
   (`copy_withheld_sources`), which decide the source copies a read leaves out;
 - a bot's spend read for its daily cost bound (`budget.bot_spend`);
@@ -1661,9 +1690,10 @@ The metrics are described in [monitoring](../operations/monitoring.md).
 must never bring back what an erasure reached. An erasure leaves its own marks: it stamps
 every chunk of its scope, a deleted document's too, and supersedes a live row in place.
 Restore also reads the erasure ledger for an erasure that may reach the document and had
-not finished when the document was written: of its namespace, of a namespace list naming
-it, or of the user who wrote the restored revision (of any user, for the live leftovers of
-a cut-off restore, which no signature ties to a writer).
+not finished when the document was written: of its namespace (the target's, for a
+document a labelled write stored in the target's derived shadow), of a namespace list
+naming it, or of the user who wrote the restored revision (of any user, for the live
+leftovers of a cut-off restore, which no signature ties to a writer).
 
 It reads the ledger before writing the row and again after: when the second read finds an
 erasure, it takes back what it wrote, and it does the same when anything fails once it

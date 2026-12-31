@@ -2202,7 +2202,7 @@ describe("Assistant: the worklist card", () => {
         ref,
         revision: 2,
         state,
-        label: "tickets: error_codes v2: 73 more correct labels to promote",
+        label: "tickets: error_codes v2: undecided; label samples to decide it",
       });
     const card = await openWorklist({
       ...WORKLIST,
@@ -2210,11 +2210,11 @@ describe("Assistant: the worklist card", () => {
         ...WORKLIST.kinds,
         kind("extractor_audit_due", 2, { settle_op: "knowledge.links.audit", listing_role: "admin" }),
       ],
-      entries: [due("tickets/error_codes@2", "too_few_labels"), due("tickets", "below_floor")],
+      entries: [due("tickets/error_codes@2", "undecided"), due("tickets", "below_floor")],
     });
     const [first, odd] = rowsOf(card, "Extractor audits");
-    expect(first).toHaveTextContent("tickets: error_codes v2: 73 more correct labels to promote");
-    expect(first).toHaveTextContent("Too few labels · waiting since");
+    expect(first).toHaveTextContent("tickets: error_codes v2: undecided; label samples to decide it");
+    expect(first).toHaveTextContent("Undecided · waiting since");
     await userEvent.click(
       within(first).getByRole("button", { name: "Audit error_codes of tickets in the Review queue" }),
     );
