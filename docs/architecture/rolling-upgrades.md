@@ -33118,7 +33118,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_record_conflicts_label_scope.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1258. **The worklist holds the request's store figures back before its citing read, its
+1259. **The worklist holds the request's store figures back before its citing read, its
       ranking and its served sum** (no migration, no setting, no stored form, no wire field;
       `worklist.waiting`, `worklist.ranked`, `served.read_sum`,
       `request_work.scope_and_withhold`, `request_work.withhold_store_parts_under`). Each
