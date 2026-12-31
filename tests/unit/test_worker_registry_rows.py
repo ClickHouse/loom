@@ -350,14 +350,20 @@ def test_a_description_cut_inside_a_code_span_ends_before_the_span() -> None:
 
 
 def test_a_description_cut_after_a_full_stop_ends_without_the_stop() -> None:
-    """Fails when the registry's cut at 200 characters keeps a full stop before the "…",
-    or when the registry cuts such a docstring by another rule than the documentation
-    generator's."""
+    """Fails when the registry's cut at 200 characters keeps a full stop before the "…"
+    or an "e.g." that introduces nothing, or when the registry cuts such a docstring by
+    another rule than the documentation generator's."""
     from scripts.codegen.page_summary import first_sentence
 
-    lead = "Sweeps " + "row " * 47 + "e.g"
-    doc = lead + ". the oldest first, and stops"
-    assert registry._first_sentence(doc) == first_sentence(doc) == lead + "…"
+    rows = "Sweeps " + "row " * 46
+    cases = [
+        (rows + "row row. the oldest first, and stops", rows + "row row…"),
+        (rows + "row e.g. the oldest first, and stops", rows + "row…"),
+        (rows + "of (e.g. the oldest first) and stops", rows + "of…"),
+    ]
+    for doc, cut in cases:
+        assert doc[198] == "."  # the last character the cut can keep
+        assert registry._first_sentence(doc) == first_sentence(doc) == cut
 
 
 def test_two_rows_of_one_module_have_their_own_descriptions(

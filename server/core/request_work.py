@@ -314,6 +314,11 @@ class RequestWork:
     # namespace an admin sets, never a row, so a row whose arguments are withheld, or a
     # mirror-marked one, keeps them (`event_args.private_vector_legs`).
     vector_legs: list[str] = field(default_factory=list)
+    # The key axis each namespace's memory search legs took (`note_key_axis`): False once
+    # any leg of it ranked without the axis. The search's `retrieval_work.key_axis` reports
+    # them, so it names what the legs did, not what the cache or the setting says by the
+    # time it answers.
+    key_axis: dict[str, bool] = field(default_factory=dict)
 
     def mark(self, name: str, *, since: float | None = None) -> float:
         now = time.perf_counter()
@@ -1498,6 +1503,21 @@ def note_accepted() -> None:
     bag = current()
     if bag is not None and bag.accepted_at is None and _step.get() is None:
         bag.accepted_at = time.perf_counter()
+
+
+def note_key_axis(namespace: str, on: bool) -> None:
+    """A memory search leg over `namespace` ranked with the key axis (`on`) or without it.
+    No bag bound: nothing happens."""
+    bag = current()
+    if bag is not None:
+        bag.key_axis[namespace] = bag.key_axis.get(namespace, True) and on
+
+
+def key_axis_taken() -> dict[str, bool]:
+    """The key axis the request's memory search legs took, by namespace (`note_key_axis`);
+    empty with no bag bound."""
+    bag = current()
+    return {} if bag is None else dict(bag.key_axis)
 
 
 def note_vector_leg(
