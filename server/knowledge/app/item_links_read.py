@@ -1076,7 +1076,6 @@ async def _resolve[K: Hashable](
     copies past their age are rechecked in their own call, after the earlier rounds'
     (`ReadPlan.confirm`)."""
     org = scope.org
-    out: dict[K, Resolved] = {}
     owners = set(owners)
     first = {
         *(u for _, u in owners),
@@ -1133,15 +1132,7 @@ async def _resolve[K: Hashable](
     if later:
         more_records, more_decisions = await _held_ends(scope, sorted(later))
         records, decisions = records | more_records, decisions | more_decisions
-    for k, end in ends.items():
-        if (entity := parse_entity(end.address)) is not None:
-            out[k] = Resolved(end.address, "", "", "", "unresolved", kind=entity.kind)
-        elif github_boards.board_at(end.address) is not None:
-            out[k] = Resolved(end.address, "", "", "", "unresolved", kind=github_boards.NODE_KIND)
-        elif (node := records.get(end.address)) is not None:
-            out[k] = _record_end(end.address, node)
-        elif (decision := decisions.get(end.address)) is not None:
-            out[k] = _decision_end(end.address, decision)
+    out = _named_ends(ends, records, decisions)
     if not items and not owners and not listing:
         return out, record_owners, record_rows
     # Each key's alias: its first by rank whose asserter the reader may read.
@@ -1160,6 +1151,26 @@ async def _resolve[K: Hashable](
     owned = [a for a in owners if a in live]
     rows = record_rows | {a: served_row(scope, heads[a]) for a in owned}
     return out, record_owners | {a: seen[a] for a in owned}, rows
+
+
+def _named_ends[K: Hashable](
+    ends: Mapping[K, EndRef],
+    records: Mapping[str, findings.RecordNode | None],
+    decisions: Mapping[str, decision_ends.DecisionEnd | None],
+) -> dict[K, Resolved]:
+    """The ends `_resolve` answers with no head read: an entity and a board unresolved, a
+    finding's record and a decision as the reader reads them."""
+    out: dict[K, Resolved] = {}
+    for k, end in ends.items():
+        if (entity := parse_entity(end.address)) is not None:
+            out[k] = Resolved(end.address, "", "", "", "unresolved", kind=entity.kind)
+        elif github_boards.board_at(end.address) is not None:
+            out[k] = Resolved(end.address, "", "", "", "unresolved", kind=github_boards.NODE_KIND)
+        elif (node := records.get(end.address)) is not None:
+            out[k] = _record_end(end.address, node)
+        elif (decision := decisions.get(end.address)) is not None:
+            out[k] = _decision_end(end.address, decision)
+    return out
 
 
 def _held(end: EndRef, asserting: Container[Address]) -> bool:
