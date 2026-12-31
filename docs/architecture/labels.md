@@ -801,7 +801,11 @@ while it lives and after it is deleted, as long as a row of it is left, since a 
 carries the label of the row it replaced: its list leaves the item out of its items and
 counts, its other ops answer as for a key with no item, and the audit row of an assign or
 a review by a reader of the label carries it ([audit rows](#audit-rows-of-labelled-rows),
-[stewardship](stewardship.md#how-a-state-is-derived)). It judges a document, as a memory,
+[stewardship](stewardship.md#how-a-state-is-derived)). Its list's derivation
+(`stewardship.attention`) reads the row of every item, one whose target is hidden
+included, and its head reads take a target's rows the condition leaves out, so it holds
+the request's store figures back by the request's scope of the namespace before its first
+read, as the reads at keys below do. It judges a document, as a memory,
 by its rows under the namespace and its shadow, live ones first (`documents.label_split`),
 so a document a labelled write stored in the shadow stays hidden though its tombstone under
 the namespace carries no label. The heads without text above judge a head under the name

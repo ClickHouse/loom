@@ -30631,6 +30631,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no step. `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1169. **The stewardship derivation holds the request's store figures back** (no migration,
+      no setting, no wire field, no statement change; no stored row changes shape;
+      `stewardship.attention`). N holds them back by the request's label scope of the
+      namespace, and where the org may hold a labelled row, before its first read. So
+      under a label scope whose condition reads a label column, and under any scope in an
+      org that may hold a labelled row, `stewardship.list`, a `curator.status` call that
+      asks for `stewardship`, a `namespace.worklist` call that counts the review kind and
+      a stale or `mine` `knowledge.list` carry no `ch` or `pg` part in `Server-Timing` on
+      N, and their ledger rows carry no statement figures
+      ([stewardship](stewardship.md#how-a-state-is-derived)). N-1 carried them unless one
+      of its reads held them back, as the read of a hidden target's label heads did. The
+      answers are the same on both, and the reminder pass has no caller to hold figures
+      back for. While both serve, the same call can carry the parts on one replica and not
+      on the other. A rollback needs no step.
+      `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
