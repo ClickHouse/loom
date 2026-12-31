@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import time
 from collections import deque
@@ -44,10 +45,13 @@ from server.knowledge.domain.content_postings import (
     recount_steps,
 )
 from server.knowledge.store import content_metering as metering_store
+from server.knowledge.store import content_moves
 from server.knowledge.store import content_postings as store
 from server.knowledge.store.content_vectors import unembedded_metric
 from server.settings import settings
 from server.workers import pass_context
+
+log = logging.getLogger(__name__)
 
 Corrections = dict[tuple[int, int], tuple[int, int]]
 # Term ranges, each as its first and last term.
@@ -164,11 +168,18 @@ class _Step:
 
 
 async def _marked(shard: int, c: ch.ContentShardClient, refused: Collection[str]) -> list[_Marked]:
-    """The shard's marks of `active` namespaces whose org takes work now."""
+    """Marks of `active` namespaces whose org takes work, skipping a namespace whose split
+    off this shard has not dropped yet: its flip took the moved buckets out of the counts,
+    and its drop marks it again."""
     found = [m for m in await store.marks(c) if org_registry.takes_work(m.org, refused)]
+    if not found:
+        return []
+    waiting = await content_moves.undropped_from(shard)
     out: list[_Marked] = []
     for org_id in sorted({m.org_id for m in found}):
-        mine = [m for m in found if m.org_id == org_id]
+        mine = [m for m in found if m.org_id == org_id and (m.org, m.ns_id) not in waiting]
+        if not mine:
+            continue
         placed = await content_placement.rows(c, org_id, [m.ns_id for m in mine])
         for m in mine:
             row = placed.get(m.ns_id)
@@ -682,6 +693,38 @@ async def _count_unembedded(shards: Sequence[int], refused: Collection[str], res
     return marked
 
 
+async def marked_anywhere(shard_bound_s: float) -> bool:
+    """Whether a serving shard holds a mark of an org that takes work, for the recount or
+    for the count of chunks without a vector, read on each shard's writer service as
+    `recount` reads them: every shard side by side, each for at most `shard_bound_s`. A
+    shard that does not answer in that time, or raises, is skipped with a warning, so it
+    hides no other shard's mark. False while this process may pick no org
+    (`work_refused`)."""
+    refused = await org_registry.work_refused()
+    if refused is None:
+        return False
+    shards = await content_directory.serving_shards()
+    found = await asyncio.gather(*(_shard_marked(s, refused, shard_bound_s) for s in shards))
+    return any(found)
+
+
+async def _shard_marked(shard: int, refused: Collection[str], shard_bound_s: float) -> bool:
+    """Whether `shard` holds a mark of an org that takes work, read for at most
+    `shard_bound_s`, connect, both reads and a reconnect included; False, with a warning,
+    when it raises or does not answer in time."""
+    try:
+        async with asyncio.timeout(shard_bound_s):
+            c = await content_directory.writer_client(shard)
+            for pass_name in (store.RECOUNT, store.UNEMBEDDED):
+                marks = await store.marks(c, pass_name)
+                if any(org_registry.takes_work(m.org, refused) for m in marks):
+                    return True
+    except Exception as e:  # noqa: BLE001 — a shard that does not answer must not hide the rest
+        # Its marks wait for the next pass, which notes the shard if it still fails.
+        log.warning("content_recount: shard %s did not answer the start check: %r", shard, e)
+    return False
+
+
 async def recount(shards: Sequence[int] | None = None) -> Result:
     """One pass over `shards`, every content shard no restore replaced by default."""
     result = Result()
@@ -743,4 +786,4 @@ async def recount(shards: Sequence[int] | None = None) -> Result:
     return result
 
 
-__all__ = ["Result", "recount", "recount_now"]
+__all__ = ["Result", "marked_anywhere", "recount", "recount_now"]

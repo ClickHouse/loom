@@ -186,13 +186,15 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
       setRestored(null);
       const r = await restoreNamespace(identity.org, identity.namespace, payload);
       if (!r.restored) return toast("This snapshot was already restored here", "info");
-      if (r.counts.written_as_content || r.counts.skipped_foreign_person) {
+      const foreign = r.counts.skipped_foreign_person ?? 0;
+      const apart = r.counts.skipped_kind_row_apart ?? 0;
+      if (r.counts.written_as_content || foreign || apart) {
         setRestored({ counts: r.counts, tag: restoredTag(r.snapshot_id ?? "") });
       }
       const erased = r.counts.erased_skipped ? `, ${r.counts.erased_skipped} skipped as erased` : "";
-      // `memories` is the file's count; the erased ones in it, and those kept for another
-      // person, were not written.
-      const written = r.counts.memories - r.counts.erased_skipped - (r.counts.skipped_foreign_person ?? 0);
+      // `memories` is the file's count; the erased ones in it, those kept for another
+      // person and the kinds' rows a label could store apart were not written.
+      const written = r.counts.memories - r.counts.erased_skipped - foreign - apart;
       toast(`Restored ${written} memories${erased}`, "ok");
     });
 
@@ -410,6 +412,18 @@ function restoredText(counts: RestoreCounts): string {
   const foreign = counts.skipped_foreign_person ?? 0;
   if (foreign > 0) {
     parts.push(`${memories(foreign)} that only another person reads ${foreign === 1 ? "was" : "were"} not written.`);
+  }
+  const apart = counts.skipped_kind_row_apart ?? 0;
+  if (apart > 0) {
+    const one = apart === 1;
+    const kinds = one
+      ? "decision, requirement, hypothesis or experiment was"
+      : "decisions, requirements, hypotheses or experiments were";
+    parts.push(
+      `${fmtInt(apart)} ${kinds} not written: a label could store ${one ? "it" : "each"} apart from the namespace, ` +
+        `away from its typed record. ${one ? "It is" : "They are"} among the file's rows of those types or tagged ` +
+        "decision; save the text under a type of no kind and without the decision tag to keep it.",
+    );
   }
   return parts.join(" ");
 }

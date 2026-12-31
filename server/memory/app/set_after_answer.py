@@ -343,7 +343,8 @@ async def _cover_hidden_head(w: _SetWrite, ch: Any, model: str) -> None:
     (`_document_stub`) when that is a head the caller is not served, whose document would
     otherwise serve its readers the replaced value until the step's, as private work: it
     adds no statement, metric, span or note to the request or the step, and its log lines
-    are logged once it ends. A write served a live version under Postgres waits for its
+    are logged once it ends from no request (`logs_apart`), though the step runs in a copy
+    of the request's context. A write served a live version under Postgres waits for its
     verdict (`answers_before_verdict`). The step sends it beside its embed and awaits it
     before it writes the row's document, so the stub lands first; what that costs the
     step's time is in `judge_after_answer`. The replaced value serves the head's readers
@@ -355,7 +356,7 @@ async def _cover_hidden_head(w: _SetWrite, ch: Any, model: str) -> None:
     stub = _document_stub(w, model)
     if stub is None:
         return
-    with degradations.scoped(), private_work(logs_after=True):
+    with degradations.scoped(), private_work(logs_apart=True):
         await _insert_stub(stub, ch)
 
 

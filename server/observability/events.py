@@ -142,6 +142,11 @@ class AgentEvent:
     unpriced_calls: int = 0
     # Each model's share of the spend (`_Accumulator.breakdown`); [] for no model call.
     cost_by_model: list[ModelCost] = field(default_factory=list)
+    # The tag the server minted for the call, which its statements carry after the request
+    # id in `log_comment` (`request_ids.bind_request`, a source turn's `for_source`): what
+    # `cost.summary` joins the row's compute by. '' for a row of no call, such as a worker
+    # pass's outside a source turn, which the column stores as the zero UUID.
+    call_tag: str = ""
 
     def to_row(self) -> dict[str, Any]:
         row: dict[str, Any] = {
@@ -154,6 +159,7 @@ class AgentEvent:
             "run_id": self.run_id,
             "operation": self.operation,
             "request_id": self.request_id,
+            "call_tag": self.call_tag,
             "trace_id": self.trace_id,
             "latency_ms": self.latency_ms,
             "input_tokens": self.input_tokens,

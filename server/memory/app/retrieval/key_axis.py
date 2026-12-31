@@ -21,7 +21,7 @@ import math
 import time
 from typing import Any
 
-from server.core import request_work
+from server.core import request_work, tenant_pool
 from server.core.errors import caller_text
 from server.core.label_scope import LabelScope
 from server.core.single_flight import SingleFlight
@@ -107,6 +107,7 @@ async def _probe_key_reuse(
     org, namespace = key
     set_query_tag("memory.key_axis_probe")
     set_quota_key(org_quota_key(org))
+    tenant_pool.set_key(org)
     now = time.monotonic()
     entry: _Entry
     try:

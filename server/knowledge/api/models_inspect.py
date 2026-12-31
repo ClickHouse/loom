@@ -737,7 +737,7 @@ class PrecisionBucket(BaseModel):
 
     # channel (frontmatter, inline, automatic), state (changed, missing, unresolved, moved),
     # change_kind (signature, body), def_kind (leaf, container) or closer (mirror, person,
-    # agent, worker).
+    # agent, worker; a `replaced` close counts under no closer).
     dimension: Literal["channel", "state", "change_kind", "def_kind", "closer"]
     value: str
     # Parts closed by a text or anchor change (or by removing the section of code that is
@@ -905,7 +905,9 @@ class KnowledgeInspectOutput(AudienceEcho):
     # With `decisions_of`: one per address, in request order; empty otherwise.
     removal_effects: list[RemovalEffect] = Field(default_factory=list)
     # The namespace report: decisions retired, deleted for good and kept after their
-    # document was removed; null with `source_uri` or `decisions_of`, or when unread.
+    # document was removed, of those whose row you can read (`deleted` reads 0 when your
+    # labels leave rows of the namespace out); null with `source_uri` or `decisions_of`,
+    # or when unread.
     cascade: CascadeCounts | None = None
     # Sections not read or read in part (under the Postgres authority, also what a read
     # section may miss), as "section: reason"; an unread section's fields are null or

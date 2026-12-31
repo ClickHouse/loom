@@ -23,6 +23,28 @@ export const entriesCount = (n: number) => `${n.toLocaleString()} ${n === 1 ? "e
 /** Whether the server answered that the entry's row exists. Anything else reads as gone. */
 export const isAvailable = (entry: SkillEvidenceEntry) => entry.available === true;
 
+type EvidenceBadge = { text: string; state: "success" | "warning" | "danger" };
+
+const EVIDENCE_STATE: Record<string, EvidenceBadge> = {
+  available: { text: "Available", state: "success" },
+  superseded: { text: "Superseded", state: "warning" },
+  expired: { text: "Expired", state: "warning" },
+  set_aside: { text: "Set aside", state: "warning" },
+  contradicted: { text: "Contradicted", state: "danger" },
+  upstream_changed: { text: "Upstream changed", state: "warning" },
+  out_of_date: { text: "Out of date", state: "warning" },
+  gone: { text: "Gone", state: "danger" },
+};
+
+/** The badge for an evidence entry: the server's per-entry `state` when answered, else
+ *  `Available` / `Gone` from `available` for a server a release behind. */
+export const evidenceBadge = (entry: SkillEvidenceEntry): EvidenceBadge => {
+  if (entry.state) {
+    return EVIDENCE_STATE[entry.state] ?? { text: sentenceCase(entry.state), state: "warning" };
+  }
+  return isAvailable(entry) ? EVIDENCE_STATE.available : EVIDENCE_STATE.gone;
+};
+
 /** How many entries of the answered revision the server left out of the answer. */
 export const withheldCount = (count: number, answered: number) => Math.max(0, count - answered);
 
@@ -96,6 +118,7 @@ export function EvidencePanel({ detail }: { detail: SkillDetail }) {
             // The drawer and the Runs page read the header's namespace: an entry of another
             // namespace, and one whose row is gone, has no link.
             const linked = isAvailable(entry) && entry.namespace === identity.namespace;
+            const badge = evidenceBadge(entry);
             return (
               <li key={entry.position} className="text-sm">
                 <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -103,11 +126,7 @@ export function EvidencePanel({ detail }: { detail: SkillDetail }) {
                   <span>{kindLabel(entry.kind)}</span>
                   <span className="font-mono text-xs text-text-muted">{entry.namespace}</span>
                   <span className="min-w-0 break-all font-mono text-xs">{entry.id}</span>
-                  {isAvailable(entry) ? (
-                    <Badge text="Available" state="success" size="sm" />
-                  ) : (
-                    <Badge text="Gone" state="danger" size="sm" />
-                  )}
+                  <Badge text={badge.text} state={badge.state} size="sm" />
                   {linked && entry.kind === "memory" && (
                     <Link
                       component="button"

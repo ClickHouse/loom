@@ -1589,7 +1589,7 @@ async def _publish(
                 answers=False,
             )
             await _current(job)  # a deleted job writes no document row
-            values = await _insert_held(job, parsed, revision, now, prior)
+            values = await _insert_held(job, parsed, row, now, prior)
             in_flight = True
             try:
                 landed = await _insert_landing(row, prior, parsed.admission, values)
@@ -1615,23 +1615,30 @@ async def _publish(
 
 
 async def _insert_held(
-    job: dict[str, Any], parsed: Parsed, revision: int, at: datetime, prior: DocumentRow | None
+    job: dict[str, Any],
+    parsed: Parsed,
+    row: DocumentInsertRow,
+    at: datetime,
+    prior: DocumentRow | None,
 ) -> screening.HeldWrite:
     """The held rows of the values the version's text holds (`screening.held_rows`), put
-    in before the document row, since a person's list of held values joins on its
+    in before `row`, the document row, since a person's list of held values joins on its
     revision; taken back when their own insert fails. They store the author the document
-    row stores over `prior` (`_stored_author`)."""
+    row stores over `prior` (`_stored_author`) and its label; a job decides over the head
+    as read, so it carries every row its text keeps a placeholder of."""
     values = await screening.held_write(
         await screening.held_rows(
             parsed.screened,
             org=job["org"],
             namespace=job["namespace"],
             source_uri=job["source_uri"],
-            revision=revision,
+            revision=int(row["revision"]),
             chunk_of=_chunk_of(parsed),
             author=_stored_author(job, prior, parsed),
             actor=str(job["actor"]),
             at=at,
+            label=held_items.label_of(row),
+            scope=None,
         )
     )
     try:

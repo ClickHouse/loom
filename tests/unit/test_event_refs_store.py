@@ -1,7 +1,8 @@
 """loom.memory_event_refs statements as real SQL on clickhouse-local: each read answers
-with the newest version of every ref and narrows by the sort key, an insert for a memory
-erased meanwhile is deleted again, and the ref sweep drops refs of gone memories and old
-tombstones."""
+with the newest version of every ref and narrows by the sort key, a namespace read stays
+inside the read scope and leaves out the refs of a memory the request's labels hide, an
+insert for a memory erased meanwhile is deleted again, and the ref sweep drops refs of gone
+memories and old tombstones."""
 
 from __future__ import annotations
 
@@ -11,6 +12,8 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope, request_work
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.store import event_refs as store
 from server.memory.store.code_links import sweep_page
@@ -108,11 +111,12 @@ async def test_the_namespace_reads_stay_inside_the_read_scope() -> None:
     """Refs of one user in two sessions, of a second user and of no user: under
     `own_user` the namespace read answers the first user's, under `own_session` that
     session's, and over the whole namespace all of them. The cued-ref check is false
-    under the scope of a user who holds none and true over the whole namespace."""
+    under the scope of a user who holds none and true over the whole namespace, and the
+    repositories the refs name are those of the refs inside the scope."""
     ch = _refs_ch(
         _ref("a", "12", 1, cue="in_progress", user="u1", session="s1"),
         _ref("b", "13", 1, cue="in_progress", user="u1", session="s2"),
-        _ref("c", "14", 1, cue="in_progress", user="u2", session="s1"),
+        _ref("c", "14", 1, cue="in_progress", user="u2", session="s1", cns="code-g"),
         _ref("d", "15", 1, cue="in_progress"),  # stamped '-': no user's
     )
 
@@ -134,10 +138,172 @@ async def test_the_namespace_reads_stay_inside_the_read_scope() -> None:
     assert await has(ReadFilters(scope="own_session", user_id="u1", session_id="s9")) is False
     assert await has(WHOLE_NAMESPACE) is True
 
+    async def repos(scope: ReadFilters) -> list[str]:
+        return sorted(await store.code_namespaces_of("o", "n", scope=scope, ch=ch))
+
+    assert await repos(NO_REFS) == []
+    assert await repos(OWN_USER) == ["code-w"]
+    assert await repos(WHOLE_NAMESPACE) == ["code-g", "code-w"]
+
+
+# A removal the request does not hold, and the label scopes of namespace `n`: one that
+# leaves out the heads that carry it, one whose removal summary went unread (every head
+# that carries a removal left out), one that reads the shadow alone, and one that leaves
+# out no row.
+LAPSED = "team#0:everyone"
+HIDING = {
+    "unheld": LabelScope(targets=("n",), unheld={"n": (LAPSED,)}),
+    "unread": LabelScope(targets=("n",), summary_unread=True),
+    "shadows_only": LabelScope(targets=("n",), shadows_only=True),
+}
+
+
+def _labels(scope: LabelScope, *, labelled_org: bool = True) -> None:
+    """The request's label scope of `n` is `scope`; `labelled_org` False: the org holds no
+    row that not every reader of its namespace reads."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scope
+
+    async def possible(org: str) -> bool:
+        return labelled_org
+
+    label_scope.install(load, possible)
+
+
+def _labelled_head(name: str, removed: tuple[str, ...] = (), version: int = 1) -> str:
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        f"memory_id, value, status, reach_removed, version) VALUES ('o', 'n', 'a', '-', '-', "
+        f"'k-{name}', '{ID[name]}', '\"t\"', 'active', {list(removed)!r}, {version})"
+    )
+
+
+@pytest.mark.parametrize("form", sorted(HIDING))
+async def test_the_namespace_reads_leave_out_the_refs_of_a_head_the_labels_hide(
+    form: str,
+) -> None:
+    """Fails when a namespace read of the refs counts a ref of a memory whose head the
+    request's label condition leaves out: memory `a`, whose ref sorts first, carries a
+    removal the request does not hold. Its refs answer as refs that do not exist, in each
+    read, and before the limit of each limited one: the read of one ref answers `b`'s, and
+    the check for a ref of `code-g` or `code-w` finds `b`'s, where reads that left `a`'s out
+    after their limit would answer none and False. A request whose labels leave out no row
+    reads them. A ref whose memory holds no head here (`c`) reads the same under every scope that
+    reads `n`'s own rows; the fail-closed guard for a scope that reads none of them
+    (`shadows_only`) reads no ref of `n`."""
+    ch = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("memory"),
+        clickhouse_local.ddl("memory_event_refs"),
+        _labelled_head("a", (LAPSED,)),
+        _labelled_head("b"),
+        _ref("a", "12", 1, cue="in_progress", cns="code-g"),
+        _ref("b", "13", 1, cue="in_progress"),
+        _ref("c", "14", 1, cue="in_progress"),
+        # one part, in sort-key order: a read that stops at its first row meets `a`'s first
+        "OPTIMIZE TABLE loom.memory_event_refs FINAL",
+    )
+
+    async def reads() -> tuple[list[str], list[str], list[str], bool, bool]:
+        first = await store.cued_in_namespace("o", "n", scope=WHOLE_NAMESPACE, limit=1, ch=ch)
+        every = await store.cued_in_namespace("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
+        named = sorted(await store.code_namespaces_of("o", "n", scope=WHOLE_NAMESPACE, ch=ch))
+        has = await store.has_cued_refs("o", "n", ["code-g"], scope=WHOLE_NAMESPACE, ch=ch)
+        either = await store.has_cued_refs(
+            "o", "n", ["code-g", "code-w"], scope=WHOLE_NAMESPACE, ch=ch
+        )
+        keys = [r["memory_key"] for r in first], [r["memory_key"] for r in every]
+        return *keys, named, has, either
+
+    _labels(HIDING[form])
+    hidden = await reads()
+    _labels(LabelScope(targets=("n",)))
+    shown = await reads()
+    if form == "shadows_only":
+        assert hidden == ([], [], [], False, False)
+    else:
+        assert hidden == (["k-b"], ["k-b", "k-c"], ["code-w"], False, True)
+    assert shown == (["k-a"], ["k-a", "k-b", "k-c"], ["code-g", "code-w"], True, True)
+
+
+@pytest.mark.parametrize("newest_hidden", [False, True], ids=["removal-lifted", "removal-added"])
+async def test_a_memory_is_judged_by_its_newest_version(newest_hidden: bool) -> None:
+    """Fails when a namespace read judges a memory by a version older than its newest: `a`
+    holds two versions in two parts, one carrying a removal the request does not hold. Its
+    ref is read when the newest version lifted the removal, and left out when the newest
+    added it, in each read."""
+    removed: tuple[str, ...] = (LAPSED,)
+    older, newer = ((), removed) if newest_hidden else (removed, ())
+    ch = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("memory"),
+        clickhouse_local.ddl("memory_event_refs"),
+        "SYSTEM STOP MERGES loom.memory",
+        _labelled_head("a", older, version=1),
+        _labelled_head("a", newer, version=2),
+        _ref("a", "12", 1, cue="in_progress"),
+    )
+    _labels(HIDING["unheld"])
+    every = await store.cued_in_namespace("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
+    named = await store.code_namespaces_of("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
+    has = await store.has_cued_refs("o", "n", ["code-w"], scope=WHOLE_NAMESPACE, ch=ch)
+    read = ([r["memory_key"] for r in every], named, has)
+    assert read == (([], [], False) if newest_hidden else (["k-a"], ["code-w"], True))
+
+
+async def test_the_heads_are_read_only_where_the_labels_leave_a_row_out() -> None:
+    """A request whose labels leave out no row of the namespace sends each namespace read
+    of the refs alone, as a namespace without labels: no head is read. One whose labels
+    leave rows out reads the heads of those refs' memories by their identities within the
+    namespace's own name, under FINAL, with the set of identities handed the index capped,
+    and still narrows the refs by the sort key's (org, namespace) prefix. Each
+    holds the request's store figures back as a read at keys does: under labels that leave
+    rows out, and in an org that may hold a labelled row, whose derived shadow's refs a
+    granule at the edge of the namespace's can hold; an org that holds none keeps them."""
+    plain = LabelScope(targets=("n",))
+    sent: dict[str, _Recording] = {}
+    withheld: dict[str, bool] = {}
+    for name, label, labelled_org in (
+        ("plain", plain, False),
+        ("plain in a labelled org", plain, True),
+        ("hiding", HIDING["unheld"], True),
+    ):
+        _labels(label, labelled_org=labelled_org)
+        ch, work = _Recording(), request_work.RequestWork()
+        with request_work.bind(work):
+            await store.cued_in_namespace("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
+            await store.cued_in_namespace("o", "n", scope=OWN_SESSION, keys=["k-a"], ch=ch)
+            await store.code_namespaces_of("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
+            await store.has_cued_refs("o", "n", ["code-w"], scope=WHOLE_NAMESPACE, ch=ch)
+        sent[name], withheld[name] = ch, work.store_parts_withheld
+    assert withheld == {"plain": False, "plain in a labelled org": True, "hiding": True}
+    assert [r[0] for r in sent["plain"].reads] == [
+        r[0] for r in sent["plain in a labelled org"].reads
+    ]
+    assert len(sent["plain"].reads) == len(sent["hiding"].reads) == 4
+    assert not any("loom.memory " in sql or "SETTINGS" in sql for sql, _ in sent["plain"].reads)
+    heads = (
+        "FROM loom.memory FINAL WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} "
+        "AND (namespace, agent, user_id, session_id, memory_key) IN "
+    )
+    cap = "SETTINGS use_index_for_in_with_subqueries_max_values = 1000"
+    assert all(heads in sql and sql.endswith(cap) for sql, _ in sent["hiding"].reads)
+    assert all(params["lk_n"] == ["n"] for _, params in sent["hiding"].reads)
+    setup = [
+        clickhouse_local.ddl("memory_event_refs"),
+        clickhouse_local.ddl("memory"),
+        _ref("a", "12", 1),
+        _labelled_head("a"),
+    ]
+    for sql, params in sent["hiding"].reads:
+        assert _primary_keys(setup, sql, params)[:2] == ["org", "namespace"]
+
 
 async def test_the_repository_reads_name_where_refs_live() -> None:
     ch = _refs_ch(*ROWS)
-    assert sorted(await store.code_namespaces_of("o", "n", ch=ch)) == ["code-w", TAG]
+    assert sorted(await store.code_namespaces_of("o", "n", scope=WHOLE_NAMESPACE, ch=ch)) == [
+        "code-w",
+        TAG,
+    ]
     assert sorted(await store.ref_repos(ch=ch)) == [("o", "code-w")]
 
 

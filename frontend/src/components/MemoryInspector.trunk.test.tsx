@@ -380,8 +380,9 @@ describe("MemoryInspector on a trunk", () => {
     expect(screen.getByText("“Retries stay under the client's budget.”")).toBeInTheDocument();
   });
 
-  // An org or platform admin's token that names no `*`: its reach is its own, which covers
-  // no repository at the gate. The tab adds the trunk's row, which answers no role.
+  // An org admin's token that names no `*`: its reach is its own, which covers no
+  // repository at the gate, and a platform admin's gives no reach. The tab adds the trunk's
+  // row, which answers no role.
   const reach = (role: string, row: MyNamespaceEntry) => {
     seed("admin");
     useStore.setState({
