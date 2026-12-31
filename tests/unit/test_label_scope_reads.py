@@ -1130,6 +1130,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.domain.docset:facet_sql": _FACET_TERM,
     "server.memory.app.evidence_transfer:read_chunks": _BUILDER,
+    "server.memory.store.curator:_read_rows": _BUILDER,
     "server.memory.app.evidence_transfer:read_admitted": (
         "reads the hashes of the chunks at a page's positions under the label condition "
         "the export took from label_scope for its page (`where`); it serves no row, the "
