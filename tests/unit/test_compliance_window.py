@@ -161,11 +161,11 @@ async def test_the_audit_estimate_depends_on_no_subject_a_caller_is_served_cut(
     tmp_path: Path,
 ) -> None:
     """A row whose subject `audit.list` may serve cut (an erasure's counts, a residue
-    failure's, a copy rule run's source name and counts, a legal hold op's counts) counts in the audit file's estimate
-    as a row and adds none of its stored length: two orgs whose rows a caller with a
-    principal is served alike estimate alike, however many rows an erasure removed and
-    however long a source's name. An estimate that summed the stored subjects would tell
-    the caller what its answers withhold."""
+    failure's, a copy rule run's source name and counts, a legal hold op's counts) counts
+    in the audit file's estimate as a row and adds none of its stored length: two orgs
+    whose rows a caller with a principal is served alike estimate alike, however many rows
+    an erasure removed and however long a source's name. An estimate that summed the
+    stored subjects would tell the caller what its answers withhold."""
     import json
 
     from server.erasure.domain.failure_reason import caller_audit_subject

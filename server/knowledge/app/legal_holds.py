@@ -1253,7 +1253,8 @@ async def handle_knowledge_legal_hold_place(
             raise BadConfigError(_HOLD_LIMIT, reason="hold_limit")
         draft = _draft(org, ns, 0, input.reason, targets)
         await _record_coverage(draft, counted)
-        out = _record_answered(await _answered(draft, counted, written=False))
+        out = await _answered(draft, counted, written=False)
+        _record_answered(out)
         return KnowledgeLegalHoldPlaceOutput(
             hold=out, placed=False, warnings=await rolling_warnings(draft)
         )
@@ -1266,7 +1267,8 @@ async def handle_knowledge_legal_hold_place(
             await _refuse_table_ttl(org, ns)  # a namespace retention set since the first check
             await _refuse_key_step(org, ns)
             await store.write(hold_row(hold))
-    out = _record_answered(await _answered(hold, counted, written=True))
+    out = await _answered(hold, counted, written=True)
+    _record_answered(out)
     return KnowledgeLegalHoldPlaceOutput(
         hold=out, placed=True, warnings=await rolling_warnings(hold)
     )
@@ -1327,12 +1329,11 @@ async def _record_coverage(hold: Hold, counted: _Counted) -> None:
     _recorded.set(_Recorded(covered[hold.hold_no].documents))
 
 
-def _record_answered(out: HoldOut) -> HoldOut:
-    """`out`, having set what the placement's audit row records it covers to the answer's
-    count where the answer counted it, which is then every document of its scope."""
+def _record_answered(out: HoldOut) -> None:
+    """Set what a placement's audit row records it covers to the count of its answer `out`
+    where the answer counted it, which is then every document of its scope."""
     if out.documents is not None:
         _recorded.set(_Recorded(out.documents))
-    return out
 
 
 async def _fill_conflicts(org: str, pairs: Sequence[tuple[Hold, HoldOut]]) -> None:

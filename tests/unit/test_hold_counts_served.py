@@ -696,6 +696,21 @@ def test_a_hold_row_whose_subject_is_no_object_is_withheld_whole(event: str, sto
         assert json.loads(served) == {"counts_withheld": True}
 
 
+@pytest.mark.parametrize("run", ["4 records", [4, 1], 4, None])
+@pytest.mark.parametrize("event", HOLD_EVENTS[1:])
+def test_a_change_row_whose_would_run_is_no_object_is_withheld(event: str, run: Any) -> None:
+    """Fails when a removal's or a release's row whose `would_run` is no JSON object, which
+    no builder writes, is served as stored to any reader: its counts cannot be told apart,
+    so it reads null beside `counts_withheld`, the rest of the subject as stored."""
+    stored = {**_stored(event, 4, 1), "would_run": run}
+    every = AuditCounts(documents=True, erasures=True)
+    for shown in (every, NO_COUNTS):
+        served = json.loads(
+            caller_audit_subject(event, json.dumps(stored), org=ORG, hold_counts=shown)
+        )
+        assert served == {**stored, "would_run": None, "counts_withheld": True}
+
+
 @pytest.mark.parametrize("kind", sorted(SCOPES))
 @pytest.mark.parametrize("event", HOLD_EVENTS)
 def test_a_hold_row_a_partial_reader_reads_is_the_same_with_and_without_a_hidden_row(

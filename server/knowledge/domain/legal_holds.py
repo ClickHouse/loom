@@ -252,8 +252,9 @@ def audit_subject(
 ) -> dict[str, Any]:
     """A hold op's stored audit `subject` as a reader `shown` its counts reads it: each
     count it is not served null, with `counts_withheld` true beside them, so a withheld
-    count never reads as a part of the count or as one the row did not record. Every other
-    key as stored."""
+    count never reads as a part of the count or as one the row did not record. A
+    `would_run` that is no object, which no builder writes, is withheld from every reader,
+    since its counts cannot be told apart. Every other key as stored."""
     out = dict(subject)
     withheld = False
     if event_type == PLACE_EVENT:
@@ -267,6 +268,9 @@ def audit_subject(
                 cut[key] = None
                 withheld = True
         out["would_run"] = cut
+    elif "would_run" in out:
+        out["would_run"] = None
+        withheld = True
     if withheld:
         out["counts_withheld"] = True
     return out

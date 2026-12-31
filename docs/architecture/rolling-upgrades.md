@@ -33612,9 +33612,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `failure_reason.caller_audit_subject`, `failure_reason.CUT_EVENTS`). N writes a
       placement's `documents` and a change's `would_run.documents` and
       `would_run.erasures` over every document they cover, whoever sent the op, and counts
-      as private work what the op's answer did not count so, under the op's lease before
-      it writes the hold. N-1, the build that answers a hold's counts whole only to a
-      caller whose labels hide no document of its namespace (the rule on that answer),
+      as private work what the op's answer did not count so, an applied op under its lease
+      before it writes the hold. N-1, the build that answers a hold's counts whole only to
+      a caller whose labels hide no document of its namespace (the rule on that answer),
       writes them null in an org that may hold a labelled row, or whose label state cannot
       be read, and the answer's counts elsewhere, null where the answer withheld them. A
       build that predates both changes writes the answer's counts, which take every
