@@ -2,16 +2,14 @@
  * Users › Operator access: the org's live platform grants. Each lets one operator of the
  * deployment, spelled `platform:<subject>`, read or write one namespace of the org until it
  * ends, at most 30 days after it is given, and each namespace it admits writes an audit row.
- * With sign-in on, org.platform_grants lists them and grants.create gives one only on an
- * org admin's own token of the org (`authz.org_reach`), so Users mounts this panel for that
- * token alone. With sign-in off, where Users mounts it too, the list reads and every grant
- * is refused, so the form shows only on that token.
+ * org.platform_grants lists them and grants.create gives one only on an org admin's own
+ * token of the org (`authz.org_reach`). With sign-in off the list reads and every grant is
+ * refused, so the panel shows no form.
  */
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import type { WhoAmI } from "../../api";
 import { createGrant, revokeGrant } from "../../api/grants";
 import {
   listPlatformGrants,
@@ -23,7 +21,6 @@ import {
   type PlatformGrants,
 } from "../../api/platformGrants";
 import { useAbortableEffect } from "../../lib/hooks";
-import { holdsOrgAdmin } from "../../lib/namespaceUpdate";
 import { oneOf } from "../../lib/oneOf";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast, toastError } from "../../components/Toast";
@@ -40,7 +37,7 @@ const ROLE_LABELS: Record<PlatformGrantRole, string> = {
   writer: "Writer (reads and writes)",
 };
 
-export function OperatorAccess({ org, whoami }: { org: string; whoami: WhoAmI | null }) {
+export function OperatorAccess({ org, signInOff }: { org: string; signInOff: boolean }) {
   const [grants, setGrants] = useState<PlatformGrants | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reads, setReads] = useState(0);
@@ -79,10 +76,10 @@ export function OperatorAccess({ org, whoami }: { org: string; whoami: WhoAmI | 
         most {PLATFORM_GRANT_DAYS} days. Every namespace a grant lets the operator into is written to the audit log as a
         platform access.
       </p>
-      {holdsOrgAdmin(whoami, org) ? (
-        <GrantForm org={org} onGranted={reload} />
-      ) : (
+      {signInOff ? (
         <p className="m-0 text-sm text-text-muted">Giving an operator access needs a server with sign-in on.</p>
+      ) : (
+        <GrantForm org={org} onGranted={reload} />
       )}
       <Panel>
         <SectionHeading label="Live grants" level={2} caption="Soonest to end first." />

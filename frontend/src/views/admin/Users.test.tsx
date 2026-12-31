@@ -992,11 +992,19 @@ describe("Users, Operator access", () => {
   });
   afterEach(() => window.history.replaceState(null, "", "/"));
 
-  it("shows an org admin's own token the owner address, the grants, the grant form and Delete org", async () => {
-    useStore.setState({ whoami: orgAdmin });
+  // platform_admin neither adds to nor takes from an org admin's own reach.
+  it.each([
+    ["an org admin's own token", orgAdmin],
+    [
+      "an org admin's own token that also holds platform_admin",
+      { ...orgAdmin, roles: ["org_admin", "platform_admin"] },
+    ],
+  ])("shows %s the owner address, the grants, the grant form and Delete org", async (_, whoami: WhoAmI) => {
+    useStore.setState({ whoami });
     render(<Users />);
     expect(await screen.findByText("ann@x.com")).toBeInTheDocument();
     expect(await screen.findByText("No operator reaches a namespace of acme.")).toBeInTheDocument();
+    expect(screen.getByLabelText("New owner address")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Give access" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Delete org…" })).toBeInTheDocument();
   });

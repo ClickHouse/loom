@@ -94,6 +94,7 @@ export function Users() {
   // admin.users requires ORG_ADMIN of the org: without it the page says so and reads nothing.
   const operator = administersOrg(whoami);
   const platformOnly = !operator && hasPlatformAdminClaim(whoami);
+  const signInOff = whoami?.authenticated === false;
   const [tab, pickTab] = usePageTab(operator ? USERS_TAB_IDS : PLATFORM_TAB_IDS, operator ? "people" : "credentials");
   const [data, setData] = useState<AdminUsersResult | null>(null);
   // Whether those accounts were read with service accounts: under the other setting they
@@ -285,15 +286,16 @@ export function Users() {
           )}
         </Tabs.TriggersList>
         <Tabs.Content value="operators">
-          {/* With sign-in on, org.owner.get, org.platform_grants, org.owner.set and an org
-              admin's org.delete refuse every token but an org admin's own of the org, which
-              `holdsOrgAdmin` reads from whoami. With sign-in off the two reads answer and
-              the changes are refused. */}
-          {holdsOrgAdmin(whoami, identity.org) || whoami?.authenticated === false ? (
+          {/* org.platform_grants, grants.create of a platform grant, org.owner.set and an
+              org admin's org.delete take only an org admin's own token of the org
+              (`authz.org_reach`), which `holdsOrgAdmin` reads from whoami; org.owner.get
+              refuses a delegated or scoped token too. With sign-in off the two reads
+              answer and the changes are refused. */}
+          {holdsOrgAdmin(whoami, identity.org) || signInOff ? (
             <div className="space-y-6">
-              <OwnerAddress org={identity.org} whoami={whoami} />
-              <OperatorAccess org={identity.org} whoami={whoami} />
-              <DeleteOrg org={identity.org} whoami={whoami} />
+              <OwnerAddress org={identity.org} signInOff={signInOff} />
+              <OperatorAccess org={identity.org} signInOff={signInOff} />
+              <DeleteOrg org={identity.org} signInOff={signInOff} />
             </div>
           ) : (
             <p className="text-sm text-text-muted">
