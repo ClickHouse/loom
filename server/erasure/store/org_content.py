@@ -46,11 +46,12 @@ async def drop_cache(c: ch.ContentShardClient, wait_s: float) -> None:
     await c.execute(
         f"{sql} ON CLUSTER {quote_identifier(cluster)}",
         settings={
-            # 'throw', whatever a profile says, so a replica that did not finish fails it
-            "distributed_ddl_output_mode": "throw",
+            # 'none' throws as 'throw' does, whatever a profile says, but sends no status
+            # rows first: a timeout after them comes mid-body over HTTP, which the client
+            # takes for a dropped connection and sends the drop again.
+            "distributed_ddl_output_mode": "none",
             "distributed_ddl_task_timeout": seconds,
             "max_execution_time": seconds,
-            "receive_timeout": seconds,
         },
     )
 

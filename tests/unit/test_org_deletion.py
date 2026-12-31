@@ -1421,7 +1421,8 @@ async def test_on_a_cell_the_orgs_the_content_shard_step_has_no_time_for_count_a
 ) -> None:
     """Fails when the orgs the pass ends before at the content shard step are left out of
     the waiting gauge and the log, their only sign until a later pass reaches them, or when
-    the step is not handed the pass's time left, which bounds its cache drops."""
+    the step is not handed its share of the pass's time left, which bounds its cache
+    drops."""
     store, _ = job
     _on_a_cell(monkeypatch, {})
     store.states = dict.fromkeys(("acme", "beta"), "deleting")
@@ -1433,7 +1434,7 @@ async def test_on_a_cell_the_orgs_the_content_shard_step_has_no_time_for_count_a
 
     async def _shards(record: Deletion, left_s: Callable[[], float]) -> bool:
         left[record.org] = left_s()
-        clock[0] += 600.0  # acme's cache drops wait for a replica the rest of the pass
+        clock[0] += 600.0  # acme's cache drops overran its share and took the rest of the pass
         return False
 
     gauges: list[dict[str, int]] = []
@@ -1442,7 +1443,7 @@ async def test_on_a_cell_the_orgs_the_content_shard_step_has_no_time_for_count_a
     monkeypatch.setattr(org_delete.metrics, "record_org_delete", lambda **kw: gauges.append(kw))
     with caplog.at_level("INFO", logger=org_delete.log.name):
         await org_delete.run(600)
-    assert left == {"acme": 600.0}
+    assert left == {"acme": 300.0}  # 600 s over acme and beta
     # acme, whose step waits, and beta, which the pass ran out before
     assert gauges == [{"waiting": 2, "stuck": 0}]
     assert "the content shard step of 1 org(s) waits for the next pass" in caplog.text
@@ -1503,6 +1504,34 @@ async def test_the_content_key_step_keeps_a_share_for_the_count_and_counts_the_o
         assert await org_delete._content_keys(work) == 3
     assert shares == pytest.approx({"a": 150}, abs=5)  # 600 s over a, b, c and d's count
     assert "the content key step of 2 org(s) waits for the next pass" in caplog.text
+
+
+async def test_the_content_shard_step_gives_each_org_a_share_and_keeps_one_for_later_steps(
+    job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an org at the content shard step is given the whole pass, so the cache
+    drops of one whose warehouse has a replica down hold every later org's shard step, and
+    each org's erase, delete and count, for every pass until the replica is back. Each
+    org's share is the time left over the orgs from it on, and one for the orgs at the
+    later steps, counting one that finished its shard step earlier in the pass."""
+    records = [Deletion(org=o, stop_from=NOW, d_s=0.0, step="content_shards") for o in "abc"]
+    clock = [0.0]
+    monkeypatch.setattr(org_delete, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    work = org_delete._Pass(records, 600, NOW)
+    shares: dict[str, float] = {}
+
+    async def _shards(record: Deletion, left_s: Callable[[], float]) -> bool:
+        shares[record.org] = left_s()
+        clock[0] += left_s()  # each takes all of its share
+        return record.org != "a"  # a's cache drops wait for a replica that is down
+
+    monkeypatch.setattr(org_delete_content, "shard_step", _shards)
+    assert await org_delete._content_shards(work) == 1
+    # 600 s over a, b and c; then 400 s over b and c; then 200 s over c and b, which moved
+    # on to its erase step.
+    assert shares == pytest.approx({"a": 200, "b": 200, "c": 100})
+    store, _ = job
+    assert store.saved == [("b", "erase"), ("c", "erase")]  # a waits with no round
 
 
 def _on_a_cell(monkeypatch: pytest.MonkeyPatch, pg_left: dict[str, dict[str, int]]) -> None:

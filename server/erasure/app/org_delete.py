@@ -287,14 +287,16 @@ async def _content_keys(work: _Pass) -> int:
 
 async def _content_shards(work: _Pass) -> int:
     """Step 3's content shard step for each org past its batches
-    (`org_delete_content.shard_step`), which moves it to its erase step once done; its
-    cache drops wait at most the pass's time left. An org the step waits for (the masking
-    pass, a backup, a cache) is left for a later pass with no round counted, and so are the
-    orgs the pass ends before, logged; a failure counts a round. Returns the number of orgs
-    left waiting."""
+    (`org_delete_content.shard_step`), which moves it to its erase step once done. Each org
+    has an even share of the pass's time left (`_share`), as at the key step, which bounds
+    its cache drops: a warehouse replica that is down holds its own org, not the orgs after
+    it. An org the step waits for (the masking pass, a backup, a cache, its share run out)
+    is left for a later pass with no round counted, and so are the orgs the pass ends
+    before, logged; a failure counts a round. Returns the number of orgs left waiting."""
     from server.erasure.app import org_delete_content
 
     due = work.due(CONTENT_SHARDS)
+    steps = (ERASE, DELETE, COUNT)
     waiting = 0
     for i, record in enumerate(due):
         if work.left_s() <= 0:
@@ -305,8 +307,9 @@ async def _content_shards(work: _Pass) -> int:
             )
             waiting += len(due) - i
             break
+        later = 1 if any(work.due(s) for s in steps) else 0
         try:
-            if not await org_delete_content.shard_step(record, work.left_s):
+            if not await org_delete_content.shard_step(record, _share(work, len(due) - i + later)):
                 waiting += 1
                 continue
             record.step = ERASE
@@ -657,8 +660,9 @@ def _share(work: _Pass, parts: int) -> Callable[[], float]:
     than a Postgres statement's bound (`pg_statement_timeout_ms`) while the pass has that
     much. The floor is for the pre-copy removal: a share shorter than one batch of it would
     cancel the same batch on every pass, and the org would never leave the copy. The key
-    step, which checks its time before each namespace, takes the same share. An org after
-    one that took the floor gets what is left, or waits for the next pass."""
+    step, which checks its time before each namespace, and the shard step, whose cache
+    drops wait for the replicas at most that time, take the same share. An org after one
+    that took the floor gets what is left, or waits for the next pass."""
     left = work.left_s()
     floor = settings.pg_statement_timeout_ms / 1000
     ends = time.monotonic() + min(left, max(left / parts, floor))
