@@ -31882,7 +31882,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_event_refs_store.py` and `tests/unit/test_event_ref_reads.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1212. **A copy rule's run with nobody present reads its source as the rule's owner reads
+1214. **A copy rule's run with nobody present reads its source as the rule's owner reads
       it now** (no migration, no setting; no wire field added or removed; no stored row
       changes shape). On N, a run with nobody present reads its candidates, and its write
       reads each source again, in the owner's label scope
