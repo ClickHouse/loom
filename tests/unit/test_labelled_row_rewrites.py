@@ -93,7 +93,7 @@ from server.memory.app.key_supersession import same_key_victims
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.delete_marks import move_trace, moved_from
 from server.memory.domain.entity_sentinels import NONE_SENTINEL
-from server.memory.domain.labels import ItemEntry, ItemEvidence, LabelSet
+from server.memory.domain.labels import SUPERSEDED_TRACE, ItemEntry, ItemEvidence, LabelSet
 from server.memory.domain.run_reads import RunReads
 from server.memory.domain.upstream import Edge, SameClaims, Version, changes, rows_at
 from server.memory.store import (
@@ -969,7 +969,7 @@ async def _revised_into_shadow(
     store: MemoryStore, trace: str = ""
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """A row a labelled revision moved to the shadow: its memory id, its deleted version
-    under the target (`labels.SUPERSEDED_TRACE`) and its live one under the shadow. Its
+    under the target (`SUPERSEDED_TRACE`) and its live one under the shadow. Its
     first version, under the target, carries `trace` when given (a move's marker)."""
     await _set("Deploys freeze on Friday.", key=OLD, label=None, trace=trace)
     source_id = await _set("Deploys freeze on Friday at noon.", key=OLD, label=LABELLED)
@@ -977,7 +977,7 @@ async def _revised_into_shadow(
     deleted, moved = heads[NS], heads[SHADOW]
     assert str(deleted["memory_id"]) == str(moved["memory_id"]) == source_id
     assert deleted["tombstoned_at"] is not None
-    assert deleted["source_trace"] == labels.SUPERSEDED_TRACE
+    assert deleted["source_trace"] == SUPERSEDED_TRACE
     assert moved["tombstoned_at"] is None
     return source_id, deleted, moved
 
@@ -1289,13 +1289,19 @@ async def test_a_moves_value_takes_the_label_of_what_its_run_read(
     assert _changed(source, dest[SHADOW]) == REWRITE_CHANGES | relabelled
 
 
-def _reads(monkeypatch: pytest.MonkeyPatch, *sets: int) -> None:
-    """The request reads the target and, of the shadow, the rows of `sets` alone."""
+def _reads(monkeypatch: pytest.MonkeyPatch, *sets: int, lapsed: tuple[str, ...] = ()) -> None:
+    """The request reads the target and, of the shadow, the rows of `sets` alone, and does
+    not hold the namespaces of the `lapsed` removal entries, whose rules no longer hold."""
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         shadows = {SHADOW: sets} if sets else {}
         request_work.note_admitted(shadows, {})
-        return label_scope.LabelScope(targets=targets, shadows=shadows, kept={SHADOW: KEPT_SETS})
+        return label_scope.LabelScope(
+            targets=targets,
+            shadows=shadows,
+            kept={SHADOW: KEPT_SETS},
+            unheld={NS: lapsed} if lapsed else {},
+        )
 
     monkeypatch.setattr(label_scope, "_loader", loader)
 
@@ -1329,7 +1335,7 @@ def _redirected_apart(
         r for r in store.history(source["memory_id"]) if r["namespace"] == source["namespace"]
     ]
     assert retired["tombstoned_at"] is not None
-    assert (retired["source_trace"], retired["duplicate_of"]) == (labels.SUPERSEDED_TRACE, "")
+    assert (retired["source_trace"], retired["duplicate_of"]) == (SUPERSEDED_TRACE, "")
     assert retired["version"] < redirect["version"]
     held = [r for r in store.versions if r["namespace"] == source["namespace"]]
     assert dest_id not in json.dumps(held, default=str)
@@ -1750,13 +1756,52 @@ async def test_a_move_beside_a_kept_version_leaves_what_rests_on_its_row_on_the_
         key: [dataclasses.replace(v, stamped_at=as_aware_utc(version_time(v.version))) for v in vs]
         for key, vs in versions.items()
     }
-    states, _ = upstream._states(stamped)
+    now = datetime.now(UTC)
+    states, _ = upstream._states(stamped, now)
     rows = rows_at(OLD, states)
-    found = changes(into, since, rows, SameClaims(), datetime.now(UTC))
+    found = changes(into, since, rows, SameClaims(), now)
     assert ([c.kind for c in found], list(rows)) == ([], [out.memory_id])
     retired = store.history(source["memory_id"])[-1]
     assert (retired["namespace"], retired["tombstoned_at"] is not None) == (NS, True)
     assert (retired["duplicate_of"], retired["source_trace"]) == (out.memory_id, "")
+
+
+async def test_a_move_redirected_from_the_shadow_leaves_what_rests_on_its_row_on_the_new_row(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a row resting on the old key reads it as retired, or reads a change,
+    after the move redirects the key from the shadow (`move._redirect_apart`): the row's
+    version under the target is tombstoned below the redirect, and the rule, reading each
+    name's line apart, follows the redirect to the new row, which the move marked, and the
+    unchanged text raises no note."""
+    await _set("Deploys freeze on Thursday.", key=NEW, label=ITEMS)
+    await _set("Deploys freeze on Friday.", key=OLD, label=None)
+    (source,) = _live(store, OLD).values()
+    _reads(monkeypatch, ITEMS.label_set_id)
+    into = Edge(
+        from_key="deploy/child",
+        to_key=OLD,
+        relation="depends_on",
+        written_at=datetime(2031, 5, 1, tzinfo=UTC),
+        author="human:eli",
+    )
+    _chain_reads(monkeypatch, store, [into])
+    since = datetime.now(UTC)
+    out = await mv.handle_memory_move(_move())
+    assert out.redirected
+    (dest,) = _live(store, NEW).values()
+    _redirected_apart(store, source, dest, out.memory_id)
+    label = await label_scope.scope(ORG, [NS])
+    versions, _ = await _ladder(store)(ORG, NS, [OLD, NEW], label=label)
+    stamped = {
+        key: [dataclasses.replace(v, stamped_at=as_aware_utc(version_time(v.version))) for v in vs]
+        for key, vs in versions.items()
+    }
+    now = datetime.now(UTC)
+    states, _ = upstream._states(stamped, now)
+    rows = rows_at(OLD, states)
+    found = changes(into, since, rows, SameClaims(), now)
+    assert ([c.kind for c in found], list(rows)) == ([], [out.memory_id])
 
 
 # The label of a move's value after its run read `s` alone, from a row with no label.
@@ -1809,6 +1854,99 @@ async def test_a_moves_value_merged_into_a_row_redirects_under_that_rows_label(
     _reads(monkeypatch, READ_ALONE.label_set_id)
     held = await _get_old(follow=True)
     assert (held.found, held.memory_id, held.resolved_from) == (True, peer, OLD)
+
+
+# A namespace granted to the public that a mover's run read: a write's label removes its
+# entry, which every reader of the target reaches while the grant holds.
+READ_PUBLIC = "d#0"
+PUBLIC_REMOVED = f"{READ_PUBLIC}:public"
+# The label of a row written from a read of that namespace alone: stored in the target.
+REMOVED_PUBLIC = LabelSet((), (PUBLIC_REMOVED,), "bot", "agent")
+
+
+def _granted_public(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The namespace of `READ_PUBLIC` is granted to the public, so a write's label records
+    its entry as removed (`labels._target_facts`)."""
+
+    async def grants(org: str, target: str, names: Any) -> TargetGrants:
+        return TargetGrants(target=target, granted_public=frozenset({"d"}))
+
+    monkeypatch.setattr(namespace_labels, "target_grants", grants)
+
+
+async def test_a_moves_value_from_a_public_read_redirects_with_its_rows_removal(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the old key's redirect is served to a reader the new row hides: the bot's
+    run read a namespace granted to the public, so the new row carries its removal entry
+    under the source's label set, and once the grant lapses a reader who does not hold
+    that namespace no longer reads the row but would read the redirect naming it. The
+    redirect carries the removal, as memory.set of the text over the old key would."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_PUBLIC)
+    _granted_public(monkeypatch)
+    await _set("Deploys freeze on Friday.", key=OLD, label=None)
+    (source,) = _live(store, OLD).values()
+    out = await mv.handle_memory_move(_move(value=REWRITTEN))
+    (dest,) = _live(store, NEW).values()
+    assert (dest["namespace"], dest["label_set_id"], dest["reach_removed"]) == (
+        NS,
+        source["label_set_id"],
+        [PUBLIC_REMOVED],
+    )
+    (redirect,) = _live(store, OLD).values()
+    assert (redirect["namespace"], redirect["status"], redirect["duplicate_of"]) == (
+        NS,
+        "duplicate",
+        out.memory_id,
+    )
+    _reads(monkeypatch)
+    held = await _get_old(follow=True)
+    assert (held.found, held.memory_id, held.resolved_from) == (True, out.memory_id, OLD)
+    _reads(monkeypatch, lapsed=(PUBLIC_REMOVED,))
+    for follow in (False, True):
+        hidden = await _get_old(follow=follow)
+        assert (hidden.found, hidden.memory_id, hidden.duplicate_of) == (False, "", "")
+    assert {c: redirect[c] for c in READ_COLUMNS} == {c: dest[c] for c in READ_COLUMNS}
+
+
+async def test_a_moves_value_merged_into_a_narrower_row_keeps_its_rows_removals(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the redirect of a row that carries a removal entry, merged into a row
+    labelled `s` that carries none, takes the merged row's removals alone: the redirect
+    states the moved row's text, which a reader who does not hold the removed namespace
+    stops reading once its grant lapses, so it keeps the moved row's removals beside the
+    merged row's label."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+    peer = await _set("Freezes start Friday at noon.", key="deploy/peer", label=READ_ALONE)
+    await _set("Deploys freeze on Friday.", key=OLD, label=REMOVED_PUBLIC)
+    (source,) = _live(store, OLD).values()
+    (merged,) = _live(store, "deploy/peer").values()
+    assert (source["namespace"], source["reach_removed"]) == (NS, [PUBLIC_REMOVED])
+
+    async def merge(**_kw: Any) -> ConflictResult:
+        return ConflictResult(
+            verdict="merge", peers=[], existing_memory_id=peer, merge_scope="unscoped"
+        )
+
+    monkeypatch.setattr(conflicts, "check_on_commit", merge)
+    _reads(monkeypatch, READ_ALONE.label_set_id)
+    out = await mv.handle_memory_move(_move(value=REWRITTEN))
+    assert (out.memory_id, _live(store, NEW)) == (peer, {})
+    held = await _get_old(follow=False)
+    assert (held.found, held.status, held.duplicate_of) == (True, "duplicate", peer)
+    _reads(monkeypatch, READ_ALONE.label_set_id, lapsed=(PUBLIC_REMOVED,))
+    hidden = await _get_old(follow=False)
+    assert (hidden.found, hidden.memory_id, hidden.duplicate_of) == (False, "", "")
+    (redirect,) = _live(store, OLD).values()
+    assert (redirect["namespace"], redirect["duplicate_of"]) == (SHADOW, peer)
+    assert {c: redirect[c] for c in READ_COLUMNS} == {
+        "input_namespaces": merged["input_namespaces"],
+        "label_set_id": merged["label_set_id"],
+        "reach_removed": [PUBLIC_REMOVED],
+    }
 
 
 async def test_a_redirect_in_the_shadow_relabels_its_vectors_with_the_row_it_names(
@@ -1984,7 +2122,7 @@ async def test_under_postgres_the_redirect_is_committed_over_a_deleted_version_i
     assert await mv._redirect_source(source, "dest-id", None, dest=dest)
     ((rows, admission),) = committed
     tombstone, redirect = rows
-    assert (tombstone["namespace"], tombstone["source_trace"]) == (NS, labels.SUPERSEDED_TRACE)
+    assert (tombstone["namespace"], tombstone["source_trace"]) == (NS, SUPERSEDED_TRACE)
     assert tombstone["tombstoned_at"] is not None
     assert (redirect["namespace"], redirect["duplicate_of"]) == (SHADOW, "dest-id")
     assert {c: redirect[c] for c in READ_COLUMNS} == {c: dest[c] for c in READ_COLUMNS}
@@ -2594,6 +2732,33 @@ async def test_a_kind_rows_move_beside_a_kept_version_is_refused_as_a_kind_row_a
     assert _live(store, OLD) == {NS: source, SHADOW: kept}
 
 
+async def test_a_moves_value_restating_a_held_decision_apart_is_refused_as_a_kind_row(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person stands behind a decision of the namespace at the new key. A move of a
+    semantic row whose value restates it, after a read of `s`, keeps the held head's type
+    (`write._as_held`), after the write was judged by its own: it is judged again
+    (`write._judge_kind_again`) and refused 422 `label_too_wide`, cause `record`, with
+    nothing stored. Fails when the decision is stored in the shadow under `s`, apart from
+    its record in the namespace."""
+    from server.memory.store import protection_gate
+
+    value = "we chose the queue"
+    await _set(value, key=NEW, label=None, memory_type="decision")
+    await _set("Deploys freeze on Friday.", key=OLD, label=None)
+    live = {key: _live(store, key) for key in (OLD, NEW)}
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+    monkeypatch.setattr(protection_gate, "holds", lambda head: True)
+    before = list(store.versions)
+    with pytest.raises(LabelTooWideError) as refused:
+        await mv.handle_memory_move(_move(value=value))
+    detail = refused.value.to_detail()
+    assert (detail["cause"], detail["limit"], detail["namespaces"]) == ("record", 0, ["s"])
+    assert store.versions == before
+    assert {key: _live(store, key) for key in (OLD, NEW)} == live
+
+
 async def test_under_postgres_a_moves_value_for_one_person_is_refused_before_its_commit(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch, pg_heads: PgHeads, recorded: Recorded
 ) -> None:
@@ -2629,7 +2794,7 @@ async def test_a_moves_marker_reads_no_lineage_of_a_deleted_other_version(
 ) -> None:
     """Fails when the move of x's shared row marks the destination for a move marker on
     x's kept version beside it, which x deleted: that version was deleted as itself, not by
-    the write that stored the shared row (`labels.SUPERSEDED_TRACE`), so its versions are
+    the write that stored the shared row (`SUPERSEDED_TRACE`), so its versions are
     its own lineage, whatever memory id the two hold."""
     monkeypatch.setattr(labels, "_reader", lambda: (X, Rows.ADMITTED))
     shared = await _set("Deploys freeze on Friday.", key=OLD, label=None, user_id=X)
@@ -2642,7 +2807,7 @@ async def test_a_moves_marker_reads_no_lineage_of_a_deleted_other_version(
     assert (await handlers.handle_memory_delete(forget)).tombstoned
     heads = {r["namespace"]: r for r in store.final().values() if r["memory_key"] == OLD}
     assert heads[SHADOW]["tombstoned_at"] is not None
-    assert heads[SHADOW]["source_trace"] != labels.SUPERSEDED_TRACE
+    assert heads[SHADOW]["source_trace"] != SUPERSEDED_TRACE
     assert heads[NS]["tombstoned_at"] is None
     _chain_reads(monkeypatch, store, [])
     out = await mv.handle_memory_move(_move(user_id=X))
@@ -2741,17 +2906,18 @@ async def test_postgres_heads_read_by_the_plain_filter_hide_none(
     heads, hid = await upstream_reads.pg_head_versions(
         ORG, NS, [OLD], scope=WHOLE_NAMESPACE, label=every
     )
+    # The heads are kept by name and identity, so a lag of either name's head shows.
     assert (heads, hid) == (
         {
-            _key_id(seen): (seen["memory_id"], seen["version"]),
-            _key_id(hidden): (hidden["memory_id"], hidden["version"]),
+            (seen["namespace"], _key_id(seen)): (seen["memory_id"], seen["version"]),
+            (hidden["namespace"], _key_id(hidden)): (hidden["memory_id"], hidden["version"]),
         },
         set(),
     )
     heads, hid = await upstream_reads.pg_head_versions(ORG, NS, [OLD], scope=WHOLE_NAMESPACE)
     assert (heads, hid) == (
-        {_key_id(seen): (seen["memory_id"], seen["version"])},
-        {_key_id(hidden)},
+        {(seen["namespace"], _key_id(seen)): (seen["memory_id"], seen["version"])},
+        {(hidden["namespace"], _key_id(hidden))},
     )
     assert pg_heads.labels[0] == every
 

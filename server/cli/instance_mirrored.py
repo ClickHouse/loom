@@ -30,6 +30,10 @@ if TYPE_CHECKING:
     from server.cli.instance_plan import NsDecision
 
 
+class WiderAccess(TransferRefused):
+    """All documents match but the destination has additional grants."""
+
+
 class _Document(NamedTuple):
     body: str
     exact: str
@@ -175,6 +179,7 @@ async def _bind(
     if len(ordered) != len(items) or set(documents) != set(expected):
         raise TransferRefused("a mirrored turn needs matching documents and reader lists")
     approved = {}
+    wider = False
     for ref, (reg, item) in expected.items():
         doc = documents[ref]
         if len(item) == 4:
@@ -184,12 +189,16 @@ async def _bind(
             continue
         proof = _proof(reg, doc.body, item[2])
         readers = _readers(doc.access, proof)
-        if proof != item[3] or not readers.issubset(item[4]):
-            raise TransferRefused(
-                "a mirrored turn needs matching documents and reader lists "
-                "with no additional destination grants"
-            )
+        if proof != item[3]:
+            raise TransferRefused("a mirrored turn needs matching documents and reader lists")
+        if not readers.issubset(item[4]):
+            wider = True
         approved[ref] = sha256_text(json.dumps(sorted(readers)))
+    if wider:
+        raise WiderAccess(
+            "a mirrored turn needs matching documents and reader lists with no additional "
+            "destination grants. Use --defer-wider-access to leave these turns pending"
+        )
     return approved
 
 

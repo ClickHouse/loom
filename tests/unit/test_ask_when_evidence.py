@@ -138,6 +138,8 @@ async def test_fetch_dated_turns_recalls_by_any_token_and_fails_open(monkeypatch
         question="When did Deborah start the yoga class?",
         top_k=6,
         held_out=True,
+        session_id=None,
+        session_ids=[],
     )
     assert [t.day for t in turns] == ["2023-03-13"] and turns[0].content.startswith("Deborah")
     inp = seen["inp"]
@@ -159,6 +161,8 @@ async def test_fetch_dated_turns_recalls_by_any_token_and_fails_open(monkeypatch
             question="When did X?",
             top_k=3,
             held_out=True,
+            session_id=None,
+            session_ids=[],
         )
         == []
     )
@@ -171,6 +175,8 @@ async def test_fetch_dated_turns_recalls_by_any_token_and_fails_open(monkeypatch
             question="When?",
             top_k=3,
             held_out=True,
+            session_id=None,
+            session_ids=[],
         )
         == []
     )
@@ -292,6 +298,8 @@ async def test_window_turns_join_the_phrase_turns_when_the_setting_is_on(monkeyp
         top_k=6,
         held_out=True,
         observation_date="2022-04-12",
+        session_id=None,
+        session_ids=[],
     )
     assert [t.content for t in turns] == [
         "I made beef stew.",
@@ -324,7 +332,13 @@ async def test_order_window_turns_join_the_first_reading_for_ordering_questions(
         memory_ask_cue_window_turns_top_k=24,
     )
     si = SimpleNamespace(
-        org="o", namespace="n", agent="a", user_id=None, observation_date="2023-01-30"
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id=None,
+        session_id=None,
+        session_ids=[],
+        observation_date="2023-01-30",
     )
     text, note = await _order_window_turns(
         si, "What is the order of the sports events I watched in January?", st, held_out=True

@@ -382,7 +382,7 @@ async def test_an_operator_keeps_no_private_notes_in_another_org(
 ) -> None:
     """Fails when an operator's private save in another org reads or makes a home for the
     member who shares its handle (`why_not`), when its reads there show that member's
-    private notes (`_asker`), or when its team writes are cut against them
+    private notes (`asking_person`, `_asker`), or when its team writes are cut against them
     (`session_person`)."""
     from server.memory.app import private_echo, private_notes
     from server.settings import settings
@@ -399,6 +399,7 @@ async def test_an_operator_keeps_no_private_notes_in_another_org(
     for provision in (True, False):
         assert await private_notes.why_not(OPERATOR, ORG, provision=provision) == ("operator", "")
     with acting_as(OPERATOR):
+        assert private_notes.asking_person(ORG) == ""
         assert await private_notes._asker(ORG, "team") is None
         assert private_echo.session_person(ORG) == ""
         assert private_echo.session_person(OPS) == "kim@example.com"
@@ -623,6 +624,7 @@ GRANT_READS = frozenset(
         "spellings",
         "stored_spellings",
         "subject_aliases",
+        "verified_handles",
         "verified_owner",
         "verified_spellings",
         "verified_tie",
@@ -987,6 +989,10 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
         1,
         "an audit tail row's `subject` column (`namespace_tail`), no token",
     ),
+    "server/identity/app/orgs.py::_mail_receipt": (
+        1,
+        "the caller's own login email, read in the token's own org",
+    ),
     "server/identity/app/registration.py::admin_grantee": (
         1,
         "a delegated token's own subject (its creator set), which wields no platform grant "
@@ -1279,6 +1285,11 @@ PERSON_CALLS: dict[str, tuple[int, str]] = {
         "the approver whose connected account a golden check reads in the source's org, "
         "spelled there by `in_org`",
     ),
+    "server/memory/app/copy_rules.py::_project_rule_id": (
+        1,
+        "whose own rule sends a session's project lessons; an operator's `platform:` "
+        "spelling owns no rule",
+    ),
     "server/memory/app/labels.py::_person_writer": (
         1,
         "the writer whose personal collection a write's label may leave out",
@@ -1287,7 +1298,7 @@ PERSON_CALLS: dict[str, tuple[int, str]] = {
         1,
         "whose private notes a team write is cut against, none for an operator",
     ),
-    "server/memory/app/private_notes.py::_asker": (
+    "server/memory/app/private_notes.py::asking_person": (
         1,
         "whose private notes a read shows, none for an operator",
     ),
@@ -1304,6 +1315,10 @@ PERSON_CALLS: dict[str, tuple[int, str]] = {
     "server/memory/app/run_reads.py::claims_of": (
         1,
         "only whether a person stands behind the token, for the writer rule",
+    ),
+    "server/transport/mcp_primer.py::_initialize_instructions": (
+        1,
+        "only whether a person stands behind the token, in the token's own org",
     ),
 }
 

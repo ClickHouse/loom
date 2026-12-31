@@ -544,6 +544,24 @@ Every erasure deletes the rows it reaches and tombstones none. `memory.clear` to
 one agent's or user's memories in one namespace only
 ([delete is not erase](#delete-is-not-erase)).
 
+While a `namespace` or `namespace_list` erasure is unfinished (a failed one until the
+recovery worker ends it), a write it may reach answers 503 `BACKEND_UNAVAILABLE`,
+retryable, and stores nothing: memory intake, and a document, a working-memory block, a
+context offload or a conversation turn, its vector or its save, written to a namespace the
+erasure names or to that namespace's derived shadow. So do `knowledge.delete` and
+`knowledge.bulk_delete` of a document there, and on ClickHouse a `working_memory.delete`,
+whose tombstone copies the block; `knowledge.move` leaves such a document where it is and
+answers it `erased`. A `session` erasure holds back the turns of its own session, their
+vectors and their saves. Send the write again once the erasure finishes
+(`erasure.status`). A queued `knowledge.ingest` job runs again 30 seconds later on its
+own, its attempt not counted. A write that read the ledger before the erasure was recorded
+can still land after the step that erases its table: under ClickHouse any of them, and
+under Postgres a context offload, a turn or its vector, whose reads no lock orders with
+the step. So can a write of the previous build during an upgrade. The erasure's final
+census counts such a row, and the erasure does not complete while one is left. A `user_id`
+erasure holds back memory intake alone ([memory
+consent](../../architecture/memory-consent.md)).
+
 | `scope_type`     | `scope_value`                                                                  | Who may request it                               |
 | ---------------- | ------------------------------------------------------------------------------ | ------------------------------------------------ |
 | `user_id`        | The user id, across every namespace of the org                                 | The org-wide view                                |
@@ -656,7 +674,15 @@ observation of either (`observation:<key>`). Each step that deletes a row an ans
 under the row's own key deletes those answers with it: a verbatim chunk
 (`chunk:<session>:<index>`), a session digest (`summary:<session>`), an entity summary
 (`entity_summary:<entity>`), a typed record (its memory's key, or `record:<schema>:<id>`)
-and a namespace-wide copy (its key). The match is by key within the org.
+and a namespace-wide copy (its key). Such a step first stamps its rows as deleted
+(`tombstoned_at`), so the retrieval of a `memory.ask` sent after that reads none of them,
+then reads their keys, deletes the answers that list one, deletes the rows, and deletes
+those answers once more. The match is by key within the org. A `user_id` erasure also
+deletes every cached model response of the org that lists no key (an empty `window_keys`;
+[which calls store one](../../architecture/llm-architecture.md#response-cache)): such a
+row names no user, so the step that deletes the cached answers by key deletes them after
+those, and the step that deletes the user's memory rows does so again. The census counts
+the ones stored up to the second the erasure was requested in.
 
 A `namespace` erasure deletes the `memory.ask` precedents asked in the namespace and those
 whose window names a memory row of it or of its derived namespace, and the cached
@@ -665,6 +691,92 @@ org's write mark before their first step and again once the steps that delete wh
 answer can quote have run, so an answer stored before then is served only after a fresh
 retrieval ([stored answers](search-and-ask.md#memoryask)). A mark is best effort: a failed
 write of one is logged and does not fail the erasure.
+
+### Removing a person
+
+`person.remove` takes a person out of one org in one call. An org admin of the org sends it
+with its own token, never a delegated or scoped one, from **Remove person** on the person's
+row of the dashboard's Users page, with `loom call person.remove` or with an SDK; MCP does
+not serve it. `subject` is the person's subject, or an email verified for their account by
+single sign-on or a link, or proved as their alias, which names the person's login handle.
+An email verified for two accounts answers 409 `PRECONDITION_FAILED` (`reason:
+"ambiguous_email"`): send the login handle of the one to remove. It takes a person only: a
+service account (`sa:`), an end user (`user:`), a group, an operator (`platform:`),
+`everyone` or `public`, in any letter case, answers 422 `VALIDATION_FAILED`, and so does a
+name that resolves to a service account. A trusted caller (`LOOM_TRUSTED_CALLERS`) answers
+403, since its token acts in every org, and any other name that holds no account or grant
+in the org answers 404.
+
+The removal reaches the person under each spelling a verified email or a verified alias ties
+to them. An address only a self-signup typed ties no one: anyone may type any address, so no
+step reaches another person's tokens, grants or namespaces through it. The steps run in this
+order:
+
+1. The person's org admin rows are revoked, as `org.admin.remove` does. The org's last org
+   admin is refused with 409 `PRECONDITION_FAILED` (`reason: "last_org_admin"`) before
+   anything changes: make another one first.
+2. Every spelling of the person is revoked in the org up to the current time, as an org
+   admin's `/v1/admin/revoke_subject` does: their sign-in sessions, every token they made,
+   the service accounts they created and their connected accounts. The revocation is never
+   outright, since no request lifts one: whether the person signs in to the org again stays
+   with its identity provider and sign-in settings.
+3. Every grant a spelling holds in the org is revoked, whatever its letter case.
+4. Their own namespaces are erased in one `namespace_list` erasure, external backends
+   included: the account namespace named after them, the `personal-…` namespace Loom made
+   for them and a single sign-on account's `u-…`. With `erase_rows: true` a `user_id`
+   erasure of the person follows, which deletes what an app or agent filed under them as an
+   end user across the org, under the spellings their account alone holds
+   ([the saga](#the-saga)): an email the account stores unverified is not one of them. An
+   erasure that does not complete, one that failed or handed what was left to recovery,
+   answers 503 `BACKEND_UNAVAILABLE` naming it, with `reason: "erasure_unfinished"`, and
+   nothing is released. Until the removal is sent again the person can still sign in, and
+   the retry's revocation ends those tokens.
+5. Their own namespaces are released, as `loom claim-release` releases one, the account
+   named after them last: no sign-in reaches the account again. Each release of a
+   restricted namespace writes a `namespace.restricted_access` audit row, as
+   `/v1/admin/claim_release` does.
+6. Once the releases ran, or one of them failed, every spelling is revoked again up to the
+   current time: until the release the person's password and single sign-on link still
+   signed them in, and this ends a token they got that way after step 2. If this
+   revocation fails, the call answers 503 naming the spellings: send it again, and if it
+   answers 404, a platform admin revokes them (`loom revoke-token --subject --org`). When a
+   release failed too, that 503 also names the namespace to release.
+
+The erasures run before the release: the release clears the owner that finds the person's
+own namespaces and the address that ties their spellings, which a retry and a resumed
+erasure read. A call that fails part-way is sent again and repeats each step harmlessly. The
+op is not idempotent, so its 503 is not `retryable` and the SDKs leave that resend to the
+caller, who reads the 503 first. A release that fails answers 503 naming the namespace. One
+cut off after it rewrote the row has not ended the tokens of the bots registered on the
+namespace, and a repeat no longer finds the namespace, or answers 404 once the person holds
+nothing. So send the removal again, and unless its answer lists the namespace in `released`,
+release it with `/v1/admin/claim_release` (the dashboard's **Release a namespace claim**, on
+the Users page). A person's own namespace that is restricted and holds no grant of the
+caller's is refused with 403 before any step: the org admin grants itself access to it, then
+removes the person.
+`dry_run: true` answers what the call would revoke and erase, with every count 0, and
+changes nothing; the dashboard lists those namespaces before it asks to confirm.
+
+A shared namespace the person owns stays the org's, under their name as owner: the answer
+lists it in `shared_owned`, and the person stays listed as its owner until an org admin
+gives it another (`namespace.register` with `owner_email`). Until then a repeat of the
+removal finds the person and runs the steps again, which change nothing more; once they own
+nothing and hold no grant, a repeat answers 404.
+
+The answer counts each step (`org_admin_revoked`, `subjects`, `sessions`, `tokens`,
+`grants_revoked`, `released`, `erased_namespaces`) and carries `erasure_ids`, each
+completed: one for the namespace erasure, a second with `erase_rows`, none when the person
+owns no namespace. `erasure.status` reads the receipt of each. `memories_written_left` and
+its `_truncated` flag are read at the call whatever `erase_rows` says, as a `user_id`
+erasure reads them
+([memories a person wrote under their own account](#memories-a-person-wrote-under-their-own-account))
+but under the person's verified spellings alone, without the person's own namespaces: what
+the person wrote into shared namespaces stays the org's. The audit row `person.remove`
+records the person, the counts and the erasure ids.
+
+A SCIM `DELETE` ends access only: it revokes the person's tokens and grants in the orgs its
+token serves, erases none of their namespaces and releases no account
+([deprovisioning with SCIM](../../operations/sso.md#deprovisioning-with-scim)).
 
 ### One session
 
@@ -681,8 +793,9 @@ hashed terms and turn counts, no words, and a session erasure does not reduce th
 session id is never `-`, which means no session.
 
 While a session erasure is unfinished (a failed one until the recovery worker ends it),
-memory intake holds back the late writes of that session only: other sessions of the
-namespace, and other namespaces, keep writing. It sends no `memory.erased` event, since
+memory intake, and the conversation turns of that session's thread with their vectors and
+saves, hold back the late writes of that session only: other sessions of the namespace,
+and other namespaces, keep writing. It sends no `memory.erased` event, since
 no memory row goes, and pauses no background work: conflict resolution, projection
 repair and the code-link sweeps keep running. Like every erasure, it drops the org's
 stored instance-transfer bundles and fails a running transfer, whose refusal names
@@ -730,7 +843,19 @@ flowchart TD
   the call answers `in_progress` and the worker resumes it. So does a saga whose steps
   all ran when the governance outbox refuses its receipt
   ([evidence records](../../architecture/governance-journal.md#evidence-records)): its
-  attempt is given back, and the worker completes it once the outbox takes the record.
+  attempt is given back, and the worker completes it once the outbox takes the record. A
+  recorded saga whose own row cannot be written, as while a store is down, answers
+  `in_progress` with its `erasure_id` and the steps it finished too. `person.remove` turns
+  that answer into a 503 that names the erasure. `collection.delete` goes on to remove the
+  collection, and an error it meets there carries `erasure_id`: send the delete again, after
+  the hold is released for a 423 `LEGAL_HOLD`. A `conversation.delete` that loses its
+  session's lease while the erasure runs answers 503 `OVERLOADED` without the id: send it
+  again, and it answers your erasure while it is unfinished, also once the session's turns
+  are gone. A 404 says that you have no turns there and no unfinished delete of it, not that
+  every erasure of the session completed. `erasure.list` shows you the session erasures you
+  asked for, one the recovery worker abandoned included; another person's it shows to an
+  org admin alone. An `erasure.request` refused because every long Postgres session of the
+  process is in use (503 `OVERLOADED`) recorded nothing: send it again.
 - **Document sources stop before the documents go.** A namespace erasure retires the
   namespace's [document sources](../knowledge.md#document-sources) in
   `knowledge_sources.retire` (`pg_knowledge_sources.retire` under the Postgres authority),

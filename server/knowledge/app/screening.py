@@ -23,8 +23,11 @@ from typing import Any, Final
 from server.auth.machines import ROLLOUT_INCOMPLETE
 from server.core import governance_journal, instances, sealed_keys
 from server.core.caller_regex import compile_caller_regex
+from server.core.ch import op_named
+from server.core.diagnostics import private_work
 from server.core.errors import OverloadedError, SecretRefusedError
 from server.core.hashing import as_valid_unicode
+from server.core.naming import target_of
 from server.core.sealed_keys import SealedKey
 from server.core.secrets_at_rest import seal
 from server.core.ttl_cache import MISS, TtlCache
@@ -179,15 +182,17 @@ async def owner_policy(org: str, namespace: str, tags: Sequence[str]) -> ScreenP
     source for `_owner_policies`' 30 s, so a run over many documents reads it once. `refuse`
     masks instead: a rewrite moves or cuts text the deployment already stores, and an
     erasure that stored nothing would leave the words it removes. Controls that cannot be
-    read leave the default, which lets no value through that an allow pattern would have."""
+    read leave the default, which lets no value through that an allow pattern would have.
+    A document stored in a derived shadow screens under its target's source: no source
+    is registered under a shadow's name."""
     # Imported here: the source controls build on the source ops, which screen.
     from server.knowledge.app import source_controls
 
-    name = source_name_of(tags)
-    key = (org, namespace, name)
+    name, target = source_name_of(tags), target_of(namespace)
+    key = (org, target, name)
     pol = _owner_policies.get(key, MISS)
     if pol is MISS:
-        src = await sources_store.get_source(org, namespace, name) if name else None
+        src = await sources_store.get_source(org, target, name) if name else None
         controls = None
         if src is not None:
             with contextlib.suppress(ControlsUnreadable):
@@ -467,12 +472,16 @@ async def held_rows(
     author: Mapping[str, str],
     actor: str,
     at: datetime,
+    carried: bool = True,
 ) -> list[dict[str, Any]]:
     """The held rows a write's stored text describes at `revision`, inserted before its
     row lands: each value this screen held, sealed, and each value an earlier write held
     whose placeholder the text keeps (a speaker erasure's or a rechunk's text, a draft's
     publish), read and placed again, its preview cut from this text. `chunk_of`: the
-    chunk that holds a place."""
+    chunk that holds a place. Not `carried`, for a write over a document its writer is
+    not served: the rows are read as at an address that holds none, and none of them is
+    placed again, so neither the sealed value of a text its writer never read nor who
+    held it carries into the new document."""
     if s is None:
         return []
     rows = held_items.held_rows(
@@ -495,9 +504,10 @@ async def held_rows(
         places.pop(sp.ref, None)
     if places:
         kept = await held_items.held_by_ref(org, namespace, source_uri, places)
-        rows += held_items.placed_again(
-            kept, places, text=s.content, revision=revision, chunk_of=chunk_of
-        )
+        if carried:
+            rows += held_items.placed_again(
+                kept, places, text=s.content, revision=revision, chunk_of=chunk_of
+            )
     return rows
 
 
@@ -527,17 +537,56 @@ async def retire_dropped(
     the head it replaced, or None): the held rows of values a document's text no longer
     holds a placeholder of go, in one statement, for each document whose head held a
     placeholder the new text drops; no statement when none does. A released or purged
-    row stays. A replace delete: the new revision supersedes what the old one held."""
+    row stays. A replace delete: the new revision supersedes what the old one held. It
+    reads no legal hold: a hold covers a document's text, and a held row follows the
+    live text."""
+    await _retire_absent(
+        org,
+        namespace,
+        {
+            uri: (head, tuple(screen.placeholders(s.content)))
+            for uri, (s, head) in dropped.items()
+            if s is not None
+        },
+    )
+
+
+async def _retire_absent(
+    org: str, namespace: str, held: Mapping[str, tuple[Any, tuple[str, ...]]]
+) -> None:
+    """`retire_dropped` of each document's head by source_uri, with the references of the
+    values its new text holds a row of."""
     kept: dict[str, tuple[str, ...]] = {}
-    for uri, (s, head) in dropped.items():
-        if s is None or head is None or not (before := screen.placeholders(head.content)):
+    for uri, (head, refs) in held.items():
+        if head is None or not (before := screen.placeholders(head.content)):
             continue
-        refs = screen.placeholders(s.content)
-        if not before.keys() <= refs.keys():
-            kept[uri] = tuple(refs)
+        if not before.keys() <= set(refs):
+            kept[uri] = refs
     if kept:
         with governance_journal.not_journalled("knowledge.reingest"):
             await held_items.retire_absent(org, namespace, kept)
+
+
+async def retire_unserved(org: str, namespace: str, s: Screened | None, head: Any) -> None:
+    """Once a write's row is in over `head`, a deleted document at its address that its
+    writer is not served: `retire_dropped` of `head` with the new text holding only the
+    values its own screen (`s`) held, since none of `head`'s rows was placed again in it
+    (`held_rows`' `carried`), so each of `head`'s held rows goes but one of a value the
+    screen held again, which the write's own row replaced. As private work, logged under
+    the retirement's query tag (`ch.op_named`): the request's counted statements, spans
+    and metrics show nothing of a document its caller cannot read. Never raises, as
+    `after_stored`."""
+    if s is None:
+        return
+    own = tuple(span.ref for span in s.held)
+    try:
+        with private_work(logs_after=True), op_named():
+            await _retire_absent(org, namespace, {head.source_uri: (head, own)})
+    except Exception as e:  # noqa: BLE001 — a published row's effects must run
+        log.warning(
+            "screen: the held rows of a document a write replaced stay until its purge: %s",
+            type(e).__name__,
+        )
 
 
 @dataclass(frozen=True)

@@ -91,19 +91,20 @@ func sentFields(checked []appliedField, request map[string]json.RawMessage, audi
 	return sent
 }
 
-// notNull decodes a top-level value of an answer to whether it is not null, keeping none
-// of its bytes.
-type notNull bool
+// fieldState records presence and a boolean acknowledgment without keeping any value.
+type fieldState struct {
+	given  bool
+	isTrue bool
+}
 
-func (n *notNull) UnmarshalJSON(raw []byte) error {
-	*n = string(raw) != "null"
+func (s *fieldState) UnmarshalJSON(raw []byte) error {
+	s.given = string(raw) != "null"
+	s.isTrue = string(raw) == "true"
 	return nil
 }
 
-// shownAnswer is what the check reads of an answer: whether each top-level field is not
-// null, and the names ignored_args holds.
 type shownAnswer struct {
-	given   map[string]notNull
+	given   map[string]fieldState
 	ignored []string
 }
 
@@ -115,7 +116,7 @@ func readAnswer(answer []byte) (shownAnswer, bool) {
 	if json.Unmarshal(answer, &shown.given) != nil {
 		return shown, false
 	}
-	if shown.given["ignored_args"] {
+	if shown.given["ignored_args"].given {
 		var named struct {
 			IgnoredArgs []string `json:"ignored_args"`
 		}
@@ -132,11 +133,16 @@ func missingFields(sent []appliedField, answer shownAnswer) []string {
 	var missing []string
 	for _, field := range sent {
 		bare := strings.TrimPrefix(field.name, eachEntry)
-		if slices.Contains(answer.ignored, bare) || field.proof != "" && !bool(answer.given[field.proof]) {
+		if slices.Contains(answer.ignored, bare) || field.proof != "" && !answer.given[field.proof].given {
 			missing = append(missing, bare)
 		}
 	}
 	return missing
+}
+
+func decisionPreview(op string, request map[string]json.RawMessage, answer shownAnswer) bool {
+	return op == "decision.review" && string(request["dry_run"]) == "true" &&
+		answer.given["dry_run"].isTrue && !slices.Contains(answer.ignored, "dry_run")
 }
 
 // notAppliedMessage is the message every Loom SDK prints for an answer of op that did not
@@ -173,7 +179,7 @@ func audienceSent(header http.Header) bool {
 // row of an op with a contract holds every field it takes, required ones too, with no
 // proof, so a call of such an op is decoded a second time only when the server named a
 // field, or when the answer holds a list under that key elsewhere, such as in an item.
-// Stored is true unless the operation is read-only.
+// Reads and acknowledged decision previews store nothing.
 func notApplied(op string, status int, payload, answer []byte, header http.Header, requestID string) *Error {
 	checked, ok := appliedFieldOperations[op]
 	if !ok {
@@ -201,7 +207,7 @@ func notApplied(op string, status int, payload, answer []byte, header http.Heade
 	if len(fields) == 0 {
 		return nil
 	}
-	stored := !operationPolicies[op].readOnly
+	stored := !operationPolicies[op].readOnly && !decisionPreview(op, request, shown)
 	return &Error{
 		Op: op, Status: status, Code: CodeNotApplied, Message: notAppliedMessage(op, fields, stored),
 		Category: CategoryDependency, Retryable: !stored, RequestID: requestID,

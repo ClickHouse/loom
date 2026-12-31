@@ -899,6 +899,9 @@ class MemorySetInput(
     # (`provenance.carried_pin`), as a decision's rewrite and memory.move do. None: the
     # caller asks for the pin.
     _carried_pin: str | None = PrivateAttr(default=None)
+    # A reviewed decision can change owner without changing its statement. Check the
+    # id and version under the same lock as the hash.
+    _reviewed_head: tuple[str, int] | None = PrivateAttr(default=None)
     # Not on the wire: the write is a memory.pin (`handlers.handle_memory_pin`). One that
     # restates the live value keeps each of the row's source trace, class and resource id
     # its request does not change (`write._stored_source`).
@@ -916,9 +919,13 @@ class MemorySetInput(
     _label_carried: bool = PrivateAttr(default=False)
     # Not on the wire: the write stores a decision's or another kind's row, whose typed
     # record is stored in the namespace, so a label stored apart refuses it
-    # (`write._set_fetch_existing`). Set by memory.move when the row it writes is one, with
-    # or without a `value` (`labels.is_kind_row`), or when its source is one while the move
-    # keeps a redirect, which keeps the source's type.
+    # (`write._set_fetch_existing`). Set by the record ops, by a caller's write of a kind
+    # type (memory.set, memory.pin, a labelled memory.bulk_set entry, a section of
+    # memory.import_curated), by an accepted user correction's write (`labels.is_kind_row`)
+    # and again by the type a classify hook gives; by memory.move when the row it writes is
+    # one, with or without a `value`, or when its source is one while the move keeps a
+    # redirect, which keeps the source's type. An in-process copy of a stored row and the
+    # copies set none.
     _kind_row: bool = PrivateAttr(default=False)
     # Not on the wire: the stored label of the row a rename writes again under another key
     # (memory.move's source's), which `_label` is built over: the row is held to its width
@@ -1770,7 +1777,8 @@ class _MemoryListEntry(
     # The row's value is longer than the `value`
     # sent (the preview was cut), so a caller that needs the whole value
     # reads the row; the stored hash and cap ride so it need not otherwise.
-    # A high row comes with no value, no hash and no entities: read it by key.
+    # A high row comes with no value, no hash and no entities, and a high decision with
+    # no people fields and no check flags: read it by key.
     value_truncated: bool = False
     content_sha256: str = ""
     char_limit: int | None = None
@@ -1944,7 +1952,8 @@ class MemoryGetByIdInput(ReplyResume, PerItemInput, AudienceInput):
     as_of: datetime | None = Field(default=None, description=AS_OF_HELP)
     # With a time field: withhold a version whose world start its writer did not state.
     stated_dates_only: bool = False
-    # True answers a 'high' row without its value or hash, and audits no sensitive read.
+    # True answers a 'high' row without its value or hash, a 'high' decision also without
+    # its people, check flags and quoted words, and audits no sensitive read.
     omit_high_value: bool = False
     # True also answers the decision's review records, oldest first, with a correction's
     # text before and after; reject reasons and notes only to writers. Unlisted on MCP:
@@ -2006,6 +2015,9 @@ class MemoryGetByIdOutput(
     # With include_review_text, the active record's text when the row still states it
     # and the caller may correct it. Omitted with a withheld value.
     review_text: DecisionReviewText | None = Field(default=None, exclude_if=operator.not_)
+    # With include_review_text, a digest of the active record's ID and version or "absent".
+    # A reviewer can send it as decision.review's if_record_version.
+    review_record_version: str | None = Field(default=None, exclude_if=operator.not_)
     # The id asked for; '' when not found.
     memory_id: str = ""
     namespace: str = ""
@@ -2534,7 +2546,8 @@ class MemoryRedactInput(BaseModel):
 
 class MemoryRedactOutput(BaseModel):
     # False when memory_id or that version is not found, or the caller is not admin of
-    # its namespace.
+    # its namespace; also for a version whose label the caller does not read, which is
+    # scrubbed all the same and answered as one that is not found.
     redacted: bool
     refused_head: bool = False  # True when the target was the live head
     # UTC time of the scrub; None when nothing was redacted.
@@ -2549,8 +2562,9 @@ class MemoryRedactOutput(BaseModel):
     # it. One of another namespace that listed the key is deleted too and not counted.
     precedent_rows_deleted: int = 0
     # The typed records of a decision, requirement, hypothesis or experiment deleted with the
-    # redacted versions they were written with: records, not rows. 0 for any other memory
-    # and on a repeat.
+    # redacted versions they were written with, counting those the caller's labels admit:
+    # records, not rows. A later call, a repeat included, also deletes and counts those an
+    # earlier call kept for the key's live head at that time. 0 for any other memory.
     records_deleted: int = 0
 
 

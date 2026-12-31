@@ -5660,6 +5660,12 @@ type OrgDuplicateOther = wire.OrgDuplicateOther
 // OrgDuplicateRow is a model used by Loom operations.
 type OrgDuplicateRow = wire.OrgDuplicateRow
 
+// OrgEmbeddingEndpointInput is the request to org.embedding_endpoint.
+type OrgEmbeddingEndpointInput = wire.OrgEmbeddingEndpointInput
+
+// OrgEmbeddingEndpointOutput is the response from org.embedding_endpoint.
+type OrgEmbeddingEndpointOutput = wire.OrgEmbeddingEndpointOutput
+
 // OrgExportOntologyInput is the request to org.export_ontology.
 type OrgExportOntologyInput = wire.OrgExportOntologyInput
 
@@ -5791,6 +5797,12 @@ type OrgScimRevokeInput = wire.OrgScimRevokeInput
 
 // OrgScimRevokeOutput is the response from org.scim.revoke.
 type OrgScimRevokeOutput = wire.OrgScimRevokeOutput
+
+// OrgSetEmbeddingEndpointInput is the request to org.set_embedding_endpoint.
+type OrgSetEmbeddingEndpointInput = wire.OrgSetEmbeddingEndpointInput
+
+// OrgSetEmbeddingEndpointOutput is the response from org.set_embedding_endpoint.
+type OrgSetEmbeddingEndpointOutput = wire.OrgSetEmbeddingEndpointOutput
 
 // OrgSetIdentitySourceInput is the request to org.set_identity_source.
 type OrgSetIdentitySourceInput = wire.OrgSetIdentitySourceInput
@@ -5989,6 +6001,12 @@ type PersonAliasRemoveOutput = wire.PersonAliasRemoveOutput
 
 // PersonDecisionRef is a model used by Loom operations.
 type PersonDecisionRef = wire.PersonDecisionRef
+
+// PersonRemoveInput is the request to person.remove.
+type PersonRemoveInput = wire.PersonRemoveInput
+
+// PersonRemoveOutput is the response from person.remove.
+type PersonRemoveOutput = wire.PersonRemoveOutput
 
 // PlaceOut is a model used by Loom operations.
 type PlaceOut = wire.PlaceOut
@@ -7948,6 +7966,9 @@ type VectorSearchStatusInput = wire.VectorSearchStatusInput
 
 // VectorSearchStatusOutput is a model used by Loom operations.
 type VectorSearchStatusOutput = wire.VectorSearchStatusOutput
+
+// VerifiedSpace is a model used by Loom operations.
+type VerifiedSpace = wire.VerifiedSpace
 
 // VisibleTo is a model used by Loom operations.
 type VisibleTo = wire.VisibleTo
@@ -15170,6 +15191,16 @@ func (s OrgService) DomainVerify(ctx context.Context, domain string, opts ...Opt
 	return callOperation[OrgDomainVerifyOutput](s.client, ctx, "org.domain.verify", in)
 }
 
+// EmbeddingEndpoint calls org.embedding_endpoint.
+// Use WithInput to supply additional request fields.
+func (s OrgService) EmbeddingEndpoint(ctx context.Context, opts ...Option[OrgEmbeddingEndpointInput]) (*OrgEmbeddingEndpointOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgEmbeddingEndpointOutput](s.client, ctx, "org.embedding_endpoint", in)
+}
+
 // ExportOntology calls org.export_ontology.
 // Use WithInput to supply additional request fields.
 func (s OrgService) ExportOntology(ctx context.Context, opts ...Option[OrgExportOntologyInput]) (*OrgExportOntologyOutput, error) {
@@ -15346,6 +15377,16 @@ func (s OrgService) ScimRevoke(ctx context.Context, opts ...Option[OrgScimRevoke
 	return callOperation[OrgScimRevokeOutput](s.client, ctx, "org.scim.revoke", in)
 }
 
+// SetEmbeddingEndpoint calls org.set_embedding_endpoint.
+// Use WithInput to supply additional request fields.
+func (s OrgService) SetEmbeddingEndpoint(ctx context.Context, opts ...Option[OrgSetEmbeddingEndpointInput]) (*OrgSetEmbeddingEndpointOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgSetEmbeddingEndpointOutput](s.client, ctx, "org.set_embedding_endpoint", in)
+}
+
 // SetIdentitySource calls org.set_identity_source.
 // Use WithInput to supply additional request fields.
 func (s OrgService) SetIdentitySource(ctx context.Context, opts ...Option[OrgSetIdentitySourceInput]) (*OrgSetIdentitySourceOutput, error) {
@@ -15461,6 +15502,17 @@ func (s PersonService) AliasRemove(ctx context.Context, in PersonAliasRemoveInpu
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[PersonAliasRemoveOutput](s.client, ctx, "person.alias_remove", in)
+}
+
+// Remove calls person.remove.
+// Use WithInput to supply additional request fields.
+func (s PersonService) Remove(ctx context.Context, subject string, opts ...Option[PersonRemoveInput]) (*PersonRemoveOutput, error) {
+	in := applyOptions(opts)
+	in.Subject = subject
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[PersonRemoveOutput](s.client, ctx, "person.remove", in)
 }
 
 // Check calls policy.check.
@@ -17552,6 +17604,7 @@ var operationPolicies = map[string]operationPolicy{
 	"org.domain.list":                        {idempotent: true, readOnly: false, replays: true},
 	"org.domain.remove":                      {idempotent: true, readOnly: false, replays: true},
 	"org.domain.verify":                      {idempotent: true, readOnly: false, replays: true},
+	"org.embedding_endpoint":                 {idempotent: true, readOnly: false, replays: true},
 	"org.export_ontology":                    {idempotent: true, readOnly: false, replays: true},
 	"org.get":                                {idempotent: true, readOnly: false, replays: true},
 	"org.identity_source":                    {idempotent: true, readOnly: false, replays: true},
@@ -17561,8 +17614,8 @@ var operationPolicies = map[string]operationPolicy{
 	"org.list":                               {idempotent: true, readOnly: false, replays: true},
 	"org.list_ontology":                      {idempotent: true, readOnly: false, replays: true},
 	"org.model_calls":                        {idempotent: true, readOnly: false, replays: true},
-	"org.owner.get":                          {idempotent: true, readOnly: false, replays: true},
-	"org.owner.set":                          {idempotent: true, readOnly: false, replays: true},
+	"org.owner.get":                          {idempotent: true, readOnly: false, replays: false},
+	"org.owner.set":                          {idempotent: true, readOnly: false, replays: false},
 	"org.plan_ontology":                      {idempotent: true, readOnly: false, replays: true},
 	"org.platform_grants":                    {idempotent: true, readOnly: false, replays: true},
 	"org.public_grants":                      {idempotent: true, readOnly: false, replays: true},
@@ -17570,6 +17623,7 @@ var operationPolicies = map[string]operationPolicy{
 	"org.retention":                          {idempotent: true, readOnly: false, replays: true},
 	"org.scim.issue":                         {idempotent: false, readOnly: false, replays: false},
 	"org.scim.revoke":                        {idempotent: true, readOnly: false, replays: true},
+	"org.set_embedding_endpoint":             {idempotent: true, readOnly: false, replays: true},
 	"org.set_identity_source":                {idempotent: true, readOnly: false, replays: true},
 	"org.set_inherited_ontology":             {idempotent: true, readOnly: false, replays: true},
 	"org.set_model_calls":                    {idempotent: true, readOnly: false, replays: true},
@@ -17582,6 +17636,7 @@ var operationPolicies = map[string]operationPolicy{
 	"person.alias_add":                       {idempotent: true, readOnly: false, replays: true},
 	"person.alias_confirm":                   {idempotent: true, readOnly: false, replays: false},
 	"person.alias_remove":                    {idempotent: true, readOnly: false, replays: true},
+	"person.remove":                          {idempotent: false, readOnly: false, replays: false},
 	"policy.check":                           {idempotent: true, readOnly: true, replays: true},
 	"policy.decisions":                       {idempotent: true, readOnly: true, replays: true},
 	"policy.delete":                          {idempotent: true, readOnly: false, replays: true},
@@ -17795,7 +17850,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"code.review_brief":                      {{"order", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"code.repo.set_documents":                {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}, {"description", "card"}, {"item_descriptions", "card"}, {"tags", "card"}, {"audience", "audience"}},
 	"code.repo.set_pr_decisions":             {{"read_back", "read_back"}},
-	"collection.settings_set":                {{"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"bulk_per_item", "bulk_per_item"}, {"decision_categories", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"mine_uploads", ""}, {"recall_per_item", "recall_per_item"}, {"working_for", ""}},
+	"collection.settings_set":                {{"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"bulk_per_item", "bulk_per_item"}, {"decision_categories", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"dry_run", ""}, {"embedding_route_host", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"mine_uploads", ""}, {"recall_per_item", "recall_per_item"}, {"working_for", ""}},
 	"conversation.append":                    {{"per_item_outcome", ""}},
 	"conversation.import":                    {{"per_item_outcome", ""}},
 	"conversation.save_message":              {{"per_item_outcome", ""}},
@@ -17804,7 +17859,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
 	"decision.precedents":                    {{"decision_maker", ""}, {"origin", ""}, {"owner", ""}, {"since", ""}, {"until", ""}, {"namespaces", ""}, {"page", ""}, {"audience", "audience"}},
 	"decision.record":                        {{"depends_on", ""}, {"due", "people"}, {"evidence", ""}, {"owner", "people"}, {"supersedes", ""}, {"audience", "audience"}},
-	"decision.review":                        {{"dry_run", "dry_run"}, {"audience", "audience"}},
+	"decision.review":                        {{"dry_run", "dry_run"}, {"if_version", ""}, {"if_record_version", ""}, {"audience", "audience"}},
 	"delegation.consent_link":                {{"audiences", "audiences"}, {"client_state", ""}, {"code_challenge", ""}, {"platform_user_hint", ""}, {"return_url", ""}},
 	"erasure.list":                           {{"person_email", ""}, {"reply_offset", ""}},
 	"facts.list":                             {{"object_type", ""}, {"subject_type", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -17813,7 +17868,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"grants.create":                          {{"field_classes", ""}},
 	"grants.revoke":                          {{"dry_run", "dry_run"}},
 	"insights.query":                         {{"doc_sets", "doc_sets"}, {"audience", "audience"}, {"include_per_item", ""}, {"limit", ""}, {"reply_chars", ""}, {"sql", ""}},
-	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"decision_categories", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"mine_uploads", ""}, {"writer_proposals", "writer_proposals"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}, {"working_for", ""}},
+	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"decision_categories", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"embedding_route_host", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"mine_uploads", ""}, {"writer_proposals", "writer_proposals"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}, {"working_for", ""}},
 	"namespace.list_mine":                    {{"include_review_counts", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.register_ontology":            {{"code_refs", ""}, {"if_match_inherited_sha256", ""}, {"if_match_sha256", ""}, {"parent_type", ""}, {"transitive", ""}, {"usage_notes", ""}, {"audience", "audience"}},
 	"namespace.set_inherited_ontology":       {{"if_match_inherited_sha256", ""}, {"audience", "audience"}},

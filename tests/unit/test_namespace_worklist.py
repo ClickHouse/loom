@@ -145,6 +145,7 @@ from tests.unit._field_class_world import classed_world
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_decision_trust import (  # noqa: F401 — the fixtures
     _classed_record,
+    _minute,
     records,
 )
 from tests.unit.test_decision_trust import reads as trust_reads  # noqa: F401 — the fixture
@@ -462,7 +463,11 @@ class _CitingRead:
 
     def finds(self, n: int, code: str = curator_codes.SOURCE_CHANGED) -> None:
         """Row `n` cites a document that reads `code`."""
-        self.findings.append(curator_citing.CitingFinding(_id(n), code, f"document:kb://{n}.md"))
+        self.findings.append(
+            curator_citing.CitingFinding(
+                _id(n), code, f"document:kb://{n}.md", ("bot", "-", "-", f"k{n}"), 7, "n"
+            )
+        )
 
 
 class _StaleMarks:
@@ -4029,10 +4034,14 @@ def test_the_kind_table_and_its_predicates_name_the_same_kinds() -> None:
         # A predicate that holds an OR of its own is one operand of the filter.
         assert f"({predicate})" in sql.split("tombstoned_at IS NULL", 1)[1]
     assert EVIDENCE_CHANGED not in sql
-    # The changed-evidence kind's predicate is rendered from the lists of ids a call
+    # The changed-evidence kind's predicate is rendered from the lists of rows a call
     # binds: one operand of the filter, whatever the number of lists.
-    sql = worklist_store._statement(_LABEL, {}, "", ["evidence_ids_0", "evidence_ids_1"])
-    named = "memory_id IN {evidence_ids_0:Array(UUID)} OR memory_id IN {evidence_ids_1:Array(UUID)}"
+    sql = worklist_store._statement(_LABEL, {}, "", ["evidence_rows_0", "evidence_rows_1"])
+    named = " OR ".join(
+        "(memory_id, namespace, agent, user_id, session_id, memory_key) IN "
+        f"{{evidence_rows_{n}:Array(Tuple(UUID, String, String, String, String, String))}}"
+        for n in (0, 1)
+    )
     assert f"if({named}, '{EVIDENCE_CHANGED}', '')" in sql
     assert f"({named})" in sql.split("tombstoned_at IS NULL", 1)[1]
 
@@ -4109,7 +4118,7 @@ def test_the_window_is_bound_as_a_utc_day_and_the_usage_read_names_the_listed_id
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(worklist_app, "naive_utc_now", lambda: datetime(2026, 3, 10, 23, 59, 59))
-    usage = [{"mid": _id(1), "used": 4, "harm": 1}]
+    usage = [{"namespace": "n", "mid": _id(1), "used": 4, "harm": 1}]
     ch = _ch([_row("conflict", 1), _row("conflict", 2)], usage=usage).install(monkeypatch)
     out = _run(window_days=7)
     # day > since: the seven days that end today.
@@ -4190,9 +4199,9 @@ def test_a_shadow_row_is_checked_and_counted_under_the_namespace_it_is_stored_in
 ) -> None:
     """A row of the derived shadow keeps the namespace it is stored in: the Postgres
     authority's head check looks it up there, so it stays listed, and the reply names the
-    target. Its `used` and `harm` are read from the target's ledger, where an outcome
-    addressed to the namespace records them under its id (`memory.outcome`). Fails when
-    the ranking answer names each row's namespace as the target, which drops the row."""
+    target. Its `used` and `harm` are the credits recorded under the shadow alone: one
+    recorded under the target is a target row's of its id. Fails when the ranking answer
+    names each row's namespace as the target, which drops the row."""
     shadow = _row("proposal", 4, namespace="n~derived")
 
     async def heads(keys: list[Any]) -> dict[Any, dict[str, Any]]:
@@ -4208,16 +4217,39 @@ def test_a_shadow_row_is_checked_and_counted_under_the_namespace_it_is_stored_in
     monkeypatch.setattr(lifecycle.pg, "enabled", lambda: True)
     monkeypatch.setattr(lifecycle.pg_memory, "heads_by_keys", heads)
     monkeypatch.setattr(pg_validation, "admit", admit)
-    usage = [{"mid": _id(4), "used": 2, "harm": 1}]
+    usage = [
+        {"namespace": "n~derived", "mid": _id(4), "used": 2, "harm": 0},
+        {"namespace": "n", "mid": _id(4), "used": 0, "harm": 1},
+    ]
     ch = _ch([_row("conflict", 1), shadow], usage=usage).install(monkeypatch)
     out = _run()
     assert [(i.kind, i.memory_id, i.used_count, i.harm_count) for i in out.items] == [
         ("conflict", _id(1), 0, 0),
-        ("proposal", _id(4), 2, 1),
+        ("proposal", _id(4), 2, 0),
     ]
     assert out.namespace == "n"
     [read] = ch.statements(USAGE)
-    assert (read.params["ns"], read.params["ids"]) == ("n", [_id(1), _id(4)])
+    assert (read.params["nss"], read.params["ids"]) == (["n", "n~derived"], [_id(1), _id(4)])
+
+
+def test_a_kept_versions_credit_counts_on_its_own_row_and_not_the_shared_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person's kept version keeps the shared row's id in the derived shadow, and the
+    worklist can list both. Each counts the credits recorded under the name it is stored
+    in, and the kept version none recorded under the target's. Fails when the totals are
+    matched to a row by its id alone: one row would show the other's use and harm."""
+    kept = _row("proposal", 1, namespace="n~derived")
+    usage = [
+        {"namespace": "n", "mid": _id(1), "used": 5, "harm": 0},
+        {"namespace": "n~derived", "mid": _id(1), "used": 3, "harm": 2},
+    ]
+    _ch([_row("conflict", 1), kept], usage=usage).install(monkeypatch)
+    out = _run()
+    assert [(i.kind, i.memory_id, i.used_count, i.harm_count) for i in out.items] == [
+        ("conflict", _id(1), 5, 0),
+        ("proposal", _id(1), 3, 2),
+    ]
 
 
 def test_every_statement_runs_inside_the_published_barrier(
@@ -4413,7 +4445,7 @@ def test_run_numbers_are_null_and_the_call_answers_when_the_receipt_read_fails(
         raise RuntimeError("the receipts are away: detail-of-the-failure")
 
     under_stewardship.append(_steward_item("k1", "overdue", agent="bot"))
-    usage = [{"mid": _id(1), "used": 4, "harm": 1}]
+    usage = [{"namespace": "n", "mid": _id(1), "used": 4, "harm": 1}]
     ranked = [_row("conflict", 1, served=2, total=3)]
     _ch(ranked, usage=usage, served=9, runs=boom).install(monkeypatch)
     with caplog.at_level(logging.WARNING), degradations.scoped():
@@ -4458,7 +4490,7 @@ def test_grades_sum_to_the_readable_runs_and_never_move_used_or_harm(
 ) -> None:
     """Fails when the three grades do not sum to `runs_readable`, when the map holds
     another key, or when a grade changes a served, used or harm number."""
-    usage = [{"mid": _id(1), "used": 4, "harm": 1}]
+    usage = [{"namespace": "n", "mid": _id(1), "used": 4, "harm": 1}]
     ranked = [_row("conflict", 1, served=6)]
     _ch(ranked, usage=usage).install(monkeypatch)
     before = _run().items[0]
@@ -4774,10 +4806,10 @@ def _changed(out: NamespaceWorklistOutput) -> Any:
 def _evidence_ids(statement: Any) -> list[str]:
     """Every id the ranking statement bound for the changed-evidence kind, in order."""
     names = sorted(
-        (name for name in statement.params if name.startswith("evidence_ids_")),
+        (name for name in statement.params if name.startswith("evidence_rows_")),
         key=lambda name: int(name.rsplit("_", 1)[1]),
     )
-    return [i for name in names for i in statement.params[name]]
+    return [row[0] for name in names for row in statement.params[name]]
 
 
 def test_the_kind_calls_the_curators_citing_function_and_defines_no_rule(
@@ -4796,7 +4828,7 @@ def test_the_kind_calls_the_curators_citing_function_and_defines_no_rule(
     # The statement lists the ids the rule named and no other row under the kind.
     (ranking,) = ch.statements(RANKING)
     assert _evidence_ids(ranking) == [_id(3), _id(1)]
-    assert "memory_id IN {evidence_ids_0:Array(UUID)}" in ranking.sql
+    assert "memory_key) IN {evidence_rows_0:Array(Tuple(UUID," in ranking.sql
     assert (_changed(out).total, _changed(out).capped) == (2, False)
     # No module of the worklist restates the rule: none names a hash, a document's head
     # or the function that compares the two.
@@ -4882,22 +4914,68 @@ def test_the_evidence_ids_are_bound_in_parameters_that_each_fit_one_field() -> N
     asyncio.run(worklist_store.ranked("o", "n", date(2026, 1, 1), 10, scope=WHOLE_NAMESPACE, ch=ch))
     asyncio.run(
         worklist_store.ranked(
-            "o", "n", date(2026, 1, 1), 10, scope=WHOLE_NAMESPACE, evidence_ids=ids, ch=ch
+            "o",
+            "n",
+            date(2026, 1, 1),
+            10,
+            scope=WHOLE_NAMESPACE,
+            evidence_rows=[(i, "n", "bot", "-", "-", "k") for i in ids],
+            ch=ch,
         )
     )
     without, bound = ch.statements(RANKING)
-    assert _evidence_ids(without) == [] and "evidence_ids" not in without.sql
-    names = [name for name in bound.params if name.startswith("evidence_ids_")]
+    assert _evidence_ids(without) == [] and "evidence_rows" not in without.sql
+    names = [name for name in bound.params if name.startswith("evidence_rows_")]
     # The cap's ids do not fit one field: they travel in more than one list.
     assert len(names) > 1
     for name in names:
         assert len(format_bind_value(bound.params[name]).encode()) <= ch_params.FIELD_BYTES
-        # Each list is a bound array of ids, named where a row is tagged with the kind
+        # Each list is a bound array of identities, named where a row is tagged with the kind
         # and where the rows are filtered.
-        assert bound.sql.count(f"memory_id IN {{{name}:Array(UUID)}}") == 2
+        assert (
+            bound.sql.count(
+                f"memory_key) IN {{{name}:Array(Tuple(UUID, String, String, String, String, String))}}"
+            )
+            == 2
+        )
     assert _evidence_ids(bound) == ids
     # No id is formatted into the statement.
     assert ids[0] not in bound.sql and ids[-1] not in bound.sql
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("memory_key", "k2"),
+        ("agent", "other"),
+        ("user_id", "other"),
+        ("session_id", "other"),
+        ("namespace", "shadow"),
+    ],
+)
+def test_worklist_cites_the_right_holder_of_a_restored_id(
+    monkeypatch: pytest.MonkeyPatch, citing: _CitingRead, field: str, value: str
+) -> None:
+    first = _row(EVIDENCE_CHANGED, 1, total=2)
+    second = {**first, field: value}
+    for row, code in [(first, curator_codes.SOURCE_CHANGED), (second, curator_codes.SOURCE_GONE)]:
+        citing.findings.append(
+            curator_citing.CitingFinding(
+                row["id"],
+                code,
+                "document:kb://example",
+                (row["agent"], row["user_id"], row["session_id"], row["memory_key"]),
+                row["version"] if row is first else None,
+                row["namespace"],
+            )
+        )
+    ch = _ch([first, second]).install(monkeypatch)
+    assert [item.state for item in _run().items] == ["source_changed", "source_gone"]
+    (ranking,) = ch.statements(RANKING)
+    bound = [
+        row for name, part in ranking.params.items() if name.startswith("evidence_") for row in part
+    ]
+    assert any(value in row for row in bound)
 
 
 def test_an_item_carries_its_citing_code_as_state_and_other_kinds_carry_none(
@@ -4960,7 +5038,7 @@ def test_no_citing_fact_leaves_the_kind_out_of_the_statement_with_a_total_of_zer
     assert len(citing.asked) == 4
     for ranking in ch.statements(RANKING):
         assert EVIDENCE_CHANGED not in ranking.sql
-        assert not [name for name in ranking.params if name.startswith("evidence_ids")]
+        assert not [name for name in ranking.params if name.startswith("evidence_rows")]
 
 
 def test_the_citing_read_runs_inside_the_read_barrier_before_the_ranking_statement(
@@ -5801,6 +5879,36 @@ def test_a_listed_decision_names_the_class_its_record_is_read_by(
     assert (item.kind, item.memory_type, item.source_class) == ("proposal", "decision", named)
     assert item.owner == (None if record_class is None else "Ben Lee")
     assert records.calls == [("n", ["k1"])]
+
+
+@pytest.mark.parametrize("sensitivity", ["high", "normal"])
+def test_a_high_decision_that_waits_carries_no_people_and_no_check_flag(
+    monkeypatch: pytest.MonkeyPatch,
+    trust_reads: SimpleNamespace,  # noqa: F811
+    records: SimpleNamespace,  # noqa: F811
+    sensitivity: str,
+) -> None:
+    """A mined decision that waits under a kind, as the ranking statement reads it: its
+    edge flags a word of its outcome, and its active record, which a copy wrote, names
+    who decided, who owns it and when it is due. An item holds no value, and the list
+    writes no audit row. Fails when the handler lists a `high` decision with its people,
+    a check flag or its record's class, or one that is not `high` without them."""
+    _as(monkeypatch, "writer")
+    mined = {"agent": EXTRACTOR_AGENT, "user_id": "-", "session_id": "-"}
+    waiting = _row("proposal", 1, memory_type="decision", source_class="derived", **mined)
+    waiting["sensitivity"] = sensitivity
+    _minute(trust_reads, records, {**waiting, "namespace": "n", "memory_id": _id(1)})
+    _ch([waiting]).install(monkeypatch)
+    (item,) = _run(kinds=["proposal"]).items
+    assert (item.memory_id, item.memory_key, item.memory_type) == (_id(1), "k1", "decision")
+    assert (item.sensitivity, item.origin) == (sensitivity, "meeting")
+    people = (item.decision_maker, item.owner, item.due)
+    if sensitivity == "high":
+        assert (people, item.check_flags, item.source_class) == ((None, None, None), [], "derived")
+    else:
+        assert people == ("Ana Ruiz", "Ben Lee", date(2026, 12, 1))
+        assert [f.text for f in item.check_flags or []] == ["18"]
+        assert item.source_class == "external"
 
 
 @pytest.mark.usefixtures("trust_reads")

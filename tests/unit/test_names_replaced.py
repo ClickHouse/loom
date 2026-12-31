@@ -583,6 +583,34 @@ async def test_a_list_in_use_never_goes_cold(team: Team, clock: Clock) -> None:
         assert _held() == {"redis"}
 
 
+async def test_a_build_reads_as_the_org_s_own_and_not_the_reader_s(
+    team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every reader of the namespace shares its list, so the build's statements carry their
+    own tag, the org's quota key and the org's tenant key, and the reader keeps its own.
+    Fails when the build counts under the `-` tenant key: the builds of every org would
+    then share the slots the tenant reserve leaves one key."""
+    from server.core import ch, tenant_pool
+
+    seen: list[tuple[str, str, str]] = []
+    replaced_rows = team.replaced_rows
+
+    async def noted(org: str, ns: str, *, limit: int) -> list[store.ReplacedRow]:
+        seen.append((ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()))
+        return await replaced_rows(org, ns, limit=limit)
+
+    monkeypatch.setattr(store, "replaced_rows", noted)
+
+    async def read() -> tuple[str, str, str]:
+        ch.set_query_tag("memory.get req-1")
+        ch.set_quota_key("o:alice")
+        assert await _named() == [("REDIS_URL", "Redis")]
+        return ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()
+
+    assert await asyncio.create_task(read()) == ("memory.get req-1", "o:alice", "-")
+    assert seen == [("memory.names_replaced", "o:", "o")]
+
+
 async def test_a_refresh_that_fails_leaves_the_list_as_it_was(
     team: Team, clock: Clock, monkeypatch: pytest.MonkeyPatch, degraded: list
 ) -> None:
@@ -663,6 +691,25 @@ async def test_a_departure_that_was_undone_dates_no_replacement(
     team.supersede(STORE, "decisions/table")
     (mark,) = (await _marks()).marks
     assert mark.changed_at == team.last(STORE)
+
+
+async def test_a_kept_version_deleted_beside_the_shared_one_dates_the_shared_text_s_return(
+    team: Team,
+) -> None:
+    """The decision's shared version names Redis, its holder's newer kept version beside
+    it names Kafka, the holder deletes the kept version, and the shared row then drops
+    Redis. Fails when the shared text's return at the delete is read by the delete's own
+    version, which holds the kept text: Redis then reads as dropped when the kept version
+    replaced it, before a memory written while Redis stood again."""
+    team.held.clear()
+    team.write(STORE, "Sessions live in Redis.", namespace=NS)
+    team.write(STORE, "Sessions live in Kafka.", namespace=SHADOW)
+    gone = team.last(STORE) + timedelta(seconds=30)
+    team.write(STORE, "Sessions live in Kafka.", namespace=SHADOW, tombstoned_at=gone)
+    team.write(NOTE, EXPORT, "semantic")
+    team.write(STORE, "Sessions live in Postgres.", namespace=NS)
+    (mark,) = (await _marks()).marks
+    assert (mark.name, mark.changed_at) == ("REDIS_URL", team.last(STORE))
 
 
 async def test_a_redaction_dates_no_replacement(team: Team) -> None:

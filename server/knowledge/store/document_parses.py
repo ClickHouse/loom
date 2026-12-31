@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, NamedTuple, NotRequired, TypedDict, cast
+from typing import Any, Final, NamedTuple, NotRequired, TypedDict, cast
 
 from server.core import label_scope
 from server.core.key_range import after_key_params, after_key_sql
@@ -21,6 +21,9 @@ from server.knowledge.domain.anchor_rows import version_after
 from server.knowledge.domain.sections import SectionCol
 
 TABLE = "loom.document_parses"
+# The `doc_version` of a tombstone no parse carries on from (`left_behind`): the version of
+# no document, as a document's version is a clock.
+LEFT_BEHIND: Final = 0
 # not a setting: a record per document; one write or outline reads a handful
 _RECORDS_MAX = 1_000
 # The elements of an `md_links` tuple, in column order.
@@ -89,10 +92,12 @@ def current_semi_join(
 ) -> str:
     """`is_current` as a term of a statement over the documents: those of `org`'s
     `namespaces` whose current record also holds `where` (a predicate over the record's
-    columns, its values already in `params`). It binds the org and namespaces it reads, so
-    it needs no parameter of the statement it is nested in. Matching the text's hash keeps
-    a document after a metadata-only write, which moves its version but leaves its hash; a
-    document stored without a hash matches by version."""
+    columns, its values already in `params`). `namespaces` is every name the statement
+    reads documents under, a readable shadow included (`label_scope.read_names`): a
+    labelled document's record is stored under the shadow. It binds the org and namespaces
+    it reads, so it needs no parameter of the statement it is nested in. Matching the
+    text's hash keeps a document after a metadata-only write, which moves its version but
+    leaves its hash; a document stored without a hash matches by version."""
     params["parsed_org"], params["parsed_ns"] = org, list(namespaces)
     records = (
         f"FROM {TABLE} FINAL WHERE org = {{parsed_org:String}}"
@@ -460,15 +465,34 @@ async def repos_of_namespaces(
     limit: int = REPOS_OF_NAMESPACES_MAX,
     ch: _CHClient | None = None,
 ) -> list[str]:
-    """The repositories (ids) the live records of `namespaces` are scoped to, readable or
-    not: the first `limit` by id, so a cut list is the same at every read."""
+    """The repositories (ids) the live records of `namespaces` are scoped to, whether or
+    not the caller reads the repository: the first `limit` by id, so a cut list is the
+    same at every read. A record holds no label column and is stored under the name its
+    document is, a labelled one's under the target's shadow, so the records are read
+    under every name the request's label scope reads (`label_scope.key_sql`) and, for a
+    scope that leaves rows out, only those of the documents its condition admits: no
+    repository, nor the cut, depends on a document the caller cannot read. That read of
+    the documents is bounded by the addresses of the records scoped to a repository."""
     if not namespaces:
         return []
+    scope = await label_scope.scope(org, namespaces)
+    params: dict[str, Any] = {"org": org, "limit": int(limit)}
+    scoped = (
+        f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND {label_scope.key_sql(scope, params)}"
+        " AND tombstoned_at IS NULL AND notEmpty(repo_ids)"
+    )
+    admitted = ""
+    if not scope.plain:
+        admits = label_scope.namespaces_sql(scope, params, prefix="rd")
+        admitted = (
+            " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
+            f" FINAL WHERE org = {{org:String}} AND {admits} AND (namespace, source_uri) IN"
+            f" (SELECT namespace, source_uri {scoped}))"
+        )
     rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT arrayJoin(repo_ids) AS repo_id FROM {TABLE} FINAL"
-        " WHERE org = {org:String} AND namespace IN {ns:Array(String)}"
-        " AND tombstoned_at IS NULL ORDER BY repo_id LIMIT {limit:UInt32}",
-        {"org": org, "ns": list(namespaces), "limit": int(limit)},
+        f"SELECT DISTINCT arrayJoin(repo_ids) AS repo_id {scoped}{admitted}"
+        " ORDER BY repo_id LIMIT {limit:UInt32}",
+        params,
     )
     return [str(r["repo_id"]) for r in rows if r["repo_id"]]
 
@@ -478,6 +502,46 @@ def tombstone(row: ParseRow, at: datetime, *, actor: str) -> ParseRow:
     write parses again."""
     version = version_after(row["version"], at)
     return cast(ParseRow, {**row, "actor": actor, "tombstoned_at": at, "version": version})
+
+
+def left_behind(row: ParseRow, at: datetime, *, actor: str) -> ParseRow:
+    """A tombstone version of `row`, written by `actor`, that no later parse at its
+    address carries on from (`carried_on`): the record of a deleted document a writer
+    who is not served it writes over. Its `doc_version` is `LEFT_BEHIND`; a write whose
+    row is known not to have landed puts the version back (`carried_again`). A
+    tombstone keeps its instant, by which a restore of that document within the revive
+    window finds what its delete tombstoned and sets the version again
+    (`anchoring.revive`). Past that window, or when the revive fails, the record stays
+    as it is: the restored document's next parse and its owner's next write over the
+    deleted document both read it as none and key every section anew."""
+    return cast(
+        ParseRow,
+        {
+            **row,
+            "actor": actor,
+            "tombstoned_at": row["tombstoned_at"] or at,
+            "doc_version": LEFT_BEHIND,
+            "version": version_after(row["version"], at),
+        },
+    )
+
+
+def carried_again(left: ParseRow, doc_version: int, *, at: datetime) -> ParseRow:
+    """`left`, a record `left_behind` wrote, as one a parse at its address carries on from
+    again: `doc_version`, the version of its document it held, back, a version above
+    `left`'s. It stays the tombstone `left` is, at its instant: the end of a deleted
+    document stores `left` only once the delete's effects it writes are in
+    (`document_effects.end_left_behind`), so the record agrees with them."""
+    return cast(
+        ParseRow,
+        {**left, "doc_version": doc_version, "version": version_after(left["version"], at)},
+    )
+
+
+def carried_on(rec: ParseRow) -> bool:
+    """Whether a parse at `rec`'s address reads `rec` as its previous record: every
+    record but a tombstone `left_behind` wrote."""
+    return rec["tombstoned_at"] is None or rec["doc_version"] != LEFT_BEHIND
 
 
 async def insert(rows: Sequence[ParseRow], *, ch: _CHClient | None = None) -> None:

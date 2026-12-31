@@ -85,6 +85,8 @@ class Space:
                 f"/v1/{op}",
                 json={"org": self.org, "namespace": namespace or self.ns, **body},
                 headers={"Authorization": f"Bearer {token or self.writer}"},
+                # Erasure can wait out a publisher's lease before removing history.
+                timeout=300 if op == "erasure.request" else self.http.timeout,
             )
         )
 
@@ -104,6 +106,10 @@ class Space:
 
     async def add(self, content: str, uri: str = "", **kw: str) -> str:
         uri = uri or f"handbook/{uuid.uuid4().hex[:8]}.md"
+        # Setting up an unrelated document must not add that namespace to the
+        # proposing bot's reads.
+        if (ns := kw.get("namespace")) and ns != self.ns and "token" not in kw:
+            kw["token"] = self.person("librarian", [ns], role="writer")
         await self.ok("knowledge.add", {"source_uri": uri, "content": content, "title": "T"}, **kw)
         return uri
 
@@ -206,7 +212,7 @@ class Space:
             "SELECT count() FROM system.query_log WHERE type = 'QueryFinish'"
             " AND startsWith(log_comment, {op:String}) AND position(query, {org:String}) > 0"
             " AND position(query, 'loom.documents') > 0"
-            " AND (position(query, 'content.size AS text_bytes') > 0"
+            " AND (position(query, 'content.size AS content_bytes') > 0"
             " OR position(query, 'source_uri, doc_id, title') > 0)",
             parameters={"op": f"{op} ", "org": self.org},
         ).result_rows
@@ -281,6 +287,9 @@ async def test_the_counts_are_checked_under_the_reviewers_token(space: Space) ->
     verdict, the document's address, or an answer that tells a document that is there
     from one that is not."""
     nonce, vault = _nonce(), f"vault-{uuid.uuid4().hex[:8]}"
+    # A person writes their own proposal. A bot that read the vault would need to
+    # keep its draft apart from the namespace's review queue.
+    space.writer = space.person("author", [space.ns, vault], role="writer")
     kept = await space.add(_handbook(nonce), uri=f"vault/{nonce}-kept.md", namespace=vault)
     gone = await space.add(_handbook(nonce), uri=f"vault/{nonce}-gone.md", namespace=vault)
     quote = f"accepted within thirty days of delivery by {nonce}"
@@ -455,7 +464,13 @@ async def test_a_page_under_count_only_or_without_citations_makes_no_check_call(
 ) -> None:
     """Fails when a listing that serves no citation reads a document: a count, or a
     page whose proposals cite nothing."""
-    plain = {"agent": "cite-bot", "memory_key": "plain", "value": _value(), "proposed": True}
+    plain = {
+        "agent": "cite-bot",
+        "memory_key": "plain",
+        "value": _value(),
+        "proposed": True,
+        "labels": [],
+    }
     await space.ok("memory.set", plain)
     await space.published("plain")
     assert (await space.listed())["plain"]["citation_check"] is None
@@ -585,7 +600,6 @@ async def test_erasing_the_namespace_leaves_no_reference(space: Space) -> None:
     await space.propose(
         "window", [_cite(uri, f"accepted within thirty days of delivery by {nonce}")]
     )
-    await space.published("window")
 
     def holding() -> dict[str, int]:
         """Rows of the org that name the cited document: the live rows of
@@ -603,6 +617,14 @@ async def test_erasing_the_namespace_leaves_no_reference(space: Space) -> None:
             found[table.split()[0]] = int(rows[0][0])
         return found
 
+    await space.published("window")
+
+    # A Postgres write can reach the live table before its history view.
+    async def published() -> bool:
+        return holding() == {"memory": 1, "memory_versions": 1}
+
+    if space.postgres:
+        await eventually(published, description="the proposal and its history to reach ClickHouse")
     assert holding() == {"memory": 1, "memory_versions": 1}
     admin = space.mint(org=space.org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
     request = {"scope_type": "namespace", "scope_value": space.ns, "requester": "sa:ops"}

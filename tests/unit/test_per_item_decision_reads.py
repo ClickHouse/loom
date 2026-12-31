@@ -235,9 +235,7 @@ async def test_an_ids_holders_are_read_once_a_request(monkeypatch: pytest.Monkey
     memory_id = "00000000-0000-0000-0000-00000000000a"
     reads: list[str] = []
 
-    async def namespaces_of_id(
-        org: str, mid: str, *, strong: bool, own_actor: str = ""
-    ) -> list[str]:
+    async def namespaces_of_id(org: str, mid: str, *, strong: bool, **_: Any) -> list[str]:
         reads.append(mid)
         return [MIRROR]
 
@@ -1378,7 +1376,8 @@ def _histories(
         return decision_history.NO_HISTORY
 
     async def guard(org: str, namespace: str, memory_key: str, *_: Any) -> HistoryGuard:
-        withheld = {("a", "-", "-", memory_key)} if hidden and namespace == COLLECTION else set()
+        key = (namespace, ("a", "-", "-", memory_key))
+        withheld = {key} if hidden and namespace == COLLECTION else set()
         return HistoryGuard(memory_key, frozenset(withheld), {}, frozenset())
 
     async def audit(
@@ -1778,6 +1777,7 @@ async def test_a_per_item_decision_end_is_shown_at_its_collections_address(
         shown=COLLECTION,
         shown_address=decision_address(COLLECTION, KEY),
         access="per_item",
+        item=f"item-{KEY}",
     )
     end = got[version]
     assert end is not None and end.shown_address == decision_address(COLLECTION, KEY, "r1")
@@ -1786,6 +1786,47 @@ async def test_a_per_item_decision_end_is_shown_at_its_collections_address(
     assert got == {refused: None} and read == []
     _mirror_of(monkeypatch, "acl-ffffffffffffffffffffffff")
     got = await decision_ends.resolve(ORG, [COLLECTION], [stored], mirrors=homes)
+    assert got == {stored: None}
+
+
+async def test_a_per_item_decision_end_carries_its_governing_item(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through the real `admit`. Fails when a link end of a per-item decision the caller is
+    admitted to, which a links answer serves under the collection's name alone
+    (`item_links_read._decision_end`), does not carry the item it governs from: the
+    answer that serves it notes that item as read (`item_links_read.ServedRow.copy`), or a
+    write drawn from the answer would reach people that item's list does not admit. A
+    refused one resolves nothing."""
+    from server.core import request_work
+    from server.knowledge.app import source_documents
+    from server.knowledge.domain.addresses import decision_address
+    from server.memory.app import decision_ends
+    from server.memory.app.decision_ends import DecisionEnd
+
+    async def of_namespace(org: str, namespace: str, refs: Any) -> dict[str, DecisionEnd]:
+        return {a: DecisionEnd(MIRROR, "Use the column store", "derived") for a in refs}
+
+    monkeypatch.setattr(decision_ends, "_of_namespace", of_namespace)
+    monkeypatch.setattr(decision_ends, "request_narrowed", lambda: False)
+    _mirror_of(monkeypatch)
+    seen = _checked_plan(monkeypatch)
+    per_item_scope.bind(DASHBOARD)
+    stored = decision_address(MIRROR, KEY)
+    homes = {MIRROR: COLLECTION}
+    with request_work.bind(request_work.RequestWork()):
+        got = await decision_ends.resolve(ORG, [COLLECTION], [stored], mirrors=homes)
+    end = got[stored]
+    assert end is not None and end.access == decision_mirror.PER_ITEM
+    assert end.item == ITEM
+
+    async def refused(plan: Any, collection: str, copies: Any) -> list[Any]:
+        seen.checked.append(plan)
+        return []
+
+    monkeypatch.setattr(source_documents, "admitted_copies", refused)
+    with request_work.bind(request_work.RequestWork()):
+        got = await decision_ends.resolve(ORG, [COLLECTION], [stored], mirrors=homes)
     assert got == {stored: None}
 
 

@@ -18,6 +18,7 @@ from server.memory.domain.search_types import Looked
 
 if TYPE_CHECKING:
     from server.embedding import Embedder
+    from server.llm.embedding_route import Reads
     from server.memory.app.search.budget import SearchBudget
     from server.memory.app.search.type_check import TypeScope
     from server.memory.domain.query_intent import QueryIntent
@@ -75,6 +76,8 @@ class SearchContext:
     pool_top_k: int
     endpoint: str
     prompt_template: str
+    # The namespaces the search reads with its query's vectors (`scope.query_reads`).
+    reads: Reads
 
     namespace_order: NamespaceOrder = "directory"
     # Under the Postgres authority, each namespace's search overlay (`overlay.admit`).
@@ -89,6 +92,9 @@ class SearchContext:
     # Under `entity_type`: where the type resolved and the entity names each namespace's
     # legs bind (`type_check.settle`); None without one.
     type_scope: TypeScope | None = None
+    # Whether the vector legs are noted for the answer's coverage and the ledger row
+    # (`SearchQuery.reports_vector_leg`): those of a section of its own are not.
+    reports_vector_legs: bool = True
     # --- graph-mode expansion maps (built once, then read) ---
     graph_expanded_by_ns: dict[str, list[str]] = field(default_factory=dict)
     # neighbour -> [seed, ..., neighbour] per namespace; filled by fetch_graph_neighbors

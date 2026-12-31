@@ -50,8 +50,15 @@ class NotAppliedVectorsTest < LoomTest
 
     known!(raises, RAISES_KEYS, "raises of #{name}")
     assert_equal raises.fetch("fields"), missing, name
-    error = Loom::NotAppliedError.new(vector.fetch("op"), missing, !vector.fetch("read_only"), status: 200,
-                                                                                               request_id: "rid-1")
+    error = if vector.fetch("applied").nil?
+              assert_raises(Loom::NotAppliedError) do
+                Loom::NotApplied.check!(vector.fetch("op"), vector.fetch("payload"), vector.fetch("answer"),
+                                        headers: vector.fetch("headers"), request_id: "rid-1")
+              end
+            else
+              Loom::NotAppliedError.new(vector.fetch("op"), missing, !vector.fetch("read_only"), status: 200,
+                                                                                              request_id: "rid-1")
+            end
     assert_equal [raises.fetch("stored"), "dependency", !raises["stored"], "NOT_APPLIED"],
                  [error.stored, error.category, error.retryable, error.code], name
     assert_equal raises["message"], error.message, name if raises.key?("message")

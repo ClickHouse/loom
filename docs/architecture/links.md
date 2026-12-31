@@ -1034,9 +1034,11 @@ source row carries (`sources.ROW_KINDS`, the worker kind `mcp` among them) is ne
 kind, so a filter of those kinds alone reads no profile. The org's profile rows that
 declare a key kind are read in one statement and kept 60 s per org
 (`key_outputs.declared_key_kinds`), and only the readable sources' are answered; an
-apply drops this replica's entry of the org. A key kind declared only where the caller
-cannot read selects nothing, as an unknown kind does, so no answer tells it exists, and
-a key kind with no term in the query is refused (`key_kind_needs_query`).
+apply drops this replica's entry of the org. The read is private work of the request
+that finds no entry kept, so it counts in none of that request's `Server-Timing` or
+ledger figures. A key kind declared only where the caller cannot read selects nothing, as
+an unknown kind does, so no answer tells it exists, and a key kind with no term in the
+query is refused (`key_kind_needs_query`).
 
 **Derivation.** A derive reads the profiles of its wave's sources once (`for_sources`,
 one statement per namespace, plus one for the registered ids of the names that hold rows,
@@ -1337,7 +1339,9 @@ profile row's version, which the profile read holds, is when the source's profil
 last applied, what a worklist entry waits since. The index is kept 30 s per replica from
 the start of its read. Once it is 15 s old, the next links read starts its next read
 behind it and takes the held one, so a links read waits on the read only when no index
-of the org was read within its life. The reads that miss an org's entry at once share
+of the org was read within its life. That read covers every active source of the org, so
+it is private work of the links read that makes it: it counts in none of that read's
+`Server-Timing` or ledger figures. The reads that miss an org's entry at once share
 one read. A label starts a read of the org's index on the labelling replica behind
 its links reads, which take the held index until that read replaces it: the label counts
 are read on every replica's writes, so the read holds the label, and no other org's
@@ -1420,13 +1424,37 @@ as it answers, and never more than one batch past what its count takes, so a cal
 what it answers, and samples the caller cannot read, which another admin may label, cost
 it at most that batch. An answer that serves a span records a read receipt for the owner,
 and it retains the proof of each mirrored copy its samples rest on, their owners and ends,
-so access to one that ends before the answer is sent refuses it. Only the samples
+so access to one that ends before the answer is sent refuses it, and notes each end's row
+on the run's record of its reads (`item_links_read.note_served`). Only the samples
 answered are built, so neither a receipt nor a proof names an owner the answer leaves
 out. An owner is checked on the head a links read reads, with the label columns its
 check reads (`item_links_read.head_rows`, `visible`).
 The reads of `link_audit_labels` read every replica's writes, so a call sees the samples
 and labels an earlier one wrote, and so does the liveness check of the found links, as the
 write path reads them; the draw's arms and its reads of the items do not wait on them.
+
+A call's walk, from its read of the version's samples to the draw's last round, reads
+samples and links whose owner or end the caller may not read before its checks drop them,
+and where those fall decides how many batches and rounds it reads. So the walk runs as
+private work (`link_audits._picked`, through `item_links_read.uncounted`), as a links
+read's pages do ([the end read](#the-end-read)), and so do `label`'s read and check of
+the sample it names and every call's read of the label counts, which reads every stored
+sample of the version. Their statements, the samples the walk stores included, count in no
+`ch` or `pg` part of `Server-Timing` and in none of the ledger row's statement figures, and
+carry no request id in `log_comment`, so `cost.summary`'s compute CPU leaves them out. The
+request's time, and with it the `app` and `handler` durations of `Server-Timing`, still
+includes them. Reads that no sample decides stay counted, such as those of the source, its
+profile, the caller's link scope and the field classes where the answered ends are stored,
+so no `ch` or `pg` part of a call's `Server-Timing` and none of its ledger row's statement
+figures move whether or not a sample or link the caller may not read lies on its walk.
+`label` takes the caller's link scope whether or not the sample is stored, so a stored
+sample the caller may not read leaves those figures as a missing one does. A check inside that could not verify still marks the answer the
+server's, and what the checks note, a platform grant's `namespace.platform_access` audit
+row, a check a repeat of the call must pass or the audience's cut, reaches the request only
+for a row they keep (`link_targets.readable_rows`), and nothing for the decisions and
+records they resolve (`item_links_read._unnoted`). The counts an answer carries are the
+version's, whoever reads them: `correct`, `incorrect`, `labels` and `unlabelled` count
+every sample of the version, those the caller may not read included.
 
 **Worklist and counts.** The `extractor_audit_due` worklist kind lists, for a namespace
 admin, each current version of the namespace's sources that serves leads, with the labels
@@ -1479,8 +1507,13 @@ alone), the fan-out cut at `knowledge_search_max_namespaces`, whose remainder th
 counts in `namespaces_unread_count`, and the namespaces of the items a read of several
 names, each authorized already. To these it adds the mirrors of the sources the caller
 is admitted to (`source_access.prepare`) and its label scope (`label_scope.scope`). A
-link row is read only when its owner namespace is one of them. `prepare` binds no mirror
-when the request's per-item scope serves no item (`include_per_item` `false` or `"own"`,
+derived shadow handed to the scope, as a search hit or a served record names the shadow
+that stores a labelled item until the reply presents its target, is read as that target,
+so the label scope judges each of the shadow's rows. The label scope adds each derived
+shadow it may admit a row of: one with a label set the reader may read, and a capped one,
+whose rows the entries they carry are judged by (`_label_shadows`). A link row is read
+only when its owner namespace is one of them. `prepare` binds no mirror when the
+request's per-item scope serves no item (`include_per_item` `false` or `"own"`,
 [which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content))
 or the request names an audience that narrows it
 ([reading for an audience](sharing.md#reading-for-an-audience)), so such a read reads no
@@ -1527,10 +1560,63 @@ statement sent them in, so a link asserted by more owners than a page holds stil
 advances. A link is whole once every key that has not
 ended has read past its `(relation, direction, other_key)`; a page carries a link that
 is not whole into the next, and a link's rows are checked only once it is whole, every
-row of it at hand. A read stops when it holds more than `want` whole links, and keeps
-the first `want + 1` of them in key order, or when its keys end. Since each link is
-checked with all its rows and its other end is resolved from them alone, which links a
-read serves does not move with the size of its pages.
+row of it at hand. A read stops when it holds more than `want` whole links, or when its
+keys end. One that holds more is bounded and keeps the first `want + 1` in key order,
+each joined of the address forms up to the last of them alone, as is what each other end
+names: how far past that link its last page reached follows the rows the checks dropped.
+Since each link is checked with all its rows and its other end is resolved from them
+alone, which links a read serves does not move with the size of its pages. A bounded read
+keeps `want + 1` links whether or not more follow: before the decision chain sets `cut`
+or a derived rule warns of its node budget, it reads past its bounded reads in one
+`node_links` call for each batch of nodes that share no key (`disjoint`), which starts
+each node at the last link its read kept, for a link that is no form of a kept link
+(`holds_more`), and notes the rows of the links that read found.
+
+How many pages a read sends, and the rows and bytes each statement reads, follow the rows
+the checks drop, whether or not the scope binds a mirror: a link toward an item the reader
+may not read takes a place in a page, so the read sends one more. The read of the items a
+read starts from (`seed_refs`) reads a hidden item's head, and the reader's reach of its
+namespace, before the check refuses it. The read that places a search's hits (`_placed`)
+does the same for the document a hit's namespace stores at its address. So does the read
+of the keys of an address no check admitted an item at (`address_keys`), the issue a
+closure or a bisect reads the links at, for the item stored there. That item's aliases key
+the read only when the reader may read it live; an item it may not read, a deleted one or
+none adds no key, so no readable link toward such an item's alias counts as a link to the
+issue. So inside an HTTP request each `node_links` call and the head reads and checks of
+`seed_refs`, `_placed` and `address_keys` run as private work
+(`item_links_read.uncounted`, through `ch.uncounted_in_request`). Their statements count
+in no `ch` or `pg` part of `Server-Timing` and in none of the ledger row's statement
+figures, and they carry no request id in `log_comment` (`ch.op_named`), so
+`cost.summary`'s compute CPU leaves them out. These reads read and fill copies of the
+request's memos and of those bound to its principal (`request_work.memos_apart`,
+`context.request_memos_apart`), so no later read of the request skips a statement for a
+fact they learned, such as the label scope of a namespace that a dropped row's decision
+end made them build. The links reads of a request share one set of those copies, since
+none of them counts: a label scope one builds serves the next. Their label scopes start
+empty, and their gate checks and item loads start from copies of what the request judged
+(`GateChecks.seeded`, `ItemMemo.seeded`), to which each links read adds what the request
+judged since the last (`GateChecks.take_answered`, `ItemMemo.take_newer`), never the other
+way: a scope they build again for a dropped row's decision end loads and checks no item
+set the request's own scopes judged before them or between them, so no check that fails
+only then marks the request, notes it degraded or leaves its per-item entry with no count,
+and no set is charged twice to the bound of item rows. A scope whose plan binds a mirror
+marks the request as one that read a mirror when it is prepared (`source_access.prepare`),
+before any of its reads runs, so no row its checks drop changes the mark. The rest of the
+request stays counted: a `code.search` whose history route reads the links that close an
+issue counts its ledger and index reads, and a read of the aliases of an item the reader
+was served counts as its caller's work. A check inside that could not verify still marks
+the answer the server's, whether the read answers or raises
+(`fail_closed.noting_unverified_private`), the records it logs are logged once it ends,
+the metrics it records are dropped, and no span of it is recorded. Inside private work,
+and in a worker's pass that binds a work bag, their statements count as the work around
+them does, and they share that work's request memos; the memos bound to the principal stay
+apart.
+
+The end read has no bound of pages or time: a bound that the dropped rows could reach would
+make the answer depend on them. So the pages one request sends, and with them its time and
+its statements in `system.query_log`, grow with the rows its checks drop at a popular
+address, and neither the ledger row nor `cost.summary` charges the request for them. Only
+a search's link expansion runs within the op's budget.
 
 ### Resolution and visibility
 
@@ -1548,8 +1634,12 @@ it resolves on the next read, with no job:
 - the candidates are where the alias names the item, then each stored form of the
   address in the namespace of each item asserting that link that the reader may read,
   by namespace and address, then in the seed's; in a mirror each form is read as the
-  copy of each admitted source. An item the reader cannot read never decides where an
-  end is found, so it never makes a readable link appear;
+  copy of each admitted source. Each namespace is read as `knowledge.get` of an address
+  there reads it: a shadow's target, then that target's derived shadow where the
+  reader's label scope reads one (`_homes`), so a link a labelled document asserts finds
+  the documents of the namespace it is shown in, and a link toward a labelled document's
+  address finds it. An item the reader cannot read never decides where an end is found,
+  so it never makes a readable link appear;
 - one head read per namespace answers the candidates, the aliases' owners and the new
   link owners together; the first live head the reader may read wins, else a deleted one
   (`gone`), else the row is dropped, as one that names nothing. A move names the end's
@@ -1576,21 +1666,40 @@ keys and a namespace's head addresses are cut to what one form field carries
 (`ch_params.chunks`). The statements of each kind run four at once. The owner
 namespaces are bound whole.
 
-A head is readable when the caller reaches its namespace and the address is not a copy
-withheld from reads (`link_targets.readable`) and its label scope admits the row
-(`label_scope.admits`); a mirrored copy needs its access list to admit the caller now
+A head is readable when its label scope admits the row (`label_scope.admits`), the caller
+reaches its namespace and the address is not a copy withheld from reads
+(`link_targets.readable_rows`). The reach is asked only for the rows the label scope
+admits: a row it drops runs no gate check and no read of its namespace's withheld copies.
+Each namespace's check keeps what it notes until those copies are read, which happens in
+each namespace the check admitted and in each the request's audience cut. Only a
+namespace with a row that read keeps gets the notes back: the check the stored answer of
+an idempotent call records, a platform grant's `namespace.platform_access` audit row and
+the audience's cut, which marks the reply's coverage. So a row that is dropped or
+withheld leaves none of them. A check that could not be verified reads no withheld copy
+and gets nothing back, unless it noted an audience cut, which is noted again only for a
+kept row; where the gate marks the answer the server's for it, the mark stays: a check
+that cannot decide fails closed. A read that checks addresses a caller or a stored link
+names, rather than rows it found, takes `link_targets.readable`, where every check notes
+what it admits, so an address that holds nothing and one that holds a withheld document
+leave the same notes. A labelled document's row is reached through its target, since the
+gate refuses every caller a derived shadow, and the label scope alone judges its label
+set: a link that ends at a document of a set the reader lacks resolves to nothing for
+that reader, as one that names nothing, and a link such a document asserts is dropped
+with its owner. A row of a capped shadow, or of a shadow past `SHADOW_IDS_BOUND_MAX`
+label sets, is judged by the entries its `input_namespaces` hold, which every head read
+selects (`_HEAD_COLUMNS`). A mirrored copy needs its access list to admit the caller now
 (`ReadPlan.check`), which admits nothing when the plan could not be read, and a deleted
 copy is never read. A mirrored copy the caller did not name is readable, as the other end
 of a link or as the item that asserts a link or an alias, only where search and listing
-also show it to the caller (`ReadPlan.discoverable`,
-[who discovers a copy](access-lists.md#who-discovers-a-copy)); the item a read starts from
-is found by its address, by the read check alone. A row is kept only when its owner is
-live and readable and its other end resolved, and only then is it joined into a link and
-counted: `degree`, a cut's `remaining` and every cursor count readable links alone. A
-decision address resolves to no head and its owner has none, so a lineage row is dropped
-and counted nowhere. A node shows the namespace a reader reads an item in, a mirrored
-copy's registration rather than its mirror, and never a copy's suffix, and the kind of
-source that wrote it, read once for the seed and the nodes an answer serves.
+also show it to the caller ([who discovers a copy](access-lists.md#who-discovers-a-copy),
+`ReadPlan.discoverable`); the item a read starts from is found by its address, by the
+read check alone. A row is kept only when its owner is live and readable and its other
+end resolved, and only then is it joined into a link and counted: `degree`, a cut's
+`remaining` and every cursor count readable links alone. A decision address resolves to
+no head and its owner has none, so a lineage row is dropped and counted nowhere. A node
+shows the namespace a reader reads an item in, a mirrored copy's registration rather than
+its mirror, and never a copy's suffix, and the kind of source that wrote it, read once
+for the seed and the nodes an answer serves.
 
 A mirrored copy an answer serves, as a node, as the copy whose alias named a node, or
 as the item asserting a served link, keeps the admission its check returned. A link
@@ -1599,6 +1708,48 @@ that serves a copy's links without the link that reached the copy still holds it
 proof. The answer retains their proof (`source_publication`), which checks each copy
 again before the answer is sent, so access that ends between the read and the answer
 refuses it, as for every other read that serves a copy.
+
+An answer also notes each row it serves on the run's record of its reads
+([labels](labels.md#recording-the-labelled-rows-a-run-read)), with the label columns
+its head read selected (`ServedRow`, `note_served`): each item read that its op did not
+note itself, and for each link it serves, the row of the node that lists it, of its
+other end and of each item asserting it, whose row stored its attributes
+(`served_rows`). A labelled row adds its label set, every row its removals, and a
+mirrored copy is noted as an item read. A finding's record and a decision are noted by
+their namespace with no label columns, which records what any row of it could carry. So
+a write drawn from a links answer carries the label of each labelled document the
+answer served. `knowledge.get` notes the rows of the links its fitted graph keeps
+(`LinkWalk.note`), and a search with `expand` those of each hit's served links. A node's
+degree, the remainder of its cut and its state count links the answer need not serve,
+which tell what links exist, so for each node a graph lists with them it notes the rows
+of every link the node's read gathered (`counted_rows`). A page that replays the walk
+notes the same for each node it reads and does not list, whose hub flag and cut decide
+what the next hop serves, and an expansion its limit cuts those of every link its hit's
+read gathered. A read that keeps each other end as stored
+notes the rows of the items asserting a link whose end it serves (`asserting_rows`): the
+code plane's closure, each link that adds a change
+or issue to it ([closure](#closure-in-the-code-plane)), and the bisect's causes, each
+link that names a cause it keeps ([cause ranking](#authority-in-cause-ranking)). A
+decision chain notes each item asserting a link it keeps that is no decision
+([lineage links](decision-lineage.md#lineage-links)). A per-item decision's row carries
+the item it governs from (`_decision_row`), so an answer that serves it, as an end or as
+the item asserting a link, and a chain that places or counts it, note that item as read.
+
+The reads that resolve the finding records and decisions at the ends and owners of a
+page's rows run before the owner check, so they also resolve the ends of rows it then
+drops. What they note for an answer stays off the request (`_unnoted`): no row or item
+served, no shadow their label scopes let in, no per-item row those scopes leave out, no
+platform grant that admitted a check and no check a repeat of the call must pass. Each
+namespace a record or a decision resolves in is one of the links read's scope, whose plan
+and label scope noted those when the scope was taken, before any row was read, and the
+mirror a per-item decision is stored in has no shadow a label scope reads. What still
+reaches the request, as from a step an audit page decides its rows in
+(`audit_pages.decided`): a check they could not verify marks the answer the server's, a
+count that failed marks the per-item entry, and a read that failed names its `degraded`
+entry and logs a line. So, unless a read or check of theirs fails, the run's record of the
+reads, the stored answer of an idempotent call, the `include_per_item` count and the
+`namespace.platform_access` audit rows are the same whether or not a row the reader may
+not read names a decision.
 
 A finding's address, `record:<namespace>/<schema>/<key>`, resolves to its record rather
 than a document head, as an owner and as an other end (`findings.resolve_records`): one
@@ -1777,11 +1928,13 @@ under `linked` once the answer is ranked, trimmed and cut
 coverage leg `links_expand`; `item_links_read.expand` reads the links.
 
 - **Where each hit is stored.** A `knowledge.search` hit of a mirrored copy knows the
-  copy's mirror and suffixed address. Any other hit shows only its namespace and
-  address, and its item is the first of the namespace's own document, its readable
-  shadow's and each admitted source's copy that has a live head the reader may read,
-  the order `knowledge.get` of that address reads them in. The first of those of every
-  hit is read first, in one head read per namespace, and the rest only of a hit it
+  copy's mirror and suffixed address. A hit of a labelled document names the derived
+  shadow that stores it until the reply presents its target, so it is placed at that
+  document and shown, its relations resolved, in the target. Any other hit shows only its
+  namespace and address, and its item is the first of the namespace's own document, its
+  readable shadow's and each admitted source's copy that has a live head the reader may
+  read, the order `knowledge.get` of that address reads them in. The first of those of
+  every hit is read first, in one head read per namespace, and the rest only of a hit it
   leaves unplaced, so a hit whose own document the reader may read reads no mirror. A
   known copy is checked as well, so every seed is an item the reader may read, whatever
   the search served at its address. A hit stored nowhere carries nothing.
@@ -1896,8 +2049,15 @@ holds its path and facet, registered with `namespace.register_ontology` and `der
   item, and an item with more is a hub no path continues through, so raising the setting
   also lets rules pass busier items. A step from more items than a links read starts
   from, `knowledge_links_traverse_max_seeds`, stops the walk. Each item a rule reaches
-  costs one node of the budget, however many paths reach it. Rules run four at a time;
-  each wave splits what is left evenly and takes back what its rules did not use.
+  costs one node of the budget, however many paths reach it. The budget stops the walk
+  (`nodes`) when an item finds no place left, or when the item read, which keeps one link
+  more than the budget left, holds a link past those it kept. Rules run four at a time;
+  each wave splits what is left evenly and takes back what its rules did not use. A rule
+  that warns of a bound or a hub notes the rows of every link its reads gathered, as
+  those tell that links the answer does not serve exist, and so does each rule of a wave
+  another follows, whose share counts the items that rule charged. The budget the links
+  read left counts every node it served, so when a rule runs the answer notes the rows of
+  every link the walk served, those a reply budget leaves out included.
 - **The answer.** Each item where a path ends is an edge from the item read under the
   rule's name, with `derived: true`, `basis: inferred`, `hop` the length of the path,
   `via` the addresses it passed and `authority` `lead` when a link on the path is a
@@ -1908,14 +2068,16 @@ holds its path and facet, registered with `namespace.register_ontology` and `der
   nodes at the first hop they are reached, their kinds read in one read per rule. The
   derived links join the graph whole (`LinkWalk.derived`): a graph the reply budget cuts
   leaves out stored links, and the answer retains the proof of each mirrored copy a path
-  rests on, as it does for the links it serves.
+  rests on and notes each row a path draws on, as it does for the links it serves.
 - **Warnings.** `graph.derived_warnings` says why a rule answered fewer links:
-  `relation_retired` (a relation of its path is no longer an accepted stored relation,
-  and nothing is read), `nodes`, `seeds`, `hub`, `rules_capped`, `rule_unreadable` (a
-  stored form this build cannot read, which `namespace.list_ontology` lists as a rule
-  with an empty path) and `rule_too_long` (a path longer than
-  `knowledge_derived_rule_max_path` allows now, stored before the limit was lowered;
-  `namespace.list_ontology` still lists it whole, with the limit in `derived_max_path`).
+  `relation_retired` (a relation of its path is no longer an accepted stored relation:
+  the rule is left out before any rule runs, so it reads nothing, takes no share of the
+  node budget and notes no row; `links_derived.rules_for`), `nodes`, `seeds`, `hub`,
+  `rules_capped`, `rule_unreadable` (a stored form this build cannot read, which
+  `namespace.list_ontology` lists as a rule with an empty path) and `rule_too_long` (a
+  path longer than `knowledge_derived_rule_max_path` allows now, stored before the limit
+  was lowered; `namespace.list_ontology` still lists it whole, with the limit in
+  `derived_max_path`).
   `nodes` and `seeds` also set `truncated`, and count the walk as `cut` in
   `loom.links.derived_evaluations`; a `hub` alone does neither.
 - **Under a rule's name.** A links read skips the rows stored under the rule names of
@@ -1947,7 +2109,8 @@ the documents the filter keeps. Both read links as a links read does, under the 
 scope and the one authority rule, through `node_links`; a filter sent and not compiled
 keeps no document.
 
-- `linked_to` seeds `node_links` with the item at its address in its namespace
+- `linked_to` seeds `node_links` with the item at its address in its namespace, its
+  readable shadow's or a copy, as `knowledge.get` of the address reads them
   (`seed_refs`), or, at a board's address (`github_boards.board_at`), with the board
   (`board_seed`), and `want` `knowledge_links_traverse_max_nodes`; a degree past it
   refuses. A board is no item: its seed is keyed by its address alone, owns no alias
@@ -1973,17 +2136,30 @@ keeps no document.
   links `not_linked` counts do not depend on it.
 - `not_linked` reads all its candidates first, in two reads, each a page of 1,000 at a
   time in key order (`witness_candidates`). The first reads the live documents of the
-  namespaces searched, under the label scope, the withhold bound of unverified copies
-  (`copy_freshness.withheld`) and the filters a document row answers as its chunks do. A
-  copy whose stamps could not be read stays a candidate, since a leg that reads them
-  later may serve it. The source filter's homes (`documents.source_homes_term`, the legs'
+  namespaces searched, under the label scope, the withhold (`copy_freshness.withheld`,
+  as `Withheld.ahead_of_legs` keeps it) and the filters a document row answers as its
+  chunks do. The withhold leaves out the copies of a source past the bound or withheld
+  for an acknowledgement, and what a native withhold leaves out: the documents of a
+  native source withheld, past its deletion clock or an acknowledgement deadline, and,
+  where the withhold cards could not be read, every document with a `source:` tag. So no
+  bound counts a document no leg serves, and no check reads it; while a native withhold
+  applies, the statement carries its held addresses' term and runs with the decision
+  settings. A withhold that lifts between this read and a leg's lets that leg serve a
+  document the filter did not check, one the reader may read by then. A copy whose
+  stamps could not be read stays a candidate, since a leg that reads them later may
+  serve it, and a counted search names such a copy as unverified. Its rows, and how many
+  pages they take, thus follow copies the reader cannot read now, so the read's
+  statements count in no part of the request's work (`item_links_read.uncounted`), as a
+  links read's do. The source filter's homes (`documents.source_homes_term`, the legs'
   term), the tag filter and the URI prefixes are exact; a date bound passes a document
   dated by its write time, and one of the kinds an unset `date` compares by creation
   whose creation time passes, and a creation bound passes one that records no creation
-  time, so the candidates are never fewer than the legs read. A candidate past twenty
-  pages, read by a page of one, refuses before any mirror or link is read. The second
-  reads the mirrors holding copies of sources registered there, under the same scope,
-  bound and filters and the two terms a mirror's discovery statements take: the
+  time, so, but for that window, the candidates are never fewer than the legs read. A
+  candidate past twenty pages, read by a page of one, refuses before any mirror or link
+  is read. The second reads the mirrors holding copies of sources registered there,
+  under the same label scope and filters, the withhold of the mirrors, which a reserved
+  name answers with no statement and nothing left out, and the two terms a mirror's
+  discovery statements take: the
   `source-id:` tags of the sources the reader's plan binds and the source filter keeps,
   and, outside the Postgres authority, the stored keys that may admit the reader
   (`ReadPlan.discovery_keys`). Each page of it is checked as it is read
@@ -1994,12 +2170,31 @@ keeps no document.
   else the read class timeout); a page that would start past it refuses with the same
   reason. No mirror is read where the plan binds no such source, failed or could not be
   read, and a plan that fails while a mirror is read leaves every mirrored copy out. Then
-  each page's candidates the reader may read seed one `node_links` call with `want` 0,
-  which stops a candidate at its first whole link, each keyed as a links read keys an
-  item (`with_keys`), the copies the second read kept with no second check; seeds that
-  share an address key (two copies of one address) are read in separate calls
-  (`disjoint`), since a call gives a key's rows to one seed. More holders than
-  `knowledge_links_traverse_max_nodes` refuses.
+  each page of the first read is checked as a links read checks the rows it found
+  (`item_links_read.visible`), uncounted too, since whether a check asks the reach of a
+  namespace and reads its withheld copies follows the rows it is given. The candidates
+  the checks kept, then the copies the second read kept, with no second check, seed one
+  `node_links` call with `want` 0 for each 1,000 of them, so where a page of links ends
+  follows no candidate a check dropped. A call stops a candidate at its first whole link,
+  each keyed as a links read keys an item (`with_keys`, whose alias read of the
+  candidates kept counts as the request's); seeds that share an address key (two copies
+  of one address) are read in separate calls (`disjoint`), since a call gives a key's
+  rows to one seed. More holders than `knowledge_links_traverse_max_nodes` refuses.
+
+A labelled document is a candidate where the label scope reads it, and a link counts for
+either filter only as a links read serves it: a link that a document of a set the reader
+lacks asserts, or one that ends at such a document, counts for neither, as a link that
+names nothing. `not_linked` keeps the document that holds it and `linked_to` reaches
+nothing by it, so what either filter leaves out or keeps names no document the reader
+cannot read. The candidate read and the head reads select the same label columns,
+`input_namespaces` among them, so a row of a capped shadow that the candidate read's
+label condition admits is admitted by the reader's check too, and `not_linked` judges
+its links rather than keeping it unread. A filter serves no row of a witness, but what
+it keeps or leaves out is drawn from the rows it read, so each is noted on the run's
+record of the reader's reads (`served_rows`): `linked_to` notes its item and every link
+it read, kept or not, and `not_linked` each candidate it leaves out with the rows its
+first link draws on. A search filtered by a labelled document's links then labels a
+write drawn from it.
 
 A filter reads mirrored copies under the plan of its own links read (`scope_for`), and a
 `linked_to` item in a namespace outside that scope under a second one, not under the
@@ -2027,8 +2222,13 @@ the call's arguments, so it compiles them again for the parked refs of the names
 own documents it reads, and compiles nothing when it holds none: `linked_to` as the
 search compiles it, and `not_linked` over the documents of those refs alone, in their
 namespaces whatever the source filter selects now, with no candidate read and no bound,
-since the page's first answer kept those documents under the bounds. A source gone since
-the first answer refuses no page. A later page of a `search.query` listing by date also
+since the page's first answer kept those documents under the bounds; their check counts
+in no part of the request's work, as the first page's does. A labelled
+document's ref names the derived shadow that stores it, and its links are judged under the
+reader's label scope of its target, as the search judged them: once the reader lost its
+set, it holds no link and its links count for nothing, and the page leaves out and reads
+what a page whose document is gone does. A source gone since the first answer refuses no
+page. A later page of a `search.query` listing by date also
 plans its knowledge section from the call's arguments (`_listed_on`), for the documents
 past its cursor, its facet counts and `set_changed`: that compiles both filters over the
 scope under their bounds, as the first page does, so a filter past a bound by then
@@ -2045,20 +2245,20 @@ requests.
 `code.bisect_candidates` with an `issue_number` takes the issue's causes from its
 `caused_by` links (`server/code/app/bisect_causes.py`), read at the keys of the issue's
 address: the address, its lookup forms and the aliases of the item stored at it in the
-tracker namespace. The scope is that of a links read addressed to the tracker namespace,
-whose row names the issue. A `node_links` read with `authority_terms(scope, "all")`, in
-which a downgraded row counts as a lead, as a fetch with `authority: all` shows it, pages
-through the rows until it holds more than 64 links or the rows end. A read cut short
-keeps its first 65 links in key order, so leads at the issue could cut a strong link
-out of it: only then does a second read take the strong links alone, with
-`authority_terms(scope, "strong")`. The issue seeds the reads as an address, not as a
-served item, so the owner of every link is checked: a link whose owner the caller cannot
-read is dropped and counted nowhere. The reads share the bisect's budget
-(`LOOM_TRACKER_LIVE_BISECT_BUDGET_MS`, or less when the call's deadline is nearer, and
-none when too little of it is left); past it, or on an error, the causes are the
-tracker's edges alone, and a cut by the deadline is named `cause_links` in
-`partial_reason`. A record that already names the introducing commit is answered
-without them, unless the call re-scans.
+tracker namespace where the caller may read that item live (`address_keys`). The scope is
+that of a links read addressed to the tracker namespace, whose row names the issue. A
+`node_links` read with `authority_terms(scope, "all")`, in which a downgraded row counts
+as a lead, as a fetch with `authority: all` shows it, pages through the rows until it
+holds more than 64 links or the rows end. A read cut short keeps its first 65 links in
+key order, so leads at the issue could cut a strong link out of it: only then does a
+second read take the strong links alone, with `authority_terms(scope, "strong")`. The
+issue seeds the reads as an address, not as a served item, so the owner of every link is
+checked: a link whose owner the caller cannot read is dropped and counted nowhere. The
+reads share the bisect's budget (`LOOM_TRACKER_LIVE_BISECT_BUDGET_MS`, or less when the
+call's deadline is nearer, and none when too little of it is left); past it, or on an
+error, the causes are the tracker's edges alone, and a cut by the deadline is named
+`cause_links` in `partial_reason`. A record that already names the introducing commit is
+answered without them, unless the call re-scans.
 
 The reads keep each other end as stored (`ends="stored"`): a pull request usually lives
 in the tracker and need not be a stored document, which a resolved read would drop. An
@@ -2066,6 +2266,10 @@ end counts when its path is `/<owner>/<repo>/pull/<n>` for one of the tracker's
 repositories, at the strongest authority of its links, and only once the tracker
 answers its `repo#number` as a pull request row under the authorized tracker namespace,
 so another repository's row of the same number neither stands in for it nor drops it.
+A cause kept notes the rows of the items asserting the links that name it at the
+authority it is held at on the run's record of the caller's reads
+([labels](labels.md#recording-the-labelled-rows-a-run-read)), so a write drawn from the
+answer carries a labelled document's label set.
 The tracker's edges are those of the issue's own `repo#number`, not of another
 repository's item of the same number. One row read asks at most 64 refs, strong links'
 first, then the tracker's edges', then the leads of links; any other end is used
@@ -2163,13 +2367,17 @@ The readers take the code plane's own rows through `owned_ends`, at their stored
 authority and of the closing asserter class only, since the extractors' audit governs
 only the extractors of knowledge sources. For a caller they add the strong `fixes` links
 at the same ends through `node_links` with `authority_terms(scope, "strong")` in the
-scope of a links read addressed to the code namespace, the ends kept as stored, so a
-`github` source's links count only where the caller reads the item that asserts them.
-An end counts when it is the entry repository's change or issue, and a change only when
-the namespace's ledger holds it. A source's link that adds an end calls
-`degradations.unkeepable()`: the code plane's own links are the same for every reader of
-the namespace, a source's only for the callers who read it, so no cache keeps a response
-built on one.
+scope of a links read addressed to the code namespace, at the keys of each end's
+address, its stored forms and the aliases of the item stored there where the caller may
+read that item live (`address_keys`), the ends kept as stored, so a `github` source's
+links count only where the caller reads the item that asserts them. An end counts when
+it is the entry repository's change or issue, and a change only when the namespace's
+ledger holds it. A source's link that adds an end calls `degradations.unkeepable()`:
+the code plane's own links are the same for every reader of the namespace, a source's
+only for the callers who read it, so no cache keeps a response built on one, and notes
+the rows of the items asserting it on the run's record of the caller's reads
+([labels](labels.md#recording-the-labelled-rows-a-run-read)). A source's link to an end
+the code plane's own links already name adds nothing and is noted nowhere.
 
 ### Re-deriving after a profile change
 

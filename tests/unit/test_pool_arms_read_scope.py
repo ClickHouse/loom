@@ -55,17 +55,20 @@ def test_each_arm_carries_the_read_scope(arm: Any, col: str) -> None:
             _LABEL,
         )
     )
-    assert f"{col}user_id = {{rs_user_id:String}}" in where
-    assert f"{col}session_id = {{rs_session_id:String}}" in where
-    assert f"{col}session_id IN {{rs_session_ids:Array(String)}}" in where
-    assert params["rs_user_id"] == "u1" and params["rs_session_ids"] == ["s1", "s2"]
+    assert f"{col}user_id = {{user_id:String}}" in where
+    assert f"{col}session_id = {{session_id:String}}" in where
+    assert f"{col}session_id IN {{session_ids:Array(String)}}" in where
+    assert (params["user_id"], params["session_id"]) == ("u1", "s1")
+    assert params["session_ids"] == ["s1", "s2"]
 
 
 @pytest.mark.parametrize(("arm", "col"), _ARMS)
 def test_a_namespace_read_adds_nothing(arm: Any, col: str) -> None:
     params: dict[str, Any] = {}
     where = " AND ".join(arm(_input(), params, _LABEL))
-    assert "rs_" not in where and not any(k.startswith("rs_") for k in params)
+    for bound in ("{user_id:String}", "{session_id:String}", "{session_ids:Array(String)}"):
+        assert bound not in where
+    assert not {"user_id", "session_id", "session_ids"} & params.keys()
 
 
 @pytest.mark.parametrize(("arm", "col"), _ARMS)
@@ -149,6 +152,7 @@ def _ctx(request: MemorySearchInput, **extra: Any) -> Any:
     return SimpleNamespace(
         input=request,
         embedder=SimpleNamespace(model_name="m"),
+        reads=None,  # a search of no route
         namespaces=["n"],
         query_vec=[0.1],
         entity_filter_by_ns={},

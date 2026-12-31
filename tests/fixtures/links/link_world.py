@@ -3,10 +3,12 @@
 `LinkWorld` stands in for the stores a links read calls: the rows of `item_link_ends`
 (one per end of each link, as its view writes them, the newest version of each key
 alone, as FINAL reads, a retracted one with the time it was retracted), the aliases, the
-document heads, the reader's reach, the mirrored sources it is admitted to, the source
-kinds and the extractor versions the reader's scope serves strong (none unless a test sets
-`downgraded`), every other `extractor:` row served as a lead. `install` patches them in,
-and `install_cause_read` the bisect's cause read too.
+document heads, the reader's reach, the label sets of each derived shadow it may read,
+the mirrored sources it is admitted to, the source kinds and the extractor versions the
+reader's scope serves strong (none unless a test sets `downgraded`), every other
+`extractor:` row served as a lead. Its reach refuses a reserved name as the gate does, so
+a shadow row is readable only through its target. `install` patches them in, and
+`install_cause_read` the bisect's cause read too.
 `end_rows` keeps each key's order, its position and its `as_of` terms as the statement
 does (with `last_first`, it sends each page's rows last first, an order a `UNION ALL` may
 send them in), and records every page it answers; `head_columns` records the addresses of
@@ -27,6 +29,7 @@ from typing import Any
 import pytest
 
 from server.auth.fanout import Split
+from server.core import naming, per_item_scope, request_work
 from server.core.label_scope import LabelScope
 from server.identity.domain import relations
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
@@ -70,6 +73,10 @@ class Head:
     # A writer's own document, unless a case gives it another class or none.
     source_class: str = "asserted"
     actor: str = ""
+    # A labelled document's set, stored in its target's derived shadow; 0 for none.
+    label_set_id: int = 0
+    # the entries of that set, which a capped shadow's rows are judged by
+    input_namespaces: tuple[str, ...] = ()
 
     def row(self) -> dict[str, Any]:
         return {
@@ -84,7 +91,8 @@ class Head:
             "source_class": self.source_class,
             "actor": self.actor,
             "access_json": "",
-            "label_set_id": 0,
+            "label_set_id": self.label_set_id,
+            "input_namespaces": list(self.input_namespaces),
             "reach_removed": list(self.reach_removed),
         }
 
@@ -104,11 +112,12 @@ class Page:
 @dataclass
 class LinkWorld:
     """The stores of one org. `reach` holds the namespaces the reader reads, `withheld`
-    the documents there it may not read, `admitted` the mirrored copies
-    `(mirror, source_uri)` its plan admits, and `unlisted` those of them search and
-    listing do not show the reader."""
+    the documents there it may not read, `shadows` the label sets of each derived shadow
+    the reader may read, `admitted` the mirrored copies `(mirror, source_uri)` its plan
+    admits, and `unlisted` those of them search and listing do not show the reader."""
 
     reach: set[str] = field(default_factory=lambda: {"pub"})
+    shadows: dict[str, tuple[int, ...]] = field(default_factory=dict)
     withheld: set[tuple[str, str]] = field(default_factory=set)
     skipped: list[str] = field(default_factory=list)
     heads: dict[tuple[str, str], Head] = field(default_factory=dict)
@@ -146,6 +155,9 @@ class LinkWorld:
     live_reads: list[list[str]] = field(default_factory=list)
     # decision address -> the namespace that stores it and its title; any other names none
     decisions: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # stored address of a per-item decision -> its end, as the resolver answers one the list
+    # of the item it governs from admits the reader to (`decision_ends.DecisionEnd.item`)
+    per_item: dict[str, DecisionEnd] = field(default_factory=dict)
 
     # --- what the world holds ---------------------------------------------------------
 
@@ -325,12 +337,34 @@ class LinkWorld:
     async def head_columns(
         self, org: str, namespace: str, uris: Sequence[str], columns: Any, *, deleted: bool
     ) -> dict[str, dict[str, Any]]:
+        """Each head's address, version and deletion, then the `columns` the read selects,
+        as `documents.head_columns` answers them."""
         self.head_reads.append((namespace, list(uris)))
         found = {u: self.heads[(namespace, u)] for u in uris if (namespace, u) in self.heads}
-        return {u: h.row() for u, h in found.items() if deleted or not h.deleted}
+        selected = {"source_uri", "version", "superseded_at", *columns}
+        return {
+            u: {k: v for k, v in h.row().items() if k in selected}
+            for u, h in found.items()
+            if deleted or not h.deleted
+        }
 
     async def readable(self, org: str, targets: Iterable[tuple[str, str]], **_: Any) -> set:
-        return {t for t in targets if t[0] in self.reach and t not in self.withheld}
+        """`link_targets.readable` and `readable_rows`: the gate refuses a reserved name, a
+        shadow's among them, whatever the reader reads."""
+        return {
+            t
+            for t in targets
+            if not naming.is_reserved_name(t[0]) and t[0] in self.reach and t not in self.withheld
+        }
+
+    def label_scope(self, targets: Iterable[str] | None) -> LabelScope:
+        """The reader's label scope over `targets`: each target's shadow it may read, with
+        the label sets `shadows` gives it."""
+        held = tuple(sorted(set(targets or ())))
+        return LabelScope(
+            targets=held,
+            shadows={s: ids for s, ids in self.shadows.items() if naming.target_of(s) in held},
+        )
 
     async def source_kinds(
         self, org: str, names: Sequence[tuple[str, str]], ids: Sequence[str], **_: Any
@@ -354,6 +388,10 @@ class LinkWorld:
             self.confirmed += [stored(item) for item in items]
             return items
 
+        if self.mirror_sources and not per_item_scope.current().checks_rows:
+            # A plan that binds sources marks the request before any of its reads runs,
+            # outside a check of rows' items alone (`source_access.prepare`).
+            request_work.mark_mirrored()
         return SimpleNamespace(
             sources=dict(self.mirror_sources),
             check=check,
@@ -382,7 +420,7 @@ class LinkWorld:
         read = item_links_read
 
         async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
-            return LabelScope(targets=tuple(sorted(targets or ())))
+            return self.label_scope(targets)
 
         async def downgrade_for(org: str, namespaces: Iterable[str]) -> Downgraded:
             self.downgrade_reads.append(list(namespaces))
@@ -405,11 +443,15 @@ class LinkWorld:
             *,
             mirrors: Mapping[str, str] | None = None,
         ) -> dict[str, DecisionEnd | None]:
-            # The world's decisions live in their namespaces; none is a per-item decision.
+            # The world's decisions live in their namespaces; a per-item one, in its mirror,
+            # resolves as its list admits the reader.
             return {
-                a: DecisionEnd(*self.decisions[a], "derived")
-                if a in self.decisions and self.decisions[a][0] in namespaces
-                else None
+                a: self.per_item.get(a)
+                or (
+                    DecisionEnd(*self.decisions[a], "derived")
+                    if a in self.decisions and self.decisions[a][0] in namespaces
+                    else None
+                )
                 for a in addresses
                 if parse_decision_address(a) is not None
             }
@@ -429,6 +471,7 @@ class LinkWorld:
         monkeypatch.setattr(read.label_scope, "scope", scope)
         monkeypatch.setattr(read.source_access, "prepare", self.prepare)
         monkeypatch.setattr(read.link_targets, "readable", self.readable)
+        monkeypatch.setattr(read.link_targets, "readable_rows", self.readable)
         monkeypatch.setattr(read.documents, "head_columns", self.head_columns)
         monkeypatch.setattr(read.sources_store, "source_kinds", self.source_kinds)
         monkeypatch.setattr(read.store, "end_rows", self.end_rows)
@@ -466,12 +509,21 @@ class LinkWorld:
         )
 
     async def get(
-        self, uri: str, *, ns: str = "pub", room: Any = None, **links: Any
+        self,
+        uri: str,
+        *,
+        ns: str = "pub",
+        stored: str | None = None,
+        room: Any = None,
+        **links: Any,
     ) -> dict[str, Any]:
-        """The graph `knowledge.get` answers for `uri` with `links`, cut to `room`, dumped
-        as on the wire, with the unread count beside it."""
+        """The graph `knowledge.get` addressed to `ns` answers for `uri` with `links`, of
+        the row stored in `stored` (`ns` itself unless named: a labelled item's is its
+        target's shadow), cut to `room`, dumped as on the wire, with the unread count
+        beside it."""
         inp = KnowledgeGetInput(org=ORG, namespace=ns, source_uri=uri, links=links)
-        walk = await item_links_read.read_links(inp, self.seed_row(uri, ns=ns), call={})
+        row = self.seed_row(uri, ns=stored or ns)
+        walk = await item_links_read.read_links(inp, row, call={})
         return _dumped(walk, room)
 
     async def get_many(

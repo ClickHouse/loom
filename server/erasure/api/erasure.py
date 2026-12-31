@@ -289,8 +289,10 @@ class ErasureRequestOutput(BaseModel):
     erasure_id: str
     # `completed`, `failed` when a step or the residue check failed (the recovery worker
     # retries a failed saga), or `in_progress` when another run of the saga is still at work
-    # or the call stopped it a minute before its write deadline, for the recovery worker to
-    # resume once its row is stale.
+    # or the call stopped it a minute before its write deadline or could not write its row,
+    # or when an import holding the org's import lease, which other orgs share, has not
+    # ended or that lease cannot be read, for the recovery worker to resume once its row is
+    # stale.
     status: ErasureStatus
     # Per-step row counts; empty for a withheld mirror receipt, disclosing no failed stage.
     # A step done by an earlier attempt reads `rows_affected` 0 and a `skipped` note.

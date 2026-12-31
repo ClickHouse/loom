@@ -48,9 +48,12 @@ Every read made for that check runs as private work (`diagnostics.private_work`)
 statements counted nowhere. Outside private work, a request that finds a collection's
 one live mirror leaves the store parts out of its `Server-Timing`
 (`request_work.withhold_store_parts`), since the collection's own statements read more
-bytes where a refused decision passes their skip indexes. So an answer that serves no
-per-item decision is the same whether refused decisions match the read or not: the request
-is marked as one that read a mirror only once a decision is admitted.
+bytes where a refused decision passes their skip indexes. So the `Server-Timing` and the
+marks of an answer that serves no per-item decision are the same whether refused decisions
+match the read or not: the request is marked as one that read a mirror only once a
+decision is admitted. Its content need not be: a draw that takes an origin's share before
+the check leaves a refused decision out after it, so that origin reads short (the decision
+precision sample, `decision_strata`).
 
 The audit row of a read of a per-item decision names the item it governs from by a keyed
 hash of its address (`item_hmac`), never the address, and the audit readers serve the row
@@ -68,12 +71,12 @@ from typing import Any, Final, Protocol
 
 from server.auth import namespace_labels, reach
 from server.core import per_item_scope, request_work
-from server.core.ch import current_query_tag, get_client, query_tag
-from server.core.diagnostics import codes_only, private_work
+from server.core.ch import get_client
+from server.core.diagnostics import private_work
 from server.core.errors import BackendUnavailableError
 from server.core.naming import is_mirror_name
 from server.knowledge.app import coverage_tally, mirrors, source_access, source_documents
-from server.knowledge.app.source_access import Admitted, ReadPlan
+from server.knowledge.app.source_access import ReadPlan
 from server.memory.api.models_search import SEARCH_TOP_K_MAX
 from server.memory.app import decision_gates
 from server.memory.app.decisions import parse_record_json
@@ -117,7 +120,7 @@ async def item_mirrors(org: str, collections: Iterable[str]) -> dict[str, str]:
     if not names or not await decision_gates.per_item_ready():
         return {}
     found = await mirrors.single_live_mirrors(org, names)
-    if found and not codes_only():
+    if found:
         request_work.withhold_store_parts()
     return found
 
@@ -130,9 +133,9 @@ async def item_mirror(org: str, collection: str) -> str:
     if is_mirror_name(collection) or not await decision_gates.per_item_ready():
         return ""
     mirror = await mirrors.single_live_mirror(org, collection)
-    # A private check, such as the one for an audit row, must not reveal that
-    # it ran by changing which diagnostics the outer request returns.
-    if mirror and not codes_only():
+    # A private check, such as the one for an audit row, withholds nothing
+    # (`request_work.withhold_store_parts`).
+    if mirror:
         request_work.withhold_store_parts()
     return mirror
 
@@ -302,21 +305,13 @@ async def _open_keys(
     """The keys of `items` (key -> its governing item in `mirror`) whose item's copy `plan`
     admits, from metadata alone. A read that fails during the check leaves `plan` unread
     (`_unread`), and its caller then admits none. The tags the check sets for its own
-    statements end with it (`_check`)."""
+    statements end with it (`source_documents.admitted_copies`)."""
     copies = sorted({(mirror, item) for item in items.values()})
-    found = await _check(plan, collection, copies)
+    found = await source_documents.admitted_copies(plan, collection, copies)
     opened = {
         str(a.document["source_uri"]) for a in found if str(a.document["namespace"]) == mirror
     }
     return {key for key, item in items.items() if item in opened}
-
-
-async def _check(plan: ReadPlan, collection: str, copies: list[tuple[str, str]]) -> list[Admitted]:
-    """`source_documents.admitted_copies` under the caller's query tag, which the tags the
-    check sets for its own statements do not outlast: the statements after a check carry
-    the same tag whether or not the mirror held anything to check."""
-    with query_tag(current_query_tag()):
-        return await source_documents.admitted_copies(plan, collection, copies)
 
 
 def _opens(plan: ReadPlan) -> bool:
@@ -531,7 +526,7 @@ async def counted_copies(
     if plan is None or not copies:
         return CountedCopies()
     with coverage_tally.collect() as tally:
-        found = await _check(plan, collection, sorted(set(copies)))
+        found = await source_documents.admitted_copies(plan, collection, sorted(set(copies)))
     if _unread(plan):
         raise _unchecked()
     return CountedCopies(

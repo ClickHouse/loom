@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
-from loom import file_claims, file_passage_terms, file_passages
+from loom import file_claims, file_passage_terms, file_passages, file_report_lead
 from loom.file_intent import IDENTIFIER_PART, class_subject
 from loom.file_links import _DIRECTION
 from loom.file_local_calls import source_tree
@@ -48,6 +48,7 @@ class Site(NamedTuple):
     loads: tuple[tuple[bytes, int], ...]
     calls: frozenset[bytes] = frozenset()
     sole_calls: frozenset[bytes] = frozenset()
+    body: file_report_lead.Body | None = None
 
 
 def _member_words(name: str) -> str:
@@ -102,10 +103,12 @@ def _body_site(
 def _definitions(
     path: str,
     tree: ast.Module | ast.ClassDef,
+    lines: list[str],
     scope: str,
     rows: Mapping[str, _Declaration],
     spellings: set[tuple[bytes, int, int]],
     targets: Mapping[str, set[str]],
+    setters: set[str],
 ) -> Iterator[tuple[str, Site]]:
     bindings = _bindings(tree, namespace_only=True)
     for node in tree.body:
@@ -124,9 +127,12 @@ def _definitions(
         if isinstance(node, ast.ClassDef):
             if isinstance(tree, ast.Module) and row.kind == "class":
                 yield name, Site(row, ())
-                yield from _definitions(path, node, name, rows, spellings, targets)
+                yield from _definitions(path, node, lines, name, rows, spellings, targets, setters)
         elif row.kind == "function" or (isinstance(tree, ast.ClassDef) and row.kind == "method"):
-            yield name, _body_site(row, node, spellings, targets.get(name, set()))
+            site = _body_site(row, node, spellings, targets.get(name, set()))
+            if isinstance(tree, ast.Module):
+                site = site._replace(body=file_report_lead.body(node, lines, _digest, setters))
+            yield name, site
 
 
 def _section_start(row: _Declaration, first: int) -> int:
@@ -199,18 +205,24 @@ def _mark_sole_calls(
             sites[qualified] = site._replace(sole_calls=site.calls & unique)
 
 
+def can_verify(catalog: FileCatalog) -> bool:
+    """Check the declaration budget before a deferred reader opens the checkout."""
+    modules = catalog._modules
+    return (
+        not catalog.path_prefix
+        and catalog.extension in ("", ".py")
+        and 2 <= len(modules) <= 64
+        and all(m.path.endswith(".py") and m.size_bytes is not None for m in modules)
+        and sum(m.size_bytes or 0 for m in modules) <= 1024 * 1024
+        and sum(map(len, catalog._owners.values())) <= 4096
+    )
+
+
 def sites(
     catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module], links: Links
 ) -> dict[str, Site]:
     """Verify only linked endpoints and discard the syntax trees after setup."""
-    if (
-        not links
-        or catalog.path_prefix
-        or catalog.extension not in ("", ".py")
-        or not 2 <= len(sources) <= 64
-        or sum(m.size_bytes or 0 for m in catalog._modules) > 1024 * 1024
-        or sum(map(len, catalog._owners.values())) > 4096
-    ):
+    if not links or not sources or not can_verify(catalog):
         return {}
     declarations = [row for group in catalog._owners.values() for row in group]
     counts = Counter(row.qualified for row in declarations)
@@ -246,7 +258,7 @@ def sites(
     paths.update(keys)
     if (
         sum(m.size_bytes or 0 for m in catalog._modules if m.path in paths and m.path not in trees)
-        > 256 * 1024
+        > file_passage_terms.EXTRA_PARSE_BYTES
     ):
         return {}
     targets: dict[str, set[str]] = defaultdict(set)
@@ -255,11 +267,23 @@ def sites(
             targets[edge.caller.qualified].add(edge.target.name)
     verified: dict[str, Site] = {}
     try:
-        for path in sorted(paths):
+        modules = {path: source_tree(path, sources, trees) for path in sorted(paths)}
+        setters = file_report_lead.setter_names(modules, sources)
+        for path, tree in modules.items():
             module = path[:-3].replace("/", ".") if "/" in path else "/" + path
-            tree = source_tree(path, sources, trees)
             spellings = _spellings(sources[path], keys[path])
-            sites_by_name = dict(_definitions(path, tree, module, rows, spellings, targets))
+            sites_by_name = dict(
+                _definitions(
+                    path,
+                    tree,
+                    sources[path].split("\n"),
+                    module,
+                    rows,
+                    spellings,
+                    targets,
+                    setters[path],
+                )
+            )
             _check_reads(spellings, reads[path], sites_by_name)
             verified.update(sites_by_name)
     except (SyntaxError, ValueError, OverflowError, RecursionError):

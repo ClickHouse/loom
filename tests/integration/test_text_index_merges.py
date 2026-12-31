@@ -26,6 +26,7 @@ from server.core.schema import chunks_text_index_merges as step
 from server.core.table_settings import ENGINE_SQL, engine_params
 from server.knowledge.domain.docset import DocSetFilter, docset_sql
 from server.knowledge.store import lexical
+from tests.integration import _copy_vectors
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.destructive
@@ -36,6 +37,7 @@ DIM = 3072
 # The month the rows are written in, and its partition: no other test writes it.
 CREATED_AT = "2001-02-10 00:00:00"
 PARTITION = "200102"
+IN_MONTH = f"_partition_id = '{PARTITION}'"
 ROWS = 2000
 NEEDLE = "zebranarwhal"
 # A literal whose one whole inner token is the needle, between the spaces around it.
@@ -96,6 +98,7 @@ async def _write(ch: Any, org: str, batch: str, *, needle_rows: int) -> None:
         },
         settings={"async_insert": 0},
     )
+    await _copy_vectors.copy_written(org, NS, ch=ch)
 
 
 def _merge(ch_client: Any) -> None:
@@ -143,9 +146,10 @@ def _granules(rows: list[dict[str, Any]], index: str) -> tuple[int, int]:
 
 async def _literal_granules(ch: Any, org: str) -> tuple[int, int]:
     """(initial, selected) granules of the `content_text` step in the plan of the
-    literal filter `contains: LITERAL` over the org's namespace."""
+    literal filter `contains: LITERAL` over the org's namespace, in the month's partition:
+    a granule of another holds the org's key range between its neighbours'."""
     terms, params = docset_sql(DocSetFilter(contains=LITERAL))
-    where = " AND ".join(["org = {org:String}", "namespace = {ns:String}", *terms])
+    where = " AND ".join([IN_MONTH, "org = {org:String}", "namespace = {ns:String}", *terms])
     rows = await ch.query_all(
         f"EXPLAIN json = 1, indexes = 1 SELECT source_uri FROM loom.chunks WHERE {where}",
         {**params, "org": org, "ns": NS},
@@ -174,6 +178,7 @@ async def _guard_granules(ch: Any, org: str) -> tuple[int, int]:
     lexical statement for the needle over the org's namespace, which only the token
     guard names a text index in."""
     where = [
+        IN_MONTH,
         "org = {org:String}",
         "namespace IN {nss:Array(String)}",
         "embedding_model = {model:String}",

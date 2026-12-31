@@ -1625,6 +1625,37 @@ def test_a_thread_past_the_message_bound_is_given_up(
     assert docs.items == []
 
 
+# Fails when a thread an unfinished erasure held back is recorded with a reason of class
+# `item`, or held for a store check: the store answered, and the item waits on the erasure.
+def test_a_thread_an_unfinished_erasure_holds_back_waits_as_a_dependency_s_failure(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core.errors import ErasureUnfinished
+    from server.knowledge.app import dependency_checks
+
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    asked: list[str] = []
+
+    async def down(dep: str, **_: Any) -> bool:
+        asked.append(dep)
+        return False
+
+    async def held(*_a: Any, **_k: Any) -> bool:
+        raise ErasureUnfinished(
+            "A document write waits for an unfinished erasure that may reach it",
+            whole_namespace=True,
+        )
+
+    monkeypatch.setattr(dependency_checks, "down", down)
+    monkeypatch.setattr(source_sync_slack.discussion_writes, "write_item", held)
+    result = _turn(world, src, monkeypatch)
+    [_revision, passes, reason] = result.waits[f"{DESIGN}/{ts}"]
+    assert (passes, reason) == (1, failures.ERASURE_WAIT)
+    assert failures.reason_class(reason) == "dependency"
+    assert asked == [] and result.dependency_hold is None and docs.items == []
+
+
 # ---- the reply rounds -------------------------------------------------------------------
 
 

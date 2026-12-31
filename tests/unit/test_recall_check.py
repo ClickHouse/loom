@@ -320,9 +320,11 @@ class CachedShard(Shard):
         self, sql: str, params: dict[str, Any], settings: dict[str, Any] | None
     ) -> int:
         """The cache's bytes after `sql` ran on an emptied cache, in one process: a new
-        process reads each part's metadata through the cache as it loads the tables."""
+        process reads each part's metadata through the cache as it loads the tables, in the
+        background, so a read of each waits for that load before the cache is emptied."""
+        loaded = [f"SELECT count() FROM {t} FORMAT Null" for t in ("vectors", "vector_codes")]
         [row] = clickhouse_local.run(
-            ["USE loom", "SYSTEM DROP FILESYSTEM CACHE", f"{sql} FORMAT Null"],
+            ["USE loom", *loaded, "SYSTEM DROP FILESYSTEM CACHE", f"{sql} FORMAT Null"],
             "SELECT sum(downloaded_size) AS n FROM system.filesystem_cache",
             params,
             path=self.path,

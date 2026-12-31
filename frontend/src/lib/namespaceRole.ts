@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import type { MyNamespaceEntry, WhoAmI } from "../api";
-import { invalidateShared, sharedMine } from "./sharedReads";
+import type { MineRows, MyNamespaceEntry, WhoAmI } from "../api";
+import { currentMine, invalidateShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
-import { adminOn, heldRole, rolePerRow } from "./role";
+import { adminOn, heldRole, rolePerRow, rowRole } from "./role";
 import { repoRoleWord } from "./namespace";
 
 /**
@@ -87,17 +87,7 @@ export function canWrite(role: HeldRole | null): boolean {
   return role !== "viewer" && role !== "none";
 }
 
-// App.tsx stores the bootstrap list_mine in `myNamespaces`; the hook reads that first.
-// When it is absent (bootstrap still running, a test, or the read failed) one list_mine
-// per org per 30 s is shared by every chip and CTA on the page rather than a request per
-// ScopeBadge: one cache, not three. App's boot read, this hook's fallback and the shared
-// read would otherwise each issue namespace.list_mine with its own memo, so the hook
-// joins the shared read.
-function fetchMine(org: string): Promise<MyNamespaceEntry[] | null> {
-  return sharedMine(org).catch(() => null);
-}
-
-/** Tests and the picker's join/leave flows: forget cached rows. */
+/** Clear the membership cache between tests. */
 export function resetNamespaceRoleCache(): void {
   invalidateShared("mine:");
 }
@@ -116,12 +106,73 @@ export interface NamespaceRoleRead {
   rows: MyNamespaceEntry[] | null;
 }
 
+// A panel can be the first to get a role after boot failed. Keep restrictions
+// for that sign-in even when the shared request expires. Never reuse its grants.
+const limits = new WeakMap<WhoAmI, { org: string; names: ReadonlySet<string> }>();
+
+function restricted(who: WhoAmI, rows: MineRows): Set<string> {
+  const names = new Set(rows.denied);
+  for (const name of rows.grantOnly ?? []) names.add(name);
+  for (const row of rows) {
+    if (rowRole(who, row, rows) === "none" || row.token_role === "viewer" || row.token_role === "writer") {
+      names.add(row.namespace);
+    }
+  }
+  return names;
+}
+
+/** Only the names of earlier restrictions can cross a change of credentials. */
+export function roleLimits(org: string, who: WhoAmI, rows: MineRows | null): Set<string> {
+  if (rows) return restricted(who, rows);
+  const prior = limits.get(who);
+  return new Set(prior?.org === org ? prior.names : []);
+}
+
+/** Only a new answer for this namespace can lift an earlier restriction.
+ *  A list can be complete and still omit a formerly listed namespace. */
+export function keepRoleLimits(
+  org: string,
+  who: WhoAmI,
+  rows: MineRows,
+  confirmed?: string,
+  standard?: ReadonlySet<string>,
+) {
+  const now = useStore.getState();
+  if (now.whoami !== who || now.identity?.org !== org || now.sessionExpired) return;
+  const blocked = roleLimits(org, who, now.myNamespaces);
+  if (now.reachRefused) blocked.add(now.reachRefused);
+  const grantOnly = new Set(rows.grantOnly);
+  for (const row of rows) {
+    if (row.added || row.status === "pending") continue;
+    const direct = row.role !== "jwt" && !rolePerRow(who) && rows.token_roles_read !== false;
+    if (row.token_role) {
+      blocked.delete(row.namespace);
+      grantOnly.delete(row.namespace);
+    } else if (
+      direct &&
+      (row.namespace !== now.reachRefused || confirmed === row.namespace) &&
+      (blocked.delete(row.namespace) || grantOnly.has(row.namespace))
+    ) {
+      // Only a standard memory confirmed for this sign-in can use the wider claim.
+      if (standard?.has(row.namespace)) grantOnly.delete(row.namespace);
+      else grantOnly.add(row.namespace);
+    }
+  }
+  if (blocked.size || rows.denied) rows.denied = blocked;
+  if (grantOnly.size || rows.grantOnly) rows.grantOnly = grantOnly;
+  limits.set(who, { org, names: restricted(who, rows) });
+}
+
 export function useNamespaceRoleRead(namespace: string | undefined): NamespaceRoleRead {
   const whoami = useStore((s) => s.whoami);
   const org = useStore((s) => s.identity?.org);
   const stored = useStore((s) => s.myNamespaces);
-  // The rows list_mine answered for `org`; null rows when the read failed.
-  const [fetched, setFetched] = useState<{ org: string; rows: MyNamespaceEntry[] | null } | null>(null);
+  const [fetched, setFetched] = useState<{
+    org: string;
+    whoami: WhoAmI;
+    request: ReturnType<typeof sharedMine>;
+    rows: MyNamespaceEntry[] | null;
+  } | null>(null);
   // list_mine is skipped only where the store holds the rows, or the claim settles the role
   // without them: an admin claim that reaches this namespace (`adminOn`, which reaches no
   // collection), with auth off or on a token that names no namespace, whose row could
@@ -132,17 +183,27 @@ export function useNamespaceRoleRead(namespace: string | undefined): NamespaceRo
   useEffect(() => {
     if (!org || !needsFetch) return;
     let cancelled = false;
-    fetchMine(org).then((rows) => {
-      if (!cancelled) setFetched({ org, rows });
-    });
+    const request = sharedMine(org);
+    request
+      .catch(() => null)
+      .then((rows) => {
+        if (cancelled) return;
+        if (rows && currentMine(org, request) && !useStore.getState().myNamespaces) keepRoleLimits(org, whoami, rows);
+        setFetched({ org, whoami, request, rows });
+      });
     return () => {
       cancelled = true;
     };
-  }, [org, needsFetch, namespace]);
-  const answered = fetched !== null && fetched.org === org;
-  const rows = stored ?? (answered ? fetched.rows : null);
+  }, [org, needsFetch, namespace, whoami]);
+  // A retry can reject this same answer after a namespace switch.
+  const answered = fetched !== null && fetched.org === org && fetched.whoami === whoami;
+  const rows = stored ?? (answered && currentMine(fetched.org, fetched.request) ? fetched.rows : null);
+  const prior = whoami && !rows ? limits.get(whoami) : undefined;
   return {
-    role: roleOnNamespace(whoami, rows, namespace ?? ""),
+    role:
+      prior && prior.org === org && namespace && prior.names.has(namespace)
+        ? "none"
+        : roleOnNamespace(whoami, rows, namespace ?? ""),
     loading: needsFetch && !!org && !answered,
     rows,
   };

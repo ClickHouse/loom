@@ -104,10 +104,12 @@ async def test_the_knowledge_section_serves_what_knowledge_search_serves(
             (WHOLE, ("skipped", "filtered_out")),
             ({"uri_prefix": ["match-"]}, ("skipped", "filtered_out")),
         ]:
-            # No floor: the hits a filter without a literal keeps rank by meaning alone.
-            answer = await _search(c, org, min_similarity=0, **fields)
+            # No floor: the hits a filter without a literal keeps rank by meaning alone. One
+            # `lexical_weight`: the two ops' defaults differ.
+            asked = {**fields, "lexical_weight": 1.0}
+            answer = await _search(c, org, min_similarity=0, **asked)
             direct = await _post(
-                c, "knowledge.search", org, query=QUERY, top_k=20, namespace_scope="this", **fields
+                c, "knowledge.search", org, query=QUERY, top_k=20, namespace_scope="this", **asked
             )
             assert _refs(answer["knowledge"]) == _refs(direct), fields
             expected = MATCH | DECOY if fields == {"contains": WHOLE_ID_NEEDLE} else MATCH

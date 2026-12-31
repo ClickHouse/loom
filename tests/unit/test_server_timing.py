@@ -10,10 +10,13 @@ request that reads below it (a token pinned to a user, an `own_user` or `own_ses
 scope, a scope that does not resolve) is answered with `app`, `handler` and `provider`
 alone, and its ledger row keeps every figure. A request marked as one that touched a
 mirror is answered with `app`, `handler` and `provider` alone, and its ledger row keeps
-every figure."""
+every figure. A request that holds its store parts back (it asked for rows its caller may
+not be admitted to, or answered an id as missing) is answered with them alone, and its
+ledger row keeps none of the figures the two parts would carry."""
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -26,6 +29,8 @@ from pydantic import BaseModel
 import server.auth.bearer as bearer_mod
 from server.auth.jwt import AuthInfo, TokenError
 from server.core import request_work
+from server.core.errors import LoomServerError
+from server.core.event_source import ARGS_WITHHELD, STORE_PARTS_WITHHELD
 from server.identity.domain import read_scope
 from server.operations.base import Role
 from server.settings import settings
@@ -391,6 +396,20 @@ def test_a_request_with_no_token_is_stamped_by_the_scope_its_body_asks(
     )
 
 
+def _figures(row: Any) -> dict[str, str]:
+    """The store figures of a ledger row's `args`, and its note that the request held its
+    store parts back."""
+    return {
+        k: v
+        for k, v in row.args.items()
+        if k.startswith(("out_ch_", "out_pg_")) or k == STORE_PARTS_WITHHELD
+    }
+
+
+# What the row of a request that holds its store parts back keeps of its statements.
+_HELD = {STORE_PARTS_WITHHELD: "true"}
+
+
 @pytest.mark.parametrize("bearer", ["pinned", "whole-namespace"])
 def test_the_ledger_row_of_a_narrowed_request_keeps_its_store_figures(
     served: tuple[Callable[..., Any], list[Any]], bearer: str
@@ -400,5 +419,207 @@ def test_the_ledger_row_of_a_narrowed_request_keeps_its_store_figures(
     send, rows = served
     assert send(bearer).status_code == 200
     (row,) = [r for r in rows if r.operation == "test.timing_scoped"]
-    kept = {k: v for k, v in row.args.items() if k.startswith(("out_ch_", "out_pg_"))}
-    assert kept == _STORE_FIGURES
+    assert _figures(row) == _STORE_FIGURES
+
+
+def _held(hold: Callable[[], None]) -> Callable[[Any], Any]:
+    """A handler that runs `_two_stores`' statements, waits for a pooled connection and
+    has a statement refused OVERLOADED, then holds the store parts back."""
+
+    async def handler(inp: Any) -> _Out:
+        out = await _two_stores(inp)
+        request_work.note_pg_wait(_PG_MS)
+        request_work.note_ch_refused()
+        hold()
+        return out
+
+    return handler
+
+
+@pytest.mark.parametrize(
+    "hold",
+    [request_work.withhold_store_parts, request_work.drop_row_namespace],
+    ids=["withheld", "id-answered-missing"],
+)
+def test_the_ledger_row_of_a_request_that_holds_its_store_parts_back_has_none(
+    monkeypatch: pytest.MonkeyPatch, hold: Callable[[], None]
+) -> None:
+    """A request that asked for rows its caller may not be admitted to, or answered an id
+    as missing, writes its row with none of the figures its header leaves out, nor its
+    wait for a pooled connection or its refused statements, which grow with the
+    statements, over either transport: a namespace's admin reads the row
+    (`erasure.export`) and may not be admitted to the rows those bytes count. The row says
+    it held them back, so `cost.summary` counts its compute for an org admin alone. A
+    request that holds nothing back keeps every figure and carries no such note, beside a
+    held one in the same MCP batch too. A row built from the bag whatever it held back
+    fails the first."""
+    rows: list[Any] = []
+    held = probe("test.timing_held", _Plain, _Out, _held(hold), writes=False)
+    plain = probe("test.timing_plain", _Plain, _Out, _two_stores, writes=False)
+    wired = wire(monkeypatch, [held, plain], rows)
+
+    def figures(name: str) -> dict[str, str]:
+        (row,) = [r for r in rows if r.operation == name]
+        rows.remove(row)
+        return _figures(row)
+
+    answer = wired.post(held, IDENT)
+    assert answer.status_code == 200, answer.text
+    assert _metrics(answer.headers["Server-Timing"]) == ["app", "handler"]
+    assert figures(held.name) == _HELD
+    answer = wired.post(plain, IDENT)
+    assert answer.status_code == 200, answer.text
+    assert _metrics(answer.headers["Server-Timing"]) == ["app", "handler", "ch", "pg"]
+    assert figures(plain.name) == _STORE_FIGURES
+    assert wired.call(held, IDENT)["isError"] is False
+    assert figures(held.name) == _HELD
+    batch = wired.frames(held, IDENT, batch=True, beside=(plain, IDENT))
+    assert batch.status_code == 200, batch.text
+    assert figures(held.name) == _HELD
+    assert figures(plain.name) == _STORE_FIGURES
+
+
+def test_the_payload_free_row_of_a_held_request_has_no_store_figures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A held request that also acted on a labelled row writes the payload-free row, which
+    keeps the numeric work of a request (`private_work_columns`): its arguments are
+    withheld, and it keeps none of the store figures either, only its note that it held
+    them back. A payload-free row that keeps the bag's figures whatever it held back, or
+    drops the note, fails this."""
+    rows: list[Any] = []
+    hold = _held(request_work.withhold_store_parts)
+
+    async def labelled(inp: Any) -> _Out:
+        request_work.note_labelled_row()
+        return await hold(inp)
+
+    held = probe("test.timing_held_labelled", _Plain, _Out, labelled, writes=False)
+    wired = wire(monkeypatch, [held], rows)
+    answer = wired.post(held, IDENT)
+    assert answer.status_code == 200, answer.text
+    assert _metrics(answer.headers["Server-Timing"]) == ["app", "handler"]
+    (row,) = [r for r in rows if r.operation == held.name]
+    assert row.args[ARGS_WITHHELD] == "true"
+    assert _figures(row) == _HELD
+
+
+@pytest.mark.parametrize(
+    "error",
+    [LoomServerError("held and refused"), RuntimeError("held and broken")],
+    ids=["loom-error", "unexpected-error"],
+)
+def test_a_held_request_that_fails_files_its_row_with_the_note(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """A handler that holds its store parts back and then raises files a failed row that
+    keeps none of the store figures and says it held them back, over HTTP and over MCP,
+    so `cost.summary` leaves its compute out for a caller who is no org admin. An error
+    branch that builds its row without the bag's columns fails this."""
+    rows: list[Any] = []
+    hold = _held(request_work.withhold_store_parts)
+
+    async def failing(inp: Any) -> _Out:
+        await hold(inp)
+        raise error
+
+    held = probe("test.timing_held_failing", _Plain, _Out, failing, writes=False)
+    wired = wire(monkeypatch, [held], rows)
+
+    def failed_row() -> Any:
+        (row,) = [r for r in rows if r.operation == held.name]
+        rows.remove(row)
+        return row
+
+    answer = wired.post(held, IDENT)
+    assert answer.status_code >= 400, answer.text
+    row = failed_row()
+    assert (row.success, _figures(row)) == (False, _HELD)
+    frame = wired.frame(held, IDENT)
+    assert "error" in frame or frame["result"]["isError"] is True, frame
+    row = failed_row()
+    assert (row.success, _figures(row)) == (False, _HELD)
+
+
+def _cut_off(
+    monkeypatch: pytest.MonkeyPatch,
+    error: BaseException,
+    *,
+    held: bool,
+    marked: bool = False,
+    earlier_entry_held: bool = False,
+) -> list[Any]:
+    """The rows `required_call_exit` files for a call that raises `error`, having held its
+    store parts back or not, marked or not, and as an MCP batch's entry after one that held
+    its store parts back (`earlier_entry_held`) or alone; `error` escapes unchanged."""
+    from server.observability import ledger
+
+    rows: list[Any] = []
+    monkeypatch.setattr(ledger, "_dispatch_event", rows.append)
+    if marked:
+        # The marked capture's row: counted, not delivered through the required tail.
+        monkeypatch.setattr(ledger, "emit_agent_event", lambda **kw: rows.append(kw))
+
+    async def call() -> None:
+        with request_work.http_owner({}):
+            if earlier_entry_held:
+                # The batch's earlier entry: its hold reaches the request's owner bag too.
+                request_work.begin()
+                request_work.withhold_store_parts()
+            bag = request_work.begin()  # this entry's own, as `begin_call` binds it
+            bag.mirror_marked = marked
+            if held:
+                request_work.withhold_store_parts()
+            with ledger.required_call_exit(
+                op_name="memory.instructions",
+                identity={
+                    "org": "o",
+                    "namespace": "n",
+                    "agent": "a",
+                    "user_id": "-",
+                    "session_id": "-",
+                },
+                request_id="req-cut",
+                run_id="",
+                transport="mcp",
+            ):
+                raise error
+
+    with pytest.raises(type(error)):
+        asyncio.run(call())
+    return rows
+
+
+def test_a_held_call_cut_off_files_its_interrupted_row_with_the_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A held call cancelled mid-way (a server shutdown past its grace, as no client can
+    cancel a handler) files a failed `REQUEST_INTERRUPTED` row that carries the note, so
+    its statements stay out of a viewer's compute. A call that raises an error files none
+    here, as its transport files its row; one that held nothing back files none either. A
+    cut-off path that leaves the held row unwritten fails the first case."""
+    (row,) = _cut_off(monkeypatch, asyncio.CancelledError(), held=True)
+    assert (row.operation, row.request_id) == ("memory.instructions", "req-cut")
+    assert (row.success, row.error_code, _figures(row)) == (False, "REQUEST_INTERRUPTED", _HELD)
+    assert _cut_off(monkeypatch, RuntimeError("raised"), held=True) == []
+    assert _cut_off(monkeypatch, asyncio.CancelledError(), held=False) == []
+
+
+def test_a_plain_batch_entry_cut_off_after_a_held_one_files_no_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An MCP batch shares one owner bag across its entries, so an earlier entry's hold
+    marks the request's. A later entry that held nothing back and is cut off files no
+    `REQUEST_INTERRUPTED` row; one that held its own files it, with the note. A check that
+    reads the request's flag files a row for the plain entry."""
+    cut = asyncio.CancelledError()
+    assert _cut_off(monkeypatch, cut, held=False, earlier_entry_held=True) == []
+    (row,) = _cut_off(monkeypatch, cut, held=True, earlier_entry_held=True)
+    assert (row.error_code, _figures(row)) == ("REQUEST_INTERRUPTED", _HELD)
+
+
+def test_a_marked_held_call_cut_off_files_one_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A marked call's interrupted row is the marked capture's, held or not: the held call's
+    own capture adds none."""
+    (row,) = _cut_off(monkeypatch, asyncio.CancelledError(), held=True, marked=True)
+    assert (row["error_code"], row["request_id"]) == ("REQUEST_INTERRUPTED", "req-cut")

@@ -15,7 +15,7 @@ from typing import Any, Final, NamedTuple
 from fastapi import HTTPException
 
 from server.code.app.member_writes import assert_own_row
-from server.core import audit_label, idempotency, label_scope, naming, org_quota, pg
+from server.core import audit_label, idempotency, label_scope, naming, org_quota, pg, pg_lease
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
@@ -33,7 +33,7 @@ from server.core.vectors import codes_state
 from server.embedding import get_embedder
 from server.identity.app.namespace_autoregister import ownerless_advisory
 from server.identity.app.request_scope import request_scope
-from server.llm import customer
+from server.llm import customer, embedding_route
 from server.memory.api.models_common import proposal_next_hint
 from server.memory.api.models_crud import (
     MemorySetInput,
@@ -122,12 +122,10 @@ MEMORY_SET = "memory.set"
 # A kind's row refused a label stored apart (`_set_fetch_existing`): its typed record is
 # stored in the namespace, and a redaction pairs a record with the namespace's versions.
 _KIND_ROW_APART: Final = (
-    "A decision's, requirement's, hypothesis's or experiment's row is stored in its "
-    "namespace, beside the typed record written with it, which a redaction pairs with the "
-    "namespace's versions of the key. This write's row would be stored under a label, its "
-    "own or that of the version of the key it replaces, that {what}. Nothing was written. "
-    "Write the key from a call that reads none of it and is served no labelled version of "
-    "the key, or save the content with memory.set under another type."
+    labels.KIND_ROW_STORED + " This write's row would be stored under a label, its own or "
+    "that of the version of the key it replaces, that {what}. Nothing was written. Write "
+    "the key from a call that reads none of it and is served no labelled version of the "
+    "key, or save the content with memory.set under another type."
 )
 KIND_ROW_LABEL_TEXT: Final = _KIND_ROW_APART.replace(
     "{what}", "names namespaces or a person not every reader there reads: {names}"
@@ -353,7 +351,9 @@ def _pinned_dry_run_output(
 async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
     """memory.set over the wire: the write's label is computed first (`handle_memory_set`
     with `labelled`), and the earlier notes near it are listed (`older_notes`). A write
-    sent with `disclosure` is a disclosure (`_disclosed_set`)."""
+    sent with `disclosure` is a disclosure (`_disclosed_set`). A write of a kind's type, or
+    tagged a decision, is refused a label stored apart (`MemorySetInput._kind_row`)."""
+    input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
     if input.disclosure is not None:
         return await _disclosed_set(input, input.disclosure)
     disclosure.refuse_hash_alone(input.preview_sha256)
@@ -501,7 +501,9 @@ def outcome_counted(input: MemorySetInput) -> Iterator[None]:
     outcome, an unmapped 4xx (an HTTPException or a Loom error, a refused body among them)
     and a required suite's refusal are `rejected`, and anything else — including the
     driver failures a ClickHouse outage actually raises — is `error`. A dry run is no
-    write: what it raises counts no outcome, as the verdict it answers counts none."""
+    write: what it raises counts no outcome, as the verdict it answers counts none. A write
+    committed but not yet published that carries its answer (`PublicationPending.answer`)
+    is stored, so it is counted as one, not here."""
 
     def count(outcome: str) -> None:
         if not input.dry_run:
@@ -528,7 +530,8 @@ def outcome_counted(input: MemorySetInput) -> Iterator[None]:
             # only 5xx is infrastructure, so a policy problem never points the operator at
             # infrastructure.
             outcome = "rejected" if 400 <= e.status_code < 500 else _WRITE_OUTCOME_UNMAPPED
-        count(outcome)
+        if not (isinstance(e, pg_lease.PublicationPending) and e.answer is not None):
+            count(outcome)
         raise
     except Exception:
         # Infrastructure failures do NOT arrive as HTTPException: server/core/ch.py raises driver
@@ -580,6 +583,10 @@ async def _set_resolve_type(input: MemorySetInput) -> tuple[MemorySetInput, str,
                     )
                 if classified:
                     input = input.model_copy(update={"memory_type": classified})
+                    # A namespace may register a kind's type, so the classified type
+                    # decides whether the row is a kind's: only a caller's write asks for
+                    # classify, and its flag is computed from its type.
+                    input._kind_row = labels.is_kind_row(classified, input.tags)
         except customer.HOLDS:
             raise  # a refusal or an unread switch, not a classifier fault
         except Exception as e:  # noqa: BLE001 — classify failure keeps the caller-supplied type
@@ -972,6 +979,13 @@ def _compared(input: MemorySetInput, pair: Pair[Any]) -> Pair[Any]:
     return dataclasses.replace(pair, served=other)
 
 
+def _needs_key_lock(input: MemorySetInput) -> bool:
+    """Whether memory.set holds the key's write lock from its read to its insert: a write
+    held to the version it read (`MemorySetInput.held_to_read`), a pin, and a decision,
+    whose recording again must wait for a review checking the same row."""
+    return bool(input.held_to_read or input.pinned or input.memory_type == "decision")
+
+
 async def _kept_beside(
     input: MemorySetInput,
     ctx: labels.WriteContext | None,
@@ -999,7 +1013,7 @@ async def _kept_beside(
         return heads, pair, None, stored
     asked: Pair[Any] | None = None
     if (handle := await labels.kept_user(ctx, stored, input.user_id)) is not None:
-        if _holds_key_lock(input) and input._locked_person != handle:
+        if _needs_key_lock(input) and input._locked_person != handle:
             raise _FiledUnderPerson(handle)
         asked = pair
         input._asked_user = input._asked_user or input.user_id
@@ -1233,7 +1247,12 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     if input.if_match_sha256 == "absent" and _absent(existing):
         return
     current_sha = served_sha256(existing)
-    if current_sha != input.if_match_sha256:
+    if current_sha != input.if_match_sha256 or (
+        input._reviewed_head is not None
+        and (
+            existing is None or (str(existing.memory_id), existing.version) != input._reviewed_head
+        )
+    ):
         raise stale_hash_refusal(existing, current_sha)
 
 
@@ -1250,12 +1269,6 @@ def _refuse_moved_revision(input: MemorySetInput, served: Any) -> None:
     if served is not None and (str(served.memory_id), int(served.version)) == input._revises:
         return
     raise ContendedBeforeCommitError(f"{input.memory_key!r} changed while it was revised")
-
-
-def _holds_key_lock(input: MemorySetInput) -> bool:
-    """Whether memory.set holds the key's write lock from its read to its insert: a write
-    held to the version it read (`MemorySetInput.held_to_read`) and a pin."""
-    return input.held_to_read or bool(input.pinned)
 
 
 async def _set_read_notes(w: _SetWrite) -> write_notes.Noted:
@@ -1433,7 +1446,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
 async def _handle_memory_set(
     input: MemorySetInput, *, op: str = "memory.set", retry_what: str = "the write"
 ) -> MemorySetOutput:
-    """memory.set; a conditional write and a pin hold the key's write lock from their read
+    """A conditional write, a pin and a decision hold the key lock from their read
     to their insert, as a resolver write does, so a retirement never lands between them
     unseen: under Postgres, one on another replica sends the write back at its commit."""
     if input.private:
@@ -1450,7 +1463,7 @@ async def _handle_memory_set(
         from server.memory.app import proposal_citations
 
         await proposal_citations.attach(input)
-    if not _holds_key_lock(input):
+    if not _needs_key_lock(input):
         return await _memory_set_phases(input)
 
     # A pin rewrites the row from its read: a retirement landing between the two would be
@@ -1463,7 +1476,7 @@ async def _handle_memory_set(
     # and lands under the person's: it holds both locks, the named key's first.
     def lock(user_id: str) -> AbstractAsyncContextManager[None]:
         key = (input.org, input.namespace, input.agent, user_id, input.session_id, input.memory_key)
-        if input.held_to_read:
+        if input.held_to_read or not input.pinned:
             return key_write_lock.key_write_locks.hold(*key)
         # A pin: busy, the answer says what to retry.
         return key_write_lock.key_lock_for(*key, what=retry_what, operation=op)
@@ -1693,6 +1706,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
 
     input, resolved_memory_type, retyped_from = await _set_resolve_type(input)
     _cfg_task, head, holder, pair, stored_label, asked = await _set_fetch_existing(input, ch)
+    kind_judged = labels.is_kind_row(input.memory_type, input.tags)
     existing = pair.served
     _refuse_moved_revision(input, existing if asked is None else asked.served)
     input, holder = await _over_note(input, existing, holder, ch)
@@ -1719,9 +1733,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     # so is a type memory.search leaves out: the answer says so once per line, a dry run
     # included, by the type the classify hook resolved or a held row keeps, so the agent can
     # fix its side.
-    advice = value_shape_advisories(input.value, resolved_memory_type)
-    if unsearchable := NOT_SEARCHABLE_ADVISORIES.get(resolved_memory_type):
-        advice.append(unsearchable)
+    advice = _shape_advice(input.value, resolved_memory_type)
     if _pin_refusal is not None:
         _pin_refusal.advisories = [*_pin_refusal.advisories, *advice]
         return _pin_refusal
@@ -1734,6 +1746,8 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
 
     if held and existing is not None:
         input = _as_held(input, existing)
+    if not input._kind_row and not kind_judged:
+        _judge_kind_again(input, stored_label)
     expires_at = await _set_expiry(input, existing, _cfg_task, resolved_memory_type, held=held)
 
     w = _SetWrite(
@@ -1757,16 +1771,46 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     pin_step = await _agents_pin_step(w, ch)
     try:
         out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
+    except pg_lease.PublicationPending as e:
+        if e.answer is not None:  # read by a bulk write that made this one alone
+            _answer_stored(e.answer, w, pin_step)
+        raise
     finally:
         if w.inserted:  # whether a follow-up failed or not
             await _after_stored(w)
     _answer_stored(out, w, pin_step)
+    _answer_advice(out, review, advice, input.namespace)
+    return out
+
+
+def _answer_advice(out: MemorySetOutput, review: str, advice: list[str], namespace: str) -> None:
+    """What the answer advises: the review rule's advisory first when the row waits for
+    review, the value's `advice` last, and a proposal's `next` when it has none."""
     if review and _waits_for_review(out):
         out.advisories = [review_policy.set_advisory(review), *out.advisories]
     out.advisories = [*out.advisories, *advice]
     if out.status == "proposed" and not out.next:
-        out.next = proposal_next_hint(input.namespace)
-    return out
+        out.next = proposal_next_hint(namespace)
+
+
+def _shape_advice(value: Any, memory_type: str) -> list[str]:
+    """The advisories of a value stored as given (base64, double-encoded, over the cap) and
+    of a type memory.search leaves out, once per line, by the type the write resolved."""
+    advice = value_shape_advisories(value, memory_type)
+    if unsearchable := NOT_SEARCHABLE_ADVISORIES.get(memory_type):
+        advice.append(unsearchable)
+    return advice
+
+
+def _judge_kind_again(input: MemorySetInput, stored_label: Any) -> None:
+    """A held restatement takes the head's type, after `_set_fetch_existing` judged the
+    write by its own: a caller's write it makes a kind's row is judged again, and refused
+    when its label stores it apart. A write of a kind's type was judged there, or is an
+    in-process copy of a stored row."""
+    input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
+    if input._kind_row and stored_label is not None and stored_label.stored_apart:
+        text = KIND_ROW_LABEL_TEXT if stored_label.names else KIND_ROW_ITEMS_TEXT
+        raise labels.not_carried(text, stored_label.names, cause="record")
 
 
 def _answer_stored(out: MemorySetOutput, w: _SetWrite, pin_step: str) -> None:
@@ -1894,9 +1938,12 @@ async def _set_decided(
     # Searchable: prepare the embedding too, validating its width before calling
     # the embedder. Memory commits before its embedding row is published.
     await codes_state.refuse_width("memory_embeddings", get_embedder().dim)
-    if set_after_answer.answers_before_verdict(w):
+    if set_after_answer.answers_before_verdict(w) and not await embedding_route.holds_writes(
+        w.input.org
+    ):
         # An ordinary new memory, or under ClickHouse alone a key's next value: its vectors
-        # and verdict follow the answer.
+        # and verdict follow the answer. An org whose embedding route holds its text when it
+        # fails embeds first, so a held call refuses the write with nothing stored.
         return await finished(w, set_after_answer.insert_then_judge(w, ch, _cfg_task, embedder))
     await _set_embed(w, embedder)
 
