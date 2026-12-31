@@ -29909,12 +29909,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       form, no wire field; `datasets._approve` and `datasets._switch`). On N an approval of a
       document of the target that the caller's label scope leaves out (one that carries a
       removal the caller does not hold, or any removal while the caller's removals cannot be
-      read), read first or under the source's claim, answers `found: false`. It reads no
-      dataset, judges no rule, refuses no stale snapshot or unknown column, and writes no
-      catalog row and no snapshot rows. N-1 reads the document under no label condition: it
-      approves or retypes the dataset and answers it, or refuses a stale snapshot (409) or an
-      unknown column (422) of it. N holds back the request's statement count, rows and bytes
-      read under a scope whose condition reads a label column, and under the plain filter
+      read) answers `found: false`. Hidden at the first read, the approval reads nothing
+      further, judges no rule, refuses no stale snapshot or unknown column, and writes
+      nothing. Hidden only under the source's claim, it answers as for a document deleted
+      there: it writes no catalog row, and a retype's rows, written before the claim, are
+      deleted. N-1 reads the document under no label condition: it approves or retypes the
+      dataset and answers it, or refuses a stale snapshot (409) or an unknown column (422) of
+      it. N holds back the request's statement count, rows and bytes read under a scope
+      whose condition reads a label column, and under the plain filter
       where the org may hold a labelled row, so its `Server-Timing` carries no `ch` or `pg`
       part and its ledger row no `out_ch_*` or `out_pg_*` figures; N-1 counts them. N's audit
       row of an approval of a document its caller is served carries that document's label

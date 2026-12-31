@@ -1177,21 +1177,57 @@ def test_a_document_the_caller_is_not_served_answers_as_a_missing_one(
 
 
 @pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])
-def test_a_document_hidden_once_the_claim_is_taken_answers_as_a_missing_one(
+def test_a_document_hidden_once_the_claim_is_taken_answers_as_one_deleted_there(
     stores: Stores, monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
     """Fails when the approval's read under the source's claim finds the document carrying
     a removal its caller does not hold, placed after the first read, and switches the
-    dataset: the answer is the one a delete placed there gets, nothing is switched and the
-    retype's rows go."""
+    dataset, or answers otherwise than a delete placed there: the same answer, audit
+    subject, `Server-Timing`, ledger store figures and reads sent, nothing switched, and
+    the retype's rows, written before the claim, deleted."""
     counted = _counted(stores, monkeypatch, _HIDING["leaves the removal out"], postgres=postgres)
     (row,) = stores.served(100)
+    inp = _approve_input(stores, columns={"amount": "number"})
+
+    def deleted() -> None:
+        stores.doc_version = 0
+
+    stores.in_claim = deleted
+    gone, gone_sent = _approve_in_request(inp), list(counted.sent)
+    stores.doc_version, counted.sent = 100, []
     stores.in_claim = lambda: counted.removed.append(_REMOVED)
-    answer = _approve_in_request(_approve_input(stores, columns={"amount": "number"}))
-    assert answer[0] == {"found": False, "dataset": None, "retyped": False}
+    hidden = _approve_in_request(inp)
+    assert hidden == gone
+    assert [name for name, _ in counted.sent] == [name for name, _ in gone_sent]
+    assert gone[0] == {"found": False, "dataset": None, "retyped": False}
+    assert gone[1:4] == ("app;dur=5", {}, True) and "row_labels" not in gone[4]
     assert stores.served(100) == [row]
-    assert len(stores.forgotten) == 1 and stores.forgotten[0] != row["snapshot_id"]
+    assert len(stores.forgotten) == 2 and row["snapshot_id"] not in stores.forgotten
     assert {r["snapshot_id"] for r in stores.rows} == {row["snapshot_id"]}
+
+
+@pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])
+def test_an_approval_whose_label_state_cannot_be_read_refuses_before_any_read(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when an approval whose caller's label scope cannot be built reads or writes
+    anything, or answers anything but the 503 that says the label state could not be read:
+    nothing decides which document it may serve."""
+    from server.auth.namespace_labels import LabelStateUnavailable
+    from server.core import label_scope
+
+    counted = _counted(stores, monkeypatch, LabelScope(targets=("ns",)), postgres=postgres)
+
+    async def unreadable(org: str, names: Any) -> LabelScope:
+        raise LabelStateUnavailable()
+
+    monkeypatch.setattr(label_scope, "scope", unreadable)
+    before = (list(stores.catalog), list(stores.rows))
+    with pytest.raises(LabelStateUnavailable) as refused:
+        _approve_in_request(_approve_input(stores, columns={"amount": "number"}))
+    assert refused.value.status_code == 503
+    assert counted.sent == []
+    assert (stores.catalog, stores.rows, stores.forgotten) == (*before, [])
 
 
 # What an approval of a served document names: a dataset it has, which it approves, and

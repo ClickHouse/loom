@@ -15,11 +15,13 @@ ones reviewed, then writes the catalog row that switches to it. Under the
 Postgres authority the catalog is loom.knowledge_datasets, and the switch
 commits in the transaction that holds the source's head.
 
-An approval of a document the request's label scope of the target leaves out,
-read first or under the claim, answers as one at an address that holds nothing,
-and writes nothing. The document is read whatever label columns it carries, so
-the request holds its store figures back by that scope and the org before its
-first read.
+An approval of a document the request's label scope of the target leaves out
+at the first read answers as one at an address that holds nothing: it reads
+nothing further and writes nothing. One hidden only under the claim answers as
+for a document deleted there: it writes no catalog row, and a retype's rows,
+already written, are deleted. The document is read whatever label columns it
+carries, so the request holds its store figures back by that scope and the org
+before its first read.
 """
 
 from __future__ import annotations

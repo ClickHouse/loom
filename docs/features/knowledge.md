@@ -13653,12 +13653,11 @@ the rest a double.
 from the stored extraction under a new snapshot, rejecting the values that do not fit, and
 answers `retyped: true`. An approval answers every clarification but `past_capacity`. A
 document the caller's labels do not let it read answers `found: false` from both ops, as
-an address that holds nothing does, and an approval of it writes nothing and refuses
-nothing. The audit row of an approval of a document the caller reads carries that
-document's label, so only its readers are served the row
-([labels](../architecture/labels.md#reading-labelled-rows)). The next revision of the
-source keeps the approval when its columns are the same names in the same order, and is
-inferred again otherwise. A text write over the source, or
+an address that holds nothing does, and an approval of it changes no dataset. The audit
+row of an approval of a document the caller reads carries that document's label, so only
+its readers are served the row ([labels](../architecture/labels.md#reading-labelled-rows)).
+The next revision of the source keeps the approval when its columns are the same names in
+the same order, and is inferred again otherwise. A text write over the source, or
 `knowledge.delete`, stops serving its datasets; `knowledge.update_metadata` keeps them
 ([datasets](../architecture/document-extraction.md#datasets)). A metadata edit takes
 the source's claim, so it waits while an ingest's publish or an approval of the source

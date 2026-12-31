@@ -5104,10 +5104,12 @@ tombstoned one included.
   edit of one stored in the shadow that names a document in `replaces` is refused 422, as a
   labelled write is, and an empty `replaces` there changes nothing.
   `knowledge.dataset_approve` reads the target's document and judges it by the request's
-  scope of the target, before the claim and under it. It answers a document the caller is
-  not served as missing (`found: false`), before it reads the datasets, judges the
-  document's rules or refuses a stale snapshot or an unknown column, and writes nothing
-  of it. That read takes the document whatever label columns it carries, so the request
+  scope of the target, before the claim and under it. A document the caller is not served
+  at the first read answers as missing (`found: false`): the approval reads nothing
+  further, judges no rule, refuses no stale snapshot or unknown column and writes
+  nothing. One hidden only under the claim answers as a document deleted there does: no
+  catalog row is written, and a retype's rows, written before the claim, are deleted.
+  The first read takes the document whatever label columns it carries, so the request
   holds its store figures back by the scope and the org before its first statement
   ([reading labelled rows](#reading-labelled-rows)). The approval notes the document it is
   served at each read, so its audit row carries that document's label.
