@@ -462,9 +462,9 @@ async def _covered(org: str, owner: str) -> list[Entry]:
 # the workers lease, an hour after the entry was last written, and when the bound drops it.
 # The hour ends an entry that no pass of this process removes (its hold's key deleted by
 # another process, gone with its org, or deleted in a transaction whose answer was lost),
-# and a hold that waits longer is said at info once an hour at most. The bound is the
+# and a hold that waits longer is ruled, and said at info, once more. The bound is the
 # release page at its largest (`content_hold_release_page`), so the holds one pass leaves
-# always fit.
+# fit, where `process_cache_entries` names no smaller one for this cache.
 _Placed = tuple[int, int, tuple[ShardRange, ...]]
 _ruled: TtlCache[tuple[str, str, int], tuple[frozenset[_Placed], bool]] = TtlCache(
     3600, name="knowledge.content_holds_ruled", maxsize=10_000

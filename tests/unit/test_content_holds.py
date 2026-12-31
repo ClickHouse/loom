@@ -445,6 +445,23 @@ async def test_a_namespace_moved_since_it_was_ruled_for_a_hold_is_ruled_again_on
     assert result.holds == 1 and let_go.keys == []
 
 
+async def test_a_namespace_whose_writer_bucket_count_changed_since_it_was_ruled_is_ruled_again(
+    let_go: _LetGo,
+) -> None:
+    """Fails when the record takes a namespace for ruled by its id and generation alone: a
+    change of its writer-bucket count gives it other shard entries at the same generation,
+    and the hold's next pass rules it once more, as the page says."""
+    let_go.keys = [("acme", "team", 1)]
+    let_go.covered["acme"] = [TEAM, Entry(**{**MIRROR.__dict__, "state": "moving"})]
+    await content_holds.release_holds(content_holds.Released(), FOREVER)
+    wider = {"writer_buckets": 2 * TEAM.writer_buckets, "shards": (ShardRange(0, 1, 1),)}
+    let_go.covered["acme"] = [Entry(**{**TEAM.__dict__, **wider}), MIRROR]
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert let_go.leased == ["team", "team", MIRROR.namespace]
+    assert (result.erased, result.holds) == (2, 1) and let_go.keys == []
+
+
 async def test_a_short_page_with_a_hold_on_a_namespace_that_is_not_active_leaves_no_work(
     let_go: _LetGo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
