@@ -33306,7 +33306,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       A rollback needs no step. `tests/unit/test_for_file_store_figures.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1162. **`memory.record.conflicts` serves no conflict row that quotes a record of a user an
+1265. **`memory.record.conflicts` serves no conflict row that quotes a record of a user an
       unfinished erasure names** (no migration, setting, stored form or wire field;
       `records._unfenced_conflicts`). N reads the erasure ledger after the conflict
       statement, as `memory.record.query` at a past time does, and while it names a user
