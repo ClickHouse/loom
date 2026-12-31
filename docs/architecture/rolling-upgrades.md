@@ -34431,7 +34431,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_keyed_label_reads.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1298. **Work over a document its writer is not served runs apart from the request** (no
+1308. **Work over a document its writer is not served runs apart from the request** (no
       migration, no setting, no wire field; `labels.unserved_apart`,
       `document_effects.end_left_behind`, `EndedLineage.take_back`,
       `screening.retire_unserved`, `source_claims.heads_under_claim`,
