@@ -28,6 +28,7 @@ from server.core import leases
 from server.core.ch_params import FIELD_BYTES
 from server.core.errors import IdentityIncompleteError
 from server.core.leases import LeaseBusy
+from server.core.naming import shadow_of
 from server.erasure.store import steps_memory
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters, read_filters_bound, row_in_read_scope
@@ -1450,6 +1451,77 @@ async def test_a_hit_is_the_stored_memory_its_leg_read(served) -> None:
     assert [h.code_state for h in unknown] == ["", ""]
 
 
+# The derived shadow of the request's namespace, where a labelled memory is stored and the
+# link worker writes its links under the shadow's name.
+SHADOW = shadow_of("agent-a")
+
+
+@pytest.mark.asyncio
+async def test_a_labelled_hit_reads_the_links_of_the_row_it_was_read_from(served) -> None:
+    """A labelled hit names its target on the wire and keeps the shadow its row is stored
+    in (`_row_namespace`): its code state is its own row's, read at that identity. The
+    target's row at the same identity (the shared version beside a kept one) annotates
+    its own hit alone, and the target's policy rules the labelled memory."""
+    served.heads += [
+        _row("shared", memory_key="k"),
+        _row("kept", memory_key="k", namespace=SHADOW),
+        _row("alone", memory_key="alone", namespace=SHADOW),
+        _row("gone", memory_key="gone", namespace=SHADOW),
+    ]
+    served.links.update(
+        shared=[_link("shared", "moved")],
+        kept=[_link("kept", "changed")],
+        alone=[_link("alone", "changed")],
+        gone=[_link("gone", "missing")],
+    )
+    served.policy["agent-a"] = code_change.FLAG
+    hits = [
+        _hit("k", namespace="agent-a", _row_namespace=SHADOW),
+        _hit("k", namespace="agent-a"),
+        _hit("alone", namespace="agent-a", _row_namespace=SHADOW),
+        _hit("gone", namespace="agent-a", _row_namespace=SHADOW),
+    ]
+    await code_link_reads.annotate_hits(_search(), hits)
+    assert [(h.memory_key, h._row_namespace, h.code_state) for h in hits] == [
+        ("k", SHADOW, "changed"),
+        ("k", "", "moved"),
+        ("alone", SHADOW, "changed"),
+        ("gone", SHADOW, "missing"),  # flagged by the target's policy, not left out
+    ]
+    assert [sorted(i) for i in served.link_reads] == [
+        sorted(
+            [
+                ("agent-a", "a", "-", "-", "k"),
+                (SHADOW, "a", "-", "-", "k"),
+                (SHADOW, "a", "-", "-", "alone"),
+                (SHADOW, "a", "-", "-", "gone"),
+            ]
+        )
+    ]
+    # the target's policy is read for a labelled hit alone too, and under the default one
+    # the labelled memory whose code is all gone is left out
+    hits = [_hit("gone", namespace="agent-a", _row_namespace=SHADOW)]
+    await code_link_reads.annotate_hits(_search(), hits)
+    assert [h.code_state for h in hits] == ["missing"]
+    served.policy.clear()
+    await code_link_reads.annotate_hits(_search(), hits)
+    assert hits == []
+
+
+@pytest.mark.asyncio
+async def test_a_labelled_hit_whose_row_the_heads_read_does_not_serve_takes_no_state(
+    served,
+) -> None:
+    """The heads read decides what a labelled hit's links say: a shadow row it does not
+    serve (a version of a label set the caller does not read) gives no state, and the
+    target's row at the identity gives none to the labelled hit either."""
+    served.heads.append(_row("shared", memory_key="k"))
+    served.links["shared"] = [_link("shared", "missing")]
+    hits = [_hit("k", namespace="agent-a", _row_namespace=SHADOW)]
+    await code_link_reads.annotate_hits(_search(), hits)
+    assert [(h._row_namespace, h.code_state) for h in hits] == [(SHADOW, "")]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["pinned", "own_session", "namespace"])
 async def test_a_hits_heads_are_read_inside_the_requests_scope(served, kind: str) -> None:
@@ -1770,6 +1842,32 @@ async def test_a_startup_row_left_out_for_gone_code_gives_its_place_to_the_next(
     served.links["gone"] = [_link("gone", "missing")]
     lines = await _startup_lines(monkeypatch, served, recent=["gone", "a", "b", "c"], top_k=2)
     assert [ln.split()[1] for ln in lines] == ["[memory:agent-a/a", "[memory:agent-a/b"]
+
+
+@pytest.mark.asyncio
+async def test_a_listed_labelled_row_reads_its_own_links_at_a_session_start(
+    served, monkeypatch
+) -> None:
+    """A session start lists a labelled row from the shadow it is stored in: its code state
+    is that row's, not the one of the target's row at the same identity, whose code is
+    gone; and a labelled row whose code is all gone is left out as any other is, unless
+    its target's policy flags it."""
+    served.heads += [
+        _row("shared", memory_key="k"),
+        _row("kept", memory_key="k", namespace=SHADOW),
+        _row("gone", namespace=SHADOW),
+    ]
+    served.links["shared"] = [_link("shared", "missing")]
+    served.links["kept"] = [{**_link("kept", "changed"), "changed_since": "c0ffee" * 7}]
+    served.links["gone"] = [_link("gone", "missing")]
+    lines = await _startup_lines(monkeypatch, served, recent=["kept", "gone"])
+    (line,) = [ln for ln in lines if ln.startswith("- [memory:")]
+    assert "memory:agent-a/k " in line and "code_state=changed@c0ffeec0ffee" in line
+    # under the target's `flag` policy the labelled row whose code is gone stays, flagged
+    served.policy["agent-a"] = code_change.FLAG
+    lines = await _startup_lines(monkeypatch, served, recent=["gone"])
+    (line,) = [ln for ln in lines if ln.startswith("- [memory:")]
+    assert "memory:agent-a/gone " in line and "code_state=missing" in line
 
 
 @pytest.mark.asyncio
