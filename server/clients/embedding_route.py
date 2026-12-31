@@ -14,6 +14,7 @@ import ipaddress
 import json
 import math
 import time
+import weakref
 from collections import OrderedDict
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ import httpx
 
 from server.core import hosts, webhooks
 from server.core.hosts import Admission
+from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 from server.settings import settings
 
 # not a setting: how long a vetted address is kept before its host is looked up again
@@ -107,12 +109,15 @@ class _Gate:
             self.freed.set()
 
 
-# (org, host) -> (address, vetted until): the address each route host was pinned to.
-_vetted: dict[tuple[str, str], tuple[str, float]] = {}
+# Keep the previous address for round-robin DNS. After its deadline a fresh
+# lookup must still admit it before the next call can use it.
+_vetted: TtlCache[tuple[str, str], tuple[str, float]] = TtlCache(
+    ENTRY_LIFE_MAX_S, name="embedding.route_addresses", maxsize=_MAX_CLIENTS
+)
 # (org, host, address) -> its client, least recently used first.
 _clients: OrderedDict[tuple[str, str, str], _Held] = OrderedDict()
 # (org, loop) -> the calls a process has in flight to the org's route.
-_gates: dict[tuple[str, int], _Gate] = {}
+_gates: weakref.WeakValueDictionary[tuple[str, int], _Gate] = weakref.WeakValueDictionary()
 
 
 def _new_client() -> httpx.AsyncClient:
@@ -236,7 +241,7 @@ async def _target(call: Call) -> _Target:
             _vetted.pop(key, None)
             raise RouteFailure(refusal)
         address = pinned[0] if pinned is not None and pinned[0] in addresses else addresses[0]
-        _vetted[key] = (address, time.monotonic() + _VET_S)
+        _vetted.put(key, (address, time.monotonic() + _VET_S))
     if why := _plain_http_refusal(parts.scheme, host, address, call.admitted):
         raise RouteFailure(why)
     port = f":{parts.port}" if parts.port else ""

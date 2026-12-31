@@ -195,6 +195,7 @@ CACHE_NAMES = frozenset(
         "egress.fleet",
         "egress.recent",
         "egress.refusals",
+        "embedding.route_addresses",
         "embedding.vectors",
         "identity.autoregistered",
         "identity.entity_kind_namespaces",

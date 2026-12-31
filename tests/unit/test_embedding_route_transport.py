@@ -280,6 +280,22 @@ def test_a_private_host_admitted_for_the_org_is_reached_inside_its_ranges(monkey
         _post(_call(org="beta"), ["a"])
 
 
+def test_a_full_address_cache_evicts_only_the_least_recently_used_host(monkeypatch) -> None:
+    _install(monkeypatch, _Endpoint())
+    cache = transport._vetted
+    host = "embed.acme.example"
+    monkeypatch.setattr(cache, "_maxsize", 2)
+
+    async def resolve() -> None:
+        for org in ("first", "second", "first", "third"):
+            await transport._target(_call(org=org))
+
+    asyncio.run(resolve())
+    assert cache.get(("first", host))
+    assert cache.get(("second", host)) is None
+    assert cache.get(("third", host))
+
+
 def test_the_pinned_address_holds_until_its_time_passes(monkeypatch) -> None:
     endpoint = _Endpoint()
     _install(monkeypatch, endpoint, ["93.184.216.34"])
@@ -291,7 +307,7 @@ def test_the_pinned_address_holds_until_its_time_passes(monkeypatch) -> None:
     monkeypatch.setattr(transport.hosts, "_resolve_in_loop", moved)
     _post(_call(), ["a"])
     assert endpoint.requests[1].url.host == "93.184.216.34"
-    transport._vetted[("acme", "embed.acme.example")] = ("93.184.216.34", 0.0)
+    transport._vetted.put(("acme", "embed.acme.example"), ("93.184.216.34", 0.0))
     _post(_call(), ["a"])
     assert endpoint.requests[2].url.host == "93.184.216.35"
 
@@ -305,7 +321,7 @@ def test_a_host_keeps_its_pinned_address_while_it_still_resolves_to_it(monkeypat
         return ["93.184.216.35", "93.184.216.34"]  # round-robin DNS: a new order
 
     monkeypatch.setattr(transport.hosts, "_resolve_in_loop", reordered)
-    transport._vetted[("acme", "embed.acme.example")] = ("93.184.216.34", 0.0)  # its time passed
+    transport._vetted.put(("acme", "embed.acme.example"), ("93.184.216.34", 0.0))  # expired
     _post(_call(), ["a"])
     assert [r.url.host for r in endpoint.requests] == ["93.184.216.34", "93.184.216.34"]
     assert [key[2] for key in transport._clients] == ["93.184.216.34"]  # the one client
@@ -445,14 +461,16 @@ def test_calls_before_and_after_a_change_run_at_most_the_larger_concurrency(
     )
 
     async def many() -> None:
+        gate = transport._gate("acme")
         old = [transport.post(_call(concurrency=2), ["a"]) for _ in range(8)]
         new = [transport.post(_call(concurrency=3), ["a"]) for _ in range(8)]
         await asyncio.gather(*old, *new)
+        assert list(transport._gates.values()) == [gate]
+        assert gate.busy == 0 and not gate.turn.locked()
 
     asyncio.run(many())
     assert most == 3
-    [gate] = transport._gates.values()
-    assert gate.busy == 0 and not gate.turn.locked()
+    assert not transport._gates
 
 
 @pytest.mark.parametrize(

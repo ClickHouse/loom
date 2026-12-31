@@ -218,6 +218,7 @@ UNBOUNDED: dict[str, str] = {
     "server/erasure/store/key_tables.py::_refusal_warned": "code-keyed: one entry per key table",
     "server/erasure/workers/patch_fold.py::_seen": "code-keyed: one per table of the schema with a patch part",
     "server/erasure/workers/retention_restamp.py::_refusals": _CODE_KEYED,
+    "server/identity/app/embedding_route_verify.py::_references": _CODE_KEYED,
     "server/identity/app/history_policy.py::_count_tasks": _IN_FLIGHT,
     "server/identity/app/namespace_classification.py::_cache": _PER_ORG,
     "server/identity/app/namespace_classification.py::_closed": _PER_ORG,
@@ -275,6 +276,7 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/workers/entity_catalog.py::_BACKOFF": _PRUNED,
     "server/live/app/query.py::_ROUTERS": "code-keyed: one router per reserved live source name (`RESERVED_NAMES`)",
     "server/llm/customer.py::_logged_at": _CODE_KEYED,
+    "server/llm/embedding_route.py::_breakers": _PER_ORG,
     "server/llm/gateway.py::_logged_at": "code-keyed: one entry per gateway status and code",
     "server/llm/traits.py::_TRAITS": _CODE_KEYED,
     "server/memory/app/after_write.py::_CANCELLED_AT_DRAIN": _IN_FLIGHT,
@@ -294,6 +296,7 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/app/graph_write_marks.py::_unrecorded": _OWED,
     "server/memory/app/intent_marks.py::_pending": _OWED,
     "server/memory/app/loom_search/sections.py::_SECTIONS": "code-keyed: one per registered section",
+    "server/memory/app/namespace_rollback.py::_ROLLING": _IN_FLIGHT,
     "server/memory/app/pg_delivery.py::_partitions": "code-keyed: one entry per sent table",
     "server/memory/app/pipeline.py::_REGISTRY": _CODE_KEYED,
     "server/memory/app/receipt_commit.py::_in_flight": "code-keyed: one row count per receipt table",
@@ -367,6 +370,9 @@ UNBOUNDED: dict[str, str] = {
 
 # Census 4.
 HAND_WRITTEN_LRU: dict[str, str] = {
+    "server/clients/embedding_route.py::_clients": (
+        "at most _MAX_CLIENTS open transports, retired on eviction and closed after the last call"
+    ),
     "server/core/ratelimit.py::buckets": "limiter: per-key state of a rate limiter",
     "server/router/limits.py::self._calls": "limiter: per-key state of a rate limiter",
     "server/clients/_retry.py::_SHARES": (
