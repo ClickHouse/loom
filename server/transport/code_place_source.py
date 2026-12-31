@@ -6,7 +6,7 @@ import re
 from io import StringIO
 from typing import Any
 
-from server.code.app.answer_excerpts import asks_for_named_callers, called_names, named_targets
+from server.code.app.answer_excerpts import asks_for_named_callers, named_targets
 from server.code.app.search.priors import asks_for_implementation
 from server.code.domain.anchor import bare_name
 from server.code.domain.definition_header import PYTHON_SUFFIXES, python_definition_header
@@ -147,7 +147,9 @@ def _named_function(rows: list[dict[str, Any]], query: str) -> int | None:
         return None
     name = bare_name(symbols[matches[0]])
     # "My client calls f. What will it return?" describes the inputs.
-    requests = [s for s in re.split(r"(?<=[.?!])\s+", query.strip()) if s.endswith("?")]
+    requests = [
+        s for s in re.split(r"(?<=[.?!])\s+", query.strip()) if s.endswith("?") or _LOOKUP.search(s)
+    ]
     if any(asks_for_named_callers(s, name) for s in requests or [query]):
         return None
     return matches[0]
@@ -273,9 +275,11 @@ def focus_named_function(
     if prefix is None or any(_CHUNK_MARKER.match(line.strip()) for line in lines):
         return places
     budget = estimate_json_tokens(places)
-    # A wrapper can contain only a call. Reserve matches in its possible helpers
-    # before spending any of their space on the wrapper.
-    helpers = called_names("".join(lines[prefix:]))
+    # Reserve possible helper matches before expanding a wrapper. Type arguments
+    # and indexing can separate a name from its call parentheses.
+    source = "".join(lines[prefix:])
+    helpers = set(re.findall(r"\b(\w+)\s*[(<\[]", source))
+    helpers.discard(bare_name(rows[target]["symbol"]))
     focused = [p.copy() for p in places]
     for i, item in enumerate(focused):
         if (
@@ -286,7 +290,7 @@ def focus_named_function(
             item.pop("lines", None)
     place = focused[target]
     if len(lines) - prefix <= settings.code_search_places_source_max_lines:
-        place["body"] = "".join(lines[prefix:])
+        place["body"] = source
         if estimate_json_tokens(focused) > budget:
             del place["body"]
     if "body" not in place and not _statement_window(lines, prefix, words, focused, budget, target):

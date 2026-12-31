@@ -127,14 +127,15 @@ def asks_for_named_callers(question: str, name: str) -> bool:
     target = re.escape(name)
     return bool(
         re.search(
-            r"(?<!\bi )(?<!\bwe )\b(?:calls?|uses?|invokes?|references?)\s+['`\"]?"
+            r"(?<!\bi )(?<!\bwe )\b(?:calls?|calling|uses?|using|"
+            r"invokes?|invoking|references?|referencing)\s+['`\"]?"
             r"(?:\w+(?:\.|::|->))*" + target + r"\b",
             question,
             re.IGNORECASE,
         )
         or re.search(
             r"\b" + target + r"\b(?:\([^()]*\))?['`\"]?\s+"
-            r"(?:(?:is|was|gets)\s+)?(?:called|used|invoked|referenced)\b",
+            r"(?:(?:is|was|gets|being|been)\s+)?(?:called|used|invoked|referenced)\b",
             question,
             re.IGNORECASE,
         )
@@ -373,7 +374,7 @@ def _field_calls(method: CodeUnit, member: tuple[str, ...]) -> set[str] | None:
     first, _, params = lines[0].strip().partition("(")
     if first.split()[-1:] == [_leaf(method)] and ")" in params and params.endswith("{"):
         lines[0] = params + "\n"
-    return called_names("".join(lines))
+    return _called_names("".join(lines))
 
 
 def _method_for_field(
@@ -410,8 +411,7 @@ def _method_for_field(
     return None
 
 
-def called_names(text: str) -> set[str]:
-    """Names in call position. The spelling alone cannot establish a call edge."""
+def _called_names(text: str) -> set[str]:
     # A method can delegate to a namesake. Skip only an explicit declaration.
     return {
         name
@@ -533,7 +533,7 @@ def related_pair(
         if len(matches) != 1:
             return []
     # Either function can delegate the requested behavior to a visible helper.
-    called = called_names(head.body) | called_names(other.body)
+    called = _called_names(head.body) | _called_names(other.body)
     if any(
         u.body and u.unit_id not in (head.unit_id, other.unit_id) and _leaf(u) in called
         for u in page

@@ -469,6 +469,9 @@ def test_a_different_owner_cannot_take_the_space_for_the_named_class() -> None:
         "Which clients use apply_quota?",
         "Here is an example. When is Rate.apply_quota() called?",
         "Who references apply_quota? What happens when the request is blocked?",
+        "Which functions are calling apply_quota?",
+        "When is apply_quota being called?",
+        "List all callers of apply_quota. What does it return?",
     ],
 )
 def test_a_caller_question_keeps_the_calls(question: str) -> None:
@@ -512,6 +515,25 @@ def test_a_wrapper_cannot_displace_the_answer_from_its_helper(call: str) -> None
     assert estimate_json_tokens(places) <= estimate_json_tokens(
         _served({**query, "token_budget": 0}, rows)["results"]
     )
+
+
+def test_a_generic_call_keeps_its_helpers_matches() -> None:
+    rows = [
+        _unit(
+            "rate.ts",
+            "function applyQuota(request: Request) {\n    return allowed<Request>(request);\n}\n",
+            symbol="rate::applyQuota",
+        ),
+        _unit(
+            "check.ts",
+            "function allowed<T extends Request>(request: T) {\n"
+            "    return request.quota > 0 && !request.suspended;\n}\n",
+            symbol="check::allowed",
+        ),
+    ]
+    query = {"query": "How does applyQuota decide whether to accept a suspended request?"}
+    places = _served(query, rows)["results"]
+    assert "11: return request.quota > 0 && !request.suspended;" in places[1]["lines"]
 
 
 def test_a_clipped_match_keeps_its_indentation_inside_a_branch() -> None:
