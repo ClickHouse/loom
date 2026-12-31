@@ -417,7 +417,7 @@ def test_the_shards_usage_reads_the_hours_writes_and_the_newest_metered_cpu() ->
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
-def test_an_orgs_chunks_are_summed_at_the_newest_hour_of_stored_bytes() -> None:
+def test_a_namespaces_chunks_are_summed_at_the_newest_hour_of_stored_bytes() -> None:
     h1, h2 = HOUR + timedelta(hours=1), HOUR + timedelta(hours=2)
     rows = [
         (5, 1, h1, cm.CHUNKS, 100),
@@ -429,8 +429,11 @@ def test_an_orgs_chunks_are_summed_at_the_newest_hour_of_stored_bytes() -> None:
     ]
     setup = [_ddl("metering"), *(_metering(r) for r in rows)]
     params = {"stored_marker": cm.marker(cm.STORED_BYTES), "chunks": cm.CHUNKS}
-    found = clickhouse_local.run(setup, store._ORG_CHUNKS, params)
-    assert [(r["org"], int(r["chunks"])) for r in found] == [("acme", 150)]
+    found = clickhouse_local.run(setup, store._NAMESPACE_CHUNKS, params)
+    assert sorted((r["org"], r["namespace"], int(r["chunks"])) for r in found) == [
+        ("acme", "docs", 30),
+        ("acme", "docs", 120),
+    ]
 
 
 def test_search_rows_split_each_statements_cpu_over_the_namespaces_it_read() -> None:

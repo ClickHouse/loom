@@ -1098,13 +1098,14 @@ async def _heads_by_ids_in(
     noted (`audit_label.note`). The keys' versions `label` leaves out are read too, so the
     read holds the request's store figures back by `label`
     (`request_work.withhold_store_parts_under`)."""
+    label = label_scope.without_requested(label)
     await request_work.withhold_store_parts_under(org, label)
     canonical = _canonical_ids(memory_ids)
     rows = await _rows_by_ids(org, namespace, canonical, label, ch=ch, strong=strong)
     heads = _newest_by_id(
         row
         for row in rows
-        if label_scope.admits(row, label)
+        if label_scope.admits(row, label, table="loom.memory")
         and not (shared and label_scope.holds_kept(row.input_namespaces))
     )
     served = {given: heads[mid] for given, mid in canonical.items() if mid in heads}
@@ -1136,7 +1137,8 @@ async def _rows_by_ids(
             _hydrate(row) for row in await pg_memory.scoped_heads_by_ids(org, namespace, label, ids)
         ]
     params: dict[str, Any] = {}
-    names = f"{label_scope.key_sql(label, params)} AND {label_scope.namespaces_sql(label, params)}"
+    names = label_scope.key_sql(label, params, table="loom.memory")
+    names += " AND " + label_scope.namespaces_sql(label, params, table="loom.memory")
     return await _clickhouse_rows_by_ids(org, ids, names, params, ch=ch, strong=strong)
 
 

@@ -859,13 +859,14 @@ async def _target_holds(org: str, target: str) -> HeldSet:
     Every labelled write reads it before it decides over the documents at its address,
     whatever they are, so what a hold on a document the caller is not served decides is
     decided from this set, after the statements a write at an empty address sends
-    (`_labelled`, `_holds_kept`, `_other_name_held`): knowledge.upsert reads it beside the
-    documents at its address, and knowledge.bulk_add before its entries written alone run
-    side by side, so the call reads it once, its batch reading the same set when its scope
-    may hide a head (`_Bulk.hides_heads`). A write that reaches its commit reads the holds
-    again under the claim (`_holds_under_claim`). 503 HOLDS_UNREADABLE, worded as the
-    write's own hold check, when the holds cannot be read, more active holds than this
-    build takes included: every labelled write answers it then."""
+    (`_labelled`, `_holds_kept`, `_other_name_held`): knowledge.add reads it once its
+    label scope is built, knowledge.upsert beside the documents at its address, and
+    knowledge.bulk_add before its entries written alone run side by side, so the call
+    reads it once, its batch reading the same set when its scope may hide a head
+    (`_Bulk.hides_heads`). A write that reaches its commit reads the holds again under the
+    claim (`_holds_under_claim`). 503 HOLDS_UNREADABLE, worded as the write's own hold
+    check, when the holds cannot be read, more active holds than this build takes
+    included: every labelled write answers it then."""
     known: dict[tuple[str, str], HeldSet] = request_work.memo(_TARGET_HOLDS)
     if (org, target) not in known:
         with _unread_holds_refuse():
@@ -1233,13 +1234,17 @@ async def screened_body[B: (KnowledgeAddInput, KnowledgeUpsertInput)](
     policy: screening.ScreenPolicy | None = None,
     *,
     own: screening.Screened | None = None,
+    scope: LabelScope | None = None,
 ) -> tuple[B, screening.Screened]:
     """`body` with its text, title and description as the screen stores them
     (`screening.screen_text`, under `policy`, else the deployment default). A body whose
     text was masked, held or lost a link's signature sends no original: its bytes still
     hold what the text no longer does. `own`: for a body that quotes pages after an
     item's text, the screen of that text alone, which alone decides whether the original
-    is sent (`screening.quoted`). SecretRefusedError (422) when the policy refuses."""
+    is sent (`screening.quoted`). `scope`: the label scope the write decides over the
+    document at the address with (`_seen`), under which the screen reads the decisions on
+    its held values; None for a write that decides over it as read. SecretRefusedError
+    (422) when the policy refuses."""
     s = await screening.screen_text(
         org=body.org,
         namespace=body.namespace,
@@ -1248,6 +1253,7 @@ async def screened_body[B: (KnowledgeAddInput, KnowledgeUpsertInput)](
         title=body.title,
         description=body.description,
         policy=policy,
+        scope=scope,
     )
     if own is not None:
         s = screening.quoted(s, own)
@@ -1274,11 +1280,15 @@ async def _held_rows(
     author: Mapping[str, str],
     actor: str,
     at: datetime,
+    doc_row: Mapping[str, Any],
+    scope: LabelScope | None,
     carried: bool = True,
 ) -> list[dict[str, Any]]:
     """The held rows a write's text describes (`screening.held_rows`, which places the
-    rows of earlier writes again only when `carried`), placed in its windows. Inserted
-    before the document row lands."""
+    rows of earlier writes again only when `carried`), placed in its windows, with the
+    label of `doc_row`, the row it stores, carrying the rows `scope`, the label scope it
+    decides over the document at the address with, reads. Inserted before the document
+    row lands."""
     return await screening.held_rows(
         s,
         org=org,
@@ -1289,7 +1299,39 @@ async def _held_rows(
         author=author,
         actor=actor,
         at=at,
+        label=held_items.label_of(doc_row),
+        scope=scope,
         carried=carried,
+    )
+
+
+async def _text_held(
+    p: PreparedText,
+    plan: _Plan,
+    chunks: Sequence[Chunk],
+    doc_row: Mapping[str, Any],
+    *,
+    carried: bool,
+) -> screening.HeldWrite:
+    """The held rows of `doc_row`, the version a text write stores at `plan`'s revision
+    over `chunks` (`_held_rows`), read under the label scope the write decides over the
+    address with (`p.scope`), an earlier write's rows placed again only when `carried`;
+    put in before the document row (`commit_text`)."""
+    return await screening.held_write(
+        await _held_rows(
+            p.screened,
+            org=p.body.org,
+            namespace=p.body.namespace,
+            source_uri=p.body.source_uri,
+            revision=plan.revision,
+            chunks=chunks,
+            author=plan.author,
+            actor=p.stamp["actor"],
+            at=p.now,
+            doc_row=doc_row,
+            scope=p.scope,
+            carried=carried,
+        )
     )
 
 
@@ -2446,20 +2488,8 @@ async def commit_text(
         turn_map=turn_map,
         unfurled=p.unfurled,
     )
-    held = await screening.held_write(
-        await _held_rows(
-            p.screened,
-            org=org,
-            namespace=ns,
-            source_uri=uri,
-            revision=plan.revision,
-            chunks=p.text.chunks,
-            author=plan.author,
-            actor=p.stamp["actor"],
-            at=p.now,
-            carried=hidden is None,  # no held row of a document its writer is not served
-        )
-    )
+    # No held row of a document its writer is not served is carried.
+    held = await _text_held(p, plan, p.text.chunks, doc_row, carried=hidden is None)
     unfinished: PublicationPending | None = None
     try:
         await _store_without_hidden_lineage(
@@ -3375,17 +3405,18 @@ async def _upsert_screened(
     input: KnowledgeUpsertInput,
     screened: screening.Screened | None,
     policy: screening.ScreenPolicy | None,
+    scope: LabelScope | None,
     *,
     rewrite: bool,
 ) -> tuple[KnowledgeUpsertInput, screening.Screened]:
     """`input` as an upsert stores it, and its screen: `screened` when the caller already
-    screened it, else `screened_body` under `policy`, a rewrite with none under the policy
-    of the source its tags name (`screening.owner_policy`)."""
+    screened it, else `screened_body` under `policy` and `scope`, a rewrite with none
+    under the policy of the source its tags name (`screening.owner_policy`)."""
     if screened is not None:
         return input, screened
     if policy is None and rewrite:
         policy = await screening.owner_policy(input.org, input.namespace, input.tags)
-    return await screened_body(input, policy)
+    return await screened_body(input, policy, scope=scope)
 
 
 def _on_screen(
@@ -3523,7 +3554,7 @@ async def handle_knowledge_upsert(
     embedder = await chunk_embedder()
     writer_kind = await writer_author_kind(stamp, stated)
     input = await _building_on_draft(input, stamp)
-    input, screened = await _upsert_screened(input, screened, screen_policy, rewrite=rewrite)
+    input, screened = await _upsert_screened(input, screened, screen_policy, scope, rewrite=rewrite)
     hidden, turn_map, unfurled = _on_screen(screened, hidden, turn_map, unfurled)
     carry_original = carry_original and not screened.drop_original
     org, ns, uri = input.org, input.namespace, input.source_uri
@@ -3648,14 +3679,29 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     """Store a document's text: chunked and embedded first (`prepare_text`), then stored
     under the source's claim over the head read there (`commit_text`); with
     `expected_revision`, only over that live revision. An earlier version at the
-    address is retired, as an upsert retires it."""
+    address is retired, as an upsert retires it. The caller's label scope of the target,
+    built once, decides over the head before the claim and under it (`_seen`,
+    `_seen_under_claim`: one the request is not served is written over as none), and the
+    screen reads the decisions on its held values under it. The target's holds are read
+    once before the claim whatever the address holds (`_target_holds`), as
+    `knowledge.upsert` reads them over the wire: a head the request is not served is
+    checked against them (`_holds_kept`), and a read sent only then would tell the caller
+    it is there. In an org that may hold a labelled row the answer carries no store part
+    in its `Server-Timing`, nor the ledger row its statement figures
+    (`request_work.withhold_store_parts_in`), decided by the org before any read or
+    refusal, as knowledge.upsert's: the reads of the address take the documents there,
+    served or not, and their rows and bytes follow them."""
+    await request_work.withhold_store_parts_in(input.org)
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     input, refused = _with_decisions(input)
     stamp = authorship(input)
     embedder = await chunk_embedder()
     writer_kind = await writer_author_kind(stamp)
     input = await _building_on_draft(input, stamp)
-    input, screened = await screened_body(input)
+    target = naming.target_of(input.namespace)
+    scope = await label_scope.scope(input.org, [target])
+    await _target_holds(input.org, target)
+    input, screened = await screened_body(input, scope=scope)
     org, ns, uri = input.org, input.namespace, input.source_uri
     links = await link_targets.resolve(
         org, ns, uri, derived_from=input.derived_from, replaces=input.replaces, tags=input.tags
@@ -3669,10 +3715,17 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
         carry_original=not screened.drop_original,
         screened=screened,
         writer_kind=writer_kind,
+        scope=scope,
     )
     try:
         r = await _commit_or_rebuild(
-            p, input, links, route="knowledge.add", stamp=stamp, writer_kind=writer_kind
+            p,
+            input,
+            links,
+            route="knowledge.add",
+            stamp=stamp,
+            writer_kind=writer_kind,
+            scope=scope,
         )
     except PublicationPending as e:  # the sent links that failed, which a repeat applies, first
         if e.unapplied is not None:
@@ -4288,9 +4341,10 @@ async def _store_edit(
 
 async def relabel_in_place(live: DocumentRow, label: Mapping[str, Any]) -> bool:
     """Store `live` again with the label columns `label` in its own namespace, its
-    revision's chunks relabelled at the new version and the links, facet values and record
-    it owns after it (`item_links_write.relabel_owner`), under the source's claim: a
-    declassified document whose label still names a namespace. False, writing nothing,
+    revision's chunks relabelled at the new version and the held values (`_relabel_held`)
+    and the links, facet values and record it owns after it
+    (`item_links_write.relabel_owner`), under the source's claim: a declassified document
+    whose label still names a namespace. False, writing nothing,
     when another write has the source's claim, taken without waiting as a move takes its
     claims, or when the head moved since `live` was read. The target's regression suites
     admit the unchanged text first; a document they hold refuses."""
@@ -4321,8 +4375,25 @@ async def relabel_in_place(live: DocumentRow, label: Mapping[str, Any]) -> bool:
             )
         except PublicationPending:  # committed: the delivery worker publishes it
             pass
+        await _relabel_held(now, label)
         await item_links_write.relabel_owner(org, ns, uri, label)
     return True
+
+
+async def _relabel_held(head: DocumentRow, label: Mapping[str, Any]) -> None:
+    """The held rows of `head`, those at its address that carry its label set and no
+    removal it lacks, taken to `label`, the label a relabel in place stored it with
+    (`held_items.relabel`), so its decisions follow it to its new readers. A failure is
+    logged and left: the rows keep the old label, whose decisions the new readers then do
+    not read, and the relabelled head stands."""
+    try:
+        await held_items.relabel(head.org, head.namespace, head.source_uri, was=head, label=label)
+    except Exception as e:  # noqa: BLE001 — a relabelled head must not fail on its held rows
+        log.warning(
+            "held values of a relabelled document in %s keep its old label: %s",
+            head.org,
+            type(e).__name__,
+        )
 
 
 async def store_edits(
@@ -5691,6 +5762,8 @@ async def _store_bulk_under_claim(
                 author=b.plans[st.entry.source_uri].author,
                 actor=b.stamp["actor"],
                 at=b.now,
+                doc_row=st.doc_row,
+                scope=b.scope,
             )
         ]
     )
@@ -6077,15 +6150,19 @@ def _refuse_access_lists(entries: Sequence[Any]) -> None:
 
 
 async def _screened_entries(
-    org: str, namespace: str, entries: Sequence[_KnowledgeBulkEntry]
+    org: str,
+    namespace: str,
+    entries: Sequence[_KnowledgeBulkEntry],
+    scope: LabelScope | None,
 ) -> tuple[list[_KnowledgeBulkEntry], dict[str, screening.Screened]]:
     """Each entry with its text, title and description as the screen stores them, and
     what the screen made of each, by source_uri, screened together under the deployment
-    default (`screening.screen_texts`). An entry the policy refuses refuses the whole
-    call (SecretRefusedError naming the entry), as one past the chunk cap does."""
-    screened = await screening.screen_texts(
-        org, namespace, [(e.source_uri, e.content, e.title, e.description) for e in entries]
-    )
+    default (`screening.screen_texts`), the decisions on its held values read under
+    `scope`, the caller's label scope each entry decides over its head with (None: every
+    row). An entry the policy refuses refuses the whole call (SecretRefusedError naming
+    the entry), as one past the chunk cap does."""
+    texts = [(e.source_uri, e.content, e.title, e.description) for e in entries]
+    screened = await screening.screen_texts(org, namespace, texts, None, scope)
     out = [
         e.model_copy(update={"content": s.content, "title": s.title, "description": s.description})
         for e, s in zip(entries, screened, strict=True)
@@ -6192,7 +6269,7 @@ async def _bulk_write(
         for e in input.entries
     ]
     if source is None:
-        folded, screens = await _screened_entries(org, ns, folded)
+        folded, screens = await _screened_entries(org, ns, folded, scope)
     else:
         screens = _prescreened(folded, source.screens)
     input = input.model_copy(update={"entries": folded})

@@ -959,11 +959,19 @@ of its window, the row otherwise leaving with its TTL. A typed record written fo
 is keyed by that memory. A precedent, an answer stored to serve a later ask
 ([stored answers](../features/memory/search-and-ask.md#memoryask),
 `loom.memory_ask_precedents`), lists each hit of its window under the hit's own key alone,
-since the read that serves a precedent compares that list with the fresh window. So an
+since the read that serves a precedent compares those rows with the fresh window. So an
 answer is stored as no precedent when its window holds an entity summary, or a hit that
 quotes or names a memory under another key (a chunk with a parent memory, a digest of
 memories it names, an observation, a derived aggregate, the note on code that moved,
-changed or went) while no hit of the window has that memory's key.
+changed or went) while no hit of the window has that memory's key. A precedent also lists
+each ranked row its window leaves out, which its synthesis prompt stands for with the one
+line: under the row's key and the keys of the memories it quotes, as a cached response of
+the ask lists it, with the namespace the row is stored in (`window_namespaces`) and `named`
+where a row of the window holds its content hash (`window_sha256`). The read that serves a
+precedent compares the rows that hold a hash and no other, so those rows change neither
+which ask a precedent answers nor when it is served. A `user_id` erasure and
+`memory.redact` delete the precedent by one of their keys, and a `namespace` erasure by a
+namespace one of them is stored in.
 
 A response cached outside a settled window lists no key (`window_keys` is empty): a call of
 `memory.ask` that prints no memory row and is sent before its window is settled (the

@@ -300,6 +300,7 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/app/graph_write_marks.py::_unrecorded": _OWED,
     "server/memory/app/intent_marks.py::_pending": _OWED,
     "server/memory/app/loom_search/sections.py::_SECTIONS": "code-keyed: one per registered section",
+    "server/memory/app/namespace_rollback.py::_ROLLING": _IN_FLIGHT,
     "server/memory/app/pg_delivery.py::_partitions": "code-keyed: one entry per sent table",
     "server/memory/app/pipeline.py::_REGISTRY": _CODE_KEYED,
     "server/memory/app/receipt_commit.py::_in_flight": "code-keyed: one row count per receipt table",

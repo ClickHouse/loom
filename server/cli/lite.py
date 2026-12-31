@@ -541,7 +541,17 @@ def _held_by_another_start(
 def _server_env(settings: Any, data: Path, *, ephemeral: bool = False) -> dict[str, str]:
     """What every child on `data` runs under. The instance label is added where the port
     is known (`_labelled`): a free port is picked as the server starts."""
+    from importlib.metadata import PackageNotFoundError, distribution
+
     env = {**os.environ, "LOOM_STORAGE": "chdb", "LOOM_CHDB_PATH": str(data)}
+    # Set the dictionary directory before the child loads the embedded engine.
+    if "ICU_DATA" not in env:
+        try:
+            wheel = distribution("clickhouse-loom-lite")
+        except PackageNotFoundError:
+            pass  # A checkout can run against an engine with its own dictionaries.
+        else:
+            env["ICU_DATA"] = str(wheel.locate_file("loom_lite_icu"))
     if _WINDOWS:
         # The server and the restore commands must read identical UTF-8 migration bytes.
         env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")

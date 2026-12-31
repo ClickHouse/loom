@@ -414,7 +414,8 @@ Under any other audience a read also leaves out:
   card, its contract, its mailboxes and a chat source's channels) answer to a
   namespace's administrators or to a platform admin alone, and the email addresses of a
   meeting's or a chat's participants: each answers as to a reader who is no
-  administrator
+  administrator, and a refusal of the update names a chat source's channels and a mail
+  source's mailboxes only by the ids and the addresses the call sent
   ([access follows the source](document-sources.md#access-follows-the-source),
   [reads](discussion-contract.md#reads)).
 
@@ -1271,6 +1272,77 @@ this granule size. Under the Postgres authority it reads the subject's rows alon
 head's `(lower(subject), org)` index. There a group change re-reads, per principal that
 asks, the groups listing that principal, on the member rows' `(org, member)` index, in
 place of the org's groups, and the tree comes from its head.
+
+So what a grant map or an org value reads depends on other principals' rows, and whether a
+request reads it at all on their changes since the last read. Other reads of the access
+path, and of whose an address is, do too:
+
+- the gate's read of one namespace's grants (`authz.read_grant_role`), for a check that
+  holds no known grant there: a delegated token's creator, a flat token on a namespace
+  it holds no grant on, a service account that inherits. It takes in every principal's
+  grants there, and under ClickHouse-only the rest of their granules;
+- the subject reads of `server.auth.aliases` (`aliases._rows`, `aliases._tie_rows` and
+  `aliases.account_handles`), every read in `server.auth.alias_rows` and the account check
+  of `aliases.held_by_loom_principal` with its namespaces, whatever reads them: the
+  spellings the gate ties to a subject, the login handle an address folds onto, the
+  spellings a join, an inheriting service account's creator or a revocation reaches, the
+  alias holders a grant listing folds, the alias claim check, the accounts that hold a
+  user's spellings, and whether an account holds an address a namespace admin's export of
+  a person names, among others. Under ClickHouse-only a read of the accounts or aliases at
+  an address reads every account of the org, or every alias, and a read of one person's
+  aliases the rest of their granules. A read that checks a verified email
+  (`VERIFIED_EMAIL_SQL`) also reads every org's SSO links: `loom.sso_links` sorts by
+  `email` first, so its `org` filter prunes nothing;
+- the statement that folds each spelling granted on a namespace, or asked about, onto its
+  person (`_PERSON_OF` in `server.identity.store.grants`): the page of `grants.list`, a
+  namespace's member count and the read of `grants.resolve`. Under ClickHouse-only it
+  reads every account of the org and every org's SSO links beside the namespace's grants,
+  so the request counts none of it, the grant rows included; under the Postgres authority
+  the read of the spellings' accounts (`grants._person_of`) is private and the grant rows
+  stay counted;
+- a reader's contact rows (`reader_identity.resolve_reader` and `resolve_readers`), for a
+  connected account, a consent, a source registration, an access explanation, an item
+  check and a mirrored read, among others. Under ClickHouse-only they read every account
+  of the org and every org's SSO links;
+- the mail guard's person stores (`mail_guard.facts_for`), which a mail source's
+  assignment, its preview and a `knowledge.source.update` with mail fields read: each
+  holds other people's addresses;
+- three other reads that check a verified email. Under ClickHouse-only each reads every
+  account of the org and every org's SSO links, so the request counts none of it, the
+  org's own rows included. They are the addresses an admin mail goes to
+  (`namespaces.login_emails`): the admins a `namespace.join` request mails (none of them
+  the caller), the admins a source's removal mails, or the caller's own address for an org
+  deletion's receipt. Under the Postgres authority that read is private too, since for a
+  join or a source's removal it reads other admins' addresses. Under ClickHouse-only, the
+  contact rows of `admin.users` (`admin_users._contacts`); under the Postgres authority
+  they read within the org, with the links by key, and stay counted. And the principal
+  check's statement for an org-wide `person.export`, whether an address names a Loom
+  principal of the org (`aliases.held_by_loom_principal` without namespaces), which also
+  reads the org's whole ledger on a false answer; its head reads stay counted under the
+  Postgres authority;
+- under ClickHouse-only, `person.remove`'s read of the links of the account it releases
+  (`sso_links.forget_account`), which reads every org's SSO links, and the reads before a
+  link write (`sso_links._write`): the email's newest version and, with a journal store,
+  the written links' stored rows, read by key, each of which takes in the rest of the
+  email's granule, other orgs' links. The writes stay counted, and so does the release
+  under the Postgres authority;
+- the org's namespace kinds (`namespace_kinds`), which under ClickHouse-only read every
+  namespace of the org, and the registry snapshots the Postgres authority keeps of an
+  org's kinds and classification (`registry_snapshots.OrgSnapshots`), filled as the
+  process caches of [query attribution](clickhouse.md#query-attribution) are;
+- under ClickHouse-only, the read of the namespaces a flat or delegated token's grants
+  name, which scans the org's grants as a grant map does.
+
+Each is the private work of the request that starts it (`ch.uncounted_in_request`): it
+counts in no `ch` or `pg` part of `Server-Timing` and in no `out_ch_*` or `out_pg_*` figure
+of the request's ledger row, and its statements carry the first word of the query tag in
+`log_comment`, the op or a tag the read sets itself, with no request id. A request that
+joins the read or is served the cached value counts nothing either. The request's `app` and
+`handler` times include the wait, and a failure reaches the request as it does outside
+private work. An org-wide scope's restricted verdicts take the caller's grant map, read
+once, and when the map is read, read no namespace's grants. A worker pass or a CLI
+run counts what it reads and waits for; a grant-cache read-ahead runs with no work bag
+bound, so nothing counts it.
 
 ## Erasure
 

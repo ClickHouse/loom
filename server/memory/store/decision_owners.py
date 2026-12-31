@@ -26,6 +26,14 @@ from server.memory.store.reads import CURRENT_ROWS
 
 # not a setting: the orgs one read of the namespace directory takes
 ORGS_READ: Final = 100_000
+# The settings of the org-wide count, which only the gauge's pass runs (`aged_open`): a
+# worker read with no caller keeps the indexes, so it reads under `FINAL` by every index,
+# `tags` among them, in exact mode, which keeps each key's newest version whatever the
+# index's column. One namespace's count sends none.
+_ORG_WIDE_SETTINGS: Final = {
+    "use_skip_indexes_if_final": 1,
+    "use_skip_indexes_if_final_exact_mode": 1,
+}
 
 # Each open row's owner tags joined to the bound (tag, person) pairs, by place (the bound
 # namespace, or each namespace of an org-wide read: `count_by_owner`): a row counts once per
@@ -190,7 +198,8 @@ async def count_by_owner(
         table="loom.memory",
         requested=False,
     )
-    rows = await (ch or _default_client()).query_all(sql, params)
+    settings = _ORG_WIDE_SETTINGS if namespace is None else None
+    rows = await (ch or _default_client()).query_all(sql, params, settings=settings)
     return [
         OwnerCount(
             str(r["place"]),
