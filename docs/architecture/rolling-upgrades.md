@@ -33838,7 +33838,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       again. `tests/unit/test_held_rows_label_aware.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1284. **`namespace.rollback` answers 503 `label_state_unavailable` while its caller's label
+1286. **`namespace.rollback` answers 503 `label_state_unavailable` while its caller's label
       scope hides rows the caller may read** (no migration, no setting, no wire field; no
       stored row changes shape). On N, a rollback, a dry run as an applied one, answers 503
       `label_state_unavailable` (`retry_after_s` 5) before it reads a memory row, and plans,
