@@ -814,9 +814,10 @@ lists them for the operator and the recovery target is not met.
 
 A removal is made again through the path that made it, for three kinds: `erasure.request`
 through the erasure replay, then, without the Postgres authority, the residue census as the
-erasure's own census counts it, bounded at the second the erasure was recorded in (under
-the authority one store was restored, and a census would count the person's later writes in
-the other); `memory.redact` through the redaction replay, except that without the Postgres
+erasure's own census counts it, for every erasure but one the restored ledger shows
+completed before the restore point (under the authority one store was restored, and a
+census would count the person's later writes in the other); `memory.redact` through the
+redaction replay, except that without the Postgres
 authority a version that is the restored live head again (the write that replaced it was
 lost) is listed, since a redaction refuses a live head and no other store scrubs it;
 `memory.clear` through the bulk tombstone, bounded to rows whose version stamp falls at or
