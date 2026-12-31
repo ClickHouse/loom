@@ -166,6 +166,7 @@ _PLAN_CLOSE = "knowledge.corrections.close"
 
 # The changes that take statements off the path, with the release each lands in.
 _HEADS = ("document heads in Postgres", "N+2")
+_HIT_IDS = ("the ids of a search's hits, for their code links, from the Postgres heads", "N+2")
 
 # Why the property keeps a statement.
 _SCAN = "a scan of a projection or of rows only ClickHouse holds"
@@ -173,7 +174,6 @@ _VECTORS = "a nearest-vector read: Postgres stores no vector"
 _REWRITE = "a rewrite read: ClickHouse rows the write then tombstones or redacts"
 _CH_ROWS = "a sequential read of rows ClickHouse holds in both modes"
 _CH_FINAL = "a FINAL read of rows ClickHouse holds in both modes"
-_SEARCHED = "a FINAL read of the memory copy a search ranks, past its barrier"
 _BARRIER = "the barrier's read: rows Postgres committed, on every replica"
 _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in both modes"
 _IDENTITY = "the alias map's resolver: identity is graph state ClickHouse holds in both modes"
@@ -186,6 +186,9 @@ P_ALLOWED: tuple[Allowed, ...] = (
     # The document reads of a search, a get, the writers and the heads a proposal cites:
     # read without sequential consistency, since the heads answer for an own write.
     *_allowed((*_DOCUMENT_READERS, _PROPOSED), ["final:documents"], _HEADS),
+    # The read of the hits' code links (`code_links.live_links`) takes the memories' ids from
+    # ClickHouse's copy, which can lack a hit Postgres holds: its links are then not shown.
+    *_allowed(("memory.search",), ["final:memory"], _HIT_IDS),
     # What a user erasure reads of the user's documents.
     *_allowed(
         (_USER_ERASURE,),
@@ -527,9 +530,6 @@ P_KEPT: tuple[Kept, ...] = (
     # names it scans.
     *_kept(("memory.search",), ["final:session_summaries"], _VECTORS),
     *_kept(("memory.search",), ["final:memory_code_links"], _CH_FINAL),
-    # The ids of the hits' memories, which narrow that read of their links: from the same copy
-    # the search ranked, once its barrier has read what Postgres committed.
-    *_kept(("memory.search",), ["final:memory"], _SEARCHED),
     *_kept(("memory.search",), ["final:entity_summaries"], _SCAN),
     # The memories a user's correction contradicts, an events table of ClickHouse; a process
     # caches the read for a namespace, so the search that finds it cold sends it.
@@ -564,6 +564,7 @@ P_KEPT: tuple[Kept, ...] = (
         _seq(
             "memory.app.search.handler._admit",
             "entity_summaries",
+            "memory",
             "memory_belief_sources",
             "memory_chunks",
             "memory_code_links",
