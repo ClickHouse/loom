@@ -32701,7 +32701,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_rollback_removal_totals.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1242. **A legal hold's counts go whole only to a caller whose labels hide no document of
+1244. **A legal hold's counts go whole only to a caller whose labels hide no document of
       its namespace, and a source's hold count covers the documents its caller is served**
       (no migration, no setting, no stored form; wire fields `counts_withheld` on a hold
       and on `would_run`, `hold_counts_withheld` on a source entry, and every hold count
