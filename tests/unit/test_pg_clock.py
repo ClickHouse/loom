@@ -1,7 +1,8 @@
 """pg_clock drives the test's loop, refuses a test off the function loop and a plain
 function under its mark, and fails a test that leaves a task behind. The guard it shares
 with the other fixtures that drive a case's own loop (`needs_function_loop`) fails a case
-in the name of the fixture that calls it."""
+in the name of the fixture that calls it, and so does the guard of a fixture that drives
+the session loop (`needs_session_loop`)."""
 
 from __future__ import annotations
 
@@ -148,5 +149,64 @@ def test_the_guard_refuses_every_case_off_the_function_loop_in_its_fixtures_name
             f"*{name} needs an async test function, not a plain one under the mark*",
             "*ERROR at setup of test_a_plain_function*",
             f"*{name} needs pytest.mark.asyncio(loop_scope='function')*",
+        ]
+    )
+
+
+# The guard of a fixture on the session loop, alone, in a fresh process. The fixture carries
+# no `loop_scope`, as the fixtures that call the guard are declared.
+_SESSION_GUARD_CONFTEST = """
+import pytest
+
+from tests.unit.clock_fake import needs_session_loop
+
+
+@pytest.fixture
+async def a_clock(request):
+    needs_session_loop(request)
+    yield
+"""
+_SESSION_GUARD_TESTS = """
+import pytest
+
+
+async def test_on_the_session_loop(a_clock):
+    pass
+
+
+@pytest.mark.asyncio
+async def test_under_a_bare_mark(a_clock):
+    pass
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_on_a_function_loop(a_clock):
+    pass
+
+
+def test_a_plain_function(a_clock):
+    pass
+"""
+
+
+def test_the_session_guard_refuses_every_case_off_the_session_loop_in_its_fixtures_name(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(_REPO))
+    pytester.makeini(_INNER_INI)
+    pytester.makeconftest(_SESSION_GUARD_CONFTEST)
+    pytester.makepyfile(test_inner=_SESSION_GUARD_TESTS)
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=INNER_TIMEOUT_S
+    )
+    # A conftest that fails at import ends the run with no summary line for the outcomes.
+    assert result.ret != pytest.ExitCode.USAGE_ERROR, result.stderr.str()
+    result.assert_outcomes(passed=2, errors=2)
+    result.stdout.fnmatch_lines(
+        [
+            "*ERROR at setup of test_on_a_function_loop*",
+            "*a_clock needs the session loop, not loop_scope='function'*",
+            "*ERROR at setup of test_a_plain_function*",
+            "*a_clock needs an async test function, not a plain one*",
         ]
     )
