@@ -30509,36 +30509,51 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `aliases.account_handles`, `ascii_case.lower_utf8`). N folds the subject and each
       stored handle alike: under ClickHouse-only both with `lowerUTF8` in the statement,
       and under the Postgres authority both as `lowerUTF8` folds them, in the head's
-      statement and in Python, keeping a handle in the subject's other sigma form where
-      Python may pick a capital sigma's form otherwise than `lowerUTF8`
-      (`ascii_case.sigma_settled`). N-1 folds a stored handle with `lowerUTF8` and the
-      subject with Python under ClickHouse-only, then keeps the handles Python folds to the
-      subject's fold, and folds both with Python under the Postgres authority. Python keeps
-      55 capitals that `lowerUTF8` lowers, letters of newer Unicode data, so for a subject
-      that a stored handle is in another case only by one of them or the letter it lowers
-      to, an N-1 revocation records the subject and leaves out the handle, whose tokens
-      stay valid, and for a subject holding such a capital its ClickHouse-only read reaches
-      no handle in another case at all. Such a subject holds one of U+019B, U+0264,
+      statement and in Python. Where a subject or handle holds a capital sigma and a
+      character Python's Unicode data reads otherwise than `lowerUTF8` does
+      (`ascii_case.sigma_settled`), Python may lower that sigma to its other form, and N
+      also reaches each handle the subject's Python fold reaches: the ClickHouse statement
+      binds that fold too, and the Postgres read keeps a handle in the subject's other
+      sigma form. N-1 folds a stored handle with `lowerUTF8` and the subject with Python
+      under ClickHouse-only, then keeps the handles Python folds to the subject's fold, and
+      folds both with Python under the Postgres authority. So N reaches every handle N-1
+      reaches, and N-1 leaves out two kinds of handle N reaches. Python keeps 55 capitals
+      that `lowerUTF8` lowers, letters of newer Unicode data: for a subject that a stored
+      handle is in another case only by one of them or the letter it lowers to, an N-1
+      revocation records the subject and leaves out the handle, whose tokens stay valid,
+      and for a subject holding such a capital its ClickHouse-only read reaches no handle
+      in another case at all. And beside such a character the two pick a capital sigma's
+      form apart: for the subject `ʕσ` (U+0295, then the sigma within a word), N-1 leaves
+      out the stored handle `ʕΣ`, which `lowerUTF8` lowers to the subject and Python to
+      `ʕς`. A subject N-1 left a handle out for holds one of U+019B, U+0264,
       U+1C89–U+1C8A, U+A7CB–U+A7CF, U+A7D2–U+A7D5, U+A7DA–U+A7DC, U+10D50–U+10D65,
-      U+10D70–U+10D85, U+16EA0–U+16EB8 or U+16EBB–U+16ED3. An N revocation records each
-      such handle too. Both builds store one revocation row a spelling and the token check
-      of either build reads it by the exact subject, so the rows of one build hold on the
-      other. A revocation N-1 recorded for such a subject, during the upgrade or earlier,
-      holds under the spellings it read. The operator step: once every replica runs N, a
-      roll forward after a rollback included, list the unexpired revocations
-      (`loom revoke-token --list --json` on the host, or `GET /v1/admin/revocations`), and
-      for each row whose subject (`jti`) holds one of those letters send
-      `/v1/admin/revoke_subject` again with a platform admin's token every org admits, the
-      path that reads the stored handles, with that subject and the row's `org`, and with
-      the row's `issued_before` when it has one: a request without it revokes outright,
-      where the first one only cut off the tokens issued before it. N records the remaining
+      U+10D70–U+10D85, U+16EA0–U+16EB8 or U+16EBB–U+16ED3, or a Greek sigma (U+03A3,
+      U+03C2, U+03C3). An N revocation records each such handle too. Both builds store one
+      revocation row a spelling and the token check of either build reads it by the exact
+      subject, so the rows of one build hold on the other. A revocation N-1 recorded for
+      such a subject, during the upgrade or earlier, holds under the spellings it read. The
+      operator step: once every replica runs N, a roll forward after a rollback included,
+      list the unexpired revocations: `loom revoke-token --list --json` on the host lists
+      them all, and `GET /v1/admin/revocations?limit=10000` up to 10,000, newest first.
+      Take each row of `kind` `revocation` or `cutoff` that carries an `org`, whose
+      `revoked_by` starts with `admin:` or `security-event:` and whose subject (`jti`)
+      holds one of those characters: only those revocations read the stored handles. An
+      org admin's revocation and the CLI's read none, and an `org_admin` row cuts off an
+      org admin role alone. For each, send `/v1/admin/revoke_subject` again with a platform
+      admin's token every org admits, with that subject and the row's `org`, and with the
+      row's `issued_before` when it has one: a request without it revokes outright, where
+      the first one only cut off the tokens issued before it. N records the remaining
       handles and keeps the rows already there. A session-revoked event N-1 handled is not
-      delivered again; its revocation carries the event's time as its `issued_before`, so
-      the same listing finds it ([upgrade
+      delivered again; its revocation is a `cutoff` row by `security-event:<issuer>` at the
+      event's time, so the same listing finds it ([upgrade
       procedure](../operations/upgrades.md#upgrade-procedure), step 29). The name's one
-      handle (`account_handle`) stays the first whose `str.lower()` is the name's on both
-      builds; under ClickHouse-only, for a name holding such a capital, N answers that
-      handle where N-1 answers none, as both builds answer it under the Postgres authority.
+      handle (`account_handle`) is, on both builds, the first whose `str.lower()` is the
+      name's among the handles the read reaches, so below the bound N answers wherever N-1
+      answers. Under ClickHouse-only N also answers for a name holding such a capital,
+      where N-1 answers none, as both builds do under the Postgres authority; and for a
+      name holding a capital sigma and such a character it may answer another handle,
+      first in sort order: for `ʕΣ`, with `ʕΣ` and `ʕς` stored, N answers `ʕΣ` and N-1
+      `ʕς`.
       A rollback restores N-1's read, and the rows N wrote stay in force, so it needs no
       other step. `tests/unit/test_revocation_handle_fold.py` and
       `tests/unit/test_auth_aliases.py` check N's side; the mixed-version gate does not

@@ -1292,6 +1292,7 @@
 25069766aae6	SELECT entry_id, toString(erasure_id) AS erasure_id, reference, counts, retitle_later, created_at, length(uid_sha256) AS upstream_ids, added_sha256, limited FROM loom.speaker_suppressions FINAL WHERE
 2507108d3c90	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
 250c9445f757	SELECT DISTINCT (alias_key, namespace, canonical_address, owner_uri) AS k FROM loom.address_alias_owners WHERE org = {org:String} AND (startsWith(canonical_address, ?) AND (namespace, owner_uri) IN {o
+25427713cf15	SELECT DISTINCT owner_email FROM loom.namespaces FINAL WHERE org = {org:String} AND ifNull(active, true) = true AND lowerUTF8(owner_email) IN (lowerUTF8({name:String}), {low:String}) ORDER BY owner_em
 25443b779b21	ALTER TABLE loom.shared DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 255a929e2009	SELECT content_sha256, session_id, subject, consumer, transport, count() AS fetches, min(ts) AS first_at, max(ts) AS last_at FROM (SELECT ts, session_id, subject, consumer, transport, args[?] AS conte
 255daeab1109	SELECT namespace, agent, user_id, session_id, memory_key, memory_type, value FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND (namespace, agent, user_id, session_id
@@ -8355,7 +8356,6 @@ eaafcdbd7cd3	SELECT entity, sum(degree) AS d FROM loom.entity_degree WHERE org =
 eab274bfda27	DELETE FROM loom.documents WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS lightweight_deletes_sync = ?
 eab42ec14009	SELECT source AS consumer_key, count() AS outcome_rows, countIf(action IN (?, ?)) AS outcome_positive, countIf(action IN (?, ?)) AS outcome_negative, countIf(action IN (?, ?)) AS shunt_rows, sum(token
 eabcf22f7b93	DELETE FROM loom.memory_code_links WHERE org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)} SETTINGS lightweight_deletes_sync = ?
-eac2c8c4ce9f	SELECT DISTINCT owner_email FROM loom.namespaces FINAL WHERE org = {org:String} AND ifNull(active, true) = true AND lowerUTF8(owner_email) = lowerUTF8({name:String}) ORDER BY owner_email LIMIT ?
 ead15d1f904c	SELECT namespace, agent, user_id, session_id, memory_key, memory_type, content_excerpt, toString(created_at) AS created_at, toString(valid_at) AS valid_at, version, source_class, verified, label_set_i
 ead4c42ff699	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 ead4edc231ae	SELECT source_uri, count() AS n FROM loom.document_open_marks WHERE org = {org:String} AND namespace = {ns:String} AND (cityHash64(namespace, source_uri) IN {f_d0:Array(UInt64)}) GROUP BY source_uri

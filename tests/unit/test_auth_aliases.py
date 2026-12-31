@@ -11,6 +11,7 @@ import itertools
 import re
 import threading
 import time
+import unicodedata
 from collections.abc import Callable
 from typing import Any
 from unittest.mock import AsyncMock
@@ -253,9 +254,10 @@ async def test_the_handles_of_a_name_are_one_ordered_statement_one_past_the_boun
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The ClickHouse statement of `account_handles`, whole: the active accounts whose
-    handle is the name in any case, both folded with `lowerUTF8`, with or without an
-    address, each handle once, in the handles' order, one handle past the bound, the org
-    and the name as sent bound as parameters. Fails when the answer is not the stored
+    handle is the name in any case, both folded with `lowerUTF8`, or `lowerUTF8` folds to
+    the name as `str.lower` folds it, with or without an address, each handle once, in the
+    handles' order, one handle past the bound, the org, the name as sent and its Python
+    fold bound as parameters. Fails when the answer is not the stored
     handles sorted, with no more in the store."""
     stored = [{"owner_email": "lee"}, {"owner_email": "Lee"}]
     ch = RecordingCH().on("FROM loom.namespaces FINAL", stored)
@@ -266,10 +268,10 @@ async def test_the_handles_of_a_name_are_one_ordered_statement_one_past_the_boun
     assert " ".join(sent.sql.split()) == (
         "SELECT DISTINCT owner_email FROM loom.namespaces FINAL"
         " WHERE org = {org:String} AND ifNull(active, true) = true"
-        " AND lowerUTF8(owner_email) = lowerUTF8({name:String})"
+        " AND lowerUTF8(owner_email) IN (lowerUTF8({name:String}), {low:String})"
         f" ORDER BY owner_email LIMIT {al.WHOLE_TIE_ROWS + 1}"
     )
-    assert sent.params == {"org": "acme", "name": "LEE"}
+    assert sent.params == {"org": "acme", "name": "LEE", "low": "lee"}
 
 
 def _stated(sql: str, found: list[str], order: str) -> list[dict[str, str]]:
@@ -304,17 +306,28 @@ def _lower_utf8(text: str) -> str:
     return text.lower().replace("\ua7dc", "\u019b")
 
 
+def _python_reads_no_letter() -> None:
+    """Fails once this Python's Unicode data assigns U+A7DC, as Unicode 16 does: the cases
+    that call it rely on `str.lower` keeping it, where `lowerUTF8` lowers it to U+019B, and
+    on Python reading it as no letter beside a capital sigma. They then need a capital the
+    two still fold apart (`tests/unit/clickhouse_local.py`, `NEWER_CAPITAL`)."""
+    assert unicodedata.category("\ua7dc") == "Cn", unicodedata.name("\ua7dc", "")
+
+
 def _handles_of(monkeypatch: pytest.MonkeyPatch, authority: str, stored: list[str]) -> None:
     """The directory of `authority` whose active accounts store the handles `stored`, a
-    row for each. ClickHouse answers the ones that `lowerUTF8` folds to the name's fold.
+    row for each. ClickHouse answers the ones that `lowerUTF8` folds to the name's fold, or
+    to the name as `str.lower` folds it.
     The Postgres head answers the ones whose fold, as its statement folds a handle
     (`_head_fold`), is the name it binds. Either answers as its statement states
     (`_stated`)."""
     from server.core import pg
 
     def clickhouse(sql: str, params: dict[str, Any]) -> list[dict[str, str]]:
-        assert "lowerUTF8(owner_email) = lowerUTF8({name:String})" in sql, sql
-        found = [h for h in stored if _lower_utf8(h) == _lower_utf8(params["name"])]
+        assert "lowerUTF8(owner_email) IN (lowerUTF8({name:String}), {low:String})" in sql, sql
+        assert params["low"] == params["name"].lower(), params
+        folds = (_lower_utf8(params["name"]), params["low"])
+        found = [h for h in stored if _lower_utf8(h) in folds]
         return _stated(sql, found, "ORDER BY owner_email")
 
     async def fetch(sql: str, org: str, name: str, *table: str) -> list[dict[str, str]]:
@@ -400,6 +413,7 @@ async def test_a_names_one_handle_is_one_python_reads_as_the_name_in_another_cas
     account U+A7DC `Ee` it answers none, as for a name no account is. Fails too when it
     answers None where the handles read end at their bound with none whose `str.lower()`
     is the name's: it raises `TooManySpellings`."""
+    _python_reads_no_letter()
     _handles_of(monkeypatch, authority, ["\ua7dcEe"])
     assert await al.account_handles("acme", "\u019bee") == (["\ua7dcEe"], False)
     assert await al.account_handle("acme", "\u019bee") is None
@@ -422,6 +436,7 @@ async def test_under_postgres_a_handle_whose_sigma_python_may_pick_otherwise_is_
     the capital sigma after it to the sigma within a word, where `lowerUTF8` lowers it
     to the one that ends a word, and dropping it would leave out a handle ClickHouse
     reaches. A handle whose sigma both folds settle is still dropped in the other form."""
+    _python_reads_no_letter()
     capital, small = "\ua7dc", "\u019b"
     _handles_of(monkeypatch, "postgres", [f"{small}\u03c3", f"{small}\u03c2", f"{capital}\u03a3"])
     # The name settled: the handle with the capital is kept, the other sigma is not.

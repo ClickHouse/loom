@@ -696,8 +696,9 @@ async def _handles_in_postgres(org: str, low: str) -> list[dict[str, Any]]:
     to that character, a capital `str.lower()` keeps and `lowerUTF8` lowers (U+A7DC)
     included, and the sigma that ends a word to the one within it, in `low` too. So a
     handle the statement reads lowers to `low`, or to `low` with a sigma in its other
-    form. The caller's fold leaves out the second, the only kind of handle that takes a
-    place of the bound and is not answered."""
+    form. The caller's fold leaves out the second where `ascii_case.sigma_settled` holds
+    for the name and the handle: the only kind of handle that takes a place of the bound
+    and is not answered."""
     from server.core import pg
     from server.core.pg_registry import equals, folded
 
@@ -724,13 +725,15 @@ async def account_handles(org: str, name: str) -> tuple[list[str], bool]:
     what a subject revocation reaches by handle (`subject_revocation.revoke_in_org`). A
     case is read as ClickHouse's `lowerUTF8` reads it, on both sides: `str.lower()` keeps
     a few capitals `lowerUTF8` lowers (U+A7DC), and a handle holding one, or the letter it
-    lowers to, is `name` in another case too. The first `WHOLE_TIE_ROWS` of them in that
-    order, and whether the directory holds more: either store answers each handle once,
-    in order, one past the bound. Read past another replica's write, in one decision
-    statement, or under Postgres from the registry's head, folded as `lower_utf8` folds
-    (`_handles_in_postgres`), which also answers a handle in the name's other sigma form
-    where `ascii_case.sigma_settled` does not hold for the name or the handle; raises
-    when the directory cannot be read."""
+    lowers to, is `name` in another case too. The ClickHouse statement also answers each
+    handle `lowerUTF8` lowers to `name.lower()`, and the Postgres read each handle in the
+    name's other sigma form, where `ascii_case.sigma_settled` does not hold for the name
+    or the handle: Python may pick the other sigma there, and reaching further fails
+    closed. The first `WHOLE_TIE_ROWS` of them in that order, and whether the directory
+    holds more: either store answers each handle once, in order, one past the bound. Read
+    past another replica's write, in one decision statement, or under Postgres from the
+    registry's head, folded as `lower_utf8` folds (`_handles_in_postgres`); raises when
+    the directory cannot be read."""
     from server.core import pg
     from server.core.ch import decision_reads, get_client, own_write_reads
 
@@ -748,13 +751,17 @@ async def account_handles(org: str, name: str) -> tuple[list[str], bool]:
             if lower_utf8(h) == low or not (settled and sigma_settled(h))
         }
     else:
+        # `name.lower()` too: where Python picks the other sigma for the name than
+        # `lowerUTF8` (`sigma_settled`), the handles `lowerUTF8` lowers to Python's fold are
+        # reached as well. For any other name it equals the first, or holds a capital
+        # `lowerUTF8` lowers and so meets no handle.
         with own_write_reads(), decision_reads():
             rows = await get_client().query_all(
                 "SELECT DISTINCT owner_email FROM loom.namespaces FINAL"
                 " WHERE org = {org:String} AND ifNull(active, true) = true"
-                " AND lowerUTF8(owner_email) = lowerUTF8({name:String})"
+                " AND lowerUTF8(owner_email) IN (lowerUTF8({name:String}), {low:String})"
                 f" ORDER BY owner_email LIMIT {WHOLE_TIE_ROWS + 1}",
-                params={"org": org, "name": name},
+                params={"org": org, "name": name, "low": name.lower()},
             )
         found = {str(r["owner_email"]) for r in rows}
     handles = sorted(found)

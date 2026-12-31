@@ -583,7 +583,7 @@ async def test_the_statement_folds_the_name_as_it_folds_the_handles(
     monkeypatch.setattr(aliases, "WHOLE_TIE_ROWS", 1)
     assert await aliases.account_handles(ORG, asked) == ([name], True)
     (_, params, rows) = client.answers[-1]
-    assert params == {"org": ORG, "name": asked}
+    assert params == {"org": ORG, "name": asked, "low": asked.lower()}
     assert rows == [{"owner_email": name}, {"owner_email": capital}]
 
 

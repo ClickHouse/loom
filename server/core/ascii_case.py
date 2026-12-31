@@ -121,7 +121,8 @@ def translation(name: str) -> tuple[str, str, str] | None:
     lowers to. `Σ` lowers to either sigma, so `spelling` is `name` with the sigma within a
     word for each one that ends it, and the translation does the same to the fold. So a
     text with that translation lowers to `name`, or to `name` with a sigma in its other
-    form: `lower_utf8` tells the two apart."""
+    form: `lower_utf8` tells the two apart for a text and a name `sigma_settled` holds
+    for."""
     spelling = name.replace(_FINAL_SIGMA, _SIGMA)
     capitals = _capitals()
     pairs = [(c, low) for low in sorted(set(spelling)) for c in capitals.get(low, "")]
