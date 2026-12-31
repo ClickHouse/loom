@@ -33949,7 +33949,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_copy_labels.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1289. **`memory.search`'s source passages and `memory.evidence` read a link only while its
+1291. **`memory.search`'s source passages and `memory.evidence` read a link only while its
       latest row is live and names the memory** (no migration, no setting, no wire field;
       no stored row changes shape; `named_memories.latest_links_sql`, read by
       `payload._source_links_sql` and `evidence_reads._belief_links`). The link table
