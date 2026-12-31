@@ -165,9 +165,8 @@ describe("Memories: filtering by tags", () => {
   // The namespace holds more than a page: the filter is asked of the server, so a match
   // past the first page shows, and there is no pager over rows the filter left out.
   it("asks the server for the tagged rows of one agent, not the current page", async () => {
-    // The tagged row answers the read that names the agent too. The keys of ` agent:` change
-    // no filter, so a host that takes longer than the view's pause for them reads for the
-    // tag alone on the way, and that read is not the one this case is about.
+    // Only the read that names the agent gets the tagged row: the keys of ` agent:` change no
+    // filter, so on a host slower than the view's pause the tag alone is read on the way.
     vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) =>
       opts?.tags?.length && opts.agent === "claude-desktop"
         ? {
