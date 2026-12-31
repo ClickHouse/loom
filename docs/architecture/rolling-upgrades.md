@@ -29945,10 +29945,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       caller may read under the missing head's name, and once where the guards dropped the
       key; N counts it once, once and not at all. Where the retention window has passed the
       missing head, N-1 counts the key `retention_window` once where the other name's row is
-      served today and twice where the missing head is; N counts it not at all and once.
-      `complete` can differ with them. Both builds answer the same entries, hits and
-      versions served and write nothing. N skips the erasure ledger read after the heads
-      statement when every head it returned was judged. A rollback needs no step.
+      served today or the guards dropped the key, and twice where the missing head is; N
+      counts it not at all, not at all and once. `complete` can differ with them. Both
+      builds answer the same entries, hits and versions served and write nothing. N skips
+      the erasure ledger read after the heads statement when every head it returned was
+      judged. A rollback needs no step.
       `tests/unit/test_past_time_list_hidden_keys.py` and
       `tests/unit/test_past_time_search.py` check N's side; the mixed-version gate does not
       check this rule.
