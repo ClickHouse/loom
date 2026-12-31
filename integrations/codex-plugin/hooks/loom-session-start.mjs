@@ -343,7 +343,8 @@ async function main() {
   // Told once a conversation begins or goes on, not after a compaction inside one. In every
   // mode: without the memory plane it still loses the offer of a pull request's decisions.
   const heldOut = recallArm(process.env, payload.session_id) === "holdout";
-  const holdout = heldOut && payload.source !== "compact" ? holdoutLine() : "";
+  const quiet = quietNotices();
+  const holdout = heldOut && !quiet && payload.source !== "compact" ? holdoutLine() : "";
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header). The run
   // ledger is not the primer's: its flags come from the health answer either way.
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {
@@ -507,7 +508,6 @@ async function main() {
   }
   // A user-scope MCP entry duplicating this plugin's mount.
   const dup = client === "claude-code" ? duplicateNotice({ serverUrl }) : "";
-  const quiet = quietNotices();
   // A checkout whose instruction file lacks the block that makes the agent
   // call the code index (LOOM_SETUP_LINE=false drops the line). Only where
   // this session's own lookup found the checkout in an index, so the line
@@ -649,7 +649,7 @@ async function main() {
     attention: attention.section,
     tokenBudget,
   });
-  const notice = [ownsMcpEntry() && !quiet ? holdout : "", attention.notice].filter(Boolean).join("\n");
+  const notice = [ownsMcpEntry() ? holdout : "", attention.notice].filter(Boolean).join("\n");
   // The person's kept rows, counted by the pack: after the other notices, never in the primer.
   const kept = quiet ? "" : keptLine(result?.kept, { serverUrl });
   process.stdout.write(startOutputWithKept(primer, notice, kept, { systemMessage: ownsMcpEntry() }));

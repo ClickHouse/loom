@@ -232,6 +232,21 @@ test("both: no agent line, and the notice once for a turn-on after it was set", 
   assert.deepEqual(both(NOW + 4 * DAY + WEEK_MS), NO_NATIVE, "both set again: quiet from then");
 });
 
+test("quiet_notices drops the reminder and keeps the warning of a write although settings say off", (t) => {
+  for (const mode of ["", "both"]) {
+    const b = build(t);
+    const said = (raised) =>
+      compose({ notices: raised.notices, now: NOW, durable: b.durable, tmp: b.home, systemMessage: true, quiet: true })
+        .notice;
+    note(memDir(b), "a.md", NOW - 3 * DAY);
+    assert.equal(said(b.attend(NOW - 2 * DAY, { mode })), "", "the reminder that it is on");
+    setOff(b, true);
+    b.attend(NOW - DAY, { mode });
+    note(memDir(b), "b.md", NOW - 1000);
+    assert.match(said(b.attend(NOW, { mode })), /although settings say off/, `mode "${mode}"`);
+  }
+});
+
 test("written although settings say off raises once", (t) => {
   const b = build(t);
   note(memDir(b), "a.md", NOW - 2 * DAY);

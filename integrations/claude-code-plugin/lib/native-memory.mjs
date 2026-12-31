@@ -461,7 +461,8 @@ export function nativeAttention(
   const key = `native-memory:${client}:${state.dir}`;
   // `machine`: the folder is this machine's, whatever Loom scope the session has.
   const text = personNotice(state, writeOff, home);
-  const notice = { priority: 4, key, text, once: true, machine: true, version, routine: true };
+  // Notes written against the settings are a warning, so quiet_notices still says it.
+  const notice = { priority: 4, key, text, once: true, machine: true, version, routine: !writeOff };
   if (mode === "both") return version <= mark.silenced_ms ? NO_NATIVE : { items: [], notices: [notice] };
   return {
     items: [{ slot: 6, key, line: agentLine(state, writeOff), noun: NOUNS[client], count: state.count, weekly: true }],

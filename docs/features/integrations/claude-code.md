@@ -820,9 +820,9 @@ lines, the offers (user corrections, `working_tree`, the instruction block), the
 memory and documents-off notes, the holdout line, the count of memories kept in your own
 scope and why the code hook answers nothing in a checkout.
 
-Still said: sign-in and connection failures, a refused or failed save, the state of
-`loom: off-record`, the session rule's lines, and every notice of what Loom records or who
-can see it. An unsaid notice is not marked as shown, so turning the switch off brings it
+Still said: sign-in and connection failures, a refused or failed save, a native memory
+written although its settings say off, the state of `loom: off-record`, the session rule's
+lines, and every notice of what Loom records or who can see it. An unsaid notice is not marked as shown, so turning the switch off brings it
 back.
 
 `LOOM_QUIET_NOTICES=on|off` outranks `"quiet_notices"` in `~/.loom/config.json`, which
