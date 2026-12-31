@@ -1647,14 +1647,16 @@ withheld" for one that failed after its census.
 The audit rows (`erasure.completed`, `erasure.failed`, `erasure.abandoned`) are written
 whole, a session erasure's and a mirror's apart, and cut as they are read: `audit.list`,
 `erasure.export` and the [evidence pack](../observability/evidence-pack.md) serve a caller
-with a principal no step's rows, census, rows or residue of the stores past the census
-(`reach_extra`), residue count or residue failure counts, rows written by an older build
-included, and `audit.list` answers such a row with `row_hash` `''`. A completed saga's row
-keeps its counts for a reader of a scope that keeps them. A failed or abandoned saga's row
-names no scope, so a caller with a principal reads it without its counts whatever the scope.
-A snapshot's audit tail leaves the counts out for every caller, auth off included, as the
-file leaves the server. A session erasure's rows keep no count for anyone, and a mirror's
-keep its codes.
+with a principal, and `erasure.export` serves a read narrowed to an audience with auth off,
+no step's rows, census, rows or residue of the stores past the census (`reach_extra`),
+residue count or residue failure counts, rows written by an older build included: the
+counts, past what a completed saga's scope keeps, go only to a request that reads every row
+(`context.reads_every_copy`). `audit.list` answers such a row with `row_hash` `''`. A
+completed saga's row keeps its counts for a reader of a scope that keeps them. A failed or
+abandoned saga's row names no scope, so such a reader reads it without its counts whatever
+the scope. A snapshot's audit tail leaves the counts out for every caller, auth off
+included, as the file leaves the server. A session erasure's rows keep no count for anyone,
+and a mirror's keep its codes.
 
 #### Sources left without a reader
 

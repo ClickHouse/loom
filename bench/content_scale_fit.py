@@ -48,8 +48,8 @@ ALPHA = 0.05
 UNDEFINED_MAX = 0.01
 # How far two sources' slopes over the same nested sizes may differ and still be one slope.
 SLOPE_TOLERANCE = 0.05
-# The figures the generator must predict at the held-out real size, and the filtered ones a
-# generator that stands in for real vectors at the largest rung must predict too.
+# The figures the generator must predict at the held-out real size to join a fit, and the
+# filtered ones it is checked on too.
 CODE_TOPS = (100, 200, 400, 1000, 2000)
 GENERATOR_FIGURES = ("rows for recall 0.95", *(f"codes recall@{n}" for n in CODE_TOPS))
 CALIBRATED = "calibrated below the held-out size"

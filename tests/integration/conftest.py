@@ -11,9 +11,9 @@ a test marked `lite_differs(reason)` skips with its reason: it needs what Loom L
 not have by design. A test marked `undeclared` skips there too: Lite boots with mirrored
 sources on, which sets the mirror latch.
 
-A file marked `oldest_clickhouse` asserts behaviour that depends on the ClickHouse
-release. It runs in the ordinary parts, and CI's `integration-oldest` job runs it once
-more (`-m oldest_clickhouse`) on the oldest release Loom runs on.
+A file or case marked `oldest_clickhouse` asserts behaviour that depends on the
+ClickHouse release. It runs in the ordinary parts, and CI's `integration-oldest` job
+runs it once more (`-m oldest_clickhouse`) on the oldest release Loom runs on.
 
 A test marked `replicated_ch` runs against two or three ClickHouse replicas
 (`two_replica_shape`, `two_replica_shape_pg`, `three_replica_shape`) and skips while their
