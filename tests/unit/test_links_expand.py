@@ -23,7 +23,7 @@ from server.core import diagnostics, request_work
 from server.core.ch import current_query_tag, query_tag
 from server.core.errors import PastTimeUnsupportedError, ValidationError
 from server.core.field_classes import EVERY, MASKED, Declaration
-from server.core.label_scope import LabelScope
+from server.core.label_scope import ItemRef, LabelScope
 from server.core.read_envelope import (
     Coverage,
     LegCoverage,
@@ -48,6 +48,7 @@ from server.knowledge.domain.findings import finding_address
 from server.knowledge.domain.item_links import LINEAGE_ASSERTER, LogicalLink, merge_forms
 from server.knowledge.domain.kinds.github_boards import BoardId, board_address
 from server.memory.api.models_loom_search import SearchInput
+from server.memory.app.decision_ends import DecisionEnd
 from server.memory.app.loom_search import handler
 from server.observability import degradations
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -878,6 +879,41 @@ async def test_an_expansion_notes_the_labelled_rows_it_serves_on_the_run_s_recor
 
     assert [(i["edge"]["from"], i["edge"]["to"]) for i in linked] == [(X, P)]
     assert served.label_sets == {(SHADOW, OPEN)}
+    assert "pub" in served.namespaces
+
+
+# A per-item decision of `pub`, stored in its mirror, and the item of the mirror it governs
+# from, whose list admits the reader.
+PER_ITEM_MIRROR = "acl-00112233445566778899aabb"
+GOVERNING = "chat://acme/general/1700000000.000100#source-1"
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+async def test_an_expansion_notes_the_item_a_per_item_decision_it_serves_governs_from(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when an expansion that serves a link to a per-item decision does not note the
+    item the decision governs from as an item read: the check that admitted the decision
+    notes nothing, so the answer's own note is the only one, and without it a write drawn
+    from the answer reaches people the item's list does not admit."""
+    stored = addresses.decision_address(PER_ITEM_MIRROR, "db-choice")
+    shown = addresses.decision_address("pub", "db-choice")
+    world.per_item[stored] = DecisionEnd(
+        PER_ITEM_MIRROR,
+        "Use the column store",
+        "derived",
+        shown="pub",
+        shown_address=shown,
+        access="per_item",
+        item=GOVERNING,
+    )
+    world.link(P, P, stored)
+
+    with request_work.collect_served() as served:
+        linked = await _linked(monkeypatch, op)
+
+    assert [i["node"]["address"] for i in linked] == [shown]
+    assert served.items == {ItemRef(PER_ITEM_MIRROR, GOVERNING)}
     assert "pub" in served.namespaces
 
 

@@ -23,12 +23,13 @@ from server.core.datetimes import parse_iso_dt
 from server.core.errors import PreconditionFailedError, caller_text, status_and_detail
 from server.core.hashing import hash_text
 from server.core.logging_config import request_id_var
-from server.core.naming import SENTINEL, target_of
+from server.core.naming import SENTINEL, shadow_of, target_of
 from server.core.principals import subject_in
 from server.core.shielded import shielded
 from server.embedding.documents import fit_inputs
 from server.identity.domain import ontology_notes
 from server.identity.domain.ontology_notes import SnapshotView
+from server.llm import embedding_route
 from server.memory.api.models_bulk import (
     FORGOTTEN,
     REJECTED_BEFORE,
@@ -1155,9 +1156,13 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
         return [r for r in rows if served_now(r) and r.valid_to is None and r.expires_at is None]
 
     try:
-        # Document vectors, the space the stored rows are in.
+        # Document vectors, the space the stored rows are in, of the capture's facts, which
+        # an org's embedding route judges as it judges their write: text of the namespace,
+        # or of its derived shadow when per-item reads attribute the capture.
         embedder = get_embedder()
-        vectors = await embedder.embed_many(await fit_inputs(embedder, wanted, path="memory"))
+        stored_in = shadow_of(state.namespace) if state.attributed else state.namespace
+        with embedding_route.storing(state.org, stored_in):
+            vectors = await embedder.embed_many(await fit_inputs(embedder, wanted, path="memory"))
         found = dict(zip(wanted, await asyncio.gather(*map(_near, wanted, vectors)), strict=True))
     except Exception as e:  # noqa: BLE001 — a failed read must not fail the extraction
         degradations.partial("memory.set_from_messages", "durable_check_skipped", e)
@@ -1175,17 +1180,31 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
     ]
 
 
-async def _reinforce_restated(state: WorkflowState, memory_ids: list[str]) -> None:
+def _one_row_per_id(near: list[list[Any]]) -> list[list[Any]]:
+    """`near` with every row of a memory id read as the first row of that id: the verifier
+    names a stored row by its id alone, and a kept version keeps the id of the shared row
+    beside it, which two reads racing a write could serve to two facts."""
+    first: dict[str, Any] = {}
+    for rows in near:
+        for r in rows:
+            first.setdefault(str(r.memory_id), r)
+    return [
+        list({str(r.memory_id): first[str(r.memory_id)] for r in rows}.values()) for rows in near
+    ]
+
+
+async def _reinforce_restated(state: WorkflowState, rows: list[tuple[str, str]]) -> None:
     """Reinforce: one `evidence` usage event on each stored row a dropped fact
-    restated, as a merge at the write records. Fail-open."""
+    restated, each given as (the name it is stored in, its memory id), as a merge at the
+    write records. Fail-open."""
     from server.memory.store.usage import record_usage_event
 
-    for memory_id in dict.fromkeys(memory_ids):
+    for namespace, memory_id in dict.fromkeys(rows):
         try:
             await record_usage_event(
                 memory_id=memory_id,
                 org=state.org,
-                namespace=state.namespace,
+                namespace=namespace,
                 event_type="evidence",
                 event_count=1,
                 agent=state.agent,
@@ -1257,7 +1276,7 @@ async def _step_verify_durable(
         return state
     from server.memory.app import durability_verifier
 
-    near = await _stored_neighbours(state, facts)
+    near = _one_row_per_id(await _stored_neighbours(state, facts))
     # Only a session capture's user turn decides an idea (`_adopts`): a trajectory replay is
     # shown no speaker and no undecided row. The verifier reads each fact's speaker
     # (`durability_verifier._role` reads `source_role`).
@@ -1286,7 +1305,11 @@ async def _step_verify_durable(
     )
     adopting, kept, dropped = _route_decides(state, result)
     state.adopting = [(_clean(f), targets[mid]) for f, mid in adopting]
-    await _reinforce_restated(state, [f["_stored"] for f in dropped if "_stored" in f])
+    # Each restated row under the name it is stored in, a labelled row's derived shadow.
+    stored_in = {str(r.memory_id): str(r.namespace) for rows in near for r in rows}
+    await _reinforce_restated(
+        state, [(stored_in[f["_stored"]], f["_stored"]) for f in dropped if "_stored" in f]
+    )
     state.extracted_facts = [_clean(f) for f in kept] + held
     state.tokens_in = int(getattr(state, "tokens_in", 0) or 0) + result.tokens_in
     state.tokens_out = int(getattr(state, "tokens_out", 0) or 0) + result.tokens_out

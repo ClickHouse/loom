@@ -204,6 +204,8 @@ export const OUTCOME_WORDS: Record<string, Record<string, string>> = {
     blacklisted: "Blocked by a guardrail of this namespace",
     label_too_wide: "Its copy's label would name too many namespaces",
     derived_from_mirror: "Its copy's label would name an access mirror",
+    kind_row_apart:
+      "A decision's or another kind's row cannot be copied apart here. Narrow the rule's type, key prefix or tags, or have this namespace's default label cover the source.",
     held: "The key here is locked",
   },
 };
@@ -266,8 +268,8 @@ export function previewSummary(answer: CopyRuleRun, namespace: string): PreviewS
   if (copied > 0) lines.push(`${fmtInt(copied)} ${isAre(copied)} already in ${namespace}.`);
   if (waits > 0)
     lines.push(
-      `${fmtInt(waits)} ${waits === 1 ? "waits" : "wait"}: a rule holds at most ${RUN_BOUNDS.pending} undecided proposals` +
-        (undecided > 0 ? ` and ${fmtInt(undecided)} ${isAre(undecided)} undecided now.` : "."),
+      `${fmtInt(waits)} ${waits === 1 ? "waits" : "wait"}: a rule holds at most ${RUN_BOUNDS.pending} undecided proposals, counting any that some readers do not see` +
+        (undecided > 0 ? `, and you see ${fmtInt(undecided)} undecided now.` : "."),
     );
   if (held > 0) lines.push(`${fmtInt(held)} ${isAre(held)} held back.`);
   // A count is worded by its code alone: no code is both left as it is and not copied.
@@ -468,14 +470,21 @@ export function scheduleUnavailable(answer: Pick<CopyRuleRun, "truncated">): str
   return answer.truncated === false ? null : "Narrow the rule first.";
 }
 
-/** What the last run proposed, with the writes that failed when there were any. */
+/** What the last run proposed that every reader of the namespace reads, with the writes
+ *  that failed when there were any: a labelled proposal is counted for no one. */
 export function lastRunCounts(run: Pick<CopyRuleLastRun, "applied" | "failed">): string {
   const failed = whole(run.failed);
-  return `proposed ${fmtInt(whole(run.applied))}` + (failed > 0 ? `, ${fmtInt(failed)} could not be written` : "");
+  return (
+    `proposed ${fmtInt(whole(run.applied))} that every reader here sees` +
+    (failed > 0 ? `, ${fmtInt(failed)} could not be written` : "")
+  );
 }
 
-/** The rule's undecided proposals when its last run ended. */
-export const undecidedWords = (run: Pick<CopyRuleLastRun, "pending">) => `Undecided: ${fmtInt(whole(run.pending))}`;
+/** The rule's undecided proposals that every reader of the namespace reads, those the
+ *  last run found and those it wrote: a count that does not depend on who ran it or who
+ *  reads it. */
+export const undecidedWords = (run: Pick<CopyRuleLastRun, "pending">) =>
+  `Undecided proposals every reader here sees: ${fmtInt(whole(run.pending))}`;
 
 /** Why a run was refused, by its code (`RUN_REASONS` in
  *  `server/memory/domain/copy_rules.py`; `copyRules.test.ts` reads the codes there). */
@@ -503,7 +512,7 @@ export function runWords(outcome: string, reason: string | null | undefined): st
   const unknown = (code: string) => `Stopped for a reason this dashboard does not know (${code}).`;
   if (outcome === "ran") return null;
   if (outcome === "waiting")
-    return `Waiting: ${RUN_BOUNDS.pending} proposals undecided. Decide some and the next run proposes more.`;
+    return `Waiting: the rule holds ${RUN_BOUNDS.pending} undecided proposals, its limit, counting any that some readers do not see. Decide some and the next run proposes more.`;
   if (outcome !== "refused" && outcome !== "failed") return unknown(outcome);
   if (reason == null) return "Stopped. The reason is shown to the rule's owner and to readers of the source.";
   if (outcome === "failed") return Object.hasOwn(RUN_FAILED_BY, reason) ? RUN_FAILED_BY[reason] : RUN_FAILED;

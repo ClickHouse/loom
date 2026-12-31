@@ -42,11 +42,14 @@ class CopyRuleLastRun(BaseModel):
     # code for `refused` or `failed`. Null for a caller who neither owns the rule nor
     # reads its source.
     reason: str | None = None
-    # Proposals the run wrote.
+    # Proposals the run wrote that every reader of the destination reads: under its own
+    # name, with no label set and no removal entry. A labelled proposal is counted for no
+    # one.
     applied: int
     # Memories whose write failed.
     failed: int
-    # The rule's undecided proposals the destination held when the run ended.
+    # The rule's undecided proposals every reader of the destination reads: those the run
+    # found, plus those it wrote.
     pending: int
 
 
@@ -191,8 +194,8 @@ class CopyRuleRow(BaseModel):
     # Why the memory is `noop` (`pending`, `diverged`, `deferred`, `stopped_matching`),
     # `refused` (`collision`, `removed`, `rejected`, `pending_review`, `not_served`,
     # `sensitive`, `redacted`, `type_not_copied`, `private_lesson`, `is_a_copy`, `changed`,
-    # `blacklisted`, `held`, `label_too_wide`, `derived_from_mirror`) or `failed` (its code in
-    # lower case); blank for `would_apply` and `applied`.
+    # `blacklisted`, `held`, `label_too_wide`, `derived_from_mirror`, `kind_row_apart`) or
+    # `failed` (its code in lower case); blank for `would_apply` and `applied`.
     reason: str = ""
     # The id of this memory's copy in the destination, a deleted one included; blank
     # when the destination holds none.
@@ -267,7 +270,8 @@ class MemoryCopyRuleRunOutput(BaseModel):
     applied: int = 0
     # Memories whose write failed; the next run tries them again.
     failed: int = 0
-    # The rule's undecided proposals the destination held when the call read it; a
+    # The rule's undecided proposals in the destination when the call read it: those the
+    # caller reads, or, where `source_counts` is `withheld`, those every reader reads; a
     # run's `applied` are not among them.
     pending: int = 0
     # What a service account's run was recorded as: `ran`, `waiting` (the rule held its

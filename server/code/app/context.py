@@ -50,6 +50,7 @@ _MAP_CACHE: TtlCache[tuple[str, str, str, int, str], _MapArtifact] = TtlCache(
 async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPackOutput:
     from server.code.app.index.packs import estimate_tokens, fit_pack_budget, stored_pack_served
     from server.code.app.index.task_pack import build_task_pack, task_title
+    from server.code.app.search.priors import is_orientation_query
 
     require_code_intel()
     started = time.monotonic()
@@ -139,7 +140,9 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
     # A replay of a cut briefing is traced under its own route, as a code.search page is,
     # so the calls that searched are told apart from their pages.
     replay = ""
-    if input.task.strip():
+    # A client can put a whole-repository question in task. A page
+    # always replays its saved search, even if the intent rules change.
+    if input.task.strip() and (input.page or not is_orientation_query(input.task)):
         if input.page:
             # A replay of a cut briefing: its hits as the first call's search found them,
             # read again by key, with no search.
@@ -173,11 +176,7 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
             out._searched = searched
             return out
 
-    # Orientation mode: repo map + top module cards.
-    with code_span("context_pack.orientation"):
-        artifact = await _render_map(repo, org, ns, "", input.token_budget)
-    map_text = await _with_repo_docs(org, ns, artifact.text, input.token_budget)
-    map_text, _ = fit_pack_budget(map_text, input.token_budget)
+    map_text = await _orientation_text(repo, org, ns, input.token_budget)
     tokens = estimate_tokens(map_text)
     out = CodeContextPackOutput(
         context=map_text,
@@ -192,6 +191,24 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
     # so its replays serve the map with no search.
     out._searched = searched
     return out
+
+
+async def _orientation_text(repo: CodeRepo, org: str, ns: str, token_budget: int) -> str:
+    from server.code.app.index.packs import estimate_tokens, fit_pack_budget
+
+    # Leave room for the revision. Clipping a full map again after adding
+    # its header drops a second set of lines and repeats the cut notice.
+    budget = token_budget
+    if budget:
+        budget = max(1, budget - estimate_tokens(f"Indexed commit {'0' * 40}\n"))
+    with code_span("context_pack.orientation"):
+        artifact = await _render_map(repo, org, ns, "", budget)
+    text = artifact.text
+    if artifact.commit_sha:
+        text = f"Indexed commit {artifact.commit_sha}\n{text}"
+    map_text = await _with_repo_docs(org, ns, text, token_budget)
+    map_text, _ = fit_pack_budget(map_text, token_budget)
+    return map_text
 
 
 async def _task_hits(org: str, ns: str, input: CodeContextPackInput) -> list[dict[str, Any]]:
@@ -228,9 +245,15 @@ async def _with_repo_docs(org: str, ns: str, text: str, token_budget: int) -> st
 
     listing = await list_repo_docs(org, ns)
     section = docs_section(listing.namespace, listing.docs, room)
-    if section:
-        source_publication.retain(listing.proof)
-    return f"{text}\n\n{section}" if section and text else (section or text)
+    if not section:
+        return text
+    joined = f"{text}\n\n{section}" if text else section
+    # A notice for the remaining documents also takes space. Don't let a
+    # final cut remove files from the map to make room for the notice.
+    if token_budget and estimate_tokens(joined) > token_budget:
+        return text
+    source_publication.retain(listing.proof)
+    return joined
 
 
 async def handle_code_map(input: CodeMapInput) -> CodeMapOutput:
@@ -319,7 +342,16 @@ async def _build_map_text(
     rows = await repo.top_summaries(org, ns, model, module_prefix=module_prefix, limit=60)
     callers, cards = await _call_graph_hubs(repo, org, ns, model, module_prefix)
     lines = ["# Repo map (include-graph and call-graph hubs; per-merge fresh)"]
-    for entry in blend_map_entries(rows, callers, cards):
+    if not module_prefix and model and not rows and not callers:
+        from server.code.app.orientation import reading_list
+
+        try:
+            room = max(1, token_budget - estimate_tokens(lines[0] + "\n")) if token_budget else 0
+            lines.extend(await reading_list(repo, org, ns, model, room))
+        except Exception as exc:  # noqa: BLE001 — weekly symbol stats can still answer
+            degradations.partial("code_index", "entry_modules_dropped", exc)
+    entries = blend_map_entries(rows, callers, cards)
+    for entry in entries:
         lines.append(entry)
         text = "\n".join(lines)
         if token_budget and estimate_tokens(text) > token_budget:
@@ -343,8 +375,65 @@ async def _build_map_text(
             if token_budget and estimate_tokens("\n".join(lines)) > token_budget:
                 lines.pop()
                 break
-    text, _ = fit_pack_budget("\n".join(lines), token_budget)
+    text, cut = fit_pack_budget("\n".join(lines), token_budget)
+    end = 1 + len(entries)
+    if (
+        model
+        and not module_prefix
+        and entries
+        and not cut
+        and lines[1:end] == entries
+        and degradations.keepable()
+    ):
+        example = await _map_example(repo, org, ns, model, entries, rows, callers, cards)
+        if example:
+            return "\n".join([lines[0], *example, *lines[end:]])
     return text
+
+
+async def _map_example(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    model: str,
+    entries: list[str],
+    rows: list[dict[str, Any]],
+    callers: list[dict[str, Any]],
+    cards: dict[str, str],
+) -> list[str]:
+    """Spend only the space saved by shorter count labels on an indexed example."""
+    if any(str(r.get("summary") or "").strip() for r in rows) or any(
+        s.strip() for s in cards.values()
+    ):
+        return []
+
+    from server.code.app.orientation import reading_list
+    from server.code.domain.orientation import ranked_entries
+    from server.code.domain.units import reply_chars
+
+    roots = ranked_entries(_include_hubs(rows, callers), callers)
+    if not roots:
+        return []
+    compact = [
+        "## Incoming includes and calling files",
+        *blend_map_entries(rows, callers, cards, compact=True),
+    ]
+    original = "\n".join(entries)
+    # Skip the graph read when there is little room even for the paths and test.
+    if len(original) - len("\n".join(compact)) < 160:
+        return []
+    try:
+        example = await reading_list(repo, org, ns, model, 0, ranked=roots)
+    except Exception as exc:  # noqa: BLE001 — the ranked files still answer
+        degradations.partial("code_index", "entry_modules_dropped", exc)
+        return []
+    if not example or not degradations.keepable():
+        return []
+    combined = [*example, *compact]
+    text = "\n".join(combined)
+    if len(text) > len(original) or reply_chars(text) > reply_chars(original):
+        return []
+    return combined
 
 
 async def _call_graph_hubs(
@@ -363,54 +452,59 @@ async def _call_graph_hubs(
     return callers, cards
 
 
+def _include_hubs(
+    rows: list[dict[str, Any]], callers: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    if not callers:
+        return rows
+    return [
+        r for r in rows if float(r.get("pagerank") or 0.0) > 0.0 or int(r.get("in_degree") or 0) > 0
+    ]
+
+
 def blend_map_entries(
     pagerank_rows: list[dict[str, Any]],
     caller_rows: list[dict[str, Any]],
     cards: dict[str, str],
+    *,
+    compact: bool = False,
 ) -> list[str]:
     """The map's file lines, alternating the include graph's hubs (pagerank) with the call
     graph's (files called from the most other files). A language whose imports the include
     graph does not carry — a Python tree scores pagerank 0 on every file — still gets a map
     instead of losing it to the frontend's includes. A file on both lists shows once, first
     where it ranks higher; a pagerank-0 card is not an include hub."""
-    ranked = [
-        r
-        for r in pagerank_rows
-        if float(r.get("pagerank") or 0.0) > 0.0 or int(r.get("in_degree") or 0) > 0
-    ]
+    from server.code.domain.draft_doc import code
+
     by_include = [
         (
             str(r["scope_path"]),
-            f"(included by {int(r.get('in_degree') or 0)})",
+            int(r.get("in_degree") or 0),
             str(r.get("summary") or "").strip(),
         )
-        for r in ranked
+        for r in _include_hubs(pagerank_rows, caller_rows)
     ]
     by_calls = [
         (
             str(r["path"]),
-            f"(called from {int(r.get('callers') or 0)} files)",
+            int(r.get("callers") or 0),
             cards.get(str(r["path"]), "").strip(),
         )
         for r in caller_rows
     ]
-    if not by_calls:  # no stats: the include-graph map, pagerank-0 cards included
-        by_include = [
-            (
-                str(r["scope_path"]),
-                f"(included by {int(r.get('in_degree') or 0)})",
-                str(r.get("summary") or "").strip(),
-            )
-            for r in pagerank_rows
-        ]
     out: list[str] = []
     seen: set[str] = set()
     for i in range(max(len(by_include), len(by_calls))):
         for lane in (by_include, by_calls):
             if i >= len(lane) or lane[i][0] in seen:
                 continue
-            path, why, summary = lane[i]
+            path, count, summary = lane[i]
             seen.add(path)
+            if compact and not summary:
+                noun = "include" if lane is by_include else "caller"
+                out.append(f"- {code(path)} {count} {noun}{'' if count == 1 else 's'}")
+                continue
+            why = f"(included by {count})" if lane is by_include else f"(called from {count} files)"
             out.append(f"- **{path}** {why}" + (f" — {summary}" if summary else ""))
     return out
 

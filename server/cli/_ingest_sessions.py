@@ -89,6 +89,7 @@ from server.cli._transcripts.model import (
 )
 from server.cli.native_memory import checkout_remote
 from server.code.domain.index.remote import reference_tag
+from server.knowledge.domain.data_uris import SensitivityChange, elide_data_uris
 
 BATCH_RE: Final = re.compile(r"^imp_[0-9a-f]{16}$")
 # not a setting: a scan or check that ends sooner needs no status line
@@ -546,7 +547,10 @@ def session_export_turns(
         ]
         export, off = kept_turns(export, view, switch_texts)
     export = normalize_turn_timestamps(export, conv_ts=_parse_iso_ts(info.first_ts))
-    return [t for t in export if t.content.strip()], off
+    # Keep ids and recording switches tied to the original redacted transcript.
+    return [
+        replace(t, content=elide_data_uris(t.content)) for t in export if t.content.strip()
+    ], off
 
 
 def recording_off_line(
@@ -805,7 +809,10 @@ def _prepare(run: _Run, info: SessionInfo) -> _Prepared:
     raw, reason = read_or_reason(info.path, c.label, lambda: c.turns(info, run.ctx))
     if reason:
         return _Prepared([], skip=reason)
-    turns, off = session_export_turns(info, raw or [], token=run.target.token, view=view)
+    try:
+        turns, off = session_export_turns(info, raw or [], token=run.target.token, view=view)
+    except SensitivityChange as exc:
+        return _Prepared([], skip=str(exc))
     p = _against_thread(run, info, _Prepared(turns, off))
     if run.held_back and p.windows:
         return _Prepared([], skip=run.held_back, held=True)

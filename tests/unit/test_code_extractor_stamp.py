@@ -23,6 +23,7 @@ from server.code.domain.extract.extractor_stamp import (
     moved_stages,
     stage_modules,
 )
+from server.code.domain.index import tier_health
 from server.settings import settings
 
 # Modules under server/code/domain/extract/ that do NOT decide what a row looks like
@@ -658,6 +659,9 @@ def _run(
     stages: dict[str, str] | None = None,
     per_pass: int = 2,
     passes: int = 1,
+    errors: int = 0,
+    lost_rounds: int = 0,
+    lost_error: str = "",
 ) -> tuple[list[tuple[list[str], frozenset[str] | None]], Any]:
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget
@@ -674,7 +678,9 @@ def _run(
             chunks_new=0,
             chunks_moved=0,
             symbols_moved=0,
-            errors=0,
+            errors=errors,
+            lost_rounds=lost_rounds,
+            lost_error=lost_error,
             identical=1,
             scoped=len(paths),
         )
@@ -835,6 +841,36 @@ def test_a_heal_goes_on_after_the_last_path_it_healed() -> None:
     with patch("server.code.app.index.ingest_pass._rechunk_batch", return_value=(0, 0)):
         _run(repo, stamp="s2", per_pass=2)
     assert repo.stamp_writes()[-1][2]["through"] == "src/c.cpp"
+
+
+def test_a_batch_whose_heal_lost_a_write_is_walked_again() -> None:
+    """A round that lost a write holds back the file rows behind it, and a walked path's
+    file row is already at head's blob, so no measure sends it again. Fails when the
+    cursor moves past the batch, when the pass leaves the held batch out of its errors and
+    its ingest tier's health, or when the tier's text drops the INSERT's error: the health
+    then classifies the loss apart from the same write raising out of the heal, whose text
+    names the error too. A file that failed on its own does not hold it."""
+    repo = _Repo(
+        ["src/a.cpp", "src/b.cpp", "src/c.cpp"],
+        _state("s1", stages={"chunk": "c0", "symbol": "s1", "edge": "e1", "guard": "g1"}),
+    )
+    batches, result = _run(
+        repo, stamp="s2", per_pass=2, errors=1, lost_rounds=1, lost_error="TimeoutError"
+    )
+    assert batches == [(["src/a.cpp", "src/b.cpp"], frozenset({"chunk"}))]
+    last = repo.stamp_writes()[-1][2]
+    assert (last["cursor"], last["through"], last["identical"]) == (0, "", 0)
+    assert result.rechunked == 2
+    why = "rechunk: 1 round(s) lost a write at 0/3: TimeoutError"
+    assert result.errors == [f"o/n: {why}"]
+    assert result.tier_outcomes == {("o", "n", "ingest"): why}
+    # the text the same write leaves when it raises out of the heal (`_maybe_rechunk`)
+    assert tier_health.classify(why) == tier_health.classify("rechunk: TimeoutError")
+    batches, result = _run(repo, stamp="s2", per_pass=2, errors=1)
+    assert result.errors == [] and result.tier_outcomes == {}
+    assert batches == [(["src/a.cpp", "src/b.cpp"], frozenset({"chunk"}))]
+    last = repo.stamp_writes()[-1][2]
+    assert (last["cursor"], last["through"], last["identical"]) == (2, "src/b.cpp", 1)
 
 
 def test_a_heal_waits_while_a_dependents_step_is_owed_then_goes_on_after_its_last_path() -> None:

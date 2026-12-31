@@ -10,13 +10,20 @@ label scope admits. A version address also needs that version held, active or
 superseded. A decision whose row is `high` is shown with no title, as the review queue
 shows its outcome: its words are read only by id, audited. A per-item decision, whose rows
 live in the mirror of a collection the reader reads, resolves only once the list of the
-item it governs from admits the reader now (`decision_mirror.admitted_keys`), and is shown
+item it governs from admits the reader now (`decision_mirror.admitted_items`), and is shown
 under the collection, at its address there, with `access: per_item`; its links are still
-read at its stored address. Any other decision of a mirror resolves
+read at its stored address. It carries that item (`DecisionEnd.item`), which an answer
+that serves it notes as a read of the item (`item_links_read.ServedRow`): a links read
+resolves the owners of its rows before its owner check drops some of them, and the ends of
+rows it keeps, which an answer need not serve, so what its resolution notes stays out of
+the request (`item_links_read._held_ends`). Any other decision of a mirror resolves
 nothing: a link that names it is left out with no count. Each read is a decision
 statement: what it answers decides which links are served. When the decisions cannot be
 read, none resolves: a links read drops their links, still answers and names
-`knowledge: decisions_unread` in `degraded`."""
+`knowledge: decisions_unread` in `degraded`. It reads no decision at the end of a row its
+owner check drops but a version of the decision that asserts the row, which that
+decision's own check reads with it (`item_links_read._read_first`), so no other such note
+or log line follows that row."""
 
 from __future__ import annotations
 
@@ -63,6 +70,9 @@ class DecisionEnd:
     shown_address: str = ""
     # `per_item` for a per-item decision; '' otherwise.
     access: str = ""
+    # The address in the mirror of the item a per-item decision governs from, whose list
+    # admitted the reader; '' otherwise.
+    item: str = ""
 
 
 def _title(record_json: str) -> str:
@@ -108,17 +118,18 @@ async def _of_mirror(
 ) -> dict[str, DecisionEnd]:
     """The per-item decisions and versions `refs` name in `mirror`, the live mirror of
     `collection`, that the list of the item each governs from admits the reader to now,
-    each shown under the collection at its address there, never the mirror's."""
+    each shown under the collection at its address there, never the mirror's, with the
+    item it governs from."""
     from server.memory.app import decision_mirror
 
     if await decision_mirror.item_mirror(org, collection) != mirror:
         return {}
     keys = sorted({r.memory_key for r in refs.values()})
-    admitted = await decision_mirror.admitted_keys(org, collection, mirror, keys)
-    if not admitted:  # a refused decision's end reads nothing past its check
+    items = await decision_mirror.admitted_items(org, collection, mirror, keys)
+    if not items:  # a refused decision's end reads nothing past its check
         return {}
     held = await _of_namespace(
-        org, mirror, {a: r for a, r in refs.items() if r.memory_key in admitted}
+        org, mirror, {a: r for a, r in refs.items() if r.memory_key in items}
     )
     out: dict[str, DecisionEnd] = {}
     for a, end in held.items():
@@ -128,7 +139,11 @@ async def _of_mirror(
         except ValueError:  # too long under the collection's name: shown nowhere
             continue
         out[a] = replace(
-            end, shown=collection, shown_address=shown, access=decision_mirror.PER_ITEM
+            end,
+            shown=collection,
+            shown_address=shown,
+            access=decision_mirror.PER_ITEM,
+            item=items[ref.memory_key],
         )
     return out
 

@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from server.core import audit_label, label_scope, org_quota, pg, pg_lease
+from server.core import audit_label, label_scope, org_quota, pg, pg_lease, request_work
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -370,8 +370,11 @@ async def _bulk_identity_dupes(
             # Under own_session the keeper must be in the caller's session too.
             in_scope = scope_and(request_scope(), params)
             # A row the caller's label scope leaves out is no keeper, as it is no peer of
-            # memory.set's conflict check: the entry lands and names no hidden key.
-            label = await label_scope.scope(input.org, [input.namespace])
+            # memory.set's conflict check: the entry lands and names no hidden key. Nor is
+            # a version a publication request lets in, which no write is judged beside.
+            label = label_scope.without_requested(
+                await label_scope.scope(input.org, [input.namespace])
+            )
             # The hash filter only narrows the keys: each key's newest version is
             # compared, so a superseded version not yet merged away is never a keeper.
             # The namespace names prune both reads; the label condition judges that
@@ -399,7 +402,7 @@ async def _bulk_identity_dupes(
                 SELECT namespace, argMax(content_sha256, version) AS head_sha, session_id,
                        memory_key, toString(argMax(memory_id, version)) AS memory_id,
                        argMax(memory_type, version) AS memory_type,
-                       argMax(tags, version) AS head_tags/*newest_label*/
+                       argMax(tags, version) AS head_tags/*newest_label*//*newest_writer*/
                 FROM loom.memory
                 WHERE {identity}
                   AND (session_id, memory_key) IN (
@@ -419,7 +422,9 @@ async def _bulk_identity_dupes(
             # there, and a readable shadow's row carries labels the entry would not.
             _rows = [
                 r
-                for r in await ch.query_all(label_scope.fill(sql, label, params), params=params)
+                for r in await ch.query_all(
+                    label_scope.fill(sql, label, params, table="loom.memory"), params=params
+                )
                 if r["namespace"] == input.namespace
             ]
             if pg.enabled():
@@ -458,7 +463,8 @@ async def _keepers_on_the_authority(
     on the authority still has one of `statuses`, is not past its end, holds those bytes and
     is one the caller's label scope (`label`) admits: an entry is never dropped as a copy of
     a value rewritten, deleted or ended since, which ClickHouse may not hold yet, nor of a
-    row the caller cannot read."""
+    row the caller cannot read. The heads are read whatever `label` admits, so it decides
+    the request's store figures first (`request_work.withhold_store_parts_under`)."""
     keys = [
         (
             input.org,
@@ -470,6 +476,7 @@ async def _keepers_on_the_authority(
         )
         for r in rows
     ]
+    await request_work.withhold_store_parts_under(input.org, label)
     heads = await pg_memory.heads_by_keys(keys)
     return [
         # The authority's id, type and tags.
@@ -1462,8 +1469,15 @@ async def _bulk_settle_verdicts(
     # evidence event into memory_embeddings.reinforcement_count, the search-side boost; the
     # row itself is not rewritten or re-embedded.
     if state.reinforce:
+        # Each row's evidence is recorded under the name it is stored in. An identity
+        # duplicate's keeper is a row of the batch's namespace, the one name it is read in
+        # (`_bulk_identity_dupes`).
         merged, duplicated, restated = await _evidence_due(
-            ch, input, plan.reinforce_ids, state.identity_dup_ids, state.restated_ids
+            ch,
+            input,
+            plan.reinforced,
+            [(input.namespace, i) for i in state.identity_dup_ids],
+            state.restated,
         )
         await _record_evidence(input, merged, "auto_reinforce bump")
         await _record_evidence(input, duplicated, "identity-dedup reinforcement")
@@ -1471,42 +1485,46 @@ async def _bulk_settle_verdicts(
 
 
 async def _evidence_due(
-    ch: Any, input: MemoryBulkSetInput, *id_lists: list[str]
-) -> list[list[str]]:
-    """The ids of each list that take an `evidence` event: every one as listed, unless
-    the batch is an OKF import's (every entry's trace is one, `is_okf_trace`). An import
-    sends its bundle again on every run, so it reinforces a row once: each id once
-    across the lists, and none that already holds such an event of the batch's agent. A
-    batch with nothing to record, or that is not an import's, sends no statement."""
-    if not any(id_lists) or not all(is_okf_trace(e.source_trace) for e in input.entries):
-        return list(id_lists)
+    ch: Any, input: MemoryBulkSetInput, *row_lists: list[tuple[str, str]]
+) -> list[list[tuple[str, str]]]:
+    """The rows of each list, each (the name it is stored in, its memory id), that take an
+    `evidence` event: every one as listed, unless the batch is an OKF import's (every
+    entry's trace is one, `is_okf_trace`). An import sends its bundle again on every run,
+    so it reinforces a row once: each row once across the lists, and none that already
+    holds such an event of the batch's agent under its name and id. A batch with nothing
+    to record, or that is not an import's, sends no statement."""
+    if not any(row_lists) or not all(is_okf_trace(e.source_trace) for e in input.entries):
+        return list(row_lists)
     from server.memory.store.usage import evidence_recorded_by
 
-    wanted = [i for ids in id_lists for i in ids]
+    wanted = [row for rows in row_lists for row in rows]
     try:
-        seen = await evidence_recorded_by(input.org, input.namespace, wanted, input.agent, ch=ch)
+        seen = await evidence_recorded_by(input.org, wanted, input.agent, ch=ch)
     except Exception as e:  # noqa: BLE001 — a usage bump; the write stands
         # Unread, an import records none: recording would add one event on every run.
         log.warning("bulk_set: evidence read failed, none recorded (non-fatal): %s", e)
-        return [[] for _ in id_lists]
-    due: list[list[str]] = []
-    for ids in id_lists:
-        fresh = [i for i in dict.fromkeys(ids) if i not in seen]
+        return [[] for _ in row_lists]
+    due: list[list[tuple[str, str]]] = []
+    for rows in row_lists:
+        fresh = [row for row in dict.fromkeys(rows) if row not in seen]
         seen.update(fresh)
         due.append(fresh)
     return due
 
 
-async def _record_evidence(input: MemoryBulkSetInput, memory_ids: list[str], what: str) -> None:
-    """One `evidence` usage event per id, each fail-open."""
+async def _record_evidence(
+    input: MemoryBulkSetInput, rows: list[tuple[str, str]], what: str
+) -> None:
+    """One `evidence` usage event per row, each (the name it is stored in, its memory id),
+    under that name, each fail-open."""
     from server.memory.store.usage import record_usage_event
 
-    for memory_id in memory_ids:
+    for namespace, memory_id in rows:
         try:
             await record_usage_event(
                 memory_id=memory_id,
                 org=input.org,
-                namespace=input.namespace,
+                namespace=namespace,
                 event_type="evidence",
                 event_count=1,
                 agent=input.agent,

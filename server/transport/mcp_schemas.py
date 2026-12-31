@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
+from server.core import sentence_cut
 from server.memory.domain.prompt_fence import UNTRUSTED_ANY_CLASS_FIELDS, UNTRUSTED_TEXT_FIELDS
 from server.operations.base import (
     mcp_hidden_names,
@@ -425,30 +426,41 @@ _COMPACT_KEEP_KEYS = frozenset(
 
 
 def _first_sentence(text: str, limit: int) -> str:
+    """`text` on one line, whole if it fits in `limit` characters. Else it ends at its last
+    sentence end in the second half of the limit, with the stop; else before a clause
+    separator there, the last `; ` if it holds one, else the last ` — `, else the last
+    `, `; else at the limit, as a cut ends (`sentence_cut.cut_end`), with "…". A sentence
+    whose stop is the last character that fits ends there. A stop inside a code span or of
+    an "e.g." or "i.e." ends no sentence (`sentence_cut.stops`), and a clause that ends
+    there (`sentence_cut.unfinished`) is ended as a cut."""
     text = " ".join(text.split())
     if len(text) <= limit:
         return text
     cut = text[:limit]
-    kept = cut.rstrip() + "…"
-    for sep in (". ", "; ", " — ", ", "):
-        i = cut.rfind(sep)
-        if i >= limit // 2:
-            kept = cut[: i + (1 if sep == ". " else 0)].rstrip()
-            break
-    if kept.count("`") % 2 and not text.count("`") % 2:
-        # The cut falls inside a code span, and half a span names half an identifier:
-        # end before the span and the bracket around it.
-        kept = kept[: kept.rfind("`")].rstrip(",;:—-/([ ") + "…"
-    return kept
+    kept = ""
+    # The stops of the whole text: the last character of the cut is one when a space follows.
+    ends = [i for i in sentence_cut.stops(text) if i < limit]
+    if ends and ends[-1] >= limit // 2:
+        kept = cut[: ends[-1] + 1]
+    else:
+        for sep in ("; ", " — ", ", "):
+            i = cut.rfind(sep)
+            if i >= limit // 2:
+                kept = cut[:i].rstrip()
+                break
+    if kept and not sentence_cut.unfinished(kept, text):
+        return kept
+    return sentence_cut.cut_end(kept or cut, text) + "…"
 
 
 def _one_sentence(text: str, limit: int) -> str:
     """The first sentence only (field descriptions: what the argument IS;
-    guidance about how to fill it belongs to the tool description)."""
+    guidance about how to fill it belongs to the tool description). The stop of an
+    "e.g." or "i.e." and a stop inside a code span end none (`sentence_cut.stops`)."""
     text = " ".join(text.split())
-    i = text.find(". ")
-    if i != -1:
-        text = text[: i + 1]
+    ends = sentence_cut.stops(text)
+    if ends:
+        text = text[: ends[0] + 1]
     return _first_sentence(text, limit)
 
 
@@ -596,11 +608,17 @@ def plugin_plane(schema_profile: str | None) -> str:
     return next((p for p, name in PLUGIN_PLANE_PROFILES.items() if name == profile), "")
 
 
+# URL-only projection for a coding connection with a bound repository.
+CODE_GRAPH_PROFILE = "graph"
+
+
 def resolve_schema_profile(requested: str | None, configured: str | None) -> str:
     default = str(configured or DEFAULT_SCHEMA_PROFILE).lower()
     if default not in SCHEMA_PROFILES:
         default = DEFAULT_SCHEMA_PROFILE
     profile = str(requested or default).lower()
+    if profile == CODE_GRAPH_PROFILE:
+        return "compact"
     return profile if profile in (*SCHEMA_PROFILES, *PLUGIN_SCHEMA_PROFILES) else default
 
 

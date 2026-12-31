@@ -674,8 +674,12 @@ that org's admins gave it, audited in the org.
   audience and label steps included (`check_authorized`, which `CachedGate` and the
   namespace fan-out ask), and written as one `namespace.platform_access` audit row per
   namespace once the handler returns, naming the op, the transport and the token
-  (`restricted_access.note_platform_access`). A stored answer served for an idempotent retry
-  writes them again, and the routes outside the op registry write their own
+  (`restricted_access.note_platform_access`). A check that decides only which rows a read
+  may show notes them where its answer is used: the gate checks of a label scope each time
+  a read takes the scope (`namespace_labels._note_taken`), and a links read's check of a
+  namespace only for a row it found there and kept, never for one withheld from reads
+  ([links](links.md#resolution-and-visibility)). A stored answer served for an idempotent
+  retry writes them again, and the routes outside the op registry write their own
   (`tests/unit/test_raw_route_platform_access.py` holds every such route that calls the gate
   to it).
 - **In another org the operator is `platform:<subject>`** (`principals.subject_in`,
@@ -699,8 +703,11 @@ that org's admins gave it, audited in the org.
   model calls and read receipts read. The self-service ops act as it
   (`namespace.resolve_subject`), and an op that matches its caller against a subject a row
   names, such as a task's poster or the subject that assigned a source, matches it, never
-  the member (`tasks.common._caller_subject`). It creates nothing there: the creator of a
-  namespace, a collection, a repository or a tracker source administers it, so
+  the member (`tasks.common._caller_subject`). The keys a call is held to name it as it is
+  there too: its rate-limit actor bucket (`gates.rate_limit`), a report cursor bound to its
+  caller (`vector_search_report.paged`) and its replay row (`gates.idempotency_check`),
+  whose key stays hashed over its own org and subject. It creates nothing there: the creator
+  of a namespace, a collection, a repository or a tracker source administers it, so
   `namespace.register` of a new name, `namespace.restore`, `collection.create`,
   `code.repo.add` and `tracker.source.add` refuse it before any write, and `code.repo.add`
   before it reads the remote (`registration.refuse_platform_creator`).
@@ -1413,7 +1420,8 @@ The handler authorizes the caller on the scope that holds the row, on one of two
   alone, at the op's role, whether or not it is soft-deleted.
 - **After the read.** `memory.redact`, `erasure.status` and `blacklist.remove` fetch the
   row and then check the caller on its scope: `authz.row_in_scope` for a row held in a
-  namespace. `memory.redact` names a version, so it acts on the row of a soft-deleted
+  namespace, the target for a version stored in its derived shadow, which no token
+  reaches. `memory.redact` names a version, so it acts on the row of a soft-deleted
   namespace too. An erasure saga of a user needs the org-wide view, and a saga over several
   namespaces needs flat membership of the org. An org blacklist pattern of the caller's
   own org needs `ORG_ADMIN` and a global pattern needs `PLATFORM_ADMIN`.
@@ -2128,6 +2136,13 @@ another until it refreshes. The memo's version (`search_memo.MEMO_VERSION`) and 
 answer cache's policy (`answers_entry._ANSWER_POLICY`) are in their keys and change with
 these rules, so a row or an entry an earlier build stored is not served.
 
+`code.first_build` takes the repository of the code namespace's PR history. The linked tracker
+must list it in `repos` and, for private builds, in the audience's containers. A PR
+number or commit can occur in several repositories. Both build reads filter by
+repository before counting or limiting runs and include it in the cache key. A source
+without a [repository column](../features/tracker/record-contract.md) cannot serve
+build history.
+
 The bot registry is not a listing of what a namespace holds. `/v1/admin/bots.list`, for a
 token that wields `platform_admin`, shows the bots of the orgs that admit the caller, and
 `loom bot list`, for an operator on the host, the bots of every org. These two show a
@@ -2699,8 +2714,9 @@ auditor's. The team's namespace never holds it (`server/memory/app/private_notes
   answers 409 `KEY_TAKEN` with both texts, the team's withheld when it is of high sensitivity. A
   superseded or rejected row holds no key, but a lock on the one the move would write over,
   `no_delete` too, refuses it (423 `LOCKED`). The key a note had before a rename, a missing or
-  ended note and a caller whose private notes are not read (a service account, a read
-  narrowed to an audience) answer the same 404.
+  ended note and a caller whose private notes are not read (`private_notes.reach`, such as a
+  token that is not a person's, an operator in an org other than its own, a read narrowed to
+  an audience or a token that does not reach the person's own namespace) answer the same 404.
 
 ### Who decides a proposal
 
@@ -4803,10 +4819,11 @@ its answers to the group, and the person accountable for it.
   namespace, or that a copy's list leaves out a member or an accountable person, never
   whom
   ([explaining access](access-lists.md#explaining-access)).
-- **A lost accountable person stops the binding.** Once SCIM deactivates the accountable
-  person, or a user erasure writes `<erased>` in their place, the binding admits nothing
-  at the next read, and the namespace's worklist lists it as `accountable_person_needed`
-  until an admin names another person or removes it.
+- **A lost accountable person stops the binding.** Once the accountable person is no
+  longer an active person of the org (their account has no verified address, SCIM
+  deactivated one, or a user erasure wrote `<erased>` in their place), the binding
+  admits nothing at the next read, and the namespace's worklist lists it as
+  `accountable_person_needed` until an admin names another person or removes it.
 
 - **The enrolment is a person's act.** Only a namespace admin stores one, over HTTP;
   MCP refuses the field (`OP_NOT_ON_MCP`), so no agent enrols a bot or picks the people
@@ -5649,10 +5666,10 @@ memory and not its version, so a profile built from another version of it is scr
 The named version and every profile version reached are scrubbed in one statement per
 version table, so the redaction issues two mutations however many profile versions name
 the memory, and a third when a shared copy promoted from the key holds the text. The
-cached answers and ask precedents whose window held a scrubbed profile key or a shared
-copy's key are deleted with those of the memory's own key. A window records bare keys, and
-every user's profile has the same key, so this reach is org-wide: one redaction clears
-every cached answer and precedent in the org that rendered any user's profile, in every
+cached answers and ask precedents that list a scrubbed profile key or a shared copy's key
+are deleted with those of the memory's own key. A row lists bare keys, and every user's
+profile has the same key, so this reach is org-wide: one redaction clears every cached
+answer and precedent in the org that lists a profile key the redaction reached, in every
 namespace, and each profile key reached adds one deletion per table. A profile version
 whose trace names no memory ids (`profile.fold:<label>` alone, as a build that does not
 record its sources writes it, including an older build during a rolling upgrade) is not

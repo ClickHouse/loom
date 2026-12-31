@@ -601,12 +601,14 @@ async def _annotate_stale_code_memories(memories: list[Any], search_input: Any) 
     changed or gone since they were written, read from their code links
     (`server.memory.app.code_links`); synthesis then prefers the current code. A link
     now at another path or symbol than its memory was written against is named with the
-    clause the other readers carry (`code_change.moved_note`). None when no such memory
-    is in the pool. Fail-open."""
+    clause the other readers carry (`code_change.moved_note`). The hit names the memories
+    of the lines it prints (`derived_from`), so a cached model response of the ask lists
+    it under them (`ask.synthesis._quoted_keys`). None when no such memory is in the
+    pool. Fail-open."""
     from server.memory.api.models_search import _MemorySearchHit
     from server.memory.app.code_link_reads import hit_memories, readable_namespaces, relocated
 
-    pool = [m for m in memories[:8] if str(getattr(m, "memory_type", "")) != "code"]
+    pool = [m for m in memories[:8] if getattr(m, "source", "") != "code_index"]
     # the search read most hits' links: read only the rest's
     by_hit: list[list[LinkRow] | None] = [getattr(m, "_code_links", None) for m in pool]
     unread = [i for i, v in enumerate(by_hit) if v is None]
@@ -623,26 +625,28 @@ async def _annotate_stale_code_memories(memories: list[Any], search_input: Any) 
         for i, v in zip(unread, read, strict=True):
             by_hit[i] = [a for a in v if a["code_namespace"] in seen]
     links = [a for v in by_hit for a in v or []]
-    notes: list[str] = []
+    notes: list[tuple[str, str]] = []  # the memory a line names, and the line
     for a in links:
         what, key = a["qualified_name"] or a["path"], f"memory [{a['memory_key']}]"
         now = code_change.moved_note(relocated([a]))
+        line = ""
         if a["state"] == "missing":
-            notes.append(f"{key} is about {what}, which the code index no longer has")
+            line = f"{key} is about {what}, which the code index no longer has"
         elif a["state"] == "changed":
-            notes.append(
-                f"{key} is about {what}, which changed after it was written"
-                + (f"; {now}" if now else "")
-            )
+            line = f"{key} is about {what}, which changed after it was written"
+            line += f"; {now}" if now else ""
         elif a["state"] == "unresolved":
-            notes.append(f"{key} is about {what}, which was renamed or removed: find it again")
+            line = f"{key} is about {what}, which was renamed or removed: find it again"
         elif now:
-            notes.append(f"{key}: {now}")
+            line = f"{key}: {now}"
+        if line:
+            notes.append((str(a["memory_key"]), line))
     if not notes:
         return None
+    printed = notes[:8]
     body = (
         "[code index — STALENESS] These memories describe code that has since moved or "
-        "changed; prefer the current code:\n- " + "\n- ".join(notes[:8])
+        "changed; prefer the current code:\n- " + "\n- ".join(line for _, line in printed)
     )
     return _MemorySearchHit(
         memory_key="code:staleness",
@@ -653,6 +657,7 @@ async def _annotate_stale_code_memories(memories: list[Any], search_input: Any) 
         rank_score=1.0,
         valid_at="",
         source="code_index",
+        derived_from=list(dict.fromkeys(named for named, _ in printed)),
     )
 
 
@@ -692,7 +697,7 @@ async def apply_code_grounding(
     # together; PR-fact grounding reads the pool the first round produced
     # (a code hit's "Recent PRs" are referenced PRs), and the staleness note
     # reads the same pool — it does not wait for the PR facts, which are
-    # code-typed rows it skips anyway, so the PR facts do not displace
+    # rows of the code index it skips anyway, so the PR facts do not displace
     # real memories out of the eight the staleness pass examines.
     async def _noop_gate() -> list[Any]:
         return synth_pool

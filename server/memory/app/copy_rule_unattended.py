@@ -7,13 +7,19 @@ administrator of the destination to decide. What asked for the run, a service ac
 or the schedule, is named on the audit rows and is no authority for it: the run copies
 what the rule selects at the consented revision and nothing a caller names.
 
-The function reads no token and no request state. What is left of the owner's
-authority is checked at every run (`copy_rule_standing.standing`), and a run that is
-not allowed is recorded and proposes nothing. Each run that was made leaves one row in
+The function reads no token. A requested run reads the request's label scope, of the
+source for its candidates and of the destination for the copies it answers, and names and
+counts every proposal it wrote whatever the requester reads; a scheduled run has no
+request and reads the plain filter. Whoever asks, the bound counts every undecided copy
+of the rule, and the run record counts the undecided copies and the proposals written that
+every reader reads, a proposal written over one of those once. What is left of the
+owner's authority is checked at every run (`copy_rule_standing.standing`), and a run that
+is not allowed is recorded and proposes nothing. Each run that was made leaves one row in
 `loom.memory_copy_rule_runs`, written under the rule's run claim when the run ends.
 
 The transport writes a requested run's `memory.copy_rule.run` audit row when the
-request ends. No request ends a scheduled run, so `run_unattended` writes that row.
+request ends, with what the request was told of the destination. No request ends a
+scheduled run, so `run_unattended` writes that row, with the whole answer.
 """
 
 from __future__ import annotations
@@ -53,7 +59,8 @@ RETRY_WAIT_S = 1.0
 
 class UnattendedRun(NamedTuple):
     """What `run_unattended` did. `recorded`: a run was made and its row stored, with
-    the whole answer, the outcome and reason stored, and `rule`, the rule row that ran.
+    the whole answer, the outcome and reason stored, `rule`, the rule row that ran, and
+    `made`, its evaluation, from which a requested run is answered and audited.
     The other three made no run and stored nothing: `not_scheduled` (the rule is gone
     or its schedule is not live), `not_due` (with `next_due`, when it is) and `busy`
     (another run holds the rule's claim)."""
@@ -64,6 +71,7 @@ class UnattendedRun(NamedTuple):
     reason: str = ""
     next_due: datetime | None = None
     rule: dict[str, Any] | None = None
+    made: copy_rules.Evaluated | None = None
 
 
 async def run_unattended(
@@ -82,7 +90,9 @@ async def run_unattended(
     next caller finds the rule not due. A row that cannot be stored raises: the earlier
     row stays, the rule is due again, and the next run finds this run's proposals in
     the destination and writes none of them twice. A scheduled run then writes its
-    `RUN_EVENT` audit row under `requester`, with the subject a requested run stores."""
+    `RUN_EVENT` audit row under `requester`, from the whole answer: no caller was told
+    of it, and its count of copies that stopped matching covers the stopped copies under
+    the destination's own name, with the label of each labelled one."""
     from server.observability import audit
 
     if trigger not in UNATTENDED_TRIGGERS:
@@ -106,7 +116,7 @@ async def run_unattended(
         )
         if due is not None and now < due:
             return UnattendedRun("not_due", next_due=due)
-        output, outcome, reason = await _made(stored, trigger=trigger, requester=requester, now=now)
+        made, outcome, reason = await _made(stored, trigger=trigger, requester=requester, now=now)
         # The row below is stored under this claim, whose work time is bounded. Another
         # attempt starts only in the first statement's bound of it and gets one more,
         # which leaves the row its room; cut there, the failure already made is recorded.
@@ -117,31 +127,32 @@ async def run_unattended(
             await asyncio.sleep(RETRY_WAIT_S)
             try:
                 async with asyncio.timeout(bound):
-                    output, outcome, reason = await _made(
+                    made, outcome, reason = await _made(
                         stored, trigger=trigger, requester=requester, now=now
                     )
             except TimeoutError:
                 break
         await copy_rules.store_run(
-            stored, output, trigger=trigger, started_at=now, outcome=outcome, reason=reason
+            stored, made, trigger=trigger, started_at=now, outcome=outcome, reason=reason
         )
-    answer = output.model_copy(update={"outcome": outcome, "reason": reason})
+    stated = {"outcome": outcome, "reason": reason}
+    answer = made.whole.model_copy(update=stated)
     if trigger == "schedule":
         await audit.emit(
             RUN_EVENT,
             org=org,
             namespace=namespace,
             actor=requester,
-            subject=copy_rules._whole_subject(answer, stored, trigger),
+            subject=copy_rules._run_subject(answer, stored, trigger, made.labels),
         )
-    return UnattendedRun("recorded", answer, outcome, reason, rule=stored)
+    return UnattendedRun("recorded", answer, outcome, reason, rule=stored, made=made)
 
 
 async def _made(
     stored: dict[str, Any], *, trigger: str, requester: str, now: datetime
-) -> tuple[MemoryCopyRuleRunOutput, str, str]:
-    """One run of `stored`, a rule whose schedule is live: its whole answer and the
-    outcome and reason to record (`RUN_REASONS`). Conditions this build cannot evaluate
+) -> tuple[copy_rules.Evaluated, str, str]:
+    """One run of `stored`, a rule whose schedule is live: its answer (`Evaluated`), and
+    the outcome and reason to record (`RUN_REASONS`). Conditions this build cannot evaluate
     and an owner whose standing is not `ok` end the run before a memory is read. A rule
     that selects more than one evaluation judges is refused, and so is one that holds
     `served_to` while read receipts are off. Any other failure of the evaluation is the
@@ -166,7 +177,7 @@ async def _made(
         return _nothing(stored), "refused", verdict
     conditions = CopyRuleConditions.model_validate(body)
     try:
-        output = await copy_rules.evaluated(
+        made = await copy_rules.evaluated(
             stored,
             conditions,
             dry_run=False,
@@ -188,13 +199,13 @@ async def _made(
         log.exception("copy rule %s: the unattended run failed", stored["rule_id"])
         code = "usage_unavailable" if conditions.served_to is not None else "error"
         return _nothing(stored), "failed", code
-    return output, *copy_rules.run_outcome(output)
+    return made, *copy_rules.run_outcome(made)
 
 
-def _nothing(stored: dict[str, Any], *, truncated: bool = False) -> MemoryCopyRuleRunOutput:
+def _nothing(stored: dict[str, Any], *, truncated: bool = False) -> copy_rules.Evaluated:
     """The answer of a run that read no memory, or whose evaluation did not end: zeros
-    and no rows."""
-    return MemoryCopyRuleRunOutput(
+    and no rows, the same whole, served and told."""
+    answer = MemoryCopyRuleRunOutput(
         rule_id=str(stored["rule_id"]),
         revision=int(stored["revision"]),
         from_namespace=str(stored["from_namespace"]),
@@ -206,4 +217,13 @@ def _nothing(stored: dict[str, Any], *, truncated: bool = False) -> MemoryCopyRu
         already_copied=0,
         truncated=truncated,
         dry_run=False,
+    )
+    return copy_rules.Evaluated(
+        whole=answer,
+        served=answer,
+        told=answer,
+        labels=[],
+        told_labels=[],
+        applied_shared=0,
+        replaced=0,
     )

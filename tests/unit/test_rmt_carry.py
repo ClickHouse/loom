@@ -1090,6 +1090,38 @@ def test_a_reply_that_the_same_query_still_runs_keeps_the_write_pinned(
     assert rmt_carry._pinned
 
 
+def test_an_unknown_status_of_insert_stays_unanswered_where_a_resent_batch_would(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replica that lost Keeper as it committed the part answers 319: the query is
+    over, so the write holds nothing back, but its part may still be served. A claim that
+    keeps a batch the driver may have sent twice (`keep_resent`, a failed text write's
+    settle) keeps the send among those the server left unanswered, to be settled as one;
+    a claim that does not, such as a source claim's block, lets it go."""
+    client, driver = _fenced_client(monkeypatch, lambda: None)
+
+    async def _unknown(ctx: Any) -> Any:
+        raise RuntimeError(
+            "Code: 319. DB::Exception: Unknown status, client must retry. Reason: Connection "
+            "loss. (UNKNOWN_STATUS_OF_INSERT)"
+        )
+
+    driver.data_insert = _unknown
+
+    async def send() -> tuple[set[str], set[str]]:
+        with (
+            rmt_carry.unanswered_sends() as answered,
+            rmt_carry.unanswered_sends(keep_resent=True) as kept,
+            pytest.raises(RuntimeError, match="UNKNOWN_STATUS_OF_INSERT"),
+        ):
+            await client.insert(TABLE, [_row("k1")])
+        return answered, kept
+
+    answered, kept = asyncio.run(send())
+    assert (answered, len(kept)) == (set(), 1)
+    assert not rmt_carry._pinned
+
+
 async def test_a_boot_waits_for_the_insert_a_killed_writer_left_running() -> None:
     """A writer SIGKILLed with a carried insert in flight keeps no ack and no pin,
     but the insert runs on: the boot waits until the server shows it gone."""

@@ -551,6 +551,35 @@ async def test_one_flush_at_a_time_and_writes_meanwhile_go_with_the_next(
 
 
 @pytest.mark.asyncio
+async def test_the_timers_flush_counts_under_dash_whichever_write_armed_it(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The flush records the writes of every request since the last in one statement, so
+    it counts under the `-` tenant key with no quota key, though its timer runs in the
+    context of the write that armed it. Fails when the flush keeps that write's keys:
+    every org's writes would then count against that one org."""
+    from server.core import tenant_pool
+
+    seen: list[tuple[str, str]] = []
+    real = server.note_writes
+
+    async def note_writes(keys: list[tuple[str, str]], **kw: Any) -> None:
+        seen.append((tenant_pool.current_key(), ch_mod.quota_key_var.get()))
+        await real(keys, **kw)
+
+    monkeypatch.setattr(gp, "note_writes", note_writes)
+
+    async def write() -> None:
+        tenant_pool.set_key("o")
+        ch_mod.set_quota_key("o:alice")
+        gwm.note_write("o", "n")
+
+    await asyncio.create_task(write())
+    await asyncio.sleep(0.2)
+    assert seen == [("-", "")] and gwm._unrecorded == set()
+
+
+@pytest.mark.asyncio
 async def test_a_failed_flush_is_retried(server: _Server, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gwm, "_RETRY_S", 0.05)
     server.fail_writes = 1
@@ -640,6 +669,44 @@ async def test_a_projections_end_is_attributed_in_the_query_log(
     await gwm.track("o", "n", None)
     await gwm.drain(timeout_s=2.0)
     assert tags == [gwm.END_QUERY_TAG]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("projected", [False, True], ids=["no_projection", "projection"])
+async def test_a_projections_end_counts_under_the_writers_tenant_and_quota_keys(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, projected: bool
+) -> None:
+    """The end runs in a task with none of the write's context but its keys, whether the
+    write ends it or its projection's end does: its statements count in the pools' tenant
+    reserve under the writer's org and against the writer's quota. Fails when they count
+    under `-`: the ends of every org's writes would then share the slots the tenant
+    reserve leaves one key."""
+    from server.core import tenant_pool
+
+    seen: list[tuple[str, str]] = []
+
+    async def _end(*_: Any, **__: Any) -> None:
+        seen.append((tenant_pool.current_key(), ch_mod.quota_key_var.get()))
+
+    monkeypatch.setattr(gp, "end", _end)
+
+    async def write() -> None:
+        tenant_pool.set_key("o")
+        ch_mod.set_quota_key("o:alice")
+        landed = asyncio.Event()
+
+        async def projection() -> None:
+            await landed.wait()
+
+        task = after_write.schedule(projection(), name="t-projection") if projected else None
+        await gwm.track("o", "n", task)
+        landed.set()
+        if task is not None:
+            await task
+
+    await asyncio.create_task(write())
+    await gwm.drain(timeout_s=2.0)
+    assert seen == [("o", "o:alice")]
 
 
 def test_a_path_waits_for_the_projections_in_flight_like_a_walk(monkeypatch) -> None:

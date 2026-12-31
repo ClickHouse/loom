@@ -32,6 +32,7 @@ from server.embedding.documents import fit_inputs
 from server.identity.app.namespace_ontology import relation_map_or_identity
 from server.identity.domain.ontology_notes import named_set
 from server.identity.domain.relation_map import IDENTITY
+from server.llm import embedding_route
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.app import conflicts as _conflicts
 from server.memory.app import graph_write_marks
@@ -2082,9 +2083,11 @@ async def write_entity_vectors(
     }
     missing = [ent for ent in unique_entities if ent not in embeddings]
     if missing:
-        embedding_list = await embedder.embed_many(
-            await fit_inputs(embedder, missing, path="memory")
-        )
+        # The entity rows are stored in the batch's namespace.
+        with embedding_route.storing(input.org, input.namespace):
+            embedding_list = await embedder.embed_many(
+                await fit_inputs(embedder, missing, path="memory")
+            )
         embeddings.update(zip(missing, embedding_list, strict=True))
 
     now_utc = naive_utc_now()

@@ -826,6 +826,7 @@ async def test_the_search_hands_its_filter_to_the_observation_and_date_differenc
     ctx = SimpleNamespace(
         input=inp,
         embedder=SimpleNamespace(model_name="m"),
+        reads=None,  # a search of no route
         stated_value_update=True,
         namespaces=["ns"],
         query_vec=[0.1],
@@ -987,6 +988,7 @@ async def test_a_packs_computed_rows_rest_on_the_memories_it_would_serve(
     ctx = SimpleNamespace(
         input=inp,
         embedder=SimpleNamespace(model_name="m"),
+        reads=None,  # a search of no route
         llm_free=True,
         query_shape="aggregational",
         stated_value_update=False,
@@ -1020,6 +1022,7 @@ async def test_the_aggregate_is_read_on_probation_for_memory_ask_s_pool(
     ctx = SimpleNamespace(
         input=_inp(user_id="u", session_id=None, session_ids=[], scope="private"),
         embedder=SimpleNamespace(model_name="m"),
+        reads=None,  # a search of no route
         llm_free=True,
         query_shape="aggregational",
         stated_value_update=False,

@@ -3,8 +3,9 @@ restore window, newest deletion first, with why and by whom each was deleted and
 decisions a restore brings back (docs/features/knowledge.md, "Restoring a deleted
 document").
 
-A document removed for privacy is left out: its privacy record of that very `doc_id` says
-it is deleted for good. The reason comes from what the page reads (`deleted_reasons`):
+A document removed for privacy is left out: its privacy record of that very `doc_id`, filed
+under the name it is stored under (the namespace or its derived shadow), says it is
+deleted for good. The reason comes from what the page reads (`deleted_reasons`):
 the address's move row, else its newest delete row, and for a page with source copies
 the active sources, their exclusion lists as they stand and the source retirement
 rows."""
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
@@ -98,12 +100,12 @@ async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
     page = rows[: input.limit]
     for r in page:
         r["deleted_at"] = as_aware_utc(r["deleted_at"])
-    records = await document_removals.removed_records_of(org, ns, [r["source_uri"] for r in page])
+    records = await _records(org, page)
     # Deleted for good for privacy: that very document's record, never a deferred one.
     kept = [
         r
         for r in page
-        if privacy_removal(records.get(r["source_uri"], []), record_doc_id(r["doc_id"])) is None
+        if privacy_removal(records.get(_stored_at(r), []), record_doc_id(r["doc_id"])) is None
     ]
     counts = await decision_lineage.restorable_counts(
         org, ns, {r["source_uri"]: r["deleted_at"] for r in kept}
@@ -116,7 +118,14 @@ async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
     went = {e.moved_to for e in why.events.values() if e.event_type == "knowledge.move"}
     seen = {p for p in sorted(went - {""}) if await row_in_scope(org, p, hides_answer=False)}
     entries = [
-        _entry(r, counts.get(r["source_uri"], RestorableCounts()), records, why, writer, seen)
+        _entry(
+            r,
+            counts.get(r["source_uri"], RestorableCounts()),
+            records.get(_stored_at(r), []),
+            why,
+            writer,
+            seen,
+        )
         for r in kept
     ]
     for entry in entries:
@@ -130,6 +139,28 @@ async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
     )
     output._row_cursor = lambda i: _cursor(kept[i], org, ns, input.uri_prefix)
     return output
+
+
+def _stored_at(row: Mapping[str, Any]) -> tuple[str, str]:
+    """The row's document as (the name it is stored under, its address)."""
+    return str(row["namespace"]), str(row["source_uri"])
+
+
+async def _records(
+    org: str, page: Sequence[Mapping[str, Any]]
+) -> dict[tuple[str, str], list[Removal]]:
+    """The `removed` and `purged` records of each row of `page` (`_stored_at`), read under
+    the name it is stored under, the namespace or its derived shadow, where its removal
+    filed them beside its tombstone, its purge and its Postgres head: one read a name the
+    page holds, every row of which its caller is served."""
+    by_name: dict[str, list[str]] = defaultdict(list)
+    for r in page:
+        by_name[str(r["namespace"])].append(str(r["source_uri"]))
+    out: dict[tuple[str, str], list[Removal]] = {}
+    for name, uris in sorted(by_name.items()):
+        found = await document_removals.removed_records_of(org, name, uris)
+        out.update(((name, uri), rs) for uri, rs in found.items())
+    return out
 
 
 def _sources(row: Mapping[str, Any]) -> list[str]:
@@ -235,7 +266,7 @@ async def _past_retention(
 def _entry(
     r: Mapping[str, Any],
     counts: RestorableCounts,
-    records: Mapping[str, Sequence[Removal]],
+    records: Sequence[Removal],
     why: _Why,
     writer: bool,
     seen: Collection[str],
@@ -253,7 +284,7 @@ def _entry(
         event_type=event.event_type if event is not None else "",
         event_actor=event.actor if event is not None else "",
         sync_actor=SYNC_WORKER_ACTOR,
-        record=restorable_removal(records.get(uri, []), record_doc_id(r["doc_id"])),
+        record=restorable_removal(records, record_doc_id(r["doc_id"])),
         retirement=retirement,
     )
     actor = event.actor if event is not None else retirement.actor if retirement else ""
