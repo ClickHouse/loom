@@ -31354,12 +31354,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       live row joined, none of a deleted one's), stores the label's removal entries before
       the row, and names the row's label on the decision's audit row and, on a reject's
       and on a publish of links alone, the label a publish would store over the address's
-      row, without the draft's hash on the reject of an outdated draft that records no
-      label of its own; N-1 publishes every draft under the label of the row it lands
-      over, or none at a new address, so while both run a draft N wrote under a label that
-      drops a namespace's reach publishes wider on N-1 than on N. N's label upkeep counts
-      the removal entries drafts carry; N-1's counts none, so it may clear an entry only
-      an open draft carries, which N's publish stores again before its row. N refuses 409
+      row, without the draft's hash on the reject of a draft that records nothing or of an
+      outdated `carried` one; N-1 publishes every draft under the label of the row it
+      lands over, or none at a new address, and names the draft's hash and no label of the
+      draft on every decision's audit row, so while both run a draft N wrote under a label
+      that drops a namespace's reach publishes wider on N-1 than on N, and a decision on
+      it that N-1 takes names its hash under no label of it. N's label upkeep counts the
+      removal entries drafts carry; N-1's counts none, so it may clear an entry only an
+      open draft carries, which N's publish stores again before its row. N refuses 409
       `draft_label_unknown` the publish of a draft that records no label, every draft open
       before the upgrade and every version N-1 wrote while both run, which N-1 publishes,
       unless the live revision already holds it, which both builds answer `draft_live`. A

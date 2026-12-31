@@ -1162,21 +1162,24 @@ removals of a live row joined and none of a deleted one's, so the document reach
 readers that write would reach and no others. The publish stores the label's removal
 entries before the row (`labels.record_write`); its audit row carries the row's label,
 and the audit row of a reject or of a publish of links alone the label a publish would
-store; a reject's of an outdated draft that records no label of its own leaves out the
-draft's hash, as the label of the revision it was written over is not known
-([labels](labels.md)). A write that computes no label (`knowledge.add`, an in-process
-writer) records none (`carried`), and its publish keeps the label of the row it builds
-on, as that writer's own write does. A draft that records no label is refused 409
+store. A write that computes no label (`knowledge.add`, an in-process writer) records
+none (`carried`), and its publish keeps the label of the row it builds on, as that
+writer's own write does. A draft that records no label is refused 409
 `draft_label_unknown` unless the live revision already holds it (`draft_live`); a reject
 still decides it, and its author's write of the same text stores a version that records
-the label. A person is served a draft, and decides it, only as its reads serve it: one
-whose label scope the draft's recorded label leaves out, or who is not served the
-address's live row, is answered 404 as for a missing draft, after the same reads as for an
-id no draft holds, before anything is decided and again under the claim; one that records
-no label of its own and no longer holds its base is served only to a person whose scope
-leaves out no row of the namespace ([a draft's own label](labels.md#a-drafts-own-label)).
-A publish outdates every other open draft of the address and names in `outdated_drafts`
-those the person is served.
+the label. The audit row of a reject of a draft that records no label of its own
+(`carried`, or none recorded) leaves out the draft's hash where the address's row's
+label may lack a removal the text was written under: for a draft that records nothing,
+whose author's label is not known, and for a `carried` one once outdated, as the label
+of the revision it was written over is not known ([labels](labels.md)). A person is
+served a draft, and decides it, only as its reads serve it: one whose label scope the
+draft's recorded label leaves out, or who is not served the address's live row, is
+answered 404 as for a missing draft, after the same reads as for an id no draft holds,
+before anything is decided and again under the claim; one that records no label of its
+own and no longer holds its base is served only to a person whose scope leaves out no row
+of the namespace ([a draft's own label](labels.md#a-drafts-own-label)). A publish
+outdates every other open draft of the address and names in `outdated_drafts` those the
+person is served.
 
 **A draft's links.** The publish's write carries the draft's `derived_from` and its
 `replaces` but the frontmatter entries a new address's draft stored, which the parse
