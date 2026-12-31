@@ -171,11 +171,11 @@ def _labels(scope: LabelScope, *, labelled_org: bool = True) -> None:
     label_scope.install(load, possible)
 
 
-def _labelled_head(name: str, removed: tuple[str, ...] = ()) -> str:
+def _labelled_head(name: str, removed: tuple[str, ...] = (), version: int = 1) -> str:
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
         f"memory_id, value, status, reach_removed, version) VALUES ('o', 'n', 'a', '-', '-', "
-        f"'k-{name}', '{ID[name]}', '\"t\"', 'active', {list(removed)!r}, 1)"
+        f"'k-{name}', '{ID[name]}', '\"t\"', 'active', {list(removed)!r}, {version})"
     )
 
 
@@ -184,28 +184,29 @@ async def test_the_namespace_reads_leave_out_the_refs_of_a_head_the_labels_hide(
     form: str,
 ) -> None:
     """Fails when a namespace read of the refs counts a ref of a memory whose head the
-    request's label condition leaves out: memory `b` carries a removal the request does not
-    hold. Its refs answer as refs that do not exist, before the read's limit, in each read;
-    a request whose labels leave out no row reads them. A ref whose memory holds no head
-    here (`c`) reads the same under every scope that reads `n`'s own rows; one that reads
-    none of them (`shadows_only`) reads no ref of `n`."""
+    request's label condition leaves out: memory `a`, whose ref sorts first, carries a
+    removal the request does not hold. Its refs answer as refs that do not exist, before the
+    read's limit, in each read: the read of one ref answers `b`'s, where one that left `a`'s
+    out after its limit would answer none. A request whose labels leave out no row reads
+    them. A ref whose memory holds no head here (`c`) reads the same under every scope that
+    reads `n`'s own rows; the fail-closed guard for a scope that reads none of them
+    (`shadows_only`) reads no ref of `n`."""
     ch = clickhouse_local.LocalCH(
         clickhouse_local.ddl("memory"),
         clickhouse_local.ddl("memory_event_refs"),
-        _labelled_head("a"),
-        _labelled_head("b", (LAPSED,)),
-        _ref("a", "12", 1, cue="in_progress"),
-        _ref("b", "13", 1, cue="in_progress", cns="code-g"),
+        _labelled_head("a", (LAPSED,)),
+        _labelled_head("b"),
+        _ref("a", "12", 1, cue="in_progress", cns="code-g"),
+        _ref("b", "13", 1, cue="in_progress"),
         _ref("c", "14", 1, cue="in_progress"),
     )
 
     async def reads() -> tuple[list[str], list[str], list[str], bool]:
         first = await store.cued_in_namespace("o", "n", scope=WHOLE_NAMESPACE, limit=1, ch=ch)
         every = await store.cued_in_namespace("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
-        named = await store.code_namespaces_of("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
+        named = sorted(await store.code_namespaces_of("o", "n", scope=WHOLE_NAMESPACE, ch=ch))
         has = await store.has_cued_refs("o", "n", ["code-g"], scope=WHOLE_NAMESPACE, ch=ch)
-        keys = [r["memory_key"] for r in first + every]
-        return keys[:1], keys[1:], sorted(named), has
+        return [r["memory_key"] for r in first], [r["memory_key"] for r in every], named, has
 
     _labels(HIDING[form])
     hidden = await reads()
@@ -214,8 +215,32 @@ async def test_the_namespace_reads_leave_out_the_refs_of_a_head_the_labels_hide(
     if form == "shadows_only":
         assert hidden == ([], [], [], False)
     else:
-        assert hidden == (["k-a"], ["k-a", "k-c"], ["code-w"], False)
+        assert hidden == (["k-b"], ["k-b", "k-c"], ["code-w"], False)
     assert shown == (["k-a"], ["k-a", "k-b", "k-c"], ["code-g", "code-w"], True)
+
+
+@pytest.mark.parametrize("newest_hidden", [False, True], ids=["removal-lifted", "removal-added"])
+async def test_a_memory_is_judged_by_its_newest_version(newest_hidden: bool) -> None:
+    """Fails when a namespace read judges a memory by a version older than its newest: `a`
+    holds two versions in two parts, one carrying a removal the request does not hold. Its
+    ref is read when the newest version lifted the removal, and left out when the newest
+    added it, in each read."""
+    removed: tuple[str, ...] = (LAPSED,)
+    older, newer = ((), removed) if newest_hidden else (removed, ())
+    ch = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("memory"),
+        clickhouse_local.ddl("memory_event_refs"),
+        "SYSTEM STOP MERGES loom.memory",
+        _labelled_head("a", older, version=1),
+        _labelled_head("a", newer, version=2),
+        _ref("a", "12", 1, cue="in_progress"),
+    )
+    _labels(HIDING["unheld"])
+    every = await store.cued_in_namespace("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
+    named = await store.code_namespaces_of("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
+    has = await store.has_cued_refs("o", "n", ["code-w"], scope=WHOLE_NAMESPACE, ch=ch)
+    read = ([r["memory_key"] for r in every], named, has)
+    assert read == (([], [], False) if newest_hidden else (["k-a"], ["code-w"], True))
 
 
 async def test_the_heads_are_read_only_where_the_labels_leave_a_row_out() -> None:

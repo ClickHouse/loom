@@ -580,18 +580,21 @@ async def test_marked_head_keys() -> None:
 
 # A removal the caller does not hold: the head that carries it is hidden from the caller.
 LAPSED = "team#0:everyone"
+# By memory id, the hidden memory's refs sort before the others'.
 HIDDEN = ("00000000-0000-0000-0000-0000000000a1", "project/status/hidden")
 SHOWN = ("00000000-0000-0000-0000-0000000000a2", "project/status/shown")
+SHOWN_TOO = ("00000000-0000-0000-0000-0000000000a3", "project/status/shown-too")
 
 
 def _labelled_world(
     monkeypatch: pytest.MonkeyPatch, refs: list[tuple[tuple[str, str], str, str]], *, holds: bool
 ) -> None:
     """Namespace `personal` on clickhouse-local: the memory `HIDDEN`, whose head carries
-    `LAPSED`, the memory `SHOWN`, and `refs`, each (memory, code namespace, ref) cued with
-    wording a read honours; the caller holds `LAPSED` when `holds`, so reads both."""
+    `LAPSED`, the memories `SHOWN` and `SHOWN_TOO`, and `refs`, each (memory, code
+    namespace, ref) cued with wording a read honours; the caller holds `LAPSED` when
+    `holds`, so reads every one."""
     setup = [clickhouse_local.ddl("memory"), clickhouse_local.ddl("memory_event_refs")]
-    for (mid, key), removed in ((HIDDEN, [LAPSED]), (SHOWN, [])):
+    for (mid, key), removed in ((HIDDEN, [LAPSED]), (SHOWN, []), (SHOWN_TOO, [])):
         setup.append(
             "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
             "memory_id, value, status, reach_removed, version) VALUES ('o', 'personal', 'a', "
@@ -648,7 +651,9 @@ async def test_the_ref_bound_counts_no_ref_of_a_memory_the_labels_hide(
     refusal) would turn on, and the memories the caller reads would be crowded out, by a
     memory hidden from the caller. With a bound of two refs and one ref the caller
     reads, `more` is off whether the hidden memory names a PR or not; a caller who holds
-    the removal reads both refs and fills the bound."""
+    the removal reads both refs and fills the bound. Two refs the caller reads fill it
+    whether or not the hidden memory, whose ref sorts first, names a PR: a read that left
+    that ref out after its limit would hold one ref and turn `more` off."""
     monkeypatch.setattr(reads, "_NAMESPACE_REFS", 2)
     _grants(monkeypatch, {})
     Mirror(monkeypatch)  # no item is mirrored: nothing marks, so no head is read
@@ -662,6 +667,9 @@ async def test_the_ref_bound_counts_no_ref_of_a_memory_the_labels_hide(
     shown = [(SHOWN, "code-widgets", "2")]
     assert await more(shown) is False
     assert await more([(HIDDEN, "code-widgets", "1"), *shown]) is holds
+    both = [*shown, (SHOWN_TOO, "code-widgets", "3")]
+    assert await more(both) is True
+    assert await more([(HIDDEN, "code-widgets", "1"), *both]) is True
 
 
 @local_clickhouse

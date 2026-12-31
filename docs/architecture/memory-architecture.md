@@ -2740,16 +2740,26 @@ label column, so where the condition leaves out rows of the namespace, the read 
 the refs of each memory whose head it leaves out. It does so inside its own WHERE, before
 the 10,000-ref bound, reading those heads under the namespace's own name by the refs'
 identities, a set on `loom.memory`'s sort key (`event_refs._shown`). Past 1,000 identities
-the set filters without narrowing the index, so the heads read covers the namespace's rows:
-pruning by a larger set costs more than reading them. A scope that reads none of the
-namespace's own rows leaves out every ref. So whether the gap line shows, which
-repositories are listed, and whether a count is a lower bound depend on no memory hidden
-from the caller.
-Where the condition leaves out no row of the namespace, the read is of the refs alone and
-reads no head. Each such read holds the request's store figures back by its scope before it
-reads, as a read at keys does (`request_work.withhold_store_parts_under`): the rows and
-bytes it reads grow with the refs and heads it leaves out, and a granule at the edge of the
-namespace's refs can hold its derived shadow's.
+(`sql.FINAL_INDEX_MAX_KEYS`) the set filters without narrowing the index, so the heads read
+covers the namespace's rows: pruning by a larger set costs more than reading them. So
+whether the gap line shows, which repositories are listed, and whether a count is a lower
+bound depend on no memory hidden from the caller. Where the condition leaves out no row of
+the namespace, the read is of the refs alone and reads no head.
+
+Under a condition that leaves rows out, each of these reads grows with the namespace's
+memories, not with its bound. With 10,000,000 memories in a namespace and one in five naming
+a PR, the startup slot's refs read took 0.72 s and, where it listed nothing, its gap check
+0.54 s more, against the 1.5 s the slot may take (`context_pack._START_READ_TIMEOUT_S`).
+Past about that size the slot can run out of time: the pack then leaves it out, notes
+`out_of_date_unread`, and keeps every memory in its sections. The reads take no shortcut
+past a count of refs, since that count holds the refs of memories the caller cannot read,
+and an answer that changed with it would depend on them.
+
+All three reads hold the request's store figures back by the scope before they read, as a
+read at keys does (`request_work.withhold_store_parts_under`): under a scope that reads a
+label column, and in an org that may hold a labelled row. The rows and bytes a read takes
+grow with the refs and heads it leaves out, and a granule at the edge of the namespace's
+refs can hold its derived shadow's.
 
 The refs leg (`server/memory/app/event_refs.py`) runs on every memory `link_memories`
 hands the linker, so it rides the link queue and its backfill. For each head it reads the

@@ -24,6 +24,7 @@ from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.event_refs import CUE_CLASSES, MAX_REFS
 from server.memory.domain.trust import hash_is_set
 from server.memory.store.code_links import drop_rows_of_erased
+from server.memory.store.sql import FINAL_INDEX_MAX_KEYS
 
 TABLE = "loom.memory_event_refs"
 
@@ -52,15 +53,10 @@ _LIVE = f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}}"
 _CUED = "cue != '' AND NOT startsWith(code_namespace, 'repo:')"
 # A memory's identity, which each of its refs names and loom.memory's sort key holds.
 _IDENTITY = "namespace, agent, user_id, session_id, memory_key"
-# The most identities the read of hiding heads hands loom.memory's primary index, as
-# `sql.INDEX_SET_CAP` caps a key set, but lower. Under FINAL each identity's rows (granularity
-# 128) are a range of their own: 10,000 of them pruned a 200,000-row namespace's read to
-# 40,000 rows in 150 ms and 47 MB, where its rows unpruned took 45 ms and 12 MB; 1,000 pruned
-# a 1,000,000-row namespace's read to 22,000 rows in the time of reading it whole. Past the cap
-# the set still filters, over the rows of the namespace (`label_scope.key_sql`).
-# not a setting: follows the cost of ClickHouse's ranges under FINAL, not a deployment's load
-_HEADS_INDEX_MAX_KEYS = 1_000
-_HEADS_SETTINGS = f" SETTINGS use_index_for_in_with_subqueries_max_values = {_HEADS_INDEX_MAX_KEYS}"
+# Ends a read that judges heads: the refs' identities, whose rows are read under FINAL, go
+# to loom.memory's primary index up to `sql.FINAL_INDEX_MAX_KEYS`; past that they filter the
+# rows of the namespace (`label_scope.key_sql`) unpruned.
+_HEADS_SETTINGS = f" SETTINGS use_index_for_in_with_subqueries_max_values = {FINAL_INDEX_MAX_KEYS}"
 
 
 def ref_row(
@@ -215,9 +211,11 @@ async def has_cued_refs(
     """Whether a memory of the namespace inside the read scope `scope`, whose head the
     request's labels do not hide (`_shown`), names a PR or issue of these code
     namespaces (a trunk, or the `repo:` tag of a repository not indexed here) in wording a
-    read honours: one read on the sort key's (org, namespace) prefix that stops at the
-    first row. Read without FINAL, as `code_namespaces_of`: a ref tombstoned since may
-    still answer, which at worst shows the startup gap line one more week."""
+    read honours: one read on the sort key's (org, namespace) prefix. Where the labels leave
+    out no row of the namespace it stops at the first row; where they do, it first reads
+    the identities of those refs and the heads they name. Read without FINAL, as
+    `code_namespaces_of`: a ref tombstoned since may still answer, which at worst shows
+    the startup gap line one more week."""
     if not code_namespaces:
         return False
     params: dict[str, Any] = {
@@ -245,11 +243,11 @@ async def _shown(org: str, ns: str, refs: str, params: dict[str, Any]) -> tuple[
     namespace), as one ` AND …`, and the settings that end the statement; two '' when the
     condition leaves out no row of `ns` itself (`LabelScope.leaves_out`). The heads are read
     by the identities of the refs `refs` (a WHERE over this table) picks, a set on
-    loom.memory's sort key handed its index up to `_HEADS_INDEX_MAX_KEYS`, within `ns`'s
-    own name, and judged once versions are merged. A ref is stored under the name its
-    memory is stored in, so the refs of `ns` are of its own rows, never of its derived
-    shadow's, and a scope that reads none of those rows (`LabelScope.shadows_only`) leaves
-    out every ref.
+    loom.memory's sort key handed its index up to `sql.FINAL_INDEX_MAX_KEYS`, and judged
+    once versions are merged. A ref is stored under the name its memory is stored in, so
+    the refs of `ns` are of its own rows, never of its derived shadow's: the heads are read
+    and judged under `ns`'s own name alone (`label_scope.without_shadows`), which leaves the
+    condition's truth for each of them as it is.
 
     The rows and bytes the read takes grow with the refs and heads it leaves out, and a
     granule at the edge of `ns`'s refs can hold its shadow's, so the request's store
@@ -260,9 +258,12 @@ async def _shown(org: str, ns: str, refs: str, params: dict[str, Any]) -> tuple[
     if not label.leaves_out(ns):
         return "", ""
     if label.shadows_only:
+        # fail closed: no request's scope reads the shadows alone, and one would read no
+        # row of `ns` itself, so no ref of it
         return " AND 0", ""
-    names = label_scope.key_sql(label_scope.without_shadows(label), params, table="loom.memory")
-    kept = label_scope.namespaces_sql(label, params, table="loom.memory")
+    bare = label_scope.without_shadows(label)
+    names = label_scope.key_sql(bare, params, table="loom.memory")
+    kept = label_scope.namespaces_sql(bare, params, table="loom.memory")
     shown = (
         f" AND ({_IDENTITY}) NOT IN (SELECT {_IDENTITY} FROM loom.memory FINAL "
         f"WHERE org = {{org:String}} AND {names} AND ({_IDENTITY}) IN "
