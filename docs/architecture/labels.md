@@ -4575,6 +4575,15 @@ a mirrored copy is. A claim names no upstream id for such an entry, so an assign
 source's worker fetches and uploads that document each turn and is answered `unchanged`
 ([document sources](document-sources.md#a-sources-exclusion-list)).
 
+A `document` rule of a source whose copies live in its namespace
+(`knowledge.source.set_rules`) resolves its address under the caller's label scope, its
+store figures held back first: a copy whose newest row the scope leaves out is no
+document, so the rule is refused with 422 `BAD_CONFIG`, reason `unknown_document`, with
+the message, statements and figures of a rule on an address that holds nothing, before
+any copy is counted, sampled or deleted (`sources.document_addresses_in` with `scope`,
+through `documents.label_hidden`). Every later read of the call is at an address the
+caller reads ([exclusion rules](source-governance.md#exclusion-rules)).
+
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and
 `reads.row_dates`, `pg_memory.guidance_heads_in` under the Postgres authority): the scope
