@@ -4,9 +4,11 @@ rows of paths with no live file row, and the chunks and symbols a file past
 
 Every read runs at sequential consistency, so a row another replica wrote a moment ago is
 seen, and as a decision statement: the answer decides what is retired. A read leaves a path
-whose newest row is younger than the caller's grace. Every writer of these rows holds the
-refresh lease the caller runs under, so the grace is only a margin, for a write that a pass
-sent before its lease lapsed: an ingest writes these rows before the file row."""
+whose newest row is younger than the caller's grace. Every writer that indexes from git
+holds the refresh lease the caller runs under, so the grace is only a margin, for a write
+that a pass sent before its lease lapsed: an ingest writes these rows before the file row.
+The embed writers hold none, but they only rewrite a chunk row they read live: a chunk
+rewritten after its retirement stays live until a later scan retires it."""
 
 from __future__ import annotations
 

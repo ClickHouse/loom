@@ -1946,13 +1946,16 @@ row records it past `LOOM_CODE_INGEST_MAX_FILE_BYTES` (no chunk, and an `index_e
 `tombstone_file` with the error row kept, its dependents recorded and settled as a refused
 batch's are. Each read takes at most `LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths and leaves a
 path whose newest row there is younger than twice `LOOM_CODE_INGEST_MAX_PASS_SECONDS`. Every
-writer of these rows holds the refresh lease the scan runs under, so the age is only a
-margin, for a write that a pass sent before its lease lapsed: an ingest writes these rows
-before the file row. The reads are decision statements at sequential consistency. The
-oversize read runs once both facet reads come back short. While a read comes back full, or
-the budget runs out before a read or the oversize batch, the scan keeps its place at the
-last path and the next pass runs the step again. A failure is counted in the pass's errors
-and fails the ingest tier, and the scan completes; the next scan retries.
+writer that indexes from git (the ingest pass, a refresh, `loom code backfill` and
+`loom code reconcile --heal`) holds the refresh lease the scan runs under, so the age is
+only a margin, for a write that a pass sent before its lease lapsed: an ingest writes these
+rows before the file row. The embed writers hold none, but they only rewrite a chunk row
+they read live: a chunk rewritten after the scan retired it stays live until a later scan
+retires it. The reads are decision statements at sequential consistency. The oversize read
+runs once both facet reads come back short. While a read comes back full, or the budget runs
+out before a read or the oversize batch, the scan keeps its place at the last path and the
+next pass runs the step again. A failure is counted in the pass's errors and fails the
+ingest tier, and the scan completes; the next scan retries.
 
 In the steady state the step writes nothing. It sends two `GROUP BY` reads over the
 namespace's live facet and contract rows, each with a `NOT IN` set of its live paths, and
