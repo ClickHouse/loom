@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from server.core import audit_label, label_scope, naming, pg
+from server.core import audit_label, naming, pg
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import AsOfAmbiguousError, PastTimeUnsupportedError, ValidationError
@@ -70,6 +70,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.domain import doc_lines
 from server.knowledge.domain.chunk_metadata import read_structure
+from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import past_time as store
 from server.knowledge.store.documents import DocumentRow
 from server.llm.embedding_route import Reads
@@ -356,7 +357,7 @@ async def _head(org: str, ns: str, uri: str) -> DocumentRow | None:
     can add reads (`documents.get_many_by_uris`). Each is read at the read's own
     sequential consistency rather than as an own write."""
     # served: hidden_text.served — only `_exact` serves the head's text (`_get_output`)
-    scope = await label_scope.scope(org, [naming.target_of(ns)])
+    scope = await documents_repo.judged_scope(org, ns)
     if await copy_freshness.hidden(org, ns, uri, scope=scope):
         return None
     return await source_claims.served_document(
@@ -576,7 +577,7 @@ async def passages_as_served(
     Under the Postgres authority the read starts once ClickHouse holds what the
     namespace committed, or answers 503 PROJECTION_BEHIND."""
     # served: hidden_text.served
-    scope = await label_scope.scope(org, [naming.target_of(namespace)])
+    scope = await documents_repo.judged_scope(org, namespace)
     served = await copy_freshness.served(org, namespace, list(named), scope=scope)
     async with pg_validation.published_reads(org, [namespace]):
         with sequential_reads(), query_tag("knowledge.past_time.as_served"):

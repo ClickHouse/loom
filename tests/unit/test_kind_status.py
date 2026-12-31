@@ -399,19 +399,20 @@ def test_an_experiment_counts_for_the_rows_whose_readers_read_it_whoever_asks(
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, unheld={"n": (entry,)} if hides else {})
 
-    async def live_key_heads(
-        org: str, ns: str, keys: list[str], *, scope: Any, status: str = ""
+    async def readable_key_heads(
+        org: str, keys: list[str], *, label: LabelScope, **_: Any
     ) -> list[dict[str, Any]]:
-        return [
-            dataclasses.asdict(h)
-            | {"value": h.text, "status": "active", "expires_at": None, "valid_to": None}
+        rows = [
+            dataclasses.asdict(h) | {"value": h.text}
             for h in world.heads.values()
             if h.memory_key in keys
         ]
+        # The statement's label condition keeps a head as `admits` keeps a fetched row.
+        return [r for r in rows if label_scope.admits(r, label)]
 
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "live_key_heads", live_key_heads)
+    monkeypatch.setattr(pg_memory, "readable_key_heads", readable_key_heads)
     monkeypatch.setattr(kind_status, "kind_heads_for_write", reads.kind_heads_for_write)
     keys = [HYP, "exp:a", "exp:b"]
     served = asyncio.run(reads.kind_heads("o", "n", keys, scope=WHOLE_NAMESPACE))

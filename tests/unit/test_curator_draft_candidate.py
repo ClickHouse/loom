@@ -20,6 +20,7 @@ from fastapi import HTTPException
 from server.auth.jwt import AuthInfo
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -82,6 +83,9 @@ READER = principal("viewer", subject="Rita", service_account=False)
 REWRITE = "Returns are accepted within 30 days of delivery, with the receipt."
 FACT = str(uuid.UUID(int=11))
 MARKER = f"rewritten:{FACT}"
+# What a review answers for an id that was never stored: the case of a draft the request
+# is not served reads it from the handler.
+MISSING = (404, {"code": "RESOURCE_NOT_FOUND", "message": f"candidate not found: {CID}"})
 
 
 def draft(**over: Any) -> dict[str, Any]:
@@ -283,6 +287,118 @@ async def test_only_an_admin_gets_a_draft_entry_with_its_hash_and_pointer(
     assert "evidence" in ch.statements("ORDER BY proposed_at")[0].sql
 
 
+# ---- a draft is read as the document it cites
+
+
+def _label_hides(monkeypatch: pytest.MonkeyPatch, *addresses: str) -> list[tuple[Any, ...]]:
+    """The documents store's label check of an address under its namespace and the
+    namespace's derived shadow, answering `addresses` as the ones the request's label
+    condition leaves out; the calls made of it."""
+    from server.knowledge.store import documents
+
+    asked: list[tuple[Any, ...]] = []
+
+    async def label_split(
+        org: str, namespace: str, source_uris: list[str]
+    ) -> tuple[dict[str, Any], set[str]]:
+        asked.append((org, namespace, list(source_uris)))
+        return {}, set(addresses) & set(source_uris)
+
+    monkeypatch.setattr(documents, "label_split", label_split)
+    return asked
+
+
+@pytest.fixture(autouse=True)
+def every_cited_document_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No case of this file stores a document: the label condition keeps each one a draft
+    cites, until a case names those it leaves out (`_label_hides`)."""
+    _label_hides(monkeypatch)
+
+
+async def test_a_draft_is_listed_where_the_request_reads_the_document_it_cites(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a draft is listed whose cited document the request's label condition
+    leaves out, when a draft of a document it keeps, a draft that cites none or a
+    candidate of another kind is not, or when a page's addresses take more than one
+    check."""
+    kept, bare, seeded = (str(uuid.UUID(int=n)) for n in (8, 9, 10))
+    rows = [
+        draft(),
+        draft(candidate_id=kept, evidence=json.dumps({**POINTER, "key": "handbook/shipping"})),
+        draft(candidate_id=bare, evidence=""),
+        draft(candidate_id=seeded, source_kind="conversation_seeder"),
+    ]
+    ch = RecordingCH().on("FROM loom.learnings_queue FINAL", rows)
+    monkeypatch.setattr(repository, "_default_client", lambda: ch)
+    asked = _label_hides(monkeypatch, "handbook/returns")
+    with acting_as(None):
+        out = await learnings.handle_learnings_list(
+            LearningsListInput(org=ORG, namespace=NAMESPACE)
+        )
+    assert [entry.candidate_id for entry in out.rows] == [kept, bare, seeded]
+    assert asked == [(ORG, NAMESPACE, ["handbook/returns", "handbook/shipping"])]
+
+
+@pytest.mark.parametrize("decision", ["promote", "reject", "rewrite"])
+async def test_a_draft_is_decided_where_the_request_reads_the_document_it_cites(
+    review: dict[str, Any], monkeypatch: pytest.MonkeyPatch, decision: str
+) -> None:
+    """Fails when a draft whose cited document the request's label condition leaves out
+    takes a decision, or answers otherwise than an id that was never stored does: the
+    same status, code and message."""
+    asked = _label_hides(monkeypatch, "handbook/returns")
+    sent = {"value": REWRITE} if decision == "rewrite" else {}
+    with pytest.raises(HTTPException) as refused:
+        await decide(ALICE, decision, approved_sha256=SHA, **sent)
+    assert asked == [(ORG, NAMESPACE, ["handbook/returns"])]
+    assert not review["writes"] and not review["decisions"]
+    review["candidate"] = None
+    with pytest.raises(HTTPException) as missing:
+        await decide(ALICE, decision, approved_sha256=SHA, **sent)
+    assert (
+        (refused.value.status_code, refused.value.detail)
+        == (missing.value.status_code, missing.value.detail)
+        == MISSING
+    )
+
+
+def _label_check_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The documents store's label check, as a store that does not answer leaves it."""
+    from server.knowledge.store import documents
+
+    async def label_split(org: str, namespace: str, source_uris: list[str]) -> Any:
+        raise BackendUnavailableError("the label check was not read")
+
+    monkeypatch.setattr(documents, "label_split", label_split)
+
+
+async def test_a_list_passes_on_a_label_check_that_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `learnings.list` answers, with the draft or without it, while the check
+    of the document it cites could not be made."""
+    ch = RecordingCH().on("FROM loom.learnings_queue FINAL", [draft()])
+    monkeypatch.setattr(repository, "_default_client", lambda: ch)
+    _label_check_fails(monkeypatch)
+    with acting_as(None), pytest.raises(BackendUnavailableError):
+        await learnings.handle_learnings_list(LearningsListInput(org=ORG, namespace=NAMESPACE))
+
+
+@pytest.mark.parametrize("decision", ["promote", "reject", "rewrite"])
+async def test_a_review_passes_on_a_label_check_that_fails_before_any_write(
+    review: dict[str, Any], monkeypatch: pytest.MonkeyPatch, decision: str
+) -> None:
+    """Fails when a review answers, as decided or as a candidate that does not exist,
+    while the check of the document its draft cites could not be made, or when it wrote a
+    fact or a decision before the failure."""
+    _label_check_fails(monkeypatch)
+    sent = {"value": REWRITE} if decision == "rewrite" else {}
+    with pytest.raises(BackendUnavailableError):
+        await decide(ALICE, decision, approved_sha256=SHA, **sent)
+    assert not review["writes"] and not review["decisions"]
+
+
 # ---- review
 
 
@@ -324,11 +440,11 @@ async def test_a_draft_is_promoted_only_to_memory(review: dict[str, Any]) -> Non
 async def test_reject_needs_admin_only(
     review: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a viewer rejects, or an administrator's service account cannot."""
+    """Fails when a viewer rejects or is answered otherwise than for an id that was never
+    stored, or an administrator's service account cannot reject."""
     with pytest.raises(HTTPException) as missing:
         await decide(READER, "reject")
-    assert missing.value.status_code == 404
-    assert missing.value.detail == {"code": "RESOURCE_NOT_FOUND"}
+    assert (missing.value.status_code, missing.value.detail) == MISSING
     assert not review["decisions"]
 
     out = await decide(ROBOT, "reject", approved_sha256="ignored", reason="not our policy")
@@ -377,10 +493,7 @@ async def test_an_admin_review_marks_the_hidden_draft_only_when_its_check_could_
     request_work.begin()
     with pytest.raises(HTTPException) as missing:
         await decide(ALICE, "reject")
-    assert (missing.value.status_code, missing.value.detail) == (
-        404,
-        {"code": "RESOURCE_NOT_FOUND"},
-    )
+    assert (missing.value.status_code, missing.value.detail) == MISSING
     assert not decisions
     assert fail_closed.answered_unverified() is unread
 

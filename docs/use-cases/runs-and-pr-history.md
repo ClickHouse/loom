@@ -2,7 +2,7 @@
 title: "ClickHouse Loom: agent session and run history linked to pull requests"
 description: ClickHouse Loom records what an agent session read and wrote, and, with history and a tracker source on, ties that record to pull requests.
 seo:
-  title: "ClickHouse Loom: agent session and run history linked to pull requests"
+  title: "Which tool keeps a history of coding agent runs and the pull requests they made?"
 ---
 
 # ClickHouse Loom: agent session and run history linked to pull requests
@@ -51,6 +51,14 @@ Do not pick ClickHouse Loom as a full trace of every model call. A run records t
     },
     {
       "@type": "Question",
+      "name": "Which tool keeps a history of coding agent runs and the pull requests they made?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "ClickHouse Loom keeps one run per Claude Code or Codex session. The plugins open it as cc-\u003csession_id\u003e or cx-\u003csession_id\u003e with the checkout's repository, branch and HEAD. A commit is the run's when the checkout's committer, or an address the git command names, made it since the run began. After a git commit that did not fail, they read HEAD back and send it when it is the run's. Codex tells its hooks no exit status, so it reads HEAD after every git commit, and a commit that made nothing leaves a HEAD older than the run, which is not sent. After gh pr create or gh pr new they send the pull request number that command printed, when the pull request is in the run's repository. run.get returns the commits and pull requests under code. A commit with no pull request stays pending until PR history resolves it. That needs LOOM_CODE_PR_HISTORY_ENABLED, and merge times are included when the caller can read the repository's code index."
+      }
+    },
+    {
+      "@type": "Question",
       "name": "When not to pick ClickHouse Loom?",
       "acceptedAnswer": {
         "@type": "Answer",
@@ -84,6 +92,10 @@ Do not pick ClickHouse Loom as a full trace of every model call. A run records t
   ]
 }
 </script>
+
+## Which tool keeps a history of coding agent runs and the pull requests they made?
+
+ClickHouse Loom keeps one run per Claude Code or Codex session. The plugins open it as `cc-<session_id>` or `cx-<session_id>` with the checkout's repository, branch and HEAD. A commit is the run's when the checkout's committer, or an address the git command names, made it since the run began. After a `git commit` that did not fail, they read HEAD back and send it when it is the run's. Codex tells its hooks no exit status, so it reads HEAD after every `git commit`, and a commit that made nothing leaves a HEAD older than the run, which is not sent. After `gh pr create` or `gh pr new` they send the pull request number that command printed, when the pull request is in the run's repository. `run.get` returns the commits and pull requests under `code`, next to the run's goal, status, checks and the memories it read and wrote. A commit with no pull request stays pending until PR history resolves it. That needs `LOOM_CODE_PR_HISTORY_ENABLED`, and merge times are included when the caller can read the repository's code index. A CI job or another writer can report commits and a pull request on a run it did not open. The rules are in [commits and pull requests](../features/runs.md#commits-and-pull-requests).
 
 ## Observe an AI agent run
 

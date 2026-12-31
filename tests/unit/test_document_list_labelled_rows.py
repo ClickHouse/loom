@@ -110,22 +110,38 @@ def _mark(n: int, namespace: str, uri: str) -> str:
     )
 
 
+def _episode(n: int, namespace: str, uri: str, label: int, *, withheld: int = 0) -> str:
+    """The episode of the open mark `_mark` writes, carrying the label of the document
+    version it describes, withheld from every reader when `withheld`."""
+    return (
+        "INSERT INTO loom.document_marks (org, namespace, source_uri, section_key, cause,"
+        " mark_id, open, worst_state, opened_at, changed_at, version, label_set_id, withheld)"
+        f" VALUES ('{ORG}', '{namespace}', '{uri}', 's', 'code',"
+        f" '00000000-0000-4000-8000-0000000000{n:02d}', 1, 'changed',"
+        " toDateTime64('2026-03-01 09:00:00', 3), toDateTime64('2026-03-01 09:00:00', 3), 1,"
+        f" {label}, {withheld})"
+    )
+
+
 def _local(*rows: str) -> LocalCH:
     return LocalCH(
         "SET enable_quantized_codec = 1",
         *(ddl(t) for t in ("documents", "chunks", "chunk_supersessions", "document_parses")),
-        ddl("document_open_marks"),
+        *(ddl(t) for t in ("document_open_marks", "document_marks")),
         *rows,
     )
 
 
-def _every_document() -> list[str]:
+def _every_document(withheld: frozenset[str] = frozenset()) -> list[str]:
+    """Each document of `DOCS`, its parse record, an open mark and its episode, withheld
+    for the documents named in `withheld`."""
     statements = []
     for n, (namespace, uri, label, removed) in enumerate(DOCS, start=1):
         statements += [
             _doc(namespace, uri, label, removed),
             _record(namespace, uri),
             _mark(n, namespace, uri),
+            _episode(n, namespace, uri, label, withheld=int(uri in withheld)),
         ]
     return statements
 
@@ -182,6 +198,24 @@ async def test_the_stale_filter_keeps_a_served_document_with_open_marks_in_the_s
         ch=_local(*_every_document()),
     )
     assert _listed(rows) == SERVED
+
+
+@needs_clickhouse
+async def test_a_served_shadow_document_whose_open_mark_is_withheld_is_not_stale() -> None:
+    """The served shadow document's one open mark belongs to an episode withheld from
+    every reader (carried while another text's parse was in force): fails when the
+    `stale` filter or the stale_since page keeps the document for that mark, so its
+    presence, the page's length and its cursor depend on a mark the caller cannot read."""
+    ch = _local(*_every_document(withheld=frozenset({"b.md"})))
+    selection = list_living.Selection(stale=True)
+    rows = await documents_repo.list_with_chunk_counts(
+        ORG, [NS], exclude=await selection.exclude(ORG, [NS], lambda params: ""), ch=ch
+    )
+    assert _listed(rows) == {(NS, "a.md")}
+    page = await document_marks.stale_page(
+        ORG, [NS], repo_id="", after=document_marks.STALE_START, limit=10, ch=ch
+    )
+    assert {(k.namespace, k.source_uri) for k in page} == {(NS, "a.md")}
 
 
 @needs_clickhouse

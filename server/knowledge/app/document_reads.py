@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -318,11 +318,17 @@ async def document_heads(
     (`documents.label_hidden`), which answers as missing. Only the namespace's own rows
     are read, never its derived shadow's, so a document a labelled write stored there is
     absent too: a read that answers as `knowledge.get` does reads
-    `source_claims.served_document_heads` instead."""
+    `source_claims.served_document_heads` instead. Every head is read counted before any
+    label is judged (`served_heads`), so the request holds its store figures back by the
+    scope of the namespace's target and the org before the read
+    (`documents.judged_scope`)."""
     from server.knowledge.store import documents as documents_repo
 
+    scope = await documents_repo.judged_scope(org, namespace)
     heads = await served_heads(org, namespace, source_uris)
-    hidden = await documents_repo.label_hidden(org, namespace, list(source_uris), own_write=True)
+    hidden = await documents_repo.label_hidden(
+        org, namespace, list(source_uris), own_write=True, scope=scope
+    )
     return {uri: head for uri, head in heads.items() if uri not in hidden}
 
 
@@ -339,9 +345,13 @@ async def document_heads_split(
     `noted`, for a call whose audit row names its targets' addresses (a stewardship
     assign or review): each row the condition keeps of those a source is judged by is
     noted for the request's audit rows that name its address (`audit_label.note`), so the
-    audit row is listed only to the readers of its label."""
+    audit row is listed only to the readers of its label. Every head is read counted
+    before any label is judged (`served_heads`), so the request holds its store figures
+    back by the target's scope and the org before the read (`documents.judged_scope`),
+    as `documents.label_split` does."""
     from server.knowledge.store import documents as documents_repo
 
+    await documents_repo.judged_scope(org, namespace)
     heads = await served_heads(org, namespace, source_uris)
     uris = list(source_uris)
     kept, hidden = await documents_repo.label_split(org, namespace, uris, own_write=True)
@@ -354,11 +364,24 @@ async def document_heads_split(
 async def note_documents(org: str, namespace: str, source_uris: list[str]) -> None:
     """The note of `document_heads_split` with `noted`, with no head read: for a call
     whose audit row names the addresses and that reads none of their heads (a stewardship
-    assign that finds nothing stored and changes nothing)."""
+    assign that finds nothing stored and changes nothing). The request holds its store
+    figures back as `documents.label_split` decides."""
     from server.knowledge.store import documents as documents_repo
 
     kept, _ = await documents_repo.label_split(org, namespace, source_uris, own_write=True)
     _note_kept(org, kept)
+
+
+async def hidden_by_label(org: str, namespace: str, addresses: Iterable[str]) -> set[str]:
+    """The `addresses` of `namespace`, a target, whose document the request's label
+    condition leaves out, each judged as `document_heads_split` judges it: by its newest
+    row, a deleted one included, under the namespace and under its derived shadow
+    (`documents.label_split`). For text a worker drafted from a document, which stores no
+    label column: a read serves it only for an address that is not among them. An address
+    that holds no row is not among them."""
+    from server.knowledge.store import documents as documents_repo
+
+    return (await documents_repo.label_split(org, namespace, sorted(set(addresses))))[1]
 
 
 def _note_kept(org: str, kept: Mapping[str, Sequence[dict[str, Any]]]) -> None:
@@ -372,7 +395,9 @@ def _note_kept(org: str, kept: Mapping[str, Sequence[dict[str, Any]]]) -> None:
 async def served_heads(org: str, namespace: str, source_uris: list[str]) -> dict[str, DocumentHead]:
     """The live heads among `source_uris` of `namespace` no copy or native source rule
     withholds, read without a title or a text, before any label is judged: a caller that
-    judges no label reads every head, one the label condition hides from it included."""
+    judges no label reads every head, one the label condition hides from it included.
+    The target's are read counted, so a caller that judges labels after holds the
+    request's store figures back first (`document_heads`, `document_heads_split`)."""
     from server.knowledge.store import documents as documents_repo
 
     served = await copy_freshness.served(org, namespace, source_uris)
@@ -785,23 +810,25 @@ async def _ordinary_rows(
             input.org, addresses, include_superseded=input.include_superseded
         )
         return list_living.in_order(at, addresses), cursor
-    rows = await documents_repo.list_with_chunk_counts(
-        input.org,
-        namespaces,
-        include_superseded=input.include_superseded,
-        tag_filter=list_tag_filter(input.tags, every=input.tags_every),
-        tags_none=input.tags_none,
-        dated=date_range(input.since, input.until),
-        uri_prefixes=list(input.uri_prefix) if input.uri_prefix else None,
-        uri_contains=input.uri_contains,
-        order=input.order,
-        cursor=request.cursor,
-        limit=input.limit + 1,
-        exclude_replaced=input.exclude_replaced,
-        exclude=await selection.exclude(input.org, namespaces, withheld.sql),
-        property_equals=input.property_equals,
-        hidden=list_living.hidden_filters(input),
-    )
+    exclude = await selection.exclude(input.org, namespaces, withheld.sql)
+    with list_living.stale_shaped() if selection.stale else nullcontext():
+        rows = await documents_repo.list_with_chunk_counts(
+            input.org,
+            namespaces,
+            include_superseded=input.include_superseded,
+            tag_filter=list_tag_filter(input.tags, every=input.tags_every),
+            tags_none=input.tags_none,
+            dated=date_range(input.since, input.until),
+            uri_prefixes=list(input.uri_prefix) if input.uri_prefix else None,
+            uri_contains=input.uri_contains,
+            order=input.order,
+            cursor=request.cursor,
+            limit=input.limit + 1,
+            exclude_replaced=input.exclude_replaced,
+            exclude=exclude,
+            property_equals=input.property_equals,
+            hidden=list_living.hidden_filters(input),
+        )
     return rows, None
 
 
@@ -1087,16 +1114,19 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     document is the one `knowledge.get` serves at the address, under the namespace or its
     derived shadow (`source_claims.served_document`), and its sections are those of its
     chunks under the name it is stored under. Whether the namespace withholds the address
-    is judged by the document the request's label scope serves (`_serving_scope`). The
-    outline notes no row on the run's record, so its record takes every set its label
-    scopes admit (`run_reads`), those of the document's marks included."""
+    is judged by the document the request's label scope serves, with the request's store
+    figures held back first (`documents.judged_scope`): a withheld address answers before
+    the document read. The outline notes no row on the run's record, so its record takes
+    every set its label scopes admit (`run_reads`), those of the document's marks
+    included."""
     # served: hidden_text.served
     from server.knowledge.app import source_access, source_claims, source_documents
     from server.knowledge.store import chunks as knowledge_repo
+    from server.knowledge.store import documents as documents_repo
 
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
-    scope = await _serving_scope(input.org, input.namespace)
+    scope = await documents_repo.judged_scope(input.org, input.namespace)
     plan = await source_access.prepare(input.org, [input.namespace])
     doc = None
     # A withheld document is not read: the outline goes on as for an address that holds
@@ -1303,11 +1333,15 @@ async def _current_answer(
     input: KnowledgeGetInput, keep: frozenset[str] | None
 ) -> KnowledgeGetOutput:
     """Read the current document and the marks, rules and drafts that apply to it. The
-    marks, drafts and own reads start side by side, each at the address, so the request's
-    store figures are held back before any of them (`_serving_scope`)."""
+    marks, drafts and own reads start side by side and each reads the address, a row the
+    label condition hides included: the marks read its parse record and open marks, and
+    the drafts and own reads the withhold's tags. So the request holds its store figures
+    back by the target's scope and the org before any of them starts
+    (`documents.judged_scope`)."""
     from server.knowledge.app import source_access
+    from server.knowledge.store import documents as documents_repo
 
-    scope = await _serving_scope(input.org, input.namespace)
+    scope = await documents_repo.judged_scope(input.org, input.namespace)
     key = (input.namespace, input.source_uri)
     persons = keep is None or "discussion" in keep  # a discussion left out looks up no person
     # Beside the row's read: the namespace's own document is the usual answer.
@@ -2171,22 +2205,6 @@ async def known_documents(
     return known
 
 
-async def _serving_scope(org: str, namespace: str) -> label_scope.LabelScope:
-    """The request's label scope of `namespace`'s target, by which a read of one document
-    at an address is served (`source_claims.served_document`), with the request's store
-    figures held back by it and the org before the read's first statement
-    (`request_work.withhold_store_parts_under`). The read first asks whether the namespace
-    withholds the address (`copy_freshness.hidden`): under a native withhold, the tags of
-    every version of the name whose head this scope serves, and of the target whenever
-    this scope admits its head, decide (`documents.served_tags`), so a document the
-    caller's labels hide withholds nothing, though the tags read still reads it, and an
-    address left out answers before the document read holds anything back. In an org with
-    no labelled row the plain filter keeps the figures."""
-    scope = await label_scope.scope(org, [naming.target_of(namespace)])
-    await request_work.withhold_store_parts_under(org, scope)
-    return scope
-
-
 async def ordinary_read(input: KnowledgeGetInput) -> tuple[KnowledgeGetOutput, DocumentRow | None]:
     """Read an ordinary document for mining without preparing a mirror leg: the answer,
     and the row it serves (None for none), whose label columns label what is mined from
@@ -2205,12 +2223,13 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     """The namespace's own document at the address; None for an address that holds
     nothing, and for a copy of an assigned source nobody verified within the bound or a
     document of a native source withheld past its deletion bound, which is not read. The
-    withhold is judged by the document the request's label scope serves
-    (`_serving_scope`)."""
+    withhold is judged by the document the request's label scope serves, with the
+    request's store figures held back first (`documents.judged_scope`)."""
     # served: hidden_text.served
     from server.knowledge.app import source_claims
+    from server.knowledge.store import documents as documents_repo
 
-    scope = await _serving_scope(input.org, input.namespace)
+    scope = await documents_repo.judged_scope(input.org, input.namespace)
     if await copy_freshness.hidden(input.org, input.namespace, input.source_uri, scope=scope):
         return None
     # A get right after an add must see it. The keyed reads are the ones writes share, so
@@ -2244,12 +2263,16 @@ async def readable_heads(
     `LabelStateUnavailable` when that scope could not be read whole or a mirror's check
     could not be read, so a document the caller may read is never answered as missing, and
     `LabelSetsPastBound` when the sets of heads the writer's entries admit are past a bound
-    of that scope."""
+    of that scope. The target's heads are read counted, whatever label columns they
+    carry, and judged by a scope built from what the read found, so in an org that may
+    hold a labelled row the request holds its store figures back before the read
+    (`request_work.withhold_store_parts_in`)."""
     # not served: the label reads the rows' namespace and label columns
     from server.auth import namespace_labels
     from server.knowledge.app import source_access
     from server.knowledge.store import documents as documents_repo
 
+    await request_work.withhold_store_parts_in(org)
     served = await _served_as_get(org, namespace, source_uris)
     shadow = None if naming.is_reserved_name(namespace) else naming.shadow_of(namespace)
     read = await asyncio.gather(
@@ -2277,13 +2300,15 @@ async def _served_as_get(org: str, namespace: str, source_uris: Sequence[str]) -
     with `strict` leaves them out and judged as `knowledge.get` judges them: the request's
     label scope of the target is built only where a native withhold reads the tags, so a
     write that cites a document of a namespace with none builds no scope beside its own."""
+    from server.knowledge.store import documents as documents_repo
+
     uris = list(source_uris)
     if not uris:
         return []
     held = await copy_freshness.withheld_for(org, [(namespace, uri) for uri in uris])
     scope = None
     if held.needs_tags(namespace):
-        scope = await label_scope.scope(org, [naming.target_of(namespace)])
+        scope = await documents_repo.judged_scope(org, namespace)
     return await copy_freshness.kept(held, org, namespace, uris, strict=True, scope=scope)
 
 
@@ -2782,12 +2807,14 @@ async def served_chunks(
     a hidden-text reason is led by its label for the model. Empty for a document chunked
     under another model, until `loom rechunk`, and for a copy of an assigned source nobody
     verified within the bound or a document of a native source withheld past its deletion
-    bound, judged by the document the request's label scope serves (`_serving_scope`)."""
+    bound, judged by the document the request's label scope serves, with the request's
+    store figures held back first (`documents.judged_scope`)."""
     # served: hidden_text.served
     from server.knowledge.app import source_claims
     from server.knowledge.store import chunks as knowledge_repo
+    from server.knowledge.store import documents as documents_repo
 
-    scope = await _serving_scope(org, namespace)
+    scope = await documents_repo.judged_scope(org, namespace)
     if await copy_freshness.hidden(org, namespace, source_uri, scope=scope):
         return [], 0
 

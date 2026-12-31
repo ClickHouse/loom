@@ -915,7 +915,11 @@ async def get_reads(
     draft does. It marks the request the server's where it alone withholds the draft
     `draft_id` names. Another author's code draft named to a caller who does not write the
     namespace reads the repository registry: on its trunk a reader reads it, and a
-    registry not read yet withholds it (closed), the server's too."""
+    registry not read yet withholds it (closed), the server's too. Under a native withhold
+    the withhold's tags read takes in rows the caller's labels hide, and a withheld
+    address skips `label_hidden`: its one caller, `knowledge.get`, holds the request's
+    store figures back by the target's scope and the org before it starts this
+    (`document_reads._current_answer`)."""
     now = naive_utc_now_ms()
     actor = document_rules.review_actor()
     withheld = await copy_freshness.hidden(org, namespace, source_uri, scope=scope)

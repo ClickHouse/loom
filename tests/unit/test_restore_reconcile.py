@@ -1709,8 +1709,10 @@ def test_a_redaction_run_again_on_a_restored_head_records_then_scrubs_inside_mem
     outside `governance_journal.removal("memory.redact", ...)`: no record is written
     before the scrub, or the scrub's delete of the staged vectors and the scrub of the
     publishing correction's plan item read another path than `memory.redact` or make no
-    quorum writes. Fails too when the read of the profile keys runs inside a path, or
-    when the record's actor is not the writing principal. The scrub's store call is a
+    quorum writes. Fails too when the operands stated beside the version's text are not
+    purged inside that path before the version is stamped, when a failed purge is
+    followed by the stamp, when the read of the profile keys runs inside a path, or when
+    the record's actor is not the writing principal. The scrub's store call is a
     stand-in that hands that delete to the guard as the pool's query logger hands it a
     pooled connection's statement."""
     from types import SimpleNamespace
@@ -1763,6 +1765,10 @@ def test_a_redaction_run_again_on_a_restored_head_records_then_scrubs_inside_mem
     async def redact_item(*_: Any) -> None:
         events.append(("item", inside()))
 
+    async def purge_facts(*run: Any) -> None:
+        events.append(("facts", inside(), run))
+
+    monkeypatch.setattr(memory_repo, "purge_derived_facts", purge_facts)
     monkeypatch.setattr(governance_journal, "record", record)
     monkeypatch.setattr(memory_repo, "find_history_target", find)
     monkeypatch.setattr(curation, "redact_version", refused_head)
@@ -1772,7 +1778,7 @@ def test_a_redaction_run_again_on_a_restored_head_records_then_scrubs_inside_mem
     monkeypatch.setattr(corrections, "redact_item", redact_item)
     entry = {"org": "org-a", "memory_id": "m1", "version": 7, "redaction_reason": "leak|ci"}
     assert asyncio.run(restore_reconcile.replay_redaction(entry, "postgres")) == "redacted"
-    read, change, scrub, item = events
+    read, change, facts, scrub, item = events
     assert read == ("read", (frozenset(), False))
     assert (change.kind, change.effect) == ("memory.redact", "restrictive")
     assert change.actor == "process:reconcile"
@@ -1781,7 +1787,19 @@ def test_a_redaction_run_again_on_a_restored_head_records_then_scrubs_inside_mem
     assert identity == ("org-a", "team", "a1", "ci", "s1")
     path = (governance_journal.REMOVAL_PATHS["memory.redact"].tables, True)
     assert scrub == ("scrub", path) and item == ("item", path)
+    # The operands go first, at the scrubbed key, by the hash of the version's text.
+    assert facts == ("facts", path, (("org-a", "team", "a1", "ci", "s1", "k"), "h" * 64))
     assert governance_journal.bypasses() == []
+
+    # A delete of the operands that fails stamps nothing: no scrub follows it.
+    async def refuse(*_: Any) -> None:
+        raise RuntimeError("the delete of the facts failed")
+
+    del events[:]
+    monkeypatch.setattr(memory_repo, "purge_derived_facts", refuse)
+    with pytest.raises(RuntimeError, match="the delete of the facts failed"):
+        asyncio.run(restore_reconcile.replay_redaction(entry, "postgres"))
+    assert [e[0] for e in events if isinstance(e, tuple)] == ["read"]
 
 
 def _erasure_order(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:
@@ -4611,6 +4629,61 @@ def test_a_clickhouse_replay_runs_the_name_rewrite_its_restored_checkpoint_names
     assert "document_people.scrub" in checkpoints[-1]["steps_completed"]
 
 
+@pytest.mark.parametrize(
+    "done, listed",
+    [
+        (["llm_response_cache.delete"], []),
+        (["llm_response_cache.delete", "memory.retire"], ["memory.retire"]),
+    ],
+)
+def test_a_clickhouse_replay_of_a_user_erasure_runs_the_cached_response_step_its_restored_checkpoint_names(
+    monkeypatch: pytest.MonkeyPatch, done: list[str], listed: list[str]
+) -> None:
+    """Fails when a replay of a user erasure leaves out `llm_response_cache.delete`
+    because the restored checkpoint names it: the step deletes cached model responses
+    alone, and a replay runs no census whose count would open it again, so a replay runs
+    it whatever the checkpoint names, once and in saga order, and its pending row does
+    not list it. `memory.retire` is left out where the checkpoint names it too."""
+    order, checkpoints, _ = _clickhouse_replay(monkeypatch, fail=False, done=done)
+    pending = checkpoints[0]
+    assert pending["status"] == "failed"
+    assert pending["steps_completed"] == listed
+    assert pending["current_step"] == len(listed)
+    ran = [n for n in order if n != "bump" and not n.startswith("checkpoint:")]
+    assert ran.count("llm_response_cache.delete") == 1
+    assert ("memory.retire" in ran) == ("memory.retire" not in done)
+    at = ran.index("llm_response_cache.delete")
+    assert ran[at - 1 : at + 2] == [
+        "graph_links.delete",
+        "llm_response_cache.delete",
+        "ask_precedents.delete",
+    ]
+    assert checkpoints[-1]["status"] == "completed"
+    assert "llm_response_cache.delete" in checkpoints[-1]["steps_completed"]
+
+
+@pytest.mark.parametrize(
+    "scope_type, scope_value",
+    [("namespace", "a"), ("namespace_list", '{"namespaces":["a","b"]}')],
+)
+def test_a_clickhouse_replay_of_a_namespace_erasure_leaves_out_the_cached_response_step_its_restored_checkpoint_names(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str
+) -> None:
+    """Fails when a replay of a namespace erasure, of one namespace or of a list, runs
+    `llm_response_cache.delete` again over a restored checkpoint that names it: a replay
+    runs the step whatever the checkpoint names for a user erasure alone, and the
+    pending row of a namespace erasure lists the step as its checkpoint does."""
+    order, checkpoints, _ = _clickhouse_replay(
+        monkeypatch,
+        fail=False,
+        done=["llm_response_cache.delete"],
+        scope_type=scope_type,
+        scope_value=scope_value,
+    )
+    assert checkpoints[0]["steps_completed"] == ["llm_response_cache.delete"]
+    assert "llm_response_cache.delete" not in order
+
+
 def test_a_clickhouse_replay_bounds_the_name_rewrite_alone_by_the_second_after_the_completion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -4657,7 +4730,8 @@ def test_a_clickhouse_replay_keeps_a_name_set_after_the_second_the_erasure_compl
     second, which the ledger's whole seconds cannot tell from one set before the
     completion. The step is the saga's own, over a kept local ClickHouse and the heads
     and owed rows of a `DocumentPeopleConn`; the restored checkpoint names every other
-    step, so the replay runs the name rewrite alone."""
+    step, so the replay runs the name rewrite and, over empty tables, the cached-response
+    step."""
     from server.auth import aliases
     from server.erasure.app import saga_steps
     from server.erasure.store import ledger, steps_pg
@@ -4691,7 +4765,13 @@ def test_a_clickhouse_replay_keeps_a_name_set_after_the_second_the_erasure_compl
         text = at.replace(microsecond=0).isoformat()  # whole seconds, as `encode_row` keeps a head
         return {"namespace": "docs", "source_uri": uri, **key, column: ana, set_at: text}
 
-    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("documents"))
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("memory"),
+        clickhouse_local.ddl("memory_versions"),
+        clickhouse_local.ddl("llm_response_cache"),
+    )
     asyncio.run(ch.insert("loom.documents", [version(uri, at) for uri, at in stored.items()]))
     heads = DocumentPeopleConn(
         {

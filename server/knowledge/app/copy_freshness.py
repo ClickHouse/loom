@@ -930,16 +930,17 @@ async def kept(
     `source_claims.served_document` picks it, and of the target whenever the scope admits
     its head (`documents.served_tags`): a document the caller's labels hide withholds no
     address of theirs, nor does a shadow document they are not served, and the document
-    they are served is judged by its own tags and its target's. That read still reads the
-    hidden rows in its range, so with `scope` the request's store figures are held back by
-    it and the org first (`request_work.withhold_store_parts_under`). A tags read that
-    fails leaves every such address out and notes `source_withhold_unread`. With `strict`,
-    for a caller to whom a missing address means a deleted document, an address left out
+    they are served is judged by its own tags and its target's. Either read takes in rows
+    the caller's labels hide, and an address it leaves out answers before the reads an
+    address that holds nothing goes on to, so the request holds its store figures back
+    before it, for every caller: by `scope` and the org
+    (`request_work.withhold_store_parts_under`), or with no scope where the org may hold a
+    labelled row (`request_work.withhold_store_parts_in`). A tags read that fails leaves
+    every such address out and notes `source_withhold_unread`. With `strict`, for a
+    caller to whom a missing address means a deleted document, an address left out
     because something was not read raises `StampsUnread` instead: a copy address where
     the stamps were not read, any other where the withhold cards, their sources'
     registrations or clocks rows, or the tags were not."""
-    if scope is not None:
-        await request_work.withhold_store_parts_under(org, scope)
     asked = list(uris)
     native = [uri for uri in asked if not is_copy_address(uri)]
     if strict and held.refuses(namespace, asked):
@@ -948,6 +949,10 @@ async def kept(
     if native and held.needs_tags(namespace):
         if scope is not None and scope.targets != (namespace,):
             raise ValueError(f"kept reads {namespace!r} under a scope of {scope.targets!r}")
+        if scope is None:
+            await request_work.withhold_store_parts_in(org)
+        else:
+            await request_work.withhold_store_parts_under(org, scope)
         try:
             with query_tag("copy_withheld_tags"), decision_reads():
                 if scope is not None and scope.reads_labels:

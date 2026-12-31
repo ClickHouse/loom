@@ -41,6 +41,11 @@ from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.principals import acting_as, principal
 
+
+async def _no_ceiling(*_args: Any) -> None:
+    """The scope ceiling's check, serving every search."""
+
+
 ROOT = Path(__file__).resolve().parents[2]
 NOW = datetime(2026, 12, 12, 12, 0, 0)
 REPO = "0123456789"
@@ -740,7 +745,7 @@ async def test_search_op_labels_ended(world: World, monkeypatch: pytest.MonkeyPa
         return found
 
     monkeypatch.setattr(handler, "handle_memory_search", search)
-    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", lambda *_a: None)
+    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", _no_ceiling)
     out = await handler.handle_memory_search_op(
         MemorySearchInput(org="o", namespace="ns", agent="a", query="flaky tests")
     )
@@ -818,7 +823,7 @@ async def test_search_op_reader_block_says_ended(
         return found
 
     monkeypatch.setattr(handler, "handle_memory_search", search)
-    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", lambda *_a: None)
+    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", _no_ceiling)
     out = await handler.handle_memory_search_op(
         MemorySearchInput(org="o", namespace="ns", agent="a", query="flaky", render="reader")
     )

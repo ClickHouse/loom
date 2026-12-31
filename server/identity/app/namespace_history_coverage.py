@@ -22,7 +22,7 @@ import asyncio
 import time
 from datetime import datetime
 
-from server.core import label_scope, request_work
+from server.core import request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import ValidationError
@@ -80,14 +80,12 @@ async def handle_namespace_history_coverage(
     counts (`store.change_counts`) are read counted, under the label condition, so their
     rows and bytes grow with versions it leaves out: the request's store figures are held
     back by its label scope of the namespace and the org before the first statement
-    (`request_work.withhold_store_parts_under`), whatever the reads find. In an org with
+    (`request_work.scope_and_withhold`), whatever the reads find. In an org with
     no labelled row the plain filter keeps them."""
     instants, since = _asked(input)
     if since is not None:
         note_budget_shape("period")
-    await request_work.withhold_store_parts_under(
-        input.org, await label_scope.scope(input.org, [input.namespace])
-    )
+    await request_work.scope_and_withhold(input.org, [input.namespace])
     read = await past_time.scope_coverage(input.org, input.namespace, instants, since=since)
     # Neither read uses what the other finds, so the op waits for the slower one.
     starts, shared = await asyncio.gather(
