@@ -81,6 +81,13 @@ def ledger_census(ch: Any, erasure_id: str) -> dict[str, int]:
     return dict(json.loads(_ledger(ch, "census", erasure_id)))
 
 
+def nothing_left(ch: Any, erasure_id: str) -> bool:
+    """Whether the erasure's latest ledger row holds a census that found nothing in its
+    scope: what a reader withheld the counts reads as `residue_count` 0."""
+    census = _ledger(ch, "census", erasure_id)
+    return bool(census) and not any(json.loads(census).values())
+
+
 def ledger_reached(ch: Any, erasure_id: str) -> list[dict[str, Any]]:
     """The stores reached that the erasure's latest ledger row keeps, with their counts."""
     return list(json.loads(_ledger(ch, "detail", erasure_id))["copies_reached"])

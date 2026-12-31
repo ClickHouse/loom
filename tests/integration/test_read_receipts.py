@@ -1156,8 +1156,8 @@ def _receipts_deleted(ch_client: Any, result: dict[str, Any]) -> int:
 
 
 def _residue_stores(ch_client: Any, result: dict[str, Any]) -> set[str]:
-    """The stores a failed erasure's census found rows in, as its ledger row keeps the
-    residue its receipt withholds."""
+    """The stores an erasure's census found rows in, as its ledger row keeps them: its
+    receipt withholds them."""
     erasure_counts.withheld(result)
     census = erasure_counts.ledger_census(ch_client, result["erasure_id"])
     return {store for store, rows in census.items() if rows}
