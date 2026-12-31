@@ -21,6 +21,7 @@ from server.core import label_scope, request_work
 from server.core.label_scope import AdmitContext, LabelScope
 from server.knowledge.app import coverage_tally
 from server.memory.api.models_crud import MemorySetOutput
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 ORG = "acme"
 R1, R12 = 11, 12  # the ids of the sets {r1} and {r1, r2}
@@ -761,16 +762,25 @@ async def test_a_capped_shadow_is_named_and_postgres_binds_its_ids(
     assert scope.admit is None and scope.shadows == {"c~derived": (R1,)}
 
 
-@pytest.mark.parametrize("check_items", [False, True])
+@pytest.mark.parametrize(
+    ("check_items", "loaded"),
+    [
+        pytest.param(False, (), id="no-set"),
+        pytest.param(True, (), id="no-set-items-checked"),
+        # Under the item check a loaded set that carries no items is no set to read.
+        pytest.param(True, (ShadowSet(R1, ("r1#0",)),), id="no-item-set-items-checked"),
+    ],
+)
 async def test_a_capped_shadow_with_no_set_loaded_stays_capped(
-    world: Any, monkeypatch: pytest.MonkeyPatch, check_items: bool
+    world: Any, monkeypatch: pytest.MonkeyPatch, check_items: bool, loaded: tuple[Any, ...]
 ) -> None:
     """A read of several shadows, as the kept count's is, stopped at the first set of this
-    one, which it caps with no set loaded. Fails when the scope drops `capped`, and on
-    ClickHouse `admit`, so that a read serves no row of the shadow and a caller that
-    refuses a capped shadow, such as the kept count, runs past the bound;
-    `namespace.rollback` refuses it too, as a second line of defence."""
-    world.sets.held["c~derived"] = ShadowSets(capped=True)
+    one, which it caps with no set loaded, or under the item check with none that carries
+    items. Fails when the scope drops `capped`, and on ClickHouse `admit`, so that a read
+    drops the shadow's term and a caller that refuses a capped shadow, such as the kept
+    count, runs past the bound; `namespace.rollback` refuses it too, as a second line of
+    defence."""
+    world.sets.held["c~derived"] = ShadowSets(loaded, capped=True)
     scope = await namespace_labels._with_shadows(
         ORG, LabelScope(targets=("c",)), check_items=check_items
     )
@@ -781,6 +791,56 @@ async def test_a_capped_shadow_with_no_set_loaded_stays_capped(
         ORG, LabelScope(targets=("c",)), check_items=check_items
     )
     assert scope.capped == frozenset({"c~derived"}) and scope.admit is None
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_the_term_of_a_capped_shadow_with_no_set_loaded_admits_held_person_sets_alone(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ClickHouse term of a shadow capped with no set loaded, run on clickhouse-local
+    over the shadow's label sets past the cut, for a caller who reads the target and `r1`
+    and reads as `ana`. No loaded set names a namespace, so the request is judged on none
+    (`admit.allowed` is empty), and the subquery admits only the sets every entry of which
+    is a person entry it holds: a set naming a namespace is left out, the target's own and
+    one the caller reads included, as are another person's set, a set that mixes the two
+    and a set that carries items. Fails when the term admits another set, or none."""
+    world.sets.held["c~derived"] = ShadowSets(capped=True)
+    world.reads = {"c", "r1"}
+
+    async def person_context(org: str, auth: Any, bound: Any) -> tuple[str, str, str]:
+        return "ana", "", ""
+
+    monkeypatch.setattr(namespace_labels, "_person_context", person_context)
+    auth = SimpleNamespace(session_id="", token_id="jti-r")
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
+    scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
+    assert scope.admit is not None and scope.admit.allowed == frozenset()
+    params: dict[str, Any] = {}
+    term = label_scope.namespaces_sql(scope, params)
+    sets = [
+        (1, ["user:ana"], 0),
+        (2, ["user:ana/notes"], 0),
+        (3, ["c#0"], 0),
+        (4, ["r1#0"], 0),
+        (5, ["user:bob"], 0),
+        (6, ["user:ana", "r1#0"], 0),
+        (7, ["user:ana"], 9),
+    ]
+    rows = ", ".join(
+        f"('{ORG}', 'c~derived', {i}, {entries!r}, {items})" for i, entries, items in sets
+    )
+    insert = (
+        "INSERT INTO loom.label_sets (org, namespace, label_set_id, input_namespaces,"
+        f" item_set_id) VALUES {rows}"
+    )
+    read = run(
+        [ddl("label_sets"), insert],
+        "SELECT label_set_id FROM (SELECT 'c~derived' AS namespace,"
+        f" arrayJoin({[i for i, _, _ in sets]!r}) AS label_set_id) WHERE {term}"
+        " ORDER BY label_set_id",
+        params,
+    )
+    assert [int(r["label_set_id"]) for r in read] == [1, 2]
 
 
 async def test_unread_sets_serve_no_shadow_and_keep_the_removal_part(world: Any) -> None:

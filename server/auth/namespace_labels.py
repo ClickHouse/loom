@@ -1633,8 +1633,10 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     it. `check_items` checks the sets that carry items whatever the mode, for a caller that
     reads only `per_item` (`scope_with_items`): a scope whose shadows hold none is returned
     with no shadow read. A scope with a capped shadow is always built whole, even with no
-    set of it loaded: on ClickHouse the shadow's term reads the sets past the cut (`capped`,
-    `admit`)."""
+    set of it loaded, so it keeps the flag and, on ClickHouse, the shadow's term over the
+    sets past the cut (`capped`, `admit`). With no set loaded `admit` holds no namespace, so
+    that term admits only the sets every entry of which is a person entry the request
+    holds."""
     targets = [t for t in scope.targets or () if not naming.is_reserved_name(t)]
     if not targets:
         return scope
@@ -1644,10 +1646,11 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     try:
         sets = _with_cited(await shadow_sets(org, [naming.shadow_of(t) for t in targets]))
         loaded = {shadow: held.ids for shadow, held in sets.items()}
+        capped = frozenset(s for s, held in sets.items() if held.capped)
         to_read = [s for held in sets.values() for s in held.sets]
         if check_items:
             to_read = [s for s in to_read if s.item_set_id]
-        if not to_read and not any(held.capped for held in sets.values()):
+        if not to_read and not capped:
             return replace(scope, loaded=loaded)
         entries = {e for held in sets.values() for s in held.sets for e in s.entries}
         named = {
@@ -1655,9 +1658,7 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
         }
         # A capped shadow's statement judges sets the loader did not read, which may name
         # a person too.
-        needs_persons = any(held.capped for held in sets.values()) or any(
-            label_scope.is_person_entry(e) for e in entries
-        )
+        needs_persons = bool(capped) or any(label_scope.is_person_entry(e) for e in entries)
         if named or needs_persons:
             admit, unverified, cut, asker = await _admission(
                 org, named, needs_persons=needs_persons
@@ -1690,7 +1691,6 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     # Only counted: the count answers items alone, so no set it admits is read, `per_item`
     # or `own_only`.
     counted = await _counted_items(org, _audience_read(entered)) if counts else frozenset()
-    capped = frozenset(s for s, held in sets.items() if held.capped)
     if (checks or counts) and any(held.capped for held in uncut.values()):
         # A set past the read is checked by no one: the rows of one that carries items
         # are left out and counted by no one either.

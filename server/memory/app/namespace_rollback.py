@@ -99,22 +99,22 @@ async def leaves_out(org: str, name: str) -> bool:
 # what lifts it.
 _PAST_REMOVALS: Final = (
     "The organization holds more label removal entries than LOOM_LABEL_REMOVALS_MAX, so rows"
-    " the caller may read are hidden; nothing was planned or written. It is refused again"
+    " the caller may read can be hidden; nothing was planned or written. It is refused again"
     " until the organization holds fewer entries, or an operator raises"
     " LOOM_LABEL_REMOVALS_MAX above them."
 )
 _PAST_ITEMS: Final = (
     "The namespace's derived shadow holds more label sets that carry items than one request"
     f" checks ({label_scope.SHADOW_IDS_BOUND_MAX:,}), or they hold more item rows"
-    f" ({label_scope.LABEL_ITEM_ROWS_LOADED_MAX:,}), so rows the caller may read are hidden;"
-    " nothing was planned or written. It is refused again until the shadow holds fewer; no"
-    " setting raises this bound."
+    f" ({label_scope.LABEL_ITEM_ROWS_LOADED_MAX:,}), so rows the caller may read can be"
+    " hidden; nothing was planned or written. It is refused again until the shadow holds"
+    " fewer; no setting raises this bound."
 )
 _PAST_SETS: Final = (
     "The namespace's derived shadow holds more label sets than one read loads"
-    f" ({namespace_labels.SETS_READ_MAX:,}), so rows the caller may read are hidden; nothing"
-    " was planned or written. It is refused again until the shadow holds fewer; no setting"
-    " raises this bound."
+    f" ({namespace_labels.SETS_READ_MAX:,}), so rows the caller may read can be hidden;"
+    " nothing was planned or written. It is refused again until the shadow holds fewer; no"
+    " setting raises this bound."
 )
 
 
