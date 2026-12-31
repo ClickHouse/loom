@@ -1663,6 +1663,9 @@ async def test_an_amend_of_a_kind_row_in_the_shadow_is_refused(
     async def passes(*_a: Any, **_kw: Any) -> None:
         return None
 
+    async def none_unserved(*_a: Any, **_kw: Any) -> tuple[()]:
+        return ()
+
     async def candidates(input: Any, _ch: Any) -> list[dict[str, Any]]:
         # The key's live rows under the target and the shadow's sets the scope admits, as
         # memory.update's resolution reads them (`label_scope.where`).
@@ -1678,7 +1681,7 @@ async def test_an_amend_of_a_kind_row_in_the_shadow_is_refused(
 
     monkeypatch.setattr(amend, "live_rows_for_key", candidates)
     monkeypatch.setattr(amend, "refuse_blacklisted", passes)
-    monkeypatch.setattr(amend, "refuse_hidden_text", passes)
+    monkeypatch.setattr(amend, "unserved_over", none_unserved)
     monkeypatch.setattr(amend, "_mirror_start", passes)
     monkeypatch.setattr(mr, "insert_versions_over_heads", insert)
     before = list(store.versions)

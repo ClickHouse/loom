@@ -6133,15 +6133,21 @@ such pass (`pending_extract`, `extracted`, `unextracted`, `extract_error`,
 `last_extracted_at`). Nothing is mined before every live process runs the build that
 holds `loom.decision_mining`.
 
-A decision carries the removals its document's label passes on, and a document whose
-label names a namespace is not mined
-([labels](tasks-and-decisions.md#extract-decisions-from-a-document)): it fails as an
-extraction that cannot run. One whose label cannot be stored yet (a live build that does
-not keep a decision's removals) or read waits, with no try counted. When the document
-carries no label of its own, every document of the namespace waits with it, so the
-source's other chosen documents wait for the next pass; otherwise the pass goes on to
-them. A document written again while the run read it waits the same way, alone: a later
-pass mines the new revision under its own label.
+A decision carries the removals its document's label passes on
+([labels](tasks-and-decisions.md#extract-decisions-from-a-document)). A document whose own
+label names a namespace or a person, or carries items, is stored in the namespace's
+derived shadow and is never mined: the scan and the backfills read each shadow beside its
+namespace and give such a document no mining state. Each pass's outcome in
+`loom.worker_status` counts, in `stored_apart`, the documents of its sources it found
+there with no live document at their address in the namespace, and names none of them
+([documents stored apart](../architecture/labels.md#mined-decisions)). Each pass counts
+the ones it reads, so a document written in the two minutes before a scan, which the next
+scan reads again, or written again later, counts in more than one pass. A document whose
+label cannot be stored yet (a live build that does not keep a decision's removals) or read
+waits, with no try counted. When the document carries no label of its own, every document
+of the namespace waits with it, so the source's other chosen documents wait for the next
+pass; otherwise the pass goes on to them. A document written again while the run read it
+waits the same way, alone: a later pass mines the new revision under its own label.
 
 A source's switch is `mine_decisions`. A new source takes the default for the kind of
 documents it holds unless its add sends one
@@ -8512,7 +8518,8 @@ benchmarks](../benchmarks/running.md#document-search)).
   read, `degraded` names `knowledge: links_unread`. When the replacing documents
   cannot be read, the answer looks as usual and has no `degraded` entry, since
   a replacer no read judged may be one a label hides; only the request's ledger
-  row counts it as a server failure. Either way no document counts as replaced.
+  row counts it as a server failure, a search whose plan binds a mirror included.
+  Either way no document counts as replaced.
 - `authoritative` adds a prior by the grade of the hit's source: all of it for `primary`,
   three quarters for `authoritative`, a quarter for `corroborating`, none unrated.
 
@@ -10919,7 +10926,11 @@ or on a document that carries a removal the writer lacks, leaves the value to th
 as if none was made: the answer, the stored text, and the statements the screen and the
 carry send are those of an address that holds no such row. A placeholder of such a row in
 the writer's text stays text: the row is not carried to the new version, so a later
-release never writes its value there. A write that decides over the document at the
+release never writes its value there. A write that lands over a document at the address
+that its writer is not served carries none of that document's rows, whatever label they
+carry, and once its row is in, that document's held rows go but those of the values its
+own screen held: `knowledge.add`, `knowledge.upsert` and each `knowledge.bulk_add` entry.
+A write that decides over the document at the
 address as read reads every row: a sync, an upload's job, a source worker's put or batch,
 a draft's publish and an internal rewrite. A relabel in place or a move gives its new
 label to the held rows at the address that carry the document's label set and no removal

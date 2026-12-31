@@ -178,8 +178,8 @@ async def _record(doc: DocumentRow, at: datetime, restored_version: int) -> None
 async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestoreOutput:
     # not served: a restore writes rows back; it serves no text
     org, ns, uri = input.org, input.namespace, input.source_uri
-    # Judged after the read (`_served_row`), whose bytes and Postgres statements would tell a
-    # hidden row from none: the figures are held back by the org, before the read.
+    # Judged after the read (`_served_row`), whose bytes would tell a hidden row from none:
+    # the figures are held back by the org, before the read.
     scope = await label_scope.scope(org, [naming.target_of(ns)])
     await request_work.withhold_store_parts_in(org)
     # Sequential from the first read: a restore right after the caller's delete must see it.
