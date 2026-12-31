@@ -261,10 +261,17 @@ The ledger read stays counted; by `idp_group` that is the read of the totals, wh
 the same ledger rows without the memberships. The ledger tables are sorted by
 `(org, namespace, ...)`, so ClickHouse skips the granules that hold no namespace a member's
 scope lists, and those that hold only namespaces an org admin's scope names among those it
-leaves out. The granule at each end of a namespace's key range can also hold rows of the namespace
-next to it, and the read counts those rows. An org admin's scope leaves out mirrors, code
-stores, derived shadows and the org layer by the form of their names, a term that skips no
-granule, so its read counts those namespaces' rows too.
+leaves out. An org admin's scope also leaves out mirrors, code stores, derived shadows and
+the org layer by the form of their names, a term the sort key cannot narrow to, so each
+ledger table carries a skip index on it (`reserved_namespace_minmax`), and ClickHouse skips
+the granules that hold only those namespaces' rows. A part written before migration 537
+has no such index until a merge rewrites it, and a past month's parts may never be merged
+again, so a window over those months counts their rows of those namespaces.
+`ALTER TABLE loom.<table> MATERIALIZE INDEX reserved_namespace_minmax` on `agent_events`,
+`agent_events_private`, `agent_cost_rollup_daily` and `agent_turn_usage` builds the index
+into every part; it is a mutation, so run it at a quiet time. The granule at each end of a
+namespace's key range can also hold rows of the namespace next to it, and the read counts
+those rows.
 
 What the measures leave out:
 
@@ -530,7 +537,11 @@ A value outside these, or a version that is not 1 to 32 letters, digits or
 
 `cost.agent_summary` reads the series over a date window, grouped by `namespace`,
 `agent`, `day`, `model` (default), `consumer`, `session_id` or `prompt_id`. Rows carry
-turns, sessions, token classes, `reasoning_tokens`, `cost_usd` and `unpriced_turns`.
+turns, sessions, token classes, `reasoning_tokens`, `cost_usd` and `unpriced_turns`. An org
+admin's read of the whole org skips the granules that hold only the rows of mirrors, code
+stores, derived shadows and the org layer, through the same skip index as `cost.summary`'s
+ledger read, with the same limit for parts written before migration 537. It reads with
+`FINAL`, so it can also read the granule past each end of a shown namespace's key range.
 
 ### Track token usage and cost by session
 

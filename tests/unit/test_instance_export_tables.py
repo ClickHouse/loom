@@ -359,6 +359,9 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.publication_requests",
         }
     ),
+    "an org's embedding route: its key is sealed under the source deployment's root and its "
+    "host admitted by the source's platform admins, so the target's org admin sets the route "
+    "again": frozenset({"loom.org_embedding_endpoints"}),
     "a namespace's label settings: a namespace that holds them refuses the export": frozenset(
         {"loom.namespace_label_settings"}
     ),
@@ -563,6 +566,9 @@ _PROJECTED = {
 }
 # The Postgres tables with no ClickHouse twin that the export leaves out, by why.
 _PG_OUTSIDE: dict[str, frozenset[str]] = {
+    "an org's embedding route: its key is sealed under the source deployment's root and its "
+    "host admitted by the source's platform admins, so the target's org admin sets the route "
+    "again": frozenset({"loom.org_embedding_endpoints"}),
     "the authority's bookkeeping of what it owes ClickHouse and in what order: deliveries, "
     "outboxes, the journal, sends, stages, marks, generations, counters, jobs and cursors": (
         frozenset(

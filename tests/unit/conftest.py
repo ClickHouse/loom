@@ -3527,8 +3527,8 @@ def codes_first_reads(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _revocation_snapshot_loaded() -> Iterator[None]:
     """A unit test models a booted process: the revocation snapshot, the
-    signing keyring, the model-call switch and the extraction policies have
-    been read just now (all empty), and no creator's account state or
+    signing keyring, the model-call switch, the extraction policies and the
+    embedding routes have been read just now (all empty), and no creator's account state or
     service-account row is cached yet. Tests of the not-yet-loaded state set
     them back to not loaded. Saved and restored by hand, not through
     `monkeypatch`: requesting it here would set it up before
@@ -3540,6 +3540,8 @@ def _revocation_snapshot_loaded() -> Iterator[None]:
     from tests.unit.switch_state import (
         policies_read_now,
         policies_unread,
+        routes_read_now,
+        routes_unread,
         switch_off,
         switch_unread,
     )
@@ -3549,12 +3551,14 @@ def _revocation_snapshot_loaded() -> Iterator[None]:
     keyring._view = keyring._View(read_at=keyring.time.monotonic(), loaded=True)
     switch_off()
     policies_read_now({})
+    routes_read_now({})
     delegation._account_active.clear()
     service_accounts._creators.clear()
     yield
     rev._loaded, rev._loaded_at, keyring._view = saved
     switch_unread()
     policies_unread()
+    routes_unread()
 
 
 # The scalar repository the code-plane fixtures model, with its repository-shaped
