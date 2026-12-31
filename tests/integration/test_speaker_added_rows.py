@@ -11,14 +11,15 @@ both: the search finds neither again, the receipt lists each row erased and name
 reached for them, and the census ends at zero.
 
 A page whose matched line is edited after the preview refuses the confirmation 409
-`preview_stale`, naming that row; previewed again, the erasure leaves the row its request
-leaves out, and Preview again from the completed erasure carries that row and its
-leave-out while the erased row is answered missing. One synced document past what an
+`preview_stale`, naming that row; previewed again, the erasure leaves the row its
+request leaves out, and Preview again from the completed erasure carries that row and
+its leave-out while the erased row is answered missing. One synced document past what an
 answer lists, and one memory past what a page of keys holds: the rows are added over
-four pages and listed across three answers, the request names none of them, and one
-confirmation erases every one, the receipt counting them all. A synced document under a
-legal hold is listed held, waits with the census leaving it out, and goes at the hold's
-release, counted erased only then.
+four pages and all previewed. Previewed again with every document and five of the
+memories, they are listed across two answers, the request names none of them, and one
+confirmation erases every one, the receipt counting them all; the memories not added
+stay. A synced document under a legal hold is listed held, waits with the census leaving
+it out, and goes at the hold's release, counted erased only then.
 
 A defect these fail on: an added row erased from a stale text or labelled from the
 file's line, a row listed to a caller who does not read its namespace, a namespace
@@ -322,6 +323,9 @@ def test_added_rows_past_one_page_are_listed_across_pages_and_erased_by_one_conf
         ADDED_PAGE_KEYS,
         len(facts) - ADDED_PAGE_KEYS,
     ]
+    answer = _post(url, org_admin, "erasure.speaker_preview", {**request, "added_rows": pages})
+    every = len(uris) + len(facts)
+    assert (answer["added_unrecorded"], answer["added_rows_total"]) == ([], every)
     # Each memory is purged by its own mutations, one after another, so the confirmation
     # adds every document and a few of the memories.
     few = {**pages[2], "memories": pages[2]["memories"][:5]}

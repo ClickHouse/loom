@@ -381,8 +381,9 @@ async def test_the_seed_and_a_capped_ranking_read_bounded_rows(
     parts, retired = int(parts_row["parts"]), int(retired_row["rows"] or 0)
 
     def others(statement: dict[str, Any], scans: int) -> int:
-        """The rows of other orgs' parts: one whose keys span a scan's range is selected
-        and costs that scan a granule, though it holds no row of the org."""
+        """A granule for each part the statement selects past the org's own: a part of
+        other orgs' postings whose keys span a scan's range costs that scan one, though it
+        holds no row of the org. The few parts of the retired ids' table count too."""
         return max(0, int(statement["parts"]) - scans * parts) * TERMS_GRANULE
 
     tokens = ["wd1990", "wd1"]
