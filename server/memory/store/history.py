@@ -1024,15 +1024,20 @@ async def _status_before(
 
 async def status_at_version(row: MemoryRow, version: int, *, ch: _CHClient | None = None) -> str:
     """The status `row`'s key held at `version` of its memory, a version the request's label
-    scope reads (that of the name's target, `label_scope.where_stored`), matched on the
-    row's own key and id: a person's kept version keeps the shared row's id at the same
-    key under the other name of the namespace. Empty for a version the history does not
-    hold or the scope leaves out. Under Postgres the journal answers first
-    (`pg_memory.status_at_version`), since ClickHouse's history may still lack a revision
-    whose publication is owed, and ClickHouse's history for a version below the journal's
-    floor."""
+    scope reads (that of the name's target, `naming.target_of`, the reader's own rows of a
+    set read on those rows alone included), matched on the row's own key and id: a
+    person's kept version keeps the shared row's id at the same key under the other name of
+    the namespace. Empty for a version the history does not hold or the scope leaves out.
+    Under Postgres the journal answers first (`pg_memory.status_at_version`), since
+    ClickHouse's history may still lack a revision whose publication is owed, and
+    ClickHouse's history for a version below the journal's floor. The key's other versions
+    are read too, one of a label set the request does not read among them, so the read
+    holds the request's store figures back by its scope, before the journal's statement
+    (`request_work.withhold_store_parts_under`)."""
     key = identity_key(row)
     org, namespace, agent, user_id, session_id, memory_key = key
+    label = await label_scope.scope(org, [naming.target_of(namespace)])
+    await request_work.withhold_store_parts_under(org, label)
     if pg.enabled():
         journal = await pg_memory.status_at_version(key, str(row.memory_id), int(version))
         if journal is not None:
@@ -1047,9 +1052,7 @@ async def status_at_version(row: MemoryRow, version: int, *, ch: _CHClient | Non
         "id": str(row.memory_id),
         "version": int(version),
     }
-    in_label = await label_scope.where_stored(
-        params, org=org, stored=[namespace], table="loom.memory_versions"
-    )
+    in_label = label_scope.namespaces_sql(label, params, table="loom.memory_versions")
     found = await (ch or _default_client()).query_one(
         f"""
         SELECT status FROM loom.memory_versions

@@ -1393,6 +1393,15 @@ async def held_decision_record_history(
 async def _record_history(
     org: str, label: label_scope.LabelScope, keys: list[str], ch: _CHClient | None
 ) -> dict[str, RecordHistory]:
+    """The record history of `keys` under `label`. The keys' record versions are read by
+    the names alone and the newest record is judged after, so the read holds the request's
+    store figures back by `label` before its first statement
+    (`request_work.withhold_store_parts_under`), in an org that may hold a labelled row
+    for the plain filter `held_decision_record_history` reads under. No key, no statement
+    and no hold."""
+    if not keys:
+        return {}
+    await request_work.withhold_store_parts_under(org, label)
     params: dict[str, Any] = {"org": org, "schema": SCHEMA_NAME, "keys": keys}
     sql = label_scope.fill(_DECISION_RECORD_HISTORY, label, params)
     rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")

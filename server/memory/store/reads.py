@@ -1102,10 +1102,10 @@ async def _heads_by_ids_in(
     """The newest head of each of `memory_ids` that `label` admits under the names it
     reads, with `shared` of the shared ones alone, keyed by each spelling given, each
     noted (`audit_label.note`). The keys' versions `label` leaves out are read too, so the
-    read holds the request's store figures back by `label`
-    (`request_work.withhold_store_parts_under`)."""
-    label = label_scope.without_requested(label)
+    read holds the request's store figures back by `label`, before it drops the versions an
+    open publication request lets in (`request_work.withhold_store_parts_under`)."""
     await request_work.withhold_store_parts_under(org, label)
+    label = label_scope.without_requested(label)
     canonical = _canonical_ids(memory_ids)
     rows = await _rows_by_ids(org, namespace, canonical, label, ch=ch, strong=strong)
     heads = _newest_by_id(
@@ -1555,21 +1555,22 @@ async def _served_heads(
 ) -> dict[IdentityKey, dict[str, Any]]:
     """`columns` of each head of `keys` the request may read, by identity key: those the
     request's label condition keeps over the targets of the keys' stored namespaces
-    (`label_scope.where_stored`), on `loom.memory`'s rules (the sets read on the request's
-    own rows alone included). With `requested` False, no version an open publication
-    request lets in, which no read beside the rows an answer serves reads; True for a
-    reader whose rows were read with them, so a requested version it served keeps its
-    head. One statement for each org the keys name, and none for no key. Each key's
-    versions are read by the sort key and judged after the merge, so the read holds the
-    request's store figures back by its scope (`request_work.withhold_store_parts_under`)."""
+    (`naming.target_of`), on `loom.memory`'s rules (the sets read on the request's own rows
+    alone included). With `requested` False, no version an open publication request lets
+    in, which no read beside the rows an answer serves reads; True for a reader whose rows
+    were read with them, so a requested version it served keeps its head. One statement
+    for each org the keys name, and none for no key. Each key's versions are read by the
+    sort key and judged after the merge, so the read holds the request's store figures
+    back by the scope the request holds, before it drops the requested versions
+    (`request_work.withhold_store_parts_under`)."""
     out: dict[IdentityKey, dict[str, Any]] = {}
     for org, of_org in groupby(sorted(set(keys)), key=itemgetter(0)):
         part = list(of_org)
-        # The scope `where_stored` renders: that of the stored names' targets.
+        # The scope of the stored names' targets.
         label = await label_scope.scope(org, {target_of(k[1]) for k in part})
+        await request_work.withhold_store_parts_under(org, label)
         if not requested:
             label = label_scope.without_requested(label)
-        await request_work.withhold_store_parts_under(org, label)
         if pg.enabled():
             out |= await pg_memory.guidance_heads_in(org, part, columns, requested=requested)
             continue
