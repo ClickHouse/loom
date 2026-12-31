@@ -34178,7 +34178,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_document_address.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1249. **The `namespace_version` of a `memory.list` answer, and the counts it remembers,
+1299. **The `namespace_version` of a `memory.list` answer, and the counts it remembers,
       move for no write to a row the caller is not served** (no migration, no setting, no
       wire field added or removed; nothing is stored; `reads.namespace_version`,
       `reads.readable_shadow_version`, `query._change_watermark`, `query._list_counts`).
