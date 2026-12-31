@@ -33949,7 +33949,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_copy_labels.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1278. **A legal hold op's audit row records its counts whole, and each reader is served
+1291. **A legal hold op's audit row records its counts whole, and each reader is served
       the counts its labels allow** (no migration, no setting, no wire field; a stored
       form: the counts of the `knowledge.legal_hold.place`, `update` and `release` audit
       subjects, and the subject key `counts_withheld` an answer adds;
