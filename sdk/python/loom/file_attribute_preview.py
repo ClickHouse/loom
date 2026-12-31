@@ -141,6 +141,8 @@ def _target(
             if (
                 len(classes) != 1
                 or _bindings(tree)[owner] != 1
+                # The class body can bind the same private name under two spellings.
+                or method.startswith(("__", "_" + owner.lstrip("_") + "__"))
                 or method in hidden
                 or method in _bindings(tree)
                 or method in _bindings(origin)

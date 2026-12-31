@@ -84,11 +84,24 @@ async def _inspect(
 
 async def test_the_named_branch_can_recover_two_omitted_files() -> None:
     assert await _inspect() == _MATCH
-    assert await _inspect(edits=_FACTORY, links=_NESTED) == (
+    factory = {p: s.replace("normalize", "process_code") for p, s in _FACTORY.items()}
+    assert await _inspect(edits=factory, links=_NESTED) == (
         (_MODULE, (5, 6)),
         (_FORMAT, (3, 4, 5)),
     )
     assert not await _inspect(links=())
+
+
+@pytest.mark.parametrize("owner", ["Badge", "_Badge"])
+@pytest.mark.parametrize("method", ["__normalize", "_Badge__normalize"])
+async def test_a_private_method_can_bind_under_another_spelling(owner: str, method: str) -> None:
+    edits = {
+        path: source.replace("Badge", owner).replace("normalize", method)
+        for path, source in _FACTORY.items()
+    }
+    if method.startswith("_Badge"):
+        edits[_FORMAT] += "    __normalize = str\n"
+    assert not await _inspect(edits=edits, links=_NESTED)
 
 
 @pytest.mark.parametrize("path", list(_FILES))
