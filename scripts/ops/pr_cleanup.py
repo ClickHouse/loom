@@ -124,7 +124,9 @@ def cleanup(api: Api, pr: Record | None, *, previous: str | None = None) -> None
         elif current["state"] == "open" and (pr is None or previous) and superseded(run, current):
             reason = "superseded"
         else:
-            keep.add(key)
+            # A failed source match only describes this run, not its siblings.
+            if run["head_sha"] == (current.get("head") or {}).get("sha"):
+                keep.add(key)
             continue
         try:
             api(f"actions/runs/{run_id}/cancel", method="POST")

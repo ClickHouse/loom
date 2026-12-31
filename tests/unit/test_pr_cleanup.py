@@ -155,13 +155,14 @@ def test_concurrent_completion_does_not_block_other_cancellations() -> None:
 def test_sweep_keeps_current_checks_and_cancels_stale_fork_reruns() -> None:
     api = Github(
         RUN,
+        # A different repository at the same commit cannot shield the next run.
+        dict(RUN, id=8, head_sha="old", head_repository={"id": 99}),
         dict(RUN, id=2, head_sha="old", run_attempt=2, pull_requests=[]),
         dict(RUN, id=3, head_sha="previous", status="queued"),
         dict(RUN, id=4, head_sha="merge"),
         dict(RUN, id=5, head_sha="earlier", event="dynamic", head_branch="refs/pull/42/head"),
         dict(RUN, id=6, head_sha="unknown", head_repository=None),
         dict(RUN, id=7, head_sha="other", head_branch="other"),
-        dict(RUN, id=8, head_sha="old", head_repository={"id": 99}),
         dict(RUN, id=9, head_sha="old", path=".github/workflows/pr-cleanup.yml"),
     )
     api.state = "open"
