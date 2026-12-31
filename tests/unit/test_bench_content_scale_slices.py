@@ -4,8 +4,8 @@ statement bounded for a full scan, the queries sent as a table that reads back a
 float32 values, read around the cache, and refused when a query ranks short; a reader's
 top 10 taken from the ranking by its groups; the slice's fine and coarse lists read; each
 query's probe order under its best coarse lists; the records the rig's over the slice's
-own lists; and the wait for a slice's training to settle. Fakes stand in for the shard: no
-server."""
+own lists; the wait for a slice's training to settle; and each content table's compressed
+bytes in the slice's partition with its chunks. Fakes stand in for the shard: no server."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from bench import content_scale_gates as gates
 from bench import content_scale_rig as rig
 from bench import content_scale_slices as slices
 from server.core import ch, content_directory
@@ -371,3 +372,24 @@ async def test_parts_count_the_code_rows_partition_of_the_slice() -> None:
 
     assert await slices.parts(shard, 9) == 4
     assert shard.calls[0][1] == {"ns_id": 9}
+
+
+async def test_table_bytes_give_each_content_tables_bytes_and_the_slices_chunks() -> None:
+    rows = [
+        {"table": "vectors", "bytes": 9000, "rows": 30},
+        {"table": "heads", "bytes": 700, "rows": 4},
+    ]
+    shard = FakeShard(lambda sql, params: rows)
+
+    weights, chunks = await slices.table_bytes(shard, 9)
+
+    # A table with no active part in the slice's partition weighs nothing.
+    assert weights == {**dict.fromkeys(gates.BYTES_TABLES, 0), "vectors": 9000, "heads": 700}
+    assert chunks == 30
+    [(sql, params, _)] = shard.calls
+    assert "partition_id = toString({ns_id:UInt64} % 64)" in sql
+    assert params == {"ns_id": 9, "tables": list(gates.BYTES_TABLES)}
+    assert await slices.table_bytes(FakeShard(lambda *_: []), 9) == (
+        dict.fromkeys(gates.BYTES_TABLES, 0),
+        0,
+    )

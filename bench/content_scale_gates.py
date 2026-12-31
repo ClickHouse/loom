@@ -12,6 +12,10 @@ gate, and gives its verdict: `pass`, `fail` with what follows the fail, or `reco
 a figure the rung measures and does not judge. A gate measured otherwise on a hosted rung
 has its line there (`RUNG_LINES`), and a hosted rung's spend, summed over its runs, is
 recorded beside its line. A figure a line needs and no section holds fails as not measured.
+Rung L's corpus is the generator's, which is load, not evidence: a gate whose figures read
+a recall, the rows scanned for one, scan work or term statistics is load there
+(`Gate.load`), and its line's checks are recorded, never judged. The others judge it as
+written.
 The lines that rest on figures measured or priced before this harness, the lexical leg's
 cost fit, the statement counts per op, the vector leg's scoped p99, the scanned bytes a
 chunk, the planning line, the cost model's other lines, the reference ingest rate, the
@@ -187,8 +191,10 @@ RESTORE_SERVING_S = 4 * 3600.0
 REPLICA_SERVING_S = 600.0
 RECOVERY_HOURS = 24.0
 # Rung H3's lines: the longest a namespace's writes may wait across its move, the control
-# cell's statements whose cost H3 records, an org deletion's times from its request, and
-# the rig's checks in the generator section, by the key each is under.
+# cell's statements whose cost H3 records, an org deletion's times from its request, the
+# content tables whose compressed bytes a chunk the generator must reach at H1's
+# checkpoints, and the rig's checks recorded in the generator section, by the key each is
+# under.
 MOVE_PAUSE_S = 300.0
 CONTROL_CELL = ("unwraps", "lease renewals", "batch statements")
 ORG_DELETION_TIMES = (
@@ -196,10 +202,14 @@ ORG_DELETION_TIMES = (
     ("dropped_s", "the shard step done"),
     ("objects_deleted_s", "every object deleted"),
 )
+BYTES_TABLES = ("heads", "segments", "postings", "vectors", "vector_codes")
 GENERATOR_CHECKS = (
     ("generator_check", (fits.CALIBRATED, *fits.GENERATOR_FIGURES)),
     ("filtered_check", fits.FILTERED_FIGURES),
 )
+GENERATOR_SLOPE = "the generator's slope against the self-hosted vectors'"
+# A load gate's checks' detail starts with it (`Gate.load`).
+LOAD = "load: the generator is not evidence"
 
 
 @dataclass(frozen=True)
@@ -657,8 +667,8 @@ def vector_growth(results: Results, model: Model) -> GateResult:
 def hosted_vector_growth(reach: float, *, generator: bool) -> Line:
     """The vector growth of a hosted rung: rung L's checks, with the fit's slices reaching
     `reach` rows. With `generator`, the generator's slope against the self-hosted vectors'
-    over the same nested sizes is recorded: it decides whether the largest rung's gates may
-    rest on the generator, and no gate of this rung does; H2 runs on real vectors alone.
+    over the same nested sizes is recorded: the generator is load, not evidence, and no gate
+    rests on its slope; H2 runs on real vectors alone.
     Each checkpoint's parts a partition are recorded beside the slope: the rows scanned and
     the recall come from the lists' rows and the exact top 10, which do not depend on how
     the partition's rows are split into parts, so no verdict rests on a count the merges
@@ -693,12 +703,9 @@ def hosted_vector_growth(reach: float, *, generator: bool) -> Line:
 
 
 def _generator_slope(slope: Mapping[str, Any] | None) -> Check:
-    name = "the generator's slope against the self-hosted vectors'"
     if slope is None:
-        return _missing(name)
-    counts = "may rest on it" if slope["verdict"] == "pass" else "are unproven"
-    detail = f"{slope['verdict']}: {slope['detail']}; the largest rung's gates {counts}"
-    return Check(name, "recorded", detail)
+        return _missing(GENERATOR_SLOPE)
+    return _beside(GENERATOR_SLOPE, slope)
 
 
 def _growth(
@@ -1874,28 +1881,51 @@ def org_deletion(results: Results, model: Model) -> GateResult:
 
 
 def generator_checks(results: Results, model: Model) -> GateResult:
-    """The `growth` command's generator section: every check of `GENERATOR_CHECKS` and H1's
-    slope check, each required to pass."""
+    """The `growth` command's generator section: at every checkpoint both of H1's sources
+    were measured at, each of `BYTES_TABLES`' compressed bytes a chunk from the generator
+    at least the self-hosted vectors'. One-sided: H3's lines are an upper limit, the write
+    pause, and recorded times, which a heavier load can only fail falsely. The rig's checks
+    of `GENERATOR_CHECKS` and H1's slope check are recorded beside it, not required: the
+    generator is load, not evidence."""
     section = results.get("generator") or {}
-    checks: list[Check] = []
+    a_chunk = {
+        (w["source"], w["n"], w["table"]): w["bytes"] / w["chunks"]
+        for w in section.get("bytes") or []
+        if w["rung"] == "H1" and w["chunks"]
+    }
+    sources = (fits.GENERATOR, fits.SELF_HOSTED)
+    generated, real = ({n for s, n, _ in a_chunk if s == source} for source in sources)
+    shared = sorted(generated & real)
+    checks = [] if shared else [Check("bytes a chunk", "fail", "no checkpoint both measured")]
+    for n in shared:
+        for table in BYTES_TABLES:
+            name = f"{table}: bytes a chunk at {n:.3g} rows"
+            got, want = (a_chunk.get((source, n, table)) for source in sources)
+            if got is None or want is None:
+                checks.append(_missing(name))
+            else:
+                detail = f"{got:,.1f} against the self-hosted vectors' {want:,.1f}"
+                checks.append(_check(name, got >= want, detail))
     for key, names in GENERATOR_CHECKS:
         found = {c["name"]: c for c in section.get(key) or []}
-        checks += [
-            Check(name, found[name]["verdict"], found[name]["detail"])
-            if name in found
-            else _missing(name)
-            for name in names
-        ]
-    name = "the generator's slope against the self-hosted vectors'"
-    slope = section.get("slope")
-    checks.append(
-        _missing(name) if slope is None else Check(name, slope["verdict"], slope["detail"])
-    )
+        checks += [_beside(name, found.get(name)) for name in names]
+    checks.append(_beside(GENERATOR_SLOPE, section.get("slope")))
     return outcome(
         "generator",
         checks,
-        ["the rung's gates are unproven: the generator is not pooled with real vectors"],
+        [
+            "the generator's rows are lighter than real ones: H3's lines would pass on a "
+            "lighter load than real rows give"
+        ],
     )
+
+
+def _beside(name: str, found: Mapping[str, Any] | None) -> Check:
+    """A check the generator gate records beside its own, with the verdict it had."""
+    if found is None:
+        return Check(name, "recorded", "not measured")
+    detail = found["detail"]
+    return Check(name, "recorded", f"{found['verdict']}: {detail}" if detail else found["verdict"])
 
 
 def control_cell_statements(results: Results, model: Model) -> GateResult:
@@ -2017,24 +2047,27 @@ class Gate:
     rungs: tuple[str, ...]
     needs: tuple[Need, ...] = ()
     elsewhere: str = ""  # a gate another harness reports; the rung points to it
+    # The rungs whose figures for it come from the generator's corpus, which is load there,
+    # not evidence: its line runs and every check is recorded.
+    load: tuple[str, ...] = ()
 
 
 GATES = {
     g.name: g
     for g in (
-        Gate("end_to_end", ("L",)),
-        Gate("cold", ("L",)),
+        Gate("end_to_end", ("L",), load=("L",)),
+        Gate("cold", ("L",), load=("L",)),
         Gate("keyed_reads", ("L",)),
         Gate("transitions", ("L",)),
         Gate("write_chain", ("L",)),
         Gate("get", ("L",)),
         Gate("vector_growth", ("L", "H1", "H2")),
-        Gate("exhaustive", ("L", "H1")),
+        Gate("exhaustive", ("L", "H1"), load=("L",)),
         Gate("answers", ("L", "H1")),
-        Gate("latency", ("L", "H1", "H2")),
-        Gate("lexical", ("L", "H2")),
+        Gate("latency", ("L", "H1", "H2"), load=("L",)),
+        Gate("lexical", ("L", "H2"), load=("L",)),
         Gate("embedder", ("L", "H1")),
-        Gate("cost", ("L", "H2")),
+        Gate("cost", ("L", "H2"), load=("L",)),
         Gate("statements", ("L", "H1", "H2", "H3")),
         Gate("clickhouse_only", ("L",)),
         Gate("leakage", ("L", "H1", "H2", "H3")),
@@ -2126,10 +2159,14 @@ def plan(rung: Rung) -> tuple[list[str], list[tuple[str, str]], list[tuple[str, 
 
 
 def judge(rung: Rung, results: Results, model: Model) -> list[GateResult]:
-    """Every gate of `rung` on its recorded `results`: a line's verdict, a held-back gate
-    as held, and one another harness reports as recorded."""
+    """Every gate of `rung` on its recorded `results`: a line's verdict, a load gate's line
+    recorded (`as_load`), a held-back gate as held, and one another harness reports as
+    recorded."""
     runs, held, elsewhere = plan(rung)
-    out = [line_of(name, rung.name)(results, model) for name in runs]
+    out = []
+    for name in runs:
+        found = line_of(name, rung.name)(results, model)
+        out.append(as_load(found) if rung.name in GATES[name].load else found)
     out += [
         GateResult(name, "held", (Check(name, "held", f"waits for {why}"),)) for name, why in held
     ]
@@ -2140,6 +2177,16 @@ def judge(rung: Rung, results: Results, model: Model) -> list[GateResult]:
     if rung.hosted:
         out.append(spend(rung.name, results, model))
     return out
+
+
+def as_load(found: GateResult) -> GateResult:
+    """A load gate's line, recorded: every check recorded with the verdict its line gave,
+    after `LOAD`, so it never fails the rung."""
+    checks = tuple(
+        Check(c.name, "recorded", f"{LOAD}; {c.verdict}" + (f": {c.detail}" if c.detail else ""))
+        for c in found.checks
+    )
+    return GateResult(found.gate, "recorded", checks)
 
 
 def rung_verdict(results: Sequence[GateResult]) -> Literal["pass", "fail"]:

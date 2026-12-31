@@ -37,6 +37,7 @@ from typing import Any
 import numpy as np
 from clickhouse_connect.driver.external import ExternalData
 
+from bench import content_scale_gates as gates
 from bench import content_scale_rig as rig
 from server.core import ch, content_directory
 from server.knowledge.domain import vector_lists
@@ -150,6 +151,12 @@ _PARTS = (
     "/* content:ladder_parts */ SELECT count() AS parts FROM system.parts "
     "WHERE database = currentDatabase() AND table = 'vector_codes' AND active "
     "AND partition_id = toString({ns_id:UInt64} % 64)"
+)
+_BYTES = (
+    "/* content:ladder_bytes */ SELECT table, sum(data_compressed_bytes) AS bytes, "
+    "sum(rows) AS rows FROM system.parts WHERE database = currentDatabase() "
+    "AND table IN {tables:Array(String)} AND active "
+    "AND partition_id = toString({ns_id:UInt64} % 64) GROUP BY table"
 )
 
 
@@ -313,3 +320,13 @@ async def parts(client: ch.ContentShardClient, ns_id: int) -> int:
     """The active parts of the code rows' partition that holds slice `ns_id`."""
     [row] = await client.query_all(_PARTS, {"ns_id": ns_id})
     return int(row["parts"])
+
+
+async def table_bytes(client: ch.ContentShardClient, ns_id: int) -> tuple[dict[str, int], int]:
+    """Each of `gates.BYTES_TABLES`' compressed bytes in the active parts of the partition
+    that holds slice `ns_id`, 0 for a table with none, and the slice's chunks: the vector
+    rows there."""
+    rows = await client.query_all(_BYTES, {"ns_id": ns_id, "tables": list(gates.BYTES_TABLES)})
+    found = {str(r["table"]): r for r in rows}
+    weights = {t: int(found[t]["bytes"]) if t in found else 0 for t in gates.BYTES_TABLES}
+    return weights, int(found["vectors"]["rows"]) if "vectors" in found else 0
