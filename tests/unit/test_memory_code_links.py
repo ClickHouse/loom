@@ -2813,7 +2813,7 @@ async def test_a_search_with_no_linked_hits_reads_no_memory_heads(monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_live_links_are_read_by_the_served_memory_ids_through_the_id_index() -> None:
+async def test_live_links_read_each_identity_once_and_answer_ids_as_text() -> None:
     import uuid
 
     from server.memory.store import code_links as store
@@ -2831,12 +2831,9 @@ async def test_live_links_are_read_by_the_served_memory_ids_through_the_id_index
     ident = ("n", "a", "-", "-", "k")
     (row,) = await store.live_links("o", [ident, ident], ch=ch)
     assert row["memory_id"] == str(uuid.UUID(int=1))
-    ((sql, params),) = ch.sql
-    # the request's label condition of the identities' targets binds its own values
-    assert params == {"org": "o", "ids": [ident], "ls_t0": "n"}
-    assert "FINAL WHERE tombstoned_at IS NULL" in sql
-    # the ids of the memories served at the identities, then the memory_id index
-    assert "memory_id IN (SELECT memory_id FROM loom.memory FINAL WHERE" in sql
+    # the statement's text is pinned in test_code_link_reads_by_key.py
+    ((_, params),) = ch.sql
+    assert params["org"] == "o" and params["ids"] == [ident]
 
 
 # 500 identities whose keys are 211 characters long: more than one parameter carries

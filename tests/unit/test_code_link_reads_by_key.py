@@ -122,11 +122,14 @@ async def test_a_memorys_links_are_read_as_their_newest_versions_have_them() -> 
     assert sorted((r["memory_key"], r["version"]) for r in got) == [("k-a", 1), ("k-c", 2)]
 
 
-def _head_row(key: str, mid: str, *, namespace: str = "n", gone: bool = False) -> str:
+def _head_row(
+    key: str, mid: str, *, namespace: str = "n", gone: bool = False, version: int = 1
+) -> str:
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
         f"memory_id, value, status, tombstoned_at, version) VALUES ('o', '{namespace}', 'a', "
-        f"'-', '-', '{key}', '{mid}', 'text', 'active', {'now()' if gone else 'NULL'}, 1)"
+        f"'-', '-', '{key}', '{mid}', 'text', 'active', {'now()' if gone else 'NULL'}, "
+        f"{version})"
     )
 
 
@@ -141,16 +144,18 @@ def _link_of(namespace: str, key: str, mid: str) -> str:
 async def test_the_links_at_identities_are_those_of_the_memories_served_there() -> None:
     """Asked for the identities of `k` and of a deleted memory in `n`, the read answers the
     link of the memory served at `k` alone: not the link of the memory id a restore
-    replaced at that identity, nor the link of another namespace's memory under the same
-    key, nor the deleted memory's."""
+    replaced at that identity, whose older version stays in a part of its own, nor the link
+    of another namespace's memory under the same key, nor the deleted memory's."""
     ch = clickhouse_local.LocalCH(
         clickhouse_local.ddl("memory"),
         clickhouse_local.ddl("memory_code_links"),
-        _head_row("k", ID["a"]),
+        "SYSTEM STOP MERGES",
+        _head_row("k", ID["d"]),
+        _head_row("k", ID["a"], version=2),  # a restore put ID a under the identity
         _head_row("k", ID["b"], namespace="other"),
         _head_row("gone", ID["c"], gone=True),
         _link_of("n", "k", ID["a"]),
-        _link_of("n", "k", ID["d"]),  # a restore put ID a under the identity
+        _link_of("n", "k", ID["d"]),
         _link_of("other", "k", ID["b"]),
         _link_of("n", "gone", ID["c"]),
     )

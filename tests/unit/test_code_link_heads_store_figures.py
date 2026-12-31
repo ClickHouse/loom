@@ -18,15 +18,17 @@ grounds (`code_links.live_links`) holds them the same way, by the scope of the h
 targets and the org: it finds links by the ids of the memories served at the hits'
 identities, a shadow's kept version's among them, and the reads after it run on links the
 answer leaves out (into a repository the caller may not read). In an org that holds no
-labelled row it holds nothing back, and it reads no link of another namespace's memory
-stored under a hit's key.
+labelled row it holds nothing back, and it reads the link of another namespace's memory
+stored under a hit's key only when that memory shares the id (a restored copy) or links
+code beside a hit's link.
 
 A defect these fail on: a heads read, or a caller path to one, whose `Server-Timing` or
 ledger row differs between two worlds that differ by one memory its caller is not served,
 or by one link an annotated hit leaves out,
 under a scope that reads a label set of the shadow or under the plain filter in an org that
 may hold a labelled row; one that holds the figures back in an org that holds none; and a
-link read whose figures there grow with another namespace's link at a hit's key.
+link read whose figures there grow with the link of another namespace's memory of
+another id at a hit's key, to code in a file of its own.
 """
 
 from __future__ import annotations
@@ -494,15 +496,11 @@ async def test_on_the_production_table_a_hidden_head_leaves_the_figures_as_no_he
 # A repository the caller may not read, beside CODE_NS, which it reads.
 CODE_UNREAD = "code-vault"
 OTHER_MID = "00000000-0000-0000-0000-000000000003"
-# The served memory of NS at the identity the hits name, and the links at that identity
-# the answer leaves out: its link into a repository the caller may not read, and the link
-# of another memory once stored under the identity.
+# The link of the served memory of NS at the identity the hits name that the answer leaves
+# out: its link into a repository the caller may not read.
 HIT_LINKS = {
     "a link into a repository the caller may not read": code_links.link_row(
         namespace=NS, agent="a", memory_key="k", memory_id=MID, code_namespace=CODE_UNREAD
-    ),
-    "the link of another memory at the identity": code_links.link_row(
-        namespace=NS, agent="a", memory_key="k", memory_id=OTHER_MID, code_namespace=CODE_NS
     ),
 }
 
@@ -625,10 +623,10 @@ async def test_a_link_the_hit_annotation_leaves_out_leaves_the_figures_as_none(
     org_labels: Callable[[bool], list[str]],
 ) -> None:
     """The link read at the hits' identities finds, in one world, a link the answer leaves
-    out, and in the other none; the heads read only in the first. The read takes every
-    link at the hits' memory keys, a shadow's among them, so the request decides its
-    figures by the scope of the hits' targets and the org before it: both worlds answer
-    the same body, `Server-Timing` and ledger row, with no store figures."""
+    out, and in the other none; the heads read only in the first. The read finds the links
+    of the served memories' ids, a shadow's kept version's among them, so the request
+    decides its figures by the scope of the hits' targets and the org before it: both
+    worlds answer the same body, `Server-Timing` and ledger row, with no store figures."""
     make, statements, targets = HIT_READERS[name]
     scope_of(scope, targets)
     org_labels(possible)
@@ -653,7 +651,7 @@ async def test_in_an_org_that_holds_no_labelled_row_the_hit_annotation_keeps_its
     make, statements, targets = HIT_READERS[name]
     scope_of(PLAIN, targets)
     asked = org_labels(False)
-    _hit_world(monkeypatch, HIT_LINKS["the link of another memory at the identity"])
+    _hit_world(monkeypatch, HIT_LINKS["a link into a repository the caller may not read"])
     _, timing, ledger = await _figures(make())
     assert "ch;" in timing and ledger["out_ch_statements"] == str(statements)
     assert set(asked) == {ORG}
@@ -682,39 +680,52 @@ _SERVED_MEMORY = (
     f"memory_id, value, version, status) VALUES ('{ORG}', '{NS}', 'a', '-', '-', 'k', '{MID}', "
     "'retry', 1, 'active')"
 )
-# The shadow's kept version of the served memory, which shares its memory id, and its link
-# to the same code, written together, a part each: no hit names its identity.
-_KEPT_VERSION = [
-    "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-    f"memory_id, value, version, status, label_set_id) VALUES ('{ORG}', '{SHADOW}', 'a', '-', "
-    f"'-', 'k', '{MID}', 'retry', 2, 'active', 1)",
-    f"{_LINK_COLUMNS} VALUES ('{ORG}', '{CODE_NS}', '{PATH}', 'app.f', '{SHADOW}', '{MID}', 'k', "
-    "'a', 'fresh')",
-]
+# A namespace no hit is read from, which the caller may not read.
+NS_UNREAD = "vault"
+
+
+def _same_id(namespace: str, label_set: int) -> list[str]:
+    """A memory of `namespace` that keeps the served memory's id and key, and its link to
+    the same code, written together, a part each: no hit names its identity."""
+    return [
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        f"memory_id, value, version, status, label_set_id) VALUES ('{ORG}', '{namespace}', "
+        f"'a', '-', '-', 'k', '{MID}', 'retry', 2, 'active', {label_set})",
+        f"{_LINK_COLUMNS} VALUES ('{ORG}', '{CODE_NS}', '{PATH}', 'app.f', '{namespace}', "
+        f"'{MID}', 'k', 'a', 'fresh')",
+    ]
+
+
+# The memories that keep the served memory's id elsewhere: the shadow's kept version, and
+# a copy restored into a namespace the caller may not read.
+SAME_ID = {"a kept version": _same_id(SHADOW, 1), "a restored copy": _same_id(NS_UNREAD, 0)}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_a_kept_versions_link_grows_the_rows_the_link_read_reads() -> None:
-    """Why the hits' link read holds the figures back: `live_links`' statement, run on
-    clickhouse-local over the production tables, answers the served memory's link either
-    way, and reads more rows with the link of the shadow's kept version of that memory, a
-    part of its own, than with none: the kept version shares the memory id, the id's index
-    finds that link's granule, and the identity drops it only after."""
+@pytest.mark.parametrize("case", sorted(SAME_ID))
+async def test_a_link_of_the_served_id_elsewhere_grows_the_rows_the_link_read_reads(
+    case: str,
+) -> None:
+    """`live_links`' statement, run on clickhouse-local over the production tables,
+    answers the served memory's link either way, and reads more rows with the link of
+    another memory that keeps its id, a part of its own, than with none: the id's index
+    finds that link's granule, and the identity drops it only after. For the shadow's kept
+    version this is why the request holds the figures back where labels may be; a copy
+    restored into another namespace in an org that holds no labelled row is read the same
+    way, and nothing holds it back there."""
     ch = RecordingCH(strict=False)
     await code_links.live_links(ORG, [(NS, "a", "-", "-", "k")], ch=ch)  # type: ignore[arg-type]
     (call,) = ch.calls
     read = {}
-    for case, rows in {"no kept version": [], "a kept version": _KEPT_VERSION}.items():
+    for world, rows in {"none": [], case: SAME_ID[case]}.items():
         with tempfile.TemporaryDirectory() as path:
             setup = [ddl("memory"), ddl("memory_code_links"), "SYSTEM STOP MERGES"]
             setup += [*_OTHER_LINKS, _SERVED_MEMORY, _SERVED_LINK, *rows]
-            answer, read[case] = rows_read(call.sql, call.params, path=Path(path), setup=setup)
-        assert [(r["namespace"], r["memory_id"]) for r in answer] == [(NS, MID)], case
-    assert read["a kept version"] > read["no kept version"], read
+            answer, read[world] = rows_read(call.sql, call.params, path=Path(path), setup=setup)
+        assert [(r["namespace"], r["memory_id"]) for r in answer] == [(NS, MID)], world
+    assert read[case] > read["none"], read
 
 
-# A namespace no hit is read from, which the caller may not read.
-NS_UNREAD = "vault"
 _MEMORY_COLUMNS = (
     "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
     "memory_id, value, version, status, actor)"

@@ -1257,13 +1257,17 @@ async def live_links(
     """Live links of the memories served at these (namespace, agent, user_id,
     session_id, memory_key), a slice of the list at a time: the memories' ids are read
     from loom.memory by its sort key, under the request's label scope of the identities'
-    targets, then their links through the memory_id index, so the read takes no link of
-    another namespace's memory stored under the same key. Its rows and bytes can still
-    grow with rows the caller is not served: a granule at the edge of a target's memory
-    rows can hold a derived shadow's, and a shadow's kept version shares its shared row's
-    memory id, so the index finds its links too before the identities narrow them. So the
-    request holds its store figures back by that scope and the org first
-    (`_held_heads_condition`), whatever the read finds."""
+    targets, then their links through the memory_id index. The read takes the link of
+    another namespace's memory stored under the same key only when that memory shares the
+    id or links code beside a link it reads, and its rows and bytes grow with such rows:
+    a shadow's kept version and a copy restored into another namespace keep the memory
+    id, so the index finds their links before the identities narrow them; the link table
+    sorts by repository and path before the namespace, so a granule it reads for a link
+    holds the links of every namespace to the code beside it; and a granule at the edge
+    of a target's memory rows can hold a neighbouring namespace's or a derived shadow's.
+    So the request holds its store figures back by that scope and the org first
+    (`_held_heads_condition`), whatever the read finds; in an org that holds no labelled
+    row that keeps nothing back."""
     if not idents:
         return []
     params: dict[str, Any] = {"org": org, "ids": sorted(set(idents))}
