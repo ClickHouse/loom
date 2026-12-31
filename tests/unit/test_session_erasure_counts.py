@@ -22,9 +22,12 @@ from server.erasure.api.erasure import (
     ErasureRequestOutput,
     ErasureStatusInput,
 )
-from server.erasure.app import handlers, hold_waits
+from server.erasure.app import handlers, hold_waits, saga
 from server.erasure.domain import receipts
+from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
+from server.erasure.workers import recovery
+from tests.unit.erasure_saga_stub import saga_runner
 
 ORG = "acme"
 SESSION = json.dumps({"namespace": "team", "session_id": "s1"}, sort_keys=True)
@@ -238,3 +241,91 @@ def test_a_session_erasure_s_audit_rows_keep_no_count(
     assert receipts.audit_subject(session, subject) == kept
     namespace = {"scope_type": "namespace", "mirror_marked": False}
     assert receipts.audit_subject(namespace, subject) == subject
+
+
+def _emitted(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
+    """Each audit row the saga or the recovery worker writes, by event type, its subject."""
+    rows: dict[str, dict[str, Any]] = {}
+
+    async def emit(*, event_type: str, subject: dict[str, Any], **_: Any) -> None:
+        rows[event_type] = subject
+
+    monkeypatch.setattr("server.observability.audit.emit", emit)
+    return rows
+
+
+async def _run_session_saga() -> Any:
+    input = ErasureRequestInput(org="o", scope_type="session", scope_value=SESSION, requester="r")
+    input, row, erasure_id, now = await saga.begin_erasure(input)
+    return await saga.run_saga(
+        input=input, row=row, erasure_id=erasure_id, requested_at=now, previously_completed=set()
+    )
+
+
+async def test_a_completed_session_saga_writes_its_audit_row_without_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the `erasure.completed` row a session saga writes keeps a step's rows or
+    its census."""
+    saga_runner(monkeypatch)
+    rows = _emitted(monkeypatch)
+    out = await _run_session_saga()
+    assert out.status == "completed"
+    subject = rows["erasure.completed"]
+    assert subject["census"] is None
+    assert [s["step"] for s in subject["steps"]] == [s.step for s in out.steps]
+    assert {s["rows_affected"] for s in subject["steps"]} == {0}
+
+
+async def test_a_failed_session_saga_writes_its_audit_row_without_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the `erasure.failed` row of a session saga whose census found rows keeps
+    the counts its residue failure wrote."""
+    saga_runner(monkeypatch)
+    rows = _emitted(monkeypatch)
+
+    async def left(*_: Any, **__: Any) -> dict[str, int]:
+        return dict(RESIDUE)
+
+    monkeypatch.setattr(erasure_census, "residue_census", left)
+    out = await _run_session_saga()
+    assert out.status == "failed"
+    assert rows["erasure.failed"]["error"] == CUT_REASON
+
+
+async def test_an_abandoned_session_saga_writes_its_audit_row_without_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the `erasure.abandoned` row of a session saga keeps its residue count or
+    the counts of the residue failure it last ended with."""
+    saga_runner(monkeypatch)
+    rows = _emitted(monkeypatch)
+    row: Any = {
+        "id": "00000000-0000-0000-0000-000000000003",
+        "org": "o",
+        "scope_type": "session",
+        "scope_value": SESSION,
+        "requester": "r",
+        "actor": "human:admin",
+        "urgency": "normal",
+        "purge": True,
+        "mirror_marked": False,
+        "attempts": 5,
+        "steps_completed": [],
+        "requested_at": ENDED,
+        "failure_reason": RESIDUE_REASON,
+        "residue": json.dumps(RESIDUE),
+        "completed_at": ENDED,
+    }
+    await recovery._abandon(
+        row=row,
+        cfg=recovery.RecoveryConfig(),
+        result=recovery.RecoveryResult(),
+        attempts=5,
+        last_error=RESIDUE_REASON,
+        completed=set(),
+        verify={"residue_count": 2, "residue": json.dumps(RESIDUE)},
+    )
+    subject = rows["erasure.abandoned"]
+    assert (subject["residue_count"], subject["last_error"]) == (0, CUT_REASON)

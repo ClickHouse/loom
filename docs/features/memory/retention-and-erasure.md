@@ -815,7 +815,8 @@ namespace's admins may not be served. `erasure.status`, `erasure.list` and
 `erasure.request` answer `residue_count` 0, `residue` `{}`, `census` and `copies_reached`
 null, each step's `rows_affected` 0, and a residue failure as
 `verify.residue: ErasureResidueError` without its counts; its audit rows keep no count
-either. The ledger row keeps the counts for the recovery worker.
+either. The dashboard's erasure details say what it left behind only once it completed, and
+"Counts withheld" before. The ledger row keeps the counts for the recovery worker.
 
 `erasure.request` refuses the scope with `503 OVERLOADED` (`retry_after_s` 30) until every
 live replica runs a build that knows it ([rolling upgrades](../../architecture/rolling-upgrades.md)).
