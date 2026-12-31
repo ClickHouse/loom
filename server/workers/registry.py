@@ -1725,7 +1725,11 @@ def _first_sentence(text: str | None) -> str:
     if head.count("`") % 2 and not sentence.count("`") % 2:
         # The cut falls inside a code span: end before it and the bracket around it.
         head, drop = head[: head.rfind("`")], drop + "(["
-    return head.rstrip(drop) + "…"
+    head = head.rstrip(drop)
+    if re.search(r"(?:^|(?<=[ (\[]))(?:[eE]\.g|[iI]\.e)$", head):
+        # An "e.g." or "i.e." that introduces nothing goes, with the bracket it opens in.
+        head = head[:-3].rstrip(drop + "([")
+    return head + "…"
 
 
 @dataclass(frozen=True)

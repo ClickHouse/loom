@@ -374,9 +374,10 @@ async def keys_redacted(
 async def delete_ask_precedents_by_key(
     org: str, memory_key: str, *, namespace: str, ch: _CHClient | None = None
 ) -> int:
-    """`memory.redact`: every precedent of the org whose window or citations held the
-    redacted key. Answers the number of them an ask of `namespace`, the redacted
-    memory's, stored, as `delete_llm_response_cache_by_key` does."""
+    """`memory.redact`: every precedent of the org that lists the redacted key, for a
+    row of its window, a ranked row its window leaves out or a citation. Answers the
+    number of them an ask of `namespace`, the redacted memory's, stored, as
+    `delete_llm_response_cache_by_key` does."""
     return await delete_by_key(
         "loom.memory_ask_precedents",
         "org = {org:String} AND has(arrayConcat(window_keys, cited_keys), {key:String})",

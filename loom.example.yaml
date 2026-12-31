@@ -7221,8 +7221,8 @@ settings:
   # cached. [live]
   # memory_bm25_cache_ttl_s: 300.0
 
-  # Most memories one blacklist sweep takes from ClickHouse's match (under the Postgres
-  # authority it also reads the heads ClickHouse keeps refusing, this many at a time).
+  # Most memories one blacklist sweep takes of the matches its caller reads, and of the
+  # rest: ClickHouse's rows, or under the Postgres authority the authority's live heads.
   # [live]
   # memory_blacklist_sweep_limit: 5000
 
