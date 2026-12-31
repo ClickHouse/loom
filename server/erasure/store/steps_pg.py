@@ -5516,6 +5516,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "whether an org's data may go to a model, its lock, who set them and the admin's "
         "note, no memory content; copied once from the ClickHouse table at the first boot."
     ),
+    "loom.org_embedding_endpoints": (
+        "an org's embedding route: its endpoint URL, sealed key, verified models, host "
+        "admission and last error in Loom's own words, no memory content."
+    ),
     "loom.namespace_types": (
         "a namespace's memory types: each type's retention, dedup threshold, hot quota and "
         "conflict policy, no memory content; copied once from the ClickHouse table at the "
@@ -5642,8 +5646,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "keys on its content shards, stored wrapped under the org's wrap key; no content."
     ),
     "loom.content_shards": (
-        "a content shard's kind, warehouse, database, state and target size, and for a "
-        "dedicated shard its one org's name; no content."
+        "a content shard's kind, warehouse, database, state, target size and newest "
+        "metered totals, and for a dedicated shard its one org's name; no content."
     ),
     "loom.content_warehouses": (
         "a content warehouse's writer and search service endpoints, its search "
@@ -5658,9 +5662,14 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.permission_feeds": (
         "a mirrored source's permission feed: its namespace and source id, the cursor its "
-        "upstream resumes from, and the times of its last permissions listing, of how far "
-        "it is drained and of a gap; no content. A namespace erasure deletes the rows of "
-        "the content namespaces it drops (`content_shards.drop`)."
+        "upstream resumes from, the times of its last permissions listing, of how far it is "
+        "drained and of a gap, and the page size of its next drain; no content. A namespace "
+        "erasure deletes the rows of the content namespaces it drops (`content_shards.drop`)."
+    ),
+    "loom.content_moves": (
+        "a content namespace's moves between shards: each a move id, the namespace's name and "
+        "id, its source and target shards, its last finished step, its insert-time "
+        "watermarks, and when it started, flipped and ended; no content."
     ),
     "loom.pg_migrations": "the migration ledger; no tenant data.",
     "loom.idempotency_fences": (
@@ -5961,6 +5970,7 @@ PG_ORG_COPIES: dict[str, str] = {
     "loom.person_aliases": "loom.person_aliases",
     "loom.namespace_calibration_result": "loom.namespace_calibration",
     "loom.org_model_calls": "loom.org_model_calls",
+    "loom.org_embedding_endpoints": "loom.org_embedding_endpoints",
     "loom.namespace_types": "loom.namespace_types",
     "loom.org_retention": "loom.org_retention",
     "loom.sql_access": "loom.sql_access",

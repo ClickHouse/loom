@@ -26,6 +26,7 @@ from tests.integration._audience_world import (
     USER_ID,
     World,
     audience_world,
+    fresh_audience_world,
     person_token,
     without_request_id,
 )
@@ -176,12 +177,16 @@ def _parked_page(world: World, namespace: str, **extra: Any) -> tuple[dict[str, 
 
 
 def test_a_memory_search_page_parked_for_the_caller_serves_an_audience_nothing_it_may_not_read(
-    world: World,
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
 ) -> None:
     """A `memory.search` cut with no audience parks the hits it left out, and the caller
     reads them on its page (the positive control). Read for `group:g`, a page of S answers
     as a page in a namespace that does not exist, and a page of one user's rows of K serves
     none of them."""
+    # The extra rows match the assistant's question. Its count needs S's original pair.
+    world = fresh_audience_world(control_plane_url, mint_test_token, ch_client)
     group = _group(world)
     page, word = _parked_page(world, world.s)
     held = world.post("memory.search", page, audience=group)

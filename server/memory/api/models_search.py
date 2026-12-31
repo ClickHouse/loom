@@ -950,11 +950,9 @@ class _MemorySearchHit(
     # True when this row's `similarity` sits below the abstain
     # threshold the response's gate used (the `below_threshold` code's
     # threshold, namespace-calibrated). Off the wire when not set. The
-    # response-level `abstain` reads the rank-1 row only; this flag reads
-    # every row, so a caller can drop the tail of a k=30 window that the
-    # gate did not see. Never set on a tier row (anchor_first / recent_first),
-    # a derived / computed evidence row, or a record-plane row whose
-    # `distance` is not a cosine.
+    # response gate selects one score. This flag checks each cosine
+    # independently and skips tier, derived, computed and record-plane
+    # rows whose distance is a synthetic score.
     below_threshold: bool | None = None
     # True on a governed definition the term leg served first because the query names its
     # term or an alias (an admin promoted it and its source still holds the promoted
@@ -1193,8 +1191,10 @@ class _MemorySearchHit(
     # (source="summary") the memory keys it compressed, for a current-state observation
     # (source="observation") the key of the memory row it repeats, as stored, and for a
     # derived aggregate (source="derived") the keys of the memories whose derived facts
-    # its excerpt lists or reads a sum's unit from. Empty for every other row. A cached
-    # model response of memory.ask lists the hit under them (`ask.synthesis._quoted_keys`).
+    # its excerpt lists or reads a sum's unit from. Empty for every other served row. The
+    # note of memory.ask on the pool's memories whose code moved, a hit no response
+    # serves, carries the keys of the memories its lines name. A cached model response of
+    # memory.ask lists the hit under them (`ask.synthesis._quoted_keys`).
     derived_from: list[str] = Field(default_factory=list)
     # Score breakdown of the ranking signals and, after a reranker, its moves (rerank_*).
     score_components: dict[str, float] = Field(default_factory=dict)

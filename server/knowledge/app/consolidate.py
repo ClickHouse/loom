@@ -516,11 +516,15 @@ async def _name(
     collection's admin, which the caller is, less those a read leaves out, as
     knowledge.source.inspect names none: a source withheld past its deletion bound
     (`copy_freshness.served`) and a row the caller's label condition hides
-    (`documents.label_hidden`). `only_here` still counts them."""
+    (`documents.label_hidden`). `only_here` still counts them. The withhold's tags read
+    takes every row at an address whatever label columns it carries, so the request holds
+    its store figures back by the target's scope and the org before it
+    (`documents.judged_scope`)."""
     if src.access not in MIRROR_ACCESS:
         stored = [a + copies.suffix for a in only_here[: CONSOLIDATE_NAMED_MAX * 2]]
+        scope = await documents.judged_scope(org, copies.namespace)
         served = await copy_freshness.served(org, copies.namespace, stored)
-        hidden = await documents.label_hidden(org, copies.namespace, served)
+        hidden = await documents.label_hidden(org, copies.namespace, served, scope=scope)
         named = [uri.removesuffix(copies.suffix) for uri in served if uri not in hidden]
     else:
         asked = [

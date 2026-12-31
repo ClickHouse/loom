@@ -358,8 +358,13 @@ restore names that volume.
 With `--apply` it:
 
 1. refuses a server without the named collection or backup disk `backup_destination`
-   names, and a database that already holds a table; a server without the database passes,
-   and the migrate creates it;
+   names, a database that already holds a table, and a server where a materialized view of
+   another database names a table of this one, such as a view left in the renamed copy: the
+   refusal lists the `DROP TABLE` of each. A view that uses the database's name as an alias
+   of its own, where `IN (loom.x)` may be a column or a table, is listed to be checked, with
+   no drop. The views of the database
+   `LOOM_CH_TELEMETRY_DATABASE` names are the deployment's own and stay. A server without
+   the database passes, and the migrate creates it;
 2. runs `loom migrate --target <head>`;
 3. refuses while a worker reported a recent pass or `loom.instances` holds a live
    heartbeat;
@@ -1199,7 +1204,7 @@ returns the holds of every org to the backup's time: a hold placed since is abse
 released since is active, and a change of targets since is undone. After the restore, and
 before any worker or deleting request runs, start the server with its workers off
 (`LOOM_BACKGROUND_WORKERS=off`), on an address no client is configured for, and list the
-holds of each org, as its org admin or a platform admin.
+holds of each org, as its org admin on its own token (`authz.org_reach`).
 `SELECT DISTINCT org, namespace FROM loom.legal_holds` on the restored ClickHouse names
 each org and namespace that holds one.
 `loom holds list --server <address> --org <org> --namespace <ns> --all-namespaces --include-released`
@@ -2080,7 +2085,14 @@ The run lists for the operator (`re-issue`):
   ledger too), a document deletion or move (which take its datasets), a held value's or an
   opted-out person's purge, a source removal or retirement and the rest. Each retires what
   was derived from the removed rows through its own path, and this build has no replay of
-  it;
+  it. A blacklist sweep is listed too, one that matched nothing included, since a sweep
+  records whatever it matched. Make it again with `blacklist.add` of the same pattern with
+  `sweep`, or with `blacklist.sweep` where `blacklist.list` still shows the pattern, since
+  the restored blacklist need not hold it, and call `blacklist.sweep` again while the
+  answer reads `swept_truncated` or `truncated`. Either removes the matching rows the
+  restore brought back. Without the Postgres authority it matches ClickHouse's rows. Under
+  the Postgres authority after a Postgres restore it matches the authority's heads, which
+  ClickHouse still holds deleted, and tombstones them, so `memory.get` stops serving them;
 - every erasure, a session erasure apart, of an org with a legal hold that the run did not
   make again: each one that completed after the hold, by its receipt or by the erasure
   ledger under the Postgres authority, and each one with no completion, which may have

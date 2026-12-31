@@ -342,7 +342,7 @@ def test_bulk_commit_failing_after_a_head_moved_drops_each_entry_once(
     before = len(store.own_retirements)
     with pytest.raises(RuntimeError):
         _bulk([_entry(URI, "new", 1), _entry("b", "b text")])
-    assert [uri for uri, _ in store.own_retirements[before:]] == [URI, "b"]
+    assert [uri for _, uri, _ in store.own_retirements[before:]] == [URI, "b"]
     assert "new" not in store.live_text(URI) and store.live_text("b") == set()
 
 
@@ -431,7 +431,7 @@ def test_bulk_delete_postgres_head_moved(
     if leftovers:
         _guarded("b text", 0, uri="b")
         _delete("b")
-        store.retired = {pair for pair in store.retired if pair[0] != "b"}
+        store.retired = {key for key in store.retired if key[1] != "b"}
     _postgres_at_the_row(store, monkeypatch)
     recorded = _recorded(monkeypatch)
     body = KnowledgeBulkDeleteInput(org="o", namespace="n", source_uris=[URI, "b"])
@@ -507,7 +507,7 @@ def test_under_a_clickhouse_outbox_a_delete_an_unfinished_erasure_holds_records_
     if leftovers:
         _guarded("b text", 0, uri="b")
         _delete("b")
-        store.retired = {pair for pair in store.retired if pair[0] != "b"}
+        store.retired = {key for key in store.retired if key[1] != "b"}
     monkeypatch.setattr(settings, "document_object_store", "s3")  # a journal store
     recorded: list[str] = []
 
@@ -526,7 +526,7 @@ def test_under_a_clickhouse_outbox_a_delete_an_unfinished_erasure_holds_records_
             _delete()
     held = store.documents[URI]
     assert (held.superseded_at, held.revision, held.content) == (None, 1, "first text")
-    assert recorded == [] and not any(u == "b" for u, _ in store.retired)
+    assert recorded == [] and not any(u == "b" for _, u, _ in store.retired)
     assert [(r["org"], r["target"], r["sessions"]) for r in ledger.reads] == [("o", "n", False)]
 
 
@@ -695,7 +695,7 @@ def test_a_redelete_written_again_meanwhile_names_no_head_the_caller_does_not_re
     answers the head read now. Fails when that head carries a removal the caller does not
     hold and the answer names its revision, where a head the caller reads is named."""
     _delete()
-    store.retired = {pair for pair in store.retired if pair[0] != URI}  # its chunks stayed
+    store.retired = {key for key in store.retired if key[1] != URI}  # its chunks stayed
     _caller_lacks_the_removal(monkeypatch)
 
     async def written_again(org: str, namespace: str, uri: str, **_: Any) -> None:

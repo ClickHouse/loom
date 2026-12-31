@@ -84,6 +84,12 @@ MAIL_CARD_FIELDS: Final = (
     *rules.SENDER_FIELDS,
 )
 FIELDS: Final = ("shape", *MAIL_CARD_FIELDS)
+# The message of a mail change narrowed to an audience that is refused for mailboxes its
+# call did not send: it names no mailbox and no rule.
+UNSENT_REFUSED: Final = (
+    "The mail source's mailboxes are not all admitted, and this call names none of the "
+    "refused ones. Nothing was written."
+)
 
 
 async def require_fleet(sent: Mapping[str, Any] | None = None) -> None:
@@ -116,7 +122,11 @@ async def _require_at(migration: int) -> None:
 async def facts_for(org: str, addresses: Collection[str]) -> Facts:
     """What the person stores of `org` hold of every form of `addresses`: each store read
     once over the whole form set, side by side. A store that cannot be read answers
-    `UNREADABLE`, which refuses every mailbox."""
+    `UNREADABLE`, which refuses every mailbox. The reads are private work inside a request
+    (`ch.uncounted_in_request`): every store holds other people's addresses, and under
+    ClickHouse-only the accounts and the aliases at an address are read from every one
+    of the org (`alias_rows`), the provisioning store's users from every part that may
+    hold one, so the request that decides counts none of them."""
     from server.knowledge.app import org_identity  # it imports sources, which imports this module
 
     forms = sorted(rules.forms_of(addresses))
@@ -125,18 +135,19 @@ async def facts_for(org: str, addresses: Collection[str]) -> Facts:
     by_hash = {address_hash(org, f): f for f in forms}
     cell = {address_hash(scim.CELL, f): f for f in forms}
     try:
-        async with asyncio.TaskGroup() as group:
-            provisioned = group.create_task(scim.addresses_held(org, forms))
-            accounts = group.create_task(alias_rows.held_by_accounts(org, forms))
-            released = group.create_task(alias_rows.released_by_accounts(org, forms))
-            aliases = group.create_task(alias_rows.addresses_named(org, forms))
-            directory = group.create_task(org_identity.known_address(org, sorted(by_hash)))
-            history = group.create_task(
-                person_addresses.held(
-                    [*((org, h) for h in by_hash), *((scim.CELL, h) for h in cell)]
+        with ch.uncounted_in_request():
+            async with asyncio.TaskGroup() as group:
+                provisioned = group.create_task(scim.addresses_held(org, forms))
+                accounts = group.create_task(alias_rows.held_by_accounts(org, forms))
+                released = group.create_task(alias_rows.released_by_accounts(org, forms))
+                aliases = group.create_task(alias_rows.addresses_named(org, forms))
+                directory = group.create_task(org_identity.known_address(org, sorted(by_hash)))
+                history = group.create_task(
+                    person_addresses.held(
+                        [*((org, h) for h in by_hash), *((scim.CELL, h) for h in cell)]
+                    )
                 )
-            )
-            kept_out = group.create_task(speaker_entries.emails_held(org, sorted(by_hash)))
+                kept_out = group.create_task(speaker_entries.emails_held(org, sorted(by_hash)))
     except ExceptionGroup as e:  # every failed read, whatever it raised: none admits a mailbox
         failed = sorted({type(x).__name__ for x in e.exceptions})
         log.warning("mail guard facts unavailable: %s", ", ".join(failed))
@@ -260,13 +271,30 @@ def shown(
     return out
 
 
-def require_none_refused(config: MailConfig, verdicts: Mapping[str, Verdict]) -> None:
+def sent_addresses(sent: Mapping[str, Any]) -> frozenset[str]:
+    """The mailbox addresses a call's mail fields name, as the guard keys them: those of
+    `mailboxes` and of each entry of `mailbox_attestations`, a withdrawal included."""
+    named = [*(sent.get("mailboxes") or ())]
+    named += [a.address for a in sent.get("mailbox_attestations") or ()]
+    return frozenset(a.strip().lower() for a in named)
+
+
+def require_none_refused(
+    config: MailConfig, verdicts: Mapping[str, Verdict], *, sent: frozenset[str] | None = None
+) -> None:
     """422 VALIDATION_FAILED when the guard refuses any mailbox: `reason` the first refused
     mailbox's, the message its text, and `mailboxes` each refused one's address, rule and
-    text, never whose address matched. A pending mailbox is accepted."""
+    text, never whose address matched. A pending mailbox is accepted. Given the addresses a
+    call sent (`sent`, of a change narrowed to an audience), it names the refused mailboxes
+    among them, with the `reason` and the message of the first of them, and with none of
+    them refused answers `reason` `mailboxes` and a message that names no mailbox."""
     refused = [(a, verdicts[a]) for a in config.mailboxes if verdicts[a].state == "refused"]
     if not refused:
         return
+    if sent is not None:
+        refused = [(a, v) for a, v in refused if a in sent]
+        if not refused:
+            raise ValidationError(UNSENT_REFUSED, reason="mailboxes")
     first, verdict = refused[0]
     raise ValidationError(
         rules.refusal_text(verdict, first),

@@ -42,6 +42,28 @@ def test_kind_metrics_are_per_kind_ratios_over_the_scored_rows() -> None:
     assert by_kind["paraphrase"]["mrr"] == pytest.approx(1 / 12)
 
 
+def test_a_rate_limited_query_keeps_the_answer_and_trace_of_its_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr("bench._http.time.sleep", waits.append)
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if len(sent) == 1:
+            return httpx.Response(429, headers={"Retry-After": "2", "X-Trace-Id": "limited"})
+        return httpx.Response(200, json={"results": []}, headers={"X-Trace-Id": "served"})
+
+    with httpx.Client(transport=httpx.MockTransport(answer)) as client:
+        result = rr.search(client, "https://example.test", "viewer", {"query": "when"})
+    assert result == ({"results": []}, "served")
+    assert waits == [2.0]
+    assert [r.url.path for r in sent] == ["/v1/memory.search"] * 2
+    assert all(r.headers["Authorization"] == "Bearer viewer" for r in sent)
+    assert all(json.loads(r.content) == {"query": "when"} for r in sent)
+
+
 def test_memory_search_ranks_its_hits_in_order() -> None:
     memory = {"results": [{"memory_key": "a"}, {"memory_key": "g"}, {"memory_key": "g2"}]}
     row = rr.score_one(memory, ["g"])

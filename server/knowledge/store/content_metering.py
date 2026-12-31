@@ -1,10 +1,11 @@
 """A content shard's `metering` rows (docs/architecture/content-shards.md#metering): one
 builder for each writer of them (the content writer, the embedding drain, a change of
 model, the recall check, the recount and the metering worker), the metering worker's reads
-of part sizes and of the search service's query log, its hour markers and inserts, and the
-writer's quota read of an org's usage. A usage row counts what happened in its hour, or in
-its minute for the queue rows the drain settled, which a backlog read sums from a given
-minute; a running count, such as a namespace's chunks without a vector or its live
+of part sizes, of the search service's query log and of the shard's written bytes and
+search CPU, its hour markers and inserts, the writer's quota read of an org's usage, and the
+operator status's read of each org's chunks. A usage row counts what happened in its hour,
+or in its minute for the queue rows the drain settled, which a backlog read sums from a
+given minute; a running count, such as a namespace's chunks without a vector or its live
 documents, keeps every delta under one fixed hour, so the shard sums it into one row a
 namespace and a read of it is a read by key, however long it has counted. ClickHouse-only
 and Lite have no content shard.
@@ -22,8 +23,10 @@ from typing import Any, Final, NamedTuple
 from server.core import ch, ch_names
 from server.core.replicas import CPU_SQL, on_every_replica
 from server.knowledge.domain.content_metering import (
+    CHUNKS,
     DOCUMENTS,
     MARKER_PREFIX,
+    SEARCH_CPU,
     STORED_BYTES,
     WRITTEN_BYTES,
     marker,
@@ -160,6 +163,29 @@ _USAGE = (
 )
 
 
+# What the shard's namespaces wrote in the hour `written_hour`, and the search CPU of the
+# newest hour the worker metered: with its stored bytes, the shard's totals placement reads
+# (`content_directory.record_load`). Each measure is read at its one hour.
+_SHARD_USAGE = (
+    "/* content:metering_shard_usage */ WITH (SELECT max(hour) FROM metering "
+    "WHERE org_id = 0 AND ns_id = 0 AND metric = {cpu_marker:String}) AS cpu_hour "
+    "SELECT toInt64(sumIf(value, metric = {written:String})) AS written_bytes, "
+    "toInt64(sumIf(value, metric = {cpu:String})) AS search_cpu_us FROM metering "
+    "WHERE org_id != 0 AND ((metric = {written:String} "
+    "AND hour = {written_hour:DateTime('UTC')}) OR (metric = {cpu:String} AND hour = cpu_hour))"
+)
+
+# Each org's chunks on the shard at the newest hour the worker metered stored bytes, with
+# its name.
+_NAMESPACE_CHUNKS = (
+    "/* content:metering_namespace_chunks */ WITH (SELECT max(hour) FROM metering "
+    "WHERE org_id = 0 AND ns_id = 0 AND metric = {stored_marker:String}) AS stored_hour "
+    "SELECT any(org) AS org, any(namespace) AS namespace, toInt64(sum(value)) AS chunks "
+    "FROM metering WHERE org_id != 0 AND metric = {chunks:String} AND hour = stored_hour "
+    "GROUP BY org_id, ns_id"
+)
+
+
 @dataclass(frozen=True)
 class TableShare:
     """A namespace's rows in one table and its share of the table's bytes on disk."""
@@ -233,6 +259,32 @@ async def insert(c: ch.ContentShardClient, rows: Sequence[dict[str, Any]], token
     together or not at all, and a retry within the table's deduplication window adds
     nothing."""
     await c.insert("metering", list(rows), settings={"insert_deduplication_token": token})
+
+
+async def shard_usage(c: ch.ContentShardClient, written_hour: datetime) -> tuple[int, int]:
+    """The text bytes the shard's namespaces wrote in `written_hour`, and the search CPU,
+    in microseconds, of the newest hour metered."""
+    [found] = await c.query_all(
+        _SHARD_USAGE,
+        {
+            "cpu_marker": marker(SEARCH_CPU),
+            "written": WRITTEN_BYTES,
+            "cpu": SEARCH_CPU,
+            "written_hour": hour_of(written_hour).replace(tzinfo=None),
+        },
+    )
+    return int(found["written_bytes"]), int(found["search_cpu_us"])
+
+
+async def namespace_chunks(c: ch.ContentShardClient) -> dict[tuple[str, str], int]:
+    """Each namespace's chunks on the shard at the newest hour of stored bytes, by (org,
+    namespace)."""
+    params = {"stored_marker": marker(STORED_BYTES), "chunks": CHUNKS}
+    found: dict[tuple[str, str], int] = {}
+    for r in await c.query_all(_NAMESPACE_CHUNKS, params):
+        key = (str(r["org"]), str(r["namespace"]))
+        found[key] = found.get(key, 0) + int(r["chunks"])
+    return found
 
 
 async def usage(

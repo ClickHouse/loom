@@ -14790,22 +14790,24 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         assert table not in crossed.text and "part_budget" not in crossed.text, op
 
     # A ready index lists each ClickHouse replica. A host name is deployment data: a
-    # platform admin who also administers the namespace is told it, the namespace's viewer
-    # and admin each replica's place. The platform role alone reads no namespace.
+    # platform admin reads it, the namespace's viewer and admin each replica's place.
     mine = _post(control_plane_url, owner, status, at).json()
     (docs,) = [c for c in mine["classes"] if c["vector_class"] == "documents"]
     ready = {"reset": 0, "model": docs["embedding_model"], "width": docs["embedding_dim"]}
     as_ready = whole_scope(written(vi.READY, ready).json())
     listed = as_ready["replicas"]
-    alone = mint_test_token(
+    operator = mint_test_token(
         roles=["platform_admin"], org=f"{org}-ops", namespaces=["ops-home"], subject="leak-ops"
     )
-    kept_out = _post(control_plane_url, alone, status, at)
-    assert kept_out.status_code == 403 and "classes" not in kept_out.text, kept_out.text[:300]
-    operator = mint_test_token(
-        roles=["platform_admin", "admin"], org=org, namespaces=[ns], subject="leak-ops"
+    refused = _post(control_plane_url, operator, status, at)
+    assert refused.status_code == 403, refused.text[:300]
+    assert "classes" not in refused.text
+    assert table not in refused.text and "part_budget" not in refused.text
+    # Deployment details require the platform role and a grant on this namespace.
+    admitted = mint_test_token(
+        roles=["platform_admin", "viewer"], org=org, namespaces=[ns], subject="leak-ops"
     )
-    hosts = _post(control_plane_url, operator, status, at)
+    hosts = _post(control_plane_url, admitted, status, at)
     assert hosts.status_code == 200, hosts.text[:300]
     names = [r["replica"] for r in whole_scope(hosts.json())["replicas"]]
     places = [str(n) for n in range(1, len(names) + 1)]
@@ -14814,9 +14816,14 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     seen = _post(control_plane_url, reader, status, at)
     assert seen.status_code == 200, seen.text[:300]
     assert [r["replica"] for r in whole_scope(seen.json())["replicas"]] == places
-    # The table's part figures are deployment data too: the same caller reads them, the
-    # namespace's own admin and viewer the table alone.
-    by_host = whole_scope(hosts.json())
+    # The part figures also require admin on the namespace.
+    assert whole_scope(hosts.json())["part_budget"] is None
+    manager = mint_test_token(
+        roles=["platform_admin", "admin"], org=org, namespaces=[ns], subject="leak-ops"
+    )
+    managed = _post(control_plane_url, manager, status, at)
+    assert managed.status_code == 200, managed.text[:300]
+    by_host = whole_scope(managed.json())
     figures = by_host["part_budget"]
     assert figures is not None and figures["table"] == by_host["table"] == table
     assert figures["budget"] > 0, figures
