@@ -8026,6 +8026,11 @@
           "type": "integer",
           "description": "Existing memories (fact rows only) an extraction in the compact-prompt tier (`memory_extract_compact_prompt_max_chars`) sees for update detection (sized on an extraction eval); 0 lets it see the caller's full limit. A longer transcript sees none: shown the namespace's facts, the extractor links later details to them instead of writing them."
         },
+        "memory_extract_model": {
+          "default": "",
+          "type": "string",
+          "description": "Model for extracting facts from messages. \"\" uses llm_model."
+        },
         "memory_extract_observation_date_default": {
           "default": "request_time",
           "enum": [
@@ -8323,7 +8328,7 @@
         "memory_search_abstain_top_sim_scope": {
           "default": "first",
           "type": "string",
-          "description": "Which cosine the abstain gate reads: \"first\" = the fused rank-1 row, \"window\" = the best cosine among returned rows."
+          "description": "The abstain gate reads the first cosine in fused order (\"first\") or the highest cosine (\"window\"). With no cosine, both use the first row's score."
         },
         "memory_search_asserted_boost_scale": {
           "default": 0.03,

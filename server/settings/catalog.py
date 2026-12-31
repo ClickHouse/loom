@@ -7258,8 +7258,8 @@ class MemorySearchSettings(BaseModel):
     # Smallest window share verbatim chunks keep when the pool has them.
     # 0.0 = off.
     memory_search_chunk_min_share: Annotated[float, LIVE] = 0.0
-    # Which cosine the abstain gate reads: "first" = the fused rank-1 row,
-    # "window" = the best cosine among returned rows.
+    # The abstain gate reads the first cosine in fused order ("first") or the highest
+    # cosine ("window"). With no cosine, both use the first row's score.
     memory_search_abstain_top_sim_scope: Annotated[str, LIVE] = "first"
     # Vector rows a namespace holds past which a bm25_hybrid search that reads it whole
     # takes its fact rows codes first, where that table's fact reads are codes first; 0 = off.
@@ -7512,6 +7512,8 @@ class ModelSettings(BaseModel):
     # reason is in memory_ask_synth_mid_routes go mid; an empty, uncited or hedging
     # mid answer escalates to strong once.
     memory_ask_mid_model: str = ""
+    # Model for extracting facts from messages. "" uses llm_model.
+    memory_extract_model: str = ""
     # The durability check on a coding capture: one batched call per capture per
     # listed model (CSV) judges each fact durable or not, folds same-claim
     # paraphrases and replaced states, and names the facts a stored memory already

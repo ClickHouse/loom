@@ -2257,7 +2257,7 @@ memory.search: legs, fusion, ranking and gates.
 | `LOOM_MEMORY_RRF_CODE_SHAPE_HI` | `float` | `0.3` | live | Shape at/above which w_lex == memory_rrf_lexical_weight_floor (code). |
 | `LOOM_MEMORY_RRF_LEXICAL_WEIGHT_FLOOR` | `float` | `0.1` | live | Least weight the RRF adaptive lexical weight gives the lexical leg on a code-shaped query, so it is never fully zeroed. |
 | `LOOM_MEMORY_SEARCH_CHUNK_MIN_SHARE` | `float` | `0.0` | live | Smallest window share verbatim chunks keep when the pool has them. 0.0 = off. |
-| `LOOM_MEMORY_SEARCH_ABSTAIN_TOP_SIM_SCOPE` | `str` | `'first'` | live | Which cosine the abstain gate reads: "first" = the fused rank-1 row, "window" = the best cosine among returned rows. |
+| `LOOM_MEMORY_SEARCH_ABSTAIN_TOP_SIM_SCOPE` | `str` | `'first'` | live | The abstain gate reads the first cosine in fused order ("first") or the highest cosine ("window"). With no cosine, both use the first row's score. |
 | `LOOM_MEMORY_SEARCH_BM25_CODES_MIN_ROWS` | `int` | `1000000` | live | Vector rows a namespace holds past which a bm25_hybrid search that reads it whole takes its fact rows codes first, where that table's fact reads are codes first; 0 = off. |
 | `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` | `int` | `0` | live | `max_threads` of the main fact statement and, under the Postgres authority, of every statement under a scan slot. 0 = no pin (threads follow the marks); unpinned costs more CPU and peak memory per statement. |
 
@@ -2323,6 +2323,7 @@ Models: which model does each job.
 | `LOOM_MEMORY_ASK_SYNTH_MODEL` | `str` | `''` |  | memory.ask synthesis (the strong tier when the cascade is on). |
 | `LOOM_MEMORY_ASK_SYNTH_MODEL_CHEAP` | `str` | `''` |  | memory.ask cheap tier. "" = off: every ask uses memory_ask_synth_model. When set, server/memory/domain/synth_policy.py routes easy asks cheap and hard ones strong; an empty, uncited or hedging cheap answer escalates to strong once. route_tier / route_reason / synth_model on the output record the choice. |
 | `LOOM_MEMORY_ASK_MID_MODEL` | `str` | `''` |  | memory.ask mid tier. "" = none. With a model set, strong-routed asks whose reason is in memory_ask_synth_mid_routes go mid; an empty, uncited or hedging mid answer escalates to strong once. |
+| `LOOM_MEMORY_EXTRACT_MODEL` | `str` | `''` |  | Model for extracting facts from messages. "" uses llm_model. |
 | `LOOM_MEMORY_EXTRACT_VERIFY_MODELS` | `str` | `'claude-opus-5-5'` |  | The durability check on a coding capture: one batched call per capture per listed model (CSV) judges each fact durable or not, folds same-claim paraphrases and replaced states, and names the facts a stored memory already states. A fact is dropped as non-durable only when every model says drop; folds and stored restatements come from the first. Fails open. "" turns it off. |
 | `LOOM_CONFLICT_RESOLVER_MODEL` | `str` | `'gpt-6.1-sol'` |  | The conflict resolver's judge (memory_conflict_resolver_enabled). Its confidence thresholds were set on this model; a cheaper one is only safe for clears. |
 | `LOOM_MEMORY_LINK_SUGGESTIONS_MODEL` | `str` | `'gpt-6.1-sol'` |  | Chat model of the link and kind suggestion pass over coding captures. Its recorded precision was measured on this model at a pinned reasoning effort; "" = `llm_model`. Without this model's provider key the pass is off. |

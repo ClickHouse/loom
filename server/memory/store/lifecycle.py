@@ -17,7 +17,7 @@ import asyncio
 import functools
 import logging
 import math
-from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping, Sequence
 from concurrent.futures import Executor
 from contextlib import suppress
 from contextvars import copy_context
@@ -361,14 +361,16 @@ async def write_versions_by_ids(
             if on_unconfirmed is not None
             else [r for r in rows if heads.get(_key_in_org(r), -1) <= int(r["version"])]
         )
+    revived = {str(s.memory_id) for s in sources if s.status != "active"}
     await _mirror_statuses(
-        rows, ch=ch, judged=judged, strict=strict, sequential=strong, carry=carry
+        rows, revived, ch=ch, judged=judged, strict=strict, sequential=strong, carry=carry
     )
     return len(confirmed)
 
 
 async def _mirror_statuses(
     rows: list[dict[str, Any]],
+    revived: Collection[str],
     *,
     ch: Any,
     judged: bool,
@@ -378,11 +380,15 @@ async def _mirror_statuses(
 ) -> None:
     """A status change on loom.memory mirrored onto the row memory.search reads: the pool
     filters and penalises on memory_embeddings.status, so without it search would keep
-    admitting superseded and unpenalised conflicted rows. With `carry`, every row is
-    mirrored with those columns too, since a search reads them from the vector row."""
-    mirrored = (
-        rows if carry else [r for r in rows if r.get("status") and r.get("status") != "active"]
-    )
+    admitting superseded and unpenalised conflicted rows, and keep leaving out a row made
+    active again (`revived`: the ids whose replaced version was not). With `carry`, every row
+    is mirrored with those columns too, since a search reads them from the vector row."""
+    mirrored = [
+        r
+        for r in rows
+        if carry
+        or (r.get("status") and (r["status"] != "active" or str(r.get("memory_id")) in revived))
+    ]
     if mirrored:
         await mirror_status_to_embeddings(
             mirrored, ch=ch, judged=judged, strict=strict, sequential=sequential, carry=carry
@@ -1134,7 +1140,6 @@ async def reopen_by_id(
     ch = ch or _default_client()
     if pg.enabled():
         return await _reopen_heads(org, namespace, memory_id, ch=ch)
-    written: list[dict[str, Any]] = []
     n = await write_versions_by_ids(
         org,
         [memory_id],
@@ -1146,11 +1151,9 @@ async def reopen_by_id(
         strict=True,
         exact=True,
         whole=True,
-        on_written=written.extend,
+        # With a listener the count is of the rows confirmed at the head.
+        on_written=lambda _: None,
     )
-    if written:
-        # write_versions_by_ids mirrors only a status other than active.
-        await mirror_status_to_embeddings(written, ch=ch, strict=True, sequential=True)
     return n > 0
 
 

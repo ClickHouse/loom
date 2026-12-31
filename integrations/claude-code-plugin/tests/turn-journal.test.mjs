@@ -33,6 +33,16 @@ test("journalRow: trims, bounds, folds unknown roles onto user, drops empties", 
   assert.equal(journalRow("user", "a".repeat(JOURNAL_MAX_CHARS + 50), "t").content.length, JOURNAL_MAX_CHARS);
 });
 
+test("a journal turn keeps the words after a large inline image", () => {
+  const text = `look data:image/png;base64,${"A".repeat(40000)} after YQ==`;
+  assert.equal(journalRow("user", text).content, "look data:image/png;base64,[elided] after YQ==");
+});
+
+test("inline data cannot hide an off-record switch from the journal reader", () => {
+  const text = "loom: off-record\nprivate data:text/plain;base64,4111111111111111";
+  assert.ok(journalRow("user", text).content.startsWith("loom: off-record\n"));
+});
+
 test("a row written while the token is not printable ASCII holds no literal of it", () => {
   const odd = "sk-made\tup-key-0001";
   withEnv({ LOOM_API_KEY: odd }, () => {

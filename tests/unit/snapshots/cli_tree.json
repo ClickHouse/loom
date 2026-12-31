@@ -91034,7 +91034,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "JWT to embed in the client config. Defaults to LOOM_API_KEY, then ~/.loom/token. Use `loom mint-token` to generate one.",
+       "help": "JWT to embed in the client config. Defaults to LOOM_API_KEY, then ~/.loom/token. Use `loom mint-token` to generate one. Not needed for a server on this machine that runs without sign-in.",
        "metavar": null
       },
       {
@@ -93379,7 +93379,7 @@
     },
     {
      "dest": "integrity-repair",
-     "help": "Read the row-level integrity gauges (dim-0 rows holding a vector, tombstoned_at/status drift, active rows past valid_to) and, with --apply, re-emit the dim-0 rows with their true dimension so search can return them again. Drift and valid_to are listed, not repaired.",
+     "help": "Read the row-level integrity gauges (dim-0 rows holding a vector, tombstoned_at/status drift, active rows past valid_to) and, with --apply, re-emit the dim-0 rows with their true dimension so search can return them again. Drift, valid_to and the links that end at a deleted or expired memory are listed, not repaired.",
      "metavar": "integrity-repair"
     },
     {
