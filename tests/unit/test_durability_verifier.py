@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+from collections.abc import Callable
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -827,6 +828,9 @@ async def test_an_append_only_or_unread_policy_keeps_every_restatement(
     assert "<<memory" not in client.calls[0]
 
 
+_Vectors = list[list[float]]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("dim", "malformed"),
@@ -838,7 +842,7 @@ async def test_an_append_only_or_unread_policy_keeps_every_restatement(
     ids=["width", "nan", "longer"],
 )
 async def test_a_malformed_embedding_keeps_every_fact_and_reads_nothing(
-    monkeypatch: pytest.MonkeyPatch, dim: int, malformed: Any
+    monkeypatch: pytest.MonkeyPatch, dim: int, malformed: Callable[[_Vectors], _Vectors]
 ) -> None:
     """The capture's own write refuses such an answer at its embed. Fails when the check
     reads the stored rows with it anyway: the row it finds is shown, and fact 0 is dropped

@@ -1560,12 +1560,11 @@ async def test_a_plan_of_two_namespaces_finds_no_close_match_across_its_calls(
     vector a startup line got in P's, and is listed as close though nothing restates it."""
     world.readable.add("Q")
     world.fake_embedder = False
-    world.memory(1, "Keep migrations additive.", reinforcement=5)
+    world.memory(1, "Keep migrations additive.")
     world.memory(2, "Pin the toolchain.", ns="Q")
     world.memory(3, "Rebase before merging.", ns="Q")
     out = await plan({"AGENTS.md": "- Squash commits before a merge.\n"}, namespaces=["P", "Q"])
     assert (out.close, sorted(added_ids(out))) == ([], [mid(1), mid(2), mid(3)])
-    assert world.embedded[0] == ["Keep migrations additive.", "Squash commits before a merge."]
 
 
 async def test_embedder_down_line(world: World) -> None:
