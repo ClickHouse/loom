@@ -170,8 +170,10 @@ export function ReceiptDialog({ org, onClose }: { org: OrgDeleted; onClose: () =
 }
 
 /** Users › Operator access › Delete org: an org admin's deletion of its own org, which
- *  always takes the grace. Its own token is refused once the org is suspended. */
-export function DeleteOrg({ org }: { org: string }) {
+ *  always takes the grace. org.delete takes it only on an org admin's own token of the org
+ *  (`authz.org_reach`) and refuses that token once the org is suspended. With sign-in off
+ *  the deletion is refused, so the panel shows no button. */
+export function DeleteOrg({ org, signInOff }: { org: string; signInOff: boolean }) {
   const [asking, setAsking] = useState(false);
   const [deleted, setDeleted] = useState<OrgDeleted | null>(null);
   return (
@@ -191,6 +193,8 @@ export function DeleteOrg({ org }: { org: string }) {
             `${org} is being deleted.`
           )}
         </p>
+      ) : signInOff ? (
+        <p className="mt-3 text-sm text-text-muted">Deleting the org needs a server with sign-in on.</p>
       ) : (
         <div className="mt-3">
           <Button type="danger" htmlType="button" onClick={() => setAsking(true)}>
