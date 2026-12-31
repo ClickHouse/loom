@@ -2527,22 +2527,28 @@ the caller may read, so the call would tombstone a key whose version then is one
 where a healthy read sets it back. A dry run answers by the rows the scope admits. A scope
 past a bound no read again clears hides such rows too, and refuses a dry run and an applied
 rollback alike, with the same 503 (`namespace_labels.LabelSetsPastBound`), whose message
-names the bound and what lifts it: the org holds more removal entries than
-`label_removals_max` (a platform admin raises `LOOM_LABEL_REMOVALS_MAX`), the shadow's sets
-that carry items are more than one request checks (`items_past_bound`), or, under the
-Postgres authority, the shadow is capped, its sets one read stopped at `SETS_READ_MAX` and
-its terms binding only the sets read; no setting raises the last two. The same rollback is
-refused again while the bound holds. Run by such a scope, a key whose head the scope hides,
-though the caller may read it, would be the pass's (below), which would set it back by its
-own history to its version then, even one the caller does not read, where a scope read
-whole has the call tombstone it as a key that goes out of the caller's reads. Once the
-caller's reads were whole again, `memory.history` would list that head ending with no
-delete, which tells the caller that a version it does not read existed, and the caller
-would have written a version from content it could not read. Each refusal is decided by
-the removal summary and its grants and the label sets, never by the rows, before the call
-waits for publication or reads a row, so it is the same whatever rows the scope hides. On
-ClickHouse a capped shadow's terms judge the sets past the read in a subquery of
-`label_sets`, so that scope hides no row the caller may read and the rollback runs.
+names the bound and what lifts it. The org may hold more removal entries than
+`label_removals_max`, which a platform admin raises (`LOOM_LABEL_REMOVALS_MAX`). The
+shadow's sets that carry items may be more than one request checks (`SHADOW_IDS_BOUND_MAX`),
+or hold more item rows than it loads (`LABEL_ITEM_ROWS_LOADED_MAX`), which makes the scope
+`items_past_bound`. Or the shadow may be capped, its sets loaded in part because one read
+stopped at `SETS_READ_MAX`. On either authority a capped shadow's term reads no set that
+carries items past the cut, since no one checked its items, and under the Postgres authority
+it binds only the sets read. No setting raises the last two. The same rollback is refused
+again while the bound holds. The short read's flags are read first, so an applied rollback
+whose scope is also past a bound answers the 503 a resend may pass, and its dry run meets
+the bound's refusal. Run by such a scope, a key whose head the scope hides, though the
+caller may read it, would be the pass's (below), which would set it back by its own history
+to its version then, even one the caller does not read, where a scope read whole has the
+call tombstone it as a key that goes out of the caller's reads. Once the caller's reads
+were whole again, `memory.history` would list that head ending with no delete, which tells
+the caller that a version it does not read existed, and the caller would have written a
+version from content it could not read. Each refusal is decided by the removal summary and
+its grants and the label sets, never by the rows, before the call waits for publication or
+reads a row, so it is the same whatever rows the scope hides. Nothing else narrows the
+scope: the op takes no `include_per_item` and has no census class, so it reads under the
+`admitted` mode with no collection limit, and its answer holds no content, so it reads for
+no audience.
 
 The keys whose head the caller does not read, those that come into its reads among them,
 of the shadow and of the namespace where a removal hides rows, the namespace's first, are

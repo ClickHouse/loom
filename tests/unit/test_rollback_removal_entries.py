@@ -152,20 +152,32 @@ _CLEARED_BY_A_READ = [
     pytest.param(_short(shadows_unread=True), id="shadows-unread"),
     pytest.param(_short(items_unchecked=True), id="items-unchecked"),
 ]
-# Past a bound no read again clears, each with what its refusal names: more removals than
-# one read takes (`label_removals_max`), which hides every removal entry, more sets that
-# carry items or item rows than one request checks (`items_past_bound`), a flag the
-# condition does not read, and, under the Postgres authority, which builds no subquery of
-# the sets, a shadow whose sets one read stopped in (`capped` with no `admit`).
+# Past a bound no read again clears, each with what its refusal names and the authority it
+# runs under: more removals than one read takes (`label_removals_max`), which hides every
+# removal entry; more sets that carry items, or item rows, than one request checks
+# (`items_past_bound`), a flag the condition does not read; and a shadow whose sets one read
+# loaded in part (`capped`), on ClickHouse, whose term reads no set that carries items past
+# the cut, and under the Postgres authority, whose term binds only the sets read (no
+# `admit`).
 _PAST_A_BOUND = [
     pytest.param(
         label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, summary_unread=True),
         "LOOM_LABEL_REMOVALS_MAX",
+        "clickhouse",
         id="removals-past-bound",
     ),
-    pytest.param(_short(items_past_bound=True), "carry items", id="items-past-bound"),
+    pytest.param(_short(items_past_bound=True), "carry items", "clickhouse", id="items-past-bound"),
     pytest.param(
-        replace(_HIDES, capped=frozenset({SHADOW})), "Postgres", id="sets-capped-under-postgres"
+        replace(_HIDES, capped=frozenset({SHADOW}), admit=label_scope.AdmitContext()),
+        "read in part",
+        "clickhouse",
+        id="sets-capped-on-clickhouse",
+    ),
+    pytest.param(
+        replace(_HIDES, capped=frozenset({SHADOW})),
+        "read in part",
+        "postgres",
+        id="sets-capped-under-postgres",
     ),
 ]
 
@@ -237,9 +249,13 @@ async def test_a_caller_who_reads_the_namespace_whole_answers_503_while_its_shad
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
-@pytest.mark.parametrize(("scope", "bound"), _PAST_A_BOUND)
+@pytest.mark.parametrize(("scope", "bound", "authority"), _PAST_A_BOUND)
 async def test_a_scope_past_a_bound_refuses_the_rollback_before_it_reads_a_row(
-    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, bound: str, dry_run: bool
+    monkeypatch: pytest.MonkeyPatch,
+    scope: label_scope.LabelScope,
+    bound: str,
+    authority: str,
+    dry_run: bool,
 ) -> None:
     """A caller whose scope is past a bound no read again clears, in a namespace with a key
     whose rows carry a removal entry it does not hold and in one without it. Such a scope
@@ -256,12 +272,13 @@ async def test_a_scope_past_a_bound_refuses_the_rollback_before_it_reads_a_row(
         world = seeded_world(monkeypatch, hidden=False, scope=scope)
         if hidden:
             _removed(world)
-        if scope.capped:
-            _under(monkeypatch, world, "postgres")
+        _under(monkeypatch, world, authority)
         waited = AsyncMock()
         monkeypatch.setattr(memory_rollback, "wait_published", waited)
         with pytest.raises(LabelSetsPastBound) as refused:
             await rollback(dry_run=dry_run)
+        # A pass spawned before the refusal would have run by now.
+        await pass_done()
         assert (world.reads, waited.await_count) == ([], 0)
         assert (world.applied, world.audited, world.leased, world.marks) == ([], [], [], {})
         if hidden:
@@ -273,27 +290,68 @@ async def test_a_scope_past_a_bound_refuses_the_rollback_before_it_reads_a_row(
     assert bound in detail["message"] and "nothing was rolled back" in detail["message"]
 
 
-async def test_a_shadow_capped_on_clickhouse_rolls_back_as_one_read_whole(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "scope",
+    [
+        pytest.param(_short(items_past_bound=True, removals_unverified=True), id="items-gate"),
+        pytest.param(
+            label_scope.LabelScope(
+                targets=(NS,), shadows={SHADOW: (1,)}, summary_unread=True, shadows_unread=True
+            ),
+            id="removals-shadows-unread",
+        ),
+        pytest.param(
+            replace(_HIDES, capped=frozenset({SHADOW}), items_unchecked=True),
+            id="capped-items-unchecked",
+        ),
+    ],
+)
+async def test_a_failure_a_read_again_may_clear_refuses_an_apply_before_a_bound_does(
+    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope
 ) -> None:
-    """A shadow whose sets one read stopped in, on ClickHouse, whose term judges the sets
-    past the read in a subquery, so the scope hides no row the caller may read. Fails when
-    a dry run or the applied rollback is refused, or when they answer or write otherwise
-    than for a scope that read the shadow whole."""
-    seen = []
-    for capped in (frozenset(), frozenset({SHADOW})):
-        scope = replace(_HIDES, capped=capped, admit=label_scope.AdmitContext())
-        world = seeded_world(monkeypatch, hidden=False, scope=scope)
-        _removed(world)
-        planned = await rollback(dry_run=True)
-        applied = await rollback(dry_run=False)
-        seen.append((answer(planned), answer(applied), world.applied))
-    assert seen[0] == seen[1]
-    assert seen[1][2] == [
-        (NS, [f"{PREFIX}plain"], True),
-        (SHADOW, [f"{PREFIX}mine", f"{PREFIX}new"], True),
-        (NS, [_REMOVED], False),
-    ]
+    """A scope read short by a failure a read again may clear and past a bound at once.
+    Fails when the applied rollback is refused for the bound, which a resend meets again,
+    and not with the 503 of the short read, or when the dry run, which a short read alone
+    does not refuse, is not refused for the bound; or when either reads or writes a row."""
+    from server.auth.namespace_labels import LabelSetsPastBound
+
+    world = seeded_world(monkeypatch, hidden=False, scope=scope)
+    _removed(world)
+    assert _unavailable(*await _refused(world))
+    with pytest.raises(LabelSetsPastBound):
+        await rollback(dry_run=True)
+    await pass_done()
+    assert (world.reads, world.applied, world.audited) == ([], [], [])
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+@pytest.mark.parametrize("caller_kind", ["other", "dashboard"])
+@pytest.mark.parametrize("automatic", [False, True])
+def test_a_rollback_reads_every_per_item_row_for_no_audience(
+    transport: Any, caller_kind: Any, automatic: bool
+) -> None:
+    """The rollback's scope leaves out no row the caller may read for a per-item mode, a
+    collection limit or an audience, so a key whose head only those would hide never
+    reaches the pass. Fails when `namespace.rollback` takes an `include_per_item`, gets a
+    census class, is read under another mode than `admitted` with no clamp, or answers
+    content, for which the gate resolves an audience (`gates.audience`)."""
+    from server.core import per_item_scope
+    from server.operations.content import returns_content
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["namespace.rollback"]
+    assert per_item_scope.FIELD not in NamespaceRollbackInput.model_fields
+    assert op.census_class is None
+    assert not returns_content(op)
+    facts = per_item_scope.RequestFacts(
+        op=op.name, transport=transport, caller_kind=caller_kind, automatic=automatic
+    )
+    read = per_item_scope.resolve(op.census_class, None, facts)
+    assert (read.items, read.rows, read.clamp) == (
+        per_item_scope.Items.ADMITTED,
+        per_item_scope.Rows.ADMITTED,
+        frozenset(),
+    )
 
 
 @_AUTHORITIES

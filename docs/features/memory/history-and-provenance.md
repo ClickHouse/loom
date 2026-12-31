@@ -1356,13 +1356,12 @@ version it was written over, and the rollback's audit row names who rolled back
   after the call: the live row would then be one the caller does not read, so
   `memory.history` would list it nothing of the key, where it lists the delete of a key
   created since, and under the Postgres authority its audit rows would tell the two apart
-  too. So the key stays deleted to the readers of
-  that version until an administrator who reads it sends a rollback to the same `as_of`
-  that names the key in `memory_keys`, which writes that version back. `memory_keys`
-  matches by key alone, so that rollback also sets back the key under every other agent,
-  user and session, in the namespace and its shadow, wherever it changed since `as_of`. A
-  reader of that version without the administrator role cannot run the rollback, and no
-  other op writes that version back.
+  too. So the key stays deleted to the readers of that version until an administrator who
+  reads it sends a rollback to the same `as_of` that names the key in `memory_keys`,
+  which writes that version back. `memory_keys` matches by key alone, so that rollback
+  also sets back the key under every other agent, user and session, in the namespace and
+  its shadow, wherever it changed since `as_of`. A reader of that version without the
+  administrator role cannot run the rollback, and no other op writes that version back.
 - The call reports the namespace's own keys the same way when a removal hides some of its
   rows from the caller: a row that carries a removal entry the caller does not hold, one
   whose rule lapsed, or any removal entry while the removals could not be read
@@ -1379,13 +1378,14 @@ version it was written over, and the rollback's audit row names who rolled back
   or write a row, and the same rollback is refused again while the bound holds. The
   message names the bound: more removal entries in the organisation than
   `LOOM_LABEL_REMOVALS_MAX`, which a platform admin raises; more label sets that carry
-  items than one request checks (1,000), or more item rows on them (20,000); or, under the
-  Postgres authority, more label sets in the derived shadow than one read loads (50,000).
-  No setting raises the last two. Run by such a scope, a live row the bound hides would be written
-  back to its version at `as_of` even when the caller does not read that version, and
-  once the caller's reads were whole again `memory.history` would list that row ending
-  with no delete. The refusal follows the caller's label state alone, so it is the same
-  whatever rows the bound hides.
+  items than one request checks (1,000), or more item rows on them than it loads (20,000);
+  or more label sets in the derived shadow than one read loads (50,000). No setting raises
+  the last two. While a failed read also stands, an applied rollback answers the 503 above
+  first. Run by such a scope, a live row the bound hides would be written back to its
+  version at `as_of` even when the caller does not read that version, and once the
+  caller's reads were whole again `memory.history` would list that row ending with no
+  delete. The refusal follows the caller's label state alone, so it is the same whatever
+  rows the bound hides.
 - In the shadow, and in the namespace when a removal hides rows of it from the caller, the
   call writes a key only over the live row it read: it deletes a key created after
   `as_of`, or one that goes out of the caller's reads, and sets a key back to its version

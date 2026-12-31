@@ -29244,17 +29244,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       On N a dry run and an applied rollback alike answer 503 `label_state_unavailable`,
       naming the bound and what lifts it, before they wait for publication or read a row,
       when the caller's scope hides rows it may read past a bound: the org holds more
-      removal entries than `label_removals_max`, `items_past_bound`, or, under the Postgres
-      authority, a capped shadow. N-1 runs that rollback by the rows the scope admits, and
-      its task after the answer writes each key whose head the scope hides, setting it
-      back to its version then even when the caller does not read that version. While both
-      builds serve, the same rollback can be refused by an N replica and applied by an N-1
-      one, and what N-1 wrote stays: once the caller's reads are whole again its history
-      lists such a head ending with no delete. A scope within every bound is answered alike
-      by both. The rows of either build are rows of the other's shape. No operator step is
-      needed; a platform admin who raises `LOOM_LABEL_REMOVALS_MAX` above the org's entries
-      lifts that bound for N. `tests/unit/test_rollback_removal_entries.py` checks N's
-      side; the mixed-version gate does not check this rule.
+      removal entries than `label_removals_max`, `items_past_bound` (more sets that carry
+      items, or item rows, than one request checks), or a capped shadow, on either
+      authority. N-1 runs that rollback by the rows the scope admits, and its task after the
+      answer writes each key whose head the scope hides, setting it back to its version then
+      even when the caller does not read that version. While both builds serve, the same
+      rollback can be refused by an N replica and applied by an N-1 one, and what N-1 wrote
+      stays: once the caller's reads are whole again its history lists such a head ending
+      with no delete. A scope within every bound is answered alike by both. The rows of
+      either build are rows of the other's shape. No operator step is needed; a platform
+      admin who raises `LOOM_LABEL_REMOVALS_MAX` above the org's entries lifts that bound
+      for N. `tests/unit/test_rollback_removal_entries.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

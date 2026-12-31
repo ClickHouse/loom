@@ -114,9 +114,9 @@ _PAST_ITEMS: Final = (
     "nothing was rolled back. No setting raises this bound."
 )
 _PAST_SETS: Final = (
-    "The namespace's derived shadow holds more label sets than one read loads under the "
-    f"Postgres memory authority ({namespace_labels.SETS_READ_MAX:,}), so rows the caller may "
-    "read are hidden; nothing was rolled back. No setting raises this bound."
+    "The label sets of the namespace's derived shadow were read in part, as one read loads at "
+    f"most {namespace_labels.SETS_READ_MAX:,}, so rows the caller may read are hidden; nothing "
+    "was rolled back. No setting raises this bound."
 )
 
 
@@ -126,21 +126,31 @@ async def refuse_short_scope(org: str, namespace: str, *, dry_run: bool) -> None
     alone, never by rows, so the refusal is the same whatever rows the scope hides.
 
     A scope read short by a failure a read again may clear refuses an applied rollback 503
-    `label_state_unavailable` (`LabelStateUnavailable`): `removals_unverified` (the removals
-    could not be read, or the gate check that holds a lapsed entry could not verify),
-    `shadows_unread` (the shadow's label sets, or the grant of a namespace one names, could
-    not be read) or `items_unchecked` (a set that carries items was refused unchecked). The
-    call would tombstone a key whose version then is one of those rows where a healthy read
-    sets it back; a dry run answers by the rows the scope admits.
+    `label_state_unavailable` (`LabelStateUnavailable`), which a resend can pass:
+    `removals_unverified` (the removals could not be read, or the gate check that holds a
+    lapsed entry could not verify), `shadows_unread` (the shadow's label sets, or the grant of
+    a namespace one names, could not be read) or `items_unchecked` (a set that carries items
+    was refused unchecked). The call would tombstone a key whose version then is one of those
+    rows where a healthy read sets it back; a dry run answers by the rows the scope admits.
+    Those flags are read first, so an applied rollback whose scope is also past a bound is
+    refused as a resend may pass, and a dry run of it meets the bound's refusal.
 
     A scope past a bound no read again clears refuses a dry run and an applied rollback
     alike, 503 `label_state_unavailable` (`LabelSetsPastBound`, naming the bound and what
     lifts it), which the same rollback meets again: past `label_removals_max` (the summary
-    unread with no failed read), `items_past_bound`, or a capped shadow whose term binds only
-    the sets read (no `admit`: the sets are kept in Postgres). A key whose head such a scope
-    hides would be the pass's (`roll_back_apart`), which could set it back to a version the
-    caller does not read, so that once its reads are whole again its history would show that
-    head end with no delete (docs/architecture/labels.md)."""
+    unread with no failed read); `items_past_bound` (more sets that carry items than one
+    request checks, `SHADOW_IDS_BOUND_MAX`, or more item rows than it loads,
+    `LABEL_ITEM_ROWS_LOADED_MAX`); or a capped shadow, whose sets one read loaded in part
+    (`SETS_READ_MAX`). On either authority a capped shadow's term reads no set that carries
+    items past the cut, which no one checked, and under the Postgres authority no set past it
+    at all. A key whose head such a scope hides would be the pass's (`roll_back_apart`),
+    which could set it back to a version the caller does not read, so that once its reads
+    are whole again its history would show that head end with no delete
+    (docs/architecture/labels.md).
+
+    The rollback reads under the `admitted` per-item mode with no clamp and for no audience
+    (no census class, no `include_per_item`, no content in its answer), so no per-item mode,
+    collection limit or audience leaves out a row the caller may read."""
     scope = await reads_scope(org, namespace)
     if not dry_run and (scope.removals_unverified or scope.shadows_unread or scope.items_unchecked):
         raise namespace_labels.LabelStateUnavailable(
@@ -150,7 +160,7 @@ async def refuse_short_scope(org: str, namespace: str, *, dry_run: bool) -> None
         raise namespace_labels.LabelSetsPastBound(_PAST_REMOVALS)
     if scope.items_past_bound:
         raise namespace_labels.LabelSetsPastBound(_PAST_ITEMS)
-    if scope.capped and scope.admit is None:
+    if scope.capped:
         raise namespace_labels.LabelSetsPastBound(_PAST_SETS)
 
 
