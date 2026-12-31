@@ -31087,7 +31087,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_memory_record_write_validation.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1143. **A decision count of a removal or a restore leaves out a decision its caller is
+1182. **A decision count of a removal or a restore leaves out a decision its caller is
       not served** (no migration, no setting, no stored form, no wire field;
       `decision_lineage.removal_effects`, `decision_lineage.restorable_counts`,
       `decision_lineage.restore_for_document`, `decision_lineage._admitted_heads`,
@@ -31116,7 +31116,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_lineage_labels.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1144. **The cascade's counts leave out the edges of a decision its caller is not
+1183. **The cascade's counts leave out the edges of a decision its caller is not
       served** (no migration, no setting, no stored form, no wire field;
       `decision_sources.cascade_counts`, `decision_sources.cascade_by_sources`,
       `decision_sources.source_decisions`, `decision_lineage._counted_scope`). On N,
