@@ -854,8 +854,9 @@ READ_NS_HAS_ANY = "hasAny(namespaces_read, {ns:Array(String)})"
 # items, and every label row copies `namespaces_read`.
 FEEDBACK_NS_EQ = f"({NS_EQ} OR {READ_NS_HAS})"
 FEEDBACK_NS_IN = f"({NS_IN} OR {READ_NS_HAS_ANY})"
-# A precedent belongs to an erased namespace when it was asked there or its window names a
-# memory row of it (`window_namespaces`; a row of another plane is listed under `#<plane>`).
+# A precedent belongs to an erased namespace when it was asked there or lists a row of it
+# in `window_namespaces`: a memory row of its window (a window row of another plane is
+# listed under `#<plane>`) or a ranked row its window leaves out.
 # A namespace list rewrites `has` of one to `hasAny` of the list (`ns_list_predicate`).
 WINDOW_NS_HAS = "has(window_namespaces, {ns:String})"
 WINDOW_NS_HAS_ANY = "hasAny(window_namespaces, {ns:Array(String)})"

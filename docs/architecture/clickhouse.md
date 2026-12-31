@@ -450,26 +450,84 @@ an older version of that key, so a condition on ids is tested again after `FINAL
 keeps one `FINAL` read (`final_sql`) for its own few rows: two steps measured slower for
 them in a small namespace, the chain read included.
 
-An org-wide scope leaves mirrors, code stores, derived shadows and the org layer out by the
-form of their names (`naming.not_reserved_sql`). The sort key cannot narrow to that term: a
-reserved name sorts among the names a scope admits, such as `acl-team` beside a mirror's
-`acl-<24 hex>`. So the ledger tables (`agent_events`, `agent_events_private`,
+An org-wide scope leaves mirrors, code stores, derived shadows and the org layer out by
+the form of their names (`naming.not_reserved_sql`). The sort key cannot narrow to that
+term: a reserved name sorts among the names a scope admits, such as `acl-team` beside a
+mirror's `acl-<24 hex>`. So the ledger tables (`agent_events`, `agent_events_private`,
 `agent_cost_rollup_daily`, `agent_turn_usage`) carry the minmax skip index
-`reserved_namespace_minmax` on the term's expression (migration 537), and an org admin's
-ledger read skips the granules that hold only reserved namespaces' rows, so the rows it
-counts do not grow with theirs. ClickHouse matches an index to a condition on its own
-expression, or to a column of it compared with a constant, on which it evaluates the
-expression: the roll-up's sentinel branch (`namespace = ''`) keeps the skip that way.
+`reserved_namespace_minmax` on the term's expression (the
+`ledger_reserved_namespace_index` migration), and an org admin's ledger read skips the
+granules that hold only reserved namespaces' rows, so the rows it counts do not grow with
+theirs. ClickHouse matches an index to a condition on its own expression, or to a column
+of it compared with a constant, on which it evaluates the expression: the roll-up's
+sentinel branch (`namespace = ''`) keeps the skip that way.
 `tests/unit/test_reserved_namespace_index.py` checks that each table's index is the one
 `naming.reserved_name_sql` renders, and measures the reads. The turn ledger's read runs
-under `FINAL` and sends `use_skip_indexes_if_final = 1`, without which `FINAL` reads no skip
-index. Range terms over the `acl-` and `crs-` prefixes would also leave out names such as
-`acl-team`, and no range holds the `~derived` shadows. A part written before migration 537
-has no index until a merge rewrites it, and a past month's parts, already merged, may never
-be merged again, so a window over those months reads their reserved rows.
+under `FINAL` and sends `use_skip_indexes_if_final = 1`, without which `FINAL` reads no
+skip index. Range terms over the `acl-` and `crs-` prefixes would also leave out names
+such as `acl-team`, and no range holds the `~derived` shadows. A part written before the
+`ledger_reserved_namespace_index` migration has no index until a merge rewrites it, and a
+past month's parts, already merged, may never be merged again, so a window over those
+months reads their reserved rows.
 `ALTER TABLE loom.<table> MATERIALIZE INDEX reserved_namespace_minmax` on each of the four
 tables builds the index into every part; it is a mutation, which no migration runs, so an
 operator runs it at a quiet time.
+
+The other org-wide reads of tables whose reserved namespaces hold rows skip them through
+the same index (the `org_reads_reserved_namespace_index` migration): the speaker preview's
+namespace list (`documents`, `discussion_turns`), the vector index's namespace counts
+(`chunks`), a user's erasure export (`chunks`, `conversations`, `memory`, `audit_log`),
+the erasure's count of the memories a writer left, the decision owners' counts and the
+analytics export's namespaces (`memory`), `memory.owner_report` (`memory`,
+`memory_usage_totals`), the decision namespaces and the namespaces holding a decision
+(`memory_records`), and the operator's audit summary and an org-wide `audit.list`
+(`audit_log`). The `FINAL` reads among them, and the turn ledger's, send
+`use_skip_indexes_if_final = 1` and `use_skip_indexes_if_final_exact_mode = 0`
+(`naming.FINAL_SKIPS_RESERVED`), which apply to every `FINAL` read in the statement. Exact
+mode also reads every granule of every part whose key range meets a kept granule's: a
+small fresh part whose one granule holds rows of `acl-team` and `team-a` spans
+`acl-team~derived` and the code stores between them, so a read in exact mode reads all
+their rows in the merged parts, and its rows read grow with theirs whenever a partition
+that takes writes holds such a part. The org-wide decision owners' count, which only the
+gauge's pass runs, sends `use_skip_indexes_if_final = 1` with exact mode on and reads by
+every index: a worker read with no caller keeps the indexes. One namespace's count sends
+neither setting.
+
+Without exact mode the reads take only the kept granules of each part, and a skip index is
+safe only on sort-key columns, whose values every version of a key shares, so that no
+skipped granule holds a version of a kept key. `memory_records` and `agent_turn_usage`,
+and the `label_sets`, `service_accounts` and `namespaces` that these statements also read
+under `FINAL`, have no other kind, and `tests/unit/test_reserved_namespace_index.py`
+checks that they keep none.
+
+`loom.memory` has indexes on `status`, `tags` and other columns outside its sort key,
+which without exact mode would skip the granule of a key's newest version and keep an
+older one, so its reads send `naming.MEMORY_FINAL_SKIPS_RESERVED`, which names each in
+`ignore_data_skipping_indices` (`naming.MEMORY_UNKEYED_INDEXES`; the same test checks that
+the list holds every unkeyed index of the table and no keyed one). A new unkeyed index on
+`loom.memory` goes on that list one release before the migration that adds it, on `main`
+before the line of the release before that migration is cut, since a patch carries no
+migration. ClickHouse ignores a listed name the table lacks, and during a rolling upgrade
+the older build reads the newer schema with its own list, so that list must already name
+the index ([rolling upgrades](rolling-upgrades.md#the-rules)). A first unkeyed index on
+one of the other tables takes the same order, with an ignore list on the reads that send
+these settings.
+
+On `chunks` the index is not among the text indexes
+`exclude_materialize_skip_indexes_on_merge` names, so merges build it whatever
+`knowledge_text_index_merges` says. Parts written before the
+`org_reads_reserved_namespace_index` migration read as before until a merge rewrites them,
+and the same `MATERIALIZE INDEX` step on each of these tables builds the index at once.
+
+The org-wide reads of the other tables gain nothing from the index. The rows of `events`,
+`code_search_outcome`, `memory_exposures`, `conversation_threads` and `learnings_queue`
+take the namespace of the request that wrote them, never a reserved one, and the `CHECK`
+of `read_receipts` refuses a reserved name. A reserved namespace holds a few state rows in
+`knowledge_sources`, `code_index_state` and `knowledge_source_stats`. The read of
+`code_pr_history` lists its namespaces, which the sort key narrows to, and the read of
+`memory_versions` finds its rows by `memory_id` through that column's bloom index. The
+oldest open job of `knowledge_ingestions`, a worker's gauge over every org, scans every
+open job, which the index would not change.
 
 Sort and partition keys are `CREATE`-only. A migration that changes one declares
 `-- loom: rebuild-if-empty <table>` above the full `CREATE TABLE`. The runner swaps an
