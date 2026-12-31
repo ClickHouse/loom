@@ -571,6 +571,26 @@ def test_a_mirrored_namespace_prints_the_note_and_the_waiting_line() -> None:
     assert _mirrored_lines(broken) == ["one\\ntwo"]
 
 
+def test_a_withheld_pass_says_the_count_of_waiting_questions_is_withheld() -> None:
+    """Fails when the waiting questions of a pass whose figures the server withholds
+    read as none waiting."""
+    withheld = {
+        "run_id": "cur-1800000000",
+        "started_at": "2027-01-15T07:00:00.000Z",
+        "status": "completed",
+        "outcome": "",
+        "mode": "assist",
+        "questions": [],
+        "counts_withheld": True,
+    }
+    mirrored = {**ASSIST, "mirrored_source": True, "mirrored_source_note": NOTE}
+    assert _mirrored_lines({**mirrored, "last_pass": withheld}) == [
+        NOTE,
+        "The count of questions waiting for searches recorded before this rule is withheld:"
+        " your labels may hide a row of the namespace.",
+    ]
+
+
 def _need(code: str, needed_for: str, changed_by: str, met: bool) -> dict[str, Any]:
     return {
         "code": code,

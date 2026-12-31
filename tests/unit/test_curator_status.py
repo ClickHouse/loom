@@ -1800,7 +1800,7 @@ async def test_one_org_computes_one_curator_status_at_a_time_and_another_org_the
     computing: list[str] = []
     leave = asyncio.Event()
 
-    async def computed(input: CuratorStatusInput, *, whole: bool) -> str:
+    async def computed(input: CuratorStatusInput, *, served: object) -> str:
         computing.append(input.org)
         await leave.wait()
         return input.org
@@ -6892,6 +6892,39 @@ async def test_a_caller_whose_labels_hide_no_row_reads_the_workers_figures(
         "model_title": codes.REQUEST_MODEL_TITLES["over_cap"],
         "counts_withheld": False,
     }
+
+
+@pytest.mark.parametrize(
+    ("caller", "labelled", "request_served"),
+    [(True, False, True), (True, True, False), (False, True, True)],
+    ids=["a caller, no labelled row", "a caller, labelled rows possible", "no caller"],
+)
+async def test_a_requests_figures_need_an_org_that_may_hold_no_labelled_row(
+    monkeypatch: pytest.MonkeyPatch, caller: bool, labelled: bool, request_served: bool
+) -> None:
+    """Fails when a request's figures go to a caller whose scope keeps every row it
+    loaded, in an org that may hold a labelled row. The request's `asked` can count a
+    proposal of the shadow under a set the scope did not load, one stored since the
+    process's copy of the org's sets was loaded or removed since the request was filed,
+    so the loaded sets cannot vouch for the count, and the row names no proposal to judge
+    again. The pass's figures, which count no row of the shadow, stay served, and a
+    request with no caller is served both."""
+    _scoped(monkeypatch, _READS_EVERY_SET)
+
+    async def possible(org: str) -> bool:
+        assert org == ORG
+        return labelled
+
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+    with acting_as(principal("admin", org=ORG, namespaces=(NS,)) if caller else None):
+        out = await _with_work(monkeypatch, hidden=True)
+    assert out.last_pass is not None and not out.last_pass.counts_withheld
+    assert (out.last_pass.counts, out.last_pass.llm_calls) == ({"proposals": 2}, 1)
+    assert out.opinions is not None and out.opinions.request is not None
+    request = out.opinions.request
+    assert request.counts_withheld is not request_served
+    figures = (request.asked, request.answered, request.calls, request.usd, request.model)
+    assert figures == ((2, 2, 2, 0.004, "over_cap") if request_served else (0, 0, 0, None, ""))
 
 
 # ---------------------------------------------------------------- the drafts decided

@@ -40,10 +40,11 @@ computes `CALLS_AT_ONCE` calls at once, one of an org under a tenant reserve, so
 calls together hold a part of its ClickHouse pool and a call past them waits its turn.
 Before its first read a call decides its store figures by its label scope of the
 namespace and the org (`request_work.scope_and_withhold`), whichever sections it asks
-for, and by the same scope whether it serves the figures of the newest pass and request:
-the worker reads every row of the namespace, so a caller whose scope may hide a row or
-leave out a set of the shadow (`label_scope.keeps_every_row`) reads the ids, times,
-status, mode and state of the two rows and `counts_withheld`, and none of their counts.
+for, and by the same label state whether it serves the figures of the newest pass and
+request: the worker reads every row of the namespace, so a caller whose scope may hide a
+row or leave out a set of the shadow (`label_scope.keeps_every_row`), and for a request's
+figures one in an org that may hold a labelled row, reads the ids, times, status, mode
+and state of the two rows and `counts_withheld`, and none of their counts.
 The transport admits a namespace admin with a whole-namespace read scope before any read
 here (docs/architecture/curator.md)."""
 
@@ -59,8 +60,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from server.auth import context as auth_context
 from server.core import label_scope, request_work
 from server.core.datetimes import naive_utc_now, to_naive_utc
+from server.core.label_scope import LabelScope
 from server.core.tenant_pool import TenantPool, current_key
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.api.models_namespace_tune import TuneApply
@@ -203,16 +206,43 @@ async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutpu
     # Several sections read labelled rows by the names and hold nothing on their own: the
     # scope and the org decide the store figures once, before the first read.
     scope = await request_work.scope_and_withhold(input.org, [input.namespace])
-    # The worker's rows count every row of the namespace: decided by the label state
-    # alone, before any read, whether the caller reads them whole.
-    whole = label_scope.keeps_every_row(scope, input.namespace)
+    served = await _figures_served(input.org, input.namespace, scope)
     # The barrier is taken before a turn: a call waiting for ClickHouse to publish holds
     # no part of the pool.
     async with pg_validation.published_reads(input.org, [input.namespace]), _turn():
-        return await _status(input, whole=whole)
+        return await _status(input, served=served)
 
 
-async def _status(input: CuratorStatusInput, *, whole: bool) -> CuratorStatusOutput:
+@dataclass(frozen=True, slots=True)
+class _Served:
+    """Whether a caller is served the figures of the newest pass and of the newest
+    request, the worker's rows."""
+
+    pass_figures: bool
+    request_figures: bool
+
+
+async def _figures_served(org: str, ns: str, scope: LabelScope) -> _Served:
+    """Which of the worker's figures the caller is served, decided by its label state
+    alone, before any read, whatever rows the namespace holds. A pass's go to a caller
+    whose scope keeps every row of the namespace and of its shadow
+    (`label_scope.keeps_every_row`): the worker reads no row of the shadow, and the rows
+    of the namespace it reads are hidden only by removals, which the same scope decides
+    for the call's own reads. A request's `asked` can count a proposal of the shadow
+    under a set the scope did not load, one stored since the process's copy of the
+    org's sets was loaded or removed since the request was filed, and its row names no
+    proposal to judge again: its figures go to such a caller only in an org that may
+    hold no labelled row (`label_scope.may_hold_labelled_rows`), as a legal hold's audit
+    counts do, and to a request with no caller, which has no reader to hide a row from."""
+    if not label_scope.keeps_every_row(scope, ns):
+        return _Served(pass_figures=False, request_figures=False)
+    if auth_context.current_auth() is None:
+        return _Served(pass_figures=True, request_figures=True)
+    labelled = await label_scope.may_hold_labelled_rows(org)
+    return _Served(pass_figures=True, request_figures=not labelled)
+
+
+async def _status(input: CuratorStatusInput, *, served: _Served) -> CuratorStatusOutput:
     wanted = set(input.sections) or set(codes.STATUS_SECTIONS)
     org, ns = input.org, input.namespace
     (
@@ -266,12 +296,13 @@ async def _status(input: CuratorStatusInput, *, whole: bool) -> CuratorStatusOut
         _corrections(org, ns, flagged),
     )
     if opinions is not None:
-        opinions = opinions.model_copy(update={"request": _request_shown(request, whole)})
+        newest = _request_shown(request, served.request_figures)
+        opinions = opinions.model_copy(update={"request": newest})
     return CuratorStatusOutput(
         mode=running.mode,
         state=running.state,
         next_due_at=running.next_due_at,
-        last_pass=_pass_shown(running.last_pass, whole),
+        last_pass=_pass_shown(running.last_pass, served.pass_figures),
         setup=running.setup,
         mirrored_source=running.mirrored,
         mirrored_source_note=codes.MIRRORED_SOURCE_NOTE if running.mirrored else "",
@@ -416,8 +447,8 @@ async def newest_request(org: str, ns: str) -> CuratorRequest | None:
 def _request_shown(request: CuratorRequest | None, whole: bool) -> CuratorRequest | None:
     """`request` as a caller is served it. The worker that ran it reads every row of the
     namespace, and its filer may have named proposals the caller is not served, so a
-    caller whose label scope may hide a row (`whole` false) reads its id, filing time and
-    state and none of its counts, its spend or its stop code."""
+    caller not served its figures (`whole` false, `_figures_served`) reads its id, filing
+    time and state and none of its counts, its spend or its stop code."""
     if whole or request is None:
         return request
     return CuratorRequest(
@@ -431,9 +462,9 @@ def _request_shown(request: CuratorRequest | None, whole: bool) -> CuratorReques
 
 def _pass_shown(last: CuratorLastPass | None, whole: bool) -> CuratorLastPass | None:
     """`last` as a caller is served it. A pass reads every row of the namespace, so a
-    caller whose label scope may hide a row (`whole` false) reads the row's id, start,
-    status and mode, which its schedule decides, and nothing its work decided: how it
-    ended, how long it ran, what it counted, called a model for or spent."""
+    caller not served its figures (`whole` false, `_figures_served`) reads the row's id,
+    start, status and mode, which its schedule decides, and nothing its work decided: how
+    it ended, how long it ran, what it counted, called a model for or spent."""
     if whole or last is None:
         return last
     return CuratorLastPass(

@@ -727,7 +727,8 @@ def _budget(answer: Mapping[str, Any]) -> list[str]:
 
 # What the state lines say in place of the figures of the newest pass and request, which
 # the server withholds from a caller whose labels may hide a row of the namespace.
-_WITHHELD = "its figures are withheld: your labels may hide a row of the namespace"
+_LABELS_MAY_HIDE = "your labels may hide a row of the namespace"
+_WITHHELD = f"its figures are withheld: {_LABELS_MAY_HIDE}"
 
 
 def _state(answer: Mapping[str, Any]) -> list[str]:
@@ -834,8 +835,9 @@ def _corrections(last: Mapping[str, Any]) -> list[str]:
 def _mirrored(answer: Mapping[str, Any]) -> list[str]:
     """For a namespace in `assist` mode with a mirrored source: the server's note on
     which searches count there, then how many questions of the newest pass wait for
-    searches recorded before the rule to expire. No line in another mode, without a
-    mirrored source, or from a server that sends no note; no waiting line at 0."""
+    searches recorded before the rule to expire, or that the count is withheld with the
+    pass's figures. No line in another mode, without a mirrored source, or from a server
+    that sends no note; no waiting line at 0."""
     note = answer.get("mirrored_source_note")
     if answer.get("mode") != "assist" or not answer.get("mirrored_source") or not note:
         return []
@@ -847,7 +849,12 @@ def _mirrored(answer: Mapping[str, Any]) -> list[str]:
         if isinstance(e, Mapping) and e.get("code") == "older_misses"
     )
     out = [_line(note)]
-    if waiting > 0:
+    if isinstance(last, Mapping) and last.get("counts_withheld"):
+        out.append(
+            "The count of questions waiting for searches recorded before this rule is"
+            f" withheld: {_LABELS_MAY_HIDE}."
+        )
+    elif waiting > 0:
         said = _plural(waiting, "question")
         out.append(f"Waiting for {said} recorded before this rule to expire.")
     return out

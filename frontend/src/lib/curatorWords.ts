@@ -36,9 +36,14 @@ export function cutSentence(shown: number, listed: number, limit: number): strin
 /** The control that draws the `n` listed rows a folded list holds back. */
 export const showOther = (n: number): string => `Show the other ${fmtInt(n)}`;
 
+/** Why the server withholds the figures of the newest pass or request. */
+const LABELS_MAY_HIDE = "your labels may hide a fact or document of this namespace";
 /** What the tab says in place of the figures of the newest pass or request, which the
  *  server withholds from a caller whose labels may hide a row of the namespace. */
-export const FIGURES_WITHHELD = "Figures withheld: your labels may hide a fact or document of this namespace.";
+export const FIGURES_WITHHELD = `Figures withheld: ${LABELS_MAY_HIDE}.`;
+/** What the tab says in place of the questions of a withheld pass that wait for searches
+ *  recorded before a mirrored source's rule. */
+export const WAITING_WITHHELD = `The count of questions waiting for searches recorded before this rule is withheld: ${LABELS_MAY_HIDE}.`;
 
 const modelCalls = (calls: number): string => `${fmtInt(calls)} model ${calls === 1 ? "call" : "calls"}`;
 // Four decimals, as the estimate shown before a request is sent.

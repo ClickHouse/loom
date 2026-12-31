@@ -44,8 +44,10 @@ function lineOf(request: CuratorRequest): string | null {
       return `The request was not started within ${QUEUED_AGE_MS / 60_000} minutes and was dropped. ${ASK_AGAIN}`;
     case "abandoned":
       return `The request stopped before it finished. ${ASK_AGAIN}`;
-    case "mode_changed":
-      return `The namespace left assist mode before the request finished. Opinions are asked for in assist mode.${requestMade(request)}`;
+    case "mode_changed": {
+      const left = "The namespace left assist mode before the request finished. Opinions are asked for in assist mode.";
+      return request.counts_withheld ? `${left} ${FIGURES_WITHHELD}` : `${left}${requestMade(request)}`;
+    }
     default:
       return null;
   }

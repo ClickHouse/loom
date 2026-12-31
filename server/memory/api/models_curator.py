@@ -350,8 +350,9 @@ class CuratorRequest(BaseModel):
     model: str = ""
     # The words for `model`, the same on every surface. "" with "".
     model_title: str = ""
-    # True when your labels may hide a row of the namespace: the worker reads every row,
-    # so `asked`, `answered` and `calls` are 0, `usd` null and `model` "", not counted.
+    # True when your labels may hide a row of the namespace or of its shadow, or the org
+    # may hold a labelled row: the request counts the proposals its filer named, so
+    # `asked`, `answered` and `calls` are 0, `usd` null and `model` "", not counted.
     counts_withheld: bool = False
 
 

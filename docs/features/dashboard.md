@@ -4874,10 +4874,10 @@ why when fewer did and, for a request that made model calls, what they cost ("3 
 proposals got an opinion, $0.0123 for 4 model calls.", or ", cost unknown"); that the
 request was not started within 20 minutes and was dropped,
 or stopped before it finished, with what to do; or that the namespace left `assist` mode
-before it finished, with the calls the request made and their cost. When your labels may
-hide a row of the namespace, the line says that the model is reading the proposals or
-finished the request and "Figures withheld: your labels may hide a fact or document of
-this namespace.", with no count and no cost
+before it finished, with the calls the request made and their cost. When the server
+withholds the request's figures, the line says that the model is reading the proposals,
+finished the request or the namespace left `assist` mode, and "Figures withheld: your
+labels may hide a fact or document of this namespace.", with no count and no cost
 ([withheld figures](../architecture/curator.md#withheld-figures)). The line comes with
 the tab's read of the opinions on the first 100
 rows listed. While the request is queued or running and the page is visible, the tab
@@ -4978,7 +4978,9 @@ that the server returns. A plus sign means more memories may match. If the list 
 entries and reopen Curator to check for more.
 
 Open **Full report** and check **Scheduled reviews** for the latest run, its duration and the next due time
-when available. **Curator run history** opens the [Runs page](runs.md#curator-passes) filtered to Curator.
+when available. When your labels may hide a fact or document of the namespace, the card shows only when the
+latest run started and its status, with "reason withheld" for a failed run, and says its figures are withheld
+([withheld figures](../architecture/curator.md#withheld-figures)). **Curator run history** opens the [Runs page](runs.md#curator-passes) filtered to Curator.
 The full report includes how many proposals were filed and decided in the last seven days. It shows model usage and spending when available. **Questions** and **Corrections** summarize
 what the worker did with questions and reported facts when it recorded those counts.
 People without admin access see the role required for the report. They may also see the latest run if they can read it.

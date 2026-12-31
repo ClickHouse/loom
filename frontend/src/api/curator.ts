@@ -247,8 +247,9 @@ export interface CuratorRequest {
    *  "" when it did not. */
   model: string;
   model_title: string;
-  /** True when the caller's labels may hide a row of the namespace: the counts are 0, the
-   *  cost null and the stop code "", not counted; absent from an earlier build. */
+  /** True when the caller's labels may hide a row of the namespace, or the org may hold a
+   *  labelled row: the counts are 0, the cost null and the stop code "", not counted;
+   *  absent from an earlier build. */
   counts_withheld?: boolean;
 }
 
