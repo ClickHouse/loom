@@ -52,9 +52,10 @@ def _text(stream: str | bytes | None) -> str:
 def run_inner_cases(program: str, cases: Sequence[str], *args: str) -> None:
     """`program` run once as a child of `run_inner`, for every one of `cases`: its argv is
     `args` and then the cases, and it ends with `run_each(one, <the cases of its argv>)`.
-    Fails unless the child wrote `<case>: ok` for each case, in order, and ended with 0."""
+    Fails unless the child wrote `<case>: ok` for each case, in order, and ended with 0;
+    the failure carries the child's exit code and what it wrote."""
     result = run_inner([sys.executable, "-c", program, *args, *cases])
-    written = result.stdout + result.stderr
+    written = f"exit code {result.returncode}\n{result.stdout}{result.stderr}"
     assert result.stdout.splitlines() == [f"{case}: ok" for case in cases], written
     assert result.returncode == 0, written
 
@@ -62,15 +63,17 @@ def run_inner_cases(program: str, cases: Sequence[str], *args: str) -> None:
 def run_each(one: Callable[..., None], cases: Sequence[str]) -> None:
     """In the child of `run_inner_cases`: `one(*case.split("-"))` for each case, and one line
     a case on stdout, `<case>: ok` or `<case>: ` and the error that left `one`, whose
-    traceback goes to stderr. The case's name is written before `one` starts, so the output
-    of a child that hangs ends with the case it hangs on. `one` keeps nothing from a case
-    for the next: it sets what it replaces anew and runs an event loop of its own."""
+    traceback goes to stderr under the case's name. The name is written to stdout before
+    `one` starts, so the output of a child that hangs ends with the case it hangs on. `one`
+    keeps nothing from a case for the next: it sets what it replaces anew and runs an event
+    loop of its own."""
     for case in cases:
         print(f"{case}: ", end="", flush=True)
         try:
             one(*case.split("-"))
         except BaseException as error:  # noqa: BLE001 — a fatal is this case's line; the next runs
             print(f"{type(error).__name__}: {error}".replace("\n", " "), flush=True)
+            print(f"{case}:", file=sys.stderr)
             traceback.print_exc()
         else:
             print("ok", flush=True)

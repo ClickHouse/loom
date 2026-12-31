@@ -269,7 +269,7 @@ def test_the_session_guard_refuses_every_case_off_the_session_loop_in_its_fixtur
 
 # The fixtures that run a loop on a manual clock, each with the guard its body calls. A new
 # fixture gets its row here by hand: a case that reads every file of the folder to find one
-# costs more than 30 s alone on a loaded host.
+# costs 25 to 35 s alone on a loaded host.
 _GUARDED = [
     ("conftest.py", "pg_clock", "needs_function_loop"),
     ("test_cell_attach.py", "_trigger_try_clock", "needs_function_loop"),
