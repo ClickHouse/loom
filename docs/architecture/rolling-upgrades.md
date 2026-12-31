@@ -32192,6 +32192,48 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_hidden_head_write_work.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1225. **The read of the corrections behind a listing of a caller's own corrections
+      counts in no figure, and under the Postgres authority their page by report walks
+      the caller's corrections** (no migration, no setting, no stored form, no wire
+      field; `corrections.list_corrections`, `corrections.waiting_corrections` and
+      `pg_corrections.list_corrections`). N runs the read of the corrections behind
+      `knowledge.corrections.list` and the worklist's corrections for a caller who is no
+      admin of the namespace as private work, which no `ch` or `pg` part of
+      `Server-Timing` and no statement figure of the ledger row counts, since each read
+      takes in other people's corrections; the admin check before a list stays counted.
+      N-1 counts those reads, so while both builds serve, the figures N-1 reports still
+      grow with corrections other people opened. Under the Postgres authority N reads
+      such a caller's page by `report_id` by walking their own corrections, where N-1
+      reads it through the index of report ids while at most the scan cap's corrections
+      of anyone name the report: for a caller who opened more corrections than the cap,
+      N-1 can answer the page whole where N answers part of it with a `next_cursor`. A
+      cursor either build issues reads back on the other, both answer an admin the same
+      and neither writes. A rollback needs no step.
+      `tests/unit/test_correction_list_work.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1226. **A narrowing reads a writer's own edit before a mirror removal or its own copy's
+      wait gives the reason** (no migration, no setting, no wire field; no stored row
+      changes shape; `decision_narrowing._narrow_one`). N reads the edit first and leaves
+      a decision whose split would lose it `edited`. Only one with no such edit is left
+      `busy` or `refused` for what an earlier move left in the mirror, or `unrecorded`
+      for the run's own earlier copy of the keeping part waiting on a record. A decision
+      nothing stays of whose keeping part's key holds only a row no record states stays
+      `unrecorded`, its edit unread, on N too. N-1 checks the mirror first and leaves the
+      decision with that reason, its edit unread. While both serve, the `decisions_left`
+      note of a `knowledge.source.worker_assign` that N-1 answers can leave unnamed a
+      decision that N names (`edited: <key>`). For one N-1 leaves `unrecorded` or `busy`,
+      the retirement worker on N-1 counts it under `narrowed_unrecorded` or not at all,
+      where N counts it in `narrowed_for_a_person`, and N-1 holds the retirement of the
+      copies for it for up to `SPLIT_WAIT_SECONDS`, where N's `edited`, which waits for a
+      person, does not. One N-1 leaves `refused` is counted for a person on both builds.
+      An edit N cannot read yet, its memory version not in ClickHouse, leaves the
+      decision `busy` on N, holding the retirement and counted for no person, where N-1
+      can leave it `refused`. Neither build copies, moves or purges anything of such a
+      decision. Nothing is stored, so a rollback needs no step.
+      `tests/unit/test_decision_narrowing.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 1225. **A decision count names no decision whose row its caller is not served, a restore
       restores none, and both hold the request's store figures back** (no migration, no
       setting, no stored form, no wire field; `decision_lineage._admitted_heads` and

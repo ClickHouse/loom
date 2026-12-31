@@ -2760,7 +2760,9 @@ The kind is listed to a writer of the namespace (`listing_role: writer`), by the
 corrections, and a writer the ones that writer's own principal opened. A writer whose
 call names no principal, or whose principal is spelled as a pipeline's actor, gets a
 total of 0. A viewer gets the kind in `not_listed` with `cause: role`, and learns neither
-a correction nor a count.
+a correction nor a count. A writer's read counts in no figure of the request, since it
+reads other people's corrections too
+([who reads a correction](../architecture/corrections.md#who-reads-a-correction)).
 
 Each one is an entry: `target_kind` is `correction`, `target_key` and `ref` the
 correction's id, `agent` `-` and `revision` null. `state` is `interrupted` for a
