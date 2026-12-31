@@ -17,13 +17,20 @@ from datetime import datetime
 from typing import Any, Final, NamedTuple
 
 from server.core import ch_params, label_scope, pg, pg_registry
-from server.core.naming import MEMORY_FINAL_SKIPS_RESERVED
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG, OWNER_TAG
 from server.memory.store.reads import CURRENT_ROWS
 
 # not a setting: the orgs one read of the namespace directory takes
 ORGS_READ: Final = 100_000
+# The settings of the org-wide count, which only the gauge's pass runs (`aged_open`): a
+# worker read with no caller keeps the indexes, so it reads under `FINAL` by every index,
+# `tags` among them, in exact mode, which keeps each key's newest version whatever the
+# index's column. One namespace's count sends none.
+_ORG_WIDE_SETTINGS: Final = {
+    "use_skip_indexes_if_final": 1,
+    "use_skip_indexes_if_final_exact_mode": 1,
+}
 
 # Each open row's owner tags joined to the bound (tag, person) pairs, by place (the bound
 # namespace, or each namespace of an org-wide read: `count_by_owner`): a row counts once per
@@ -182,10 +189,7 @@ async def count_by_owner(
         org=org,
         targets=None if namespace is None else [namespace],
     )
-    # An org-wide count skips the reserved names' granules and leaves the `tags` index out
-    # with the table's other unkeyed ones; one namespace's, which names no reserved name,
-    # keeps it.
-    settings = MEMORY_FINAL_SKIPS_RESERVED if namespace is None else None
+    settings = _ORG_WIDE_SETTINGS if namespace is None else None
     rows = await (ch or _default_client()).query_all(sql, params, settings=settings)
     return [
         OwnerCount(

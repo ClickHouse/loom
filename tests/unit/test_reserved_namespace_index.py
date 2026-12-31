@@ -28,7 +28,7 @@ from server.knowledge.store import speaker_matches, vector_index
 from server.memory.app import owner_report
 from server.memory.store import decision_owners, records
 from server.operations.base import Role
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, rows_read
 
 sql_test = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -74,10 +74,18 @@ DAY = date(2026, 6, 10)
 WINDOW = (date(2026, 6, 1), date(2026, 6, 30))
 
 
-# The tables whose `FINAL` read of an org-wide scope sends `naming.FINAL_SKIPS_RESERVED`,
-# without exact mode and with every skip index: the turn ledger's
-# (`cost.agent_summary_rows`) and the decision records' (`records.namespaces_holding`).
-FINAL_INEXACT_TABLES = ("agent_turn_usage", "memory_records")
+# The tables read under `FINAL` in a statement that sends `naming.FINAL_SKIPS_RESERVED`,
+# whose settings apply to each such read, without exact mode and with every skip index of
+# the table: the turn ledger (`cost.agent_summary_rows`), the decision records
+# (`records.namespaces_holding`), and the label sets, service accounts and namespaces the
+# memory reads' scope terms, writer list and namespace list read.
+FINAL_INEXACT_TABLES = (
+    "agent_turn_usage",
+    "memory_records",
+    "label_sets",
+    "service_accounts",
+    "namespaces",
+)
 
 
 def _sort_key(table: str) -> set[str]:
@@ -105,7 +113,9 @@ def test_each_table_read_org_wide_indexes_the_reserved_name_term() -> None:
     under `FINAL` without exact mode gains a skip index on a column outside its sort key
     that the read does not leave out, which could skip the granule of a key's newest
     version and keep an older one: one of `FINAL_INEXACT_TABLES`, or `loom.memory` with
-    an index `naming.MEMORY_UNKEYED_INDEXES` does not name."""
+    an index `naming.MEMORY_UNKEYED_INDEXES` does not name. A name the list holds that the
+    table lacks passes, as the list names a new index one release before its migration;
+    a keyed index on the list fails, since the reads would ignore it."""
     for table in (*LEDGER_TABLES, *ORG_READ_TABLES):
         indexes = re.findall(
             r"INDEX reserved_namespace_minmax (.+) TYPE (\w+) GRANULARITY (\d+)", ddl(table)
@@ -114,15 +124,15 @@ def test_each_table_read_org_wide_indexes_the_reserved_name_term() -> None:
     assert naming.not_reserved_sql() == f"NOT {naming.reserved_name_sql()}"
     for table in FINAL_INEXACT_TABLES:
         indexed = _skip_index_columns(table)
-        assert indexed and all(indexed.values()), (table, indexed)
+        assert all(indexed.values()), (table, indexed)
         outside = {name: cols - _sort_key(table) for name, cols in indexed.items()}
         assert {name: cols for name, cols in outside.items() if cols} == {}, table
-    unkeyed = {
-        name for name, cols in _skip_index_columns("memory").items() if cols - _sort_key("memory")
-    }
-    assert unkeyed == set(naming.MEMORY_UNKEYED_INDEXES)
-    ignored = naming.MEMORY_FINAL_SKIPS_RESERVED["ignore_data_skipping_indices"]
-    assert ignored.split(",") == list(naming.MEMORY_UNKEYED_INDEXES)
+    indexed = _skip_index_columns("memory")
+    assert all(indexed.values()), indexed
+    unkeyed = {name for name, cols in indexed.items() if cols - _sort_key("memory")}
+    listed = set(naming.MEMORY_UNKEYED_INDEXES)
+    assert unkeyed - listed == set()
+    assert listed & (set(indexed) - unkeyed) == set()
 
 
 def _rows(table: str, namespace: str, n: int) -> str:
@@ -154,8 +164,12 @@ class CountedCH(KeptCH):
     with the skip off whatever it sends. agent_events refuses a mirror's rows, which go to
     agent_events_private."""
 
-    # A `FINAL` read skips a granule by an index only when it sends the setting.
-    PROFILE: ClassVar[dict[str, int]] = {"use_skip_indexes_if_final": 0}
+    # A `FINAL` read skips a granule by an index only when it sends the setting, and reads
+    # in exact mode unless it sends that off.
+    PROFILE: ClassVar[dict[str, int]] = {
+        "use_skip_indexes_if_final": 0,
+        "use_skip_indexes_if_final_exact_mode": 1,
+    }
 
     def __init__(self, path: Path, reserved: int) -> None:
         setup = [ddl(table) for table in LEDGER_TABLES]
@@ -275,6 +289,10 @@ ORG_READ_GRANULES = 4
 # namespace, written after the merge as one small part, as a partition that takes writes
 # holds: its one granule spans every reserved namespace between the two shown ones.
 FRESH = ("acl-team", "acl-team~derived", "team-a")
+# The statements that read in exact mode with every index: the org-wide owners' count,
+# which only the gauge's pass runs. With the small part it reads every reserved granule
+# between the shown namespaces, past the edge bound.
+EXACT_READS = frozenset({"decision owners' counts, statement 1"})
 # The user whose rows the reads look for, the writer the erasure's count names, and the
 # owner tag the decision count reads: every row below is theirs.
 USER, WRITER, OWNER_TAG = "u1", "alice", "decision:owner:p1"
@@ -383,11 +401,13 @@ class OrgReadsCH(KeptCH):
     exposures of the shown memory rows and no service account: a KeptCH that keeps the
     rows ClickHouse read for each statement under `PROFILE` and the settings the statement
     sends, and for a `FINAL` statement also the rows it reads with
-    `use_skip_indexes_if_final` off whatever it sends."""
+    `use_skip_indexes_if_final` off whatever it sends, and its answers both ways."""
 
     PROFILE: ClassVar[dict[str, int]] = {
-        # A `FINAL` read skips a granule by an index only when it sends the setting.
+        # A `FINAL` read skips a granule by an index only when it sends the setting, and
+        # reads in exact mode unless it sends that off.
         "use_skip_indexes_if_final": 0,
+        "use_skip_indexes_if_final_exact_mode": 1,
         # No join's read narrows by the keys of its other side, as past
         # `join_runtime_filter_exact_values_limit` keys none does.
         "enable_join_runtime_filters_index_analysis": 0,
@@ -411,14 +431,28 @@ class OrgReadsCH(KeptCH):
         self.read: list[int] = []
         # What each `FINAL` statement reads with the skip off; None for any other statement.
         self.unskipped: list[int | None] = []
+        # Each `FINAL` statement's answer as sent and with the skip off, each row as sorted
+        # JSON in sorted order; None for any other statement.
+        self.answers: list[tuple[list[str], list[str]] | None] = []
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
         kw["settings"] = {**self.PROFILE, **(kw.get("settings") or {})}
-        self.read.append(self.rows_read(sql, params, settings=kw["settings"]))
-        off = {**kw["settings"], "use_skip_indexes_if_final": 0}
-        final = re.search(r"\bFINAL\b", sql) is not None
-        self.unskipped.append(self.rows_read(sql, params, settings=off) if final else None)
+        answer, read = rows_read(sql, params, path=self.path, settings=kw["settings"])
+        self.read.append(read)
+        if re.search(r"\bFINAL\b", sql) is None:
+            self.unskipped.append(None)
+            self.answers.append(None)
+        else:
+            off = {**kw["settings"], "use_skip_indexes_if_final": 0}
+            unskipped, read_off = rows_read(sql, params, path=self.path, settings=off)
+            self.unskipped.append(read_off)
+            self.answers.append((_unordered(answer), _unordered(unskipped)))
         return await super().query_all(sql, params, **kw)
+
+
+def _unordered(rows: list[dict[str, Any]]) -> list[str]:
+    """`rows` as sorted JSON each, in sorted order: an answer whatever its row order."""
+    return sorted(json.dumps(row, sort_keys=True) for row in rows)
 
 
 async def _org_reads(ch: OrgReadsCH) -> list[tuple[str, set[str], tuple[tuple[str, ...], ...]]]:
@@ -498,8 +532,10 @@ def test_org_wide_reads_read_only_the_reserved_rows_at_a_shown_namespaces_edge(
     """Fails when an org-wide read of a table whose reserved namespaces hold rows reads more
     rows than the granules at the edges of a shown namespace's key range hold, summed over
     the tables a statement reads, when a `FINAL` statement reads no fewer rows than it does
-    with `use_skip_indexes_if_final` off (it does not send the setting), or when the read
-    drops a shown namespace, one whose name only starts as a reserved one does included."""
+    with `use_skip_indexes_if_final` off (it does not send the setting) or answers
+    otherwise, or when the read drops a shown namespace, one whose name only starts as a
+    reserved one does included. The org-wide owners' count, a worker read with no caller,
+    reads in exact mode and is not held to the edge bound."""
 
     async def nothing(org: str) -> list[str]:
         return []
@@ -543,7 +579,7 @@ def test_org_wide_reads_read_only_the_reserved_rows_at_a_shown_namespaces_edge(
     over = {
         statement: (read, bound)
         for (statement, bound), read in zip(bounds, ch.read, strict=True)
-        if read > bound
+        if read > bound and statement not in EXACT_READS
     }
     assert over == {}
     # A bound summed over a statement's tables can hold one table's full read inside
@@ -564,6 +600,13 @@ def test_org_wide_reads_read_only_the_reserved_rows_at_a_shown_namespaces_edge(
         "namespaces holding a decision, statement 1",
     }
     assert {statement: rows for statement, rows in unskipped.items() if rows[0] >= rows[1]} == {}
+    # The index skips no row a `FINAL` statement answers, nor a newer version of one.
+    changed = {
+        statement: answers
+        for (statement, _), answers in zip(bounds, ch.answers, strict=True)
+        if answers is not None and answers[0] != answers[1]
+    }
+    assert changed == {}
 
 
 class VersionsCH(KeptCH):
@@ -605,7 +648,8 @@ def test_a_memory_read_that_skips_reserved_names_under_final_reads_each_keys_new
     without exact mode reads by a skip index on a column outside the sort key: the
     table's indexes on `status` and `tags` skip the part of a key's newest version, which
     is no longer active and no longer holds the owner's tag, and the read counts the older
-    one, its reads and its usage. `naming.MEMORY_FINAL_SKIPS_RESERVED` leaves them out."""
+    one, its reads and its usage. `naming.MEMORY_FINAL_SKIPS_RESERVED` leaves them out,
+    and the owners' count, which keeps them, reads in exact mode."""
 
     async def nothing_hidden(org: str) -> list[str]:
         return []

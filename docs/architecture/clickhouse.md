@@ -480,35 +480,42 @@ memories a writer left, the decision owners' counts and the analytics export's n
 namespaces and the namespaces holding a decision (`memory_records`), and the operator's
 audit summary and an org-wide `audit.list` (`audit_log`). The `FINAL` reads among them,
 and the turn ledger's, send `use_skip_indexes_if_final = 1` and
-`use_skip_indexes_if_final_exact_mode = 0` (`naming.FINAL_SKIPS_RESERVED`). Exact mode
-also reads every granule of every part whose key range meets a kept granule's: a small
-fresh part whose one granule holds rows of `acl-team` and `team-a` spans
-`acl-team~derived` and the code stores between them, so a read in exact mode reads all
-their rows in the merged parts, and its rows read grow with theirs whenever a partition
-that takes writes holds such a part. Without exact mode the reads take only the kept
-granules of each part, and a skip index is safe only on sort-key columns, whose values
-every version of a key shares, so that no skipped granule holds a version of a kept key.
-The `memory_records` and `agent_turn_usage` reads have no other kind, and
-`tests/unit/test_reserved_namespace_index.py` checks that they keep none. `loom.memory`
-has indexes on `status`, `tags` and other columns outside its sort key, which without
-exact mode would skip the granule of a key's newest version and keep an older one, so its
-reads send `naming.MEMORY_FINAL_SKIPS_RESERVED`, which names each in
-`ignore_data_skipping_indices` (`naming.MEMORY_UNKEYED_INDEXES`, which the same test
-compares with the table's definition). The org-wide decision owners' count gives up the
-`tags` index that way, which narrowed its read by under 1% on rows 1 in 1,000 of which
-held the tag; one namespace's count keeps it. On `chunks` the index is not among the text
-indexes `exclude_materialize_skip_indexes_on_merge` names, so merges build it whatever
-`knowledge_text_index_merges` says. Parts written before migration 536 read as before
-until a merge rewrites them, and the same `MATERIALIZE INDEX` step on each of these tables
-builds the index at once. The org-wide reads of the other tables gain nothing from the
-index. The rows of `events`, `code_search_outcome`, `memory_exposures`,
-`conversation_threads` and `learnings_queue` take the namespace of the request that wrote
-them, never a reserved one, and the `CHECK` of `read_receipts` refuses a reserved name. A
-reserved namespace holds a few state rows in `knowledge_sources`, `code_index_state` and
-`knowledge_source_stats`. The read of `code_pr_history` lists its namespaces, which the
-sort key narrows to, and the read of `memory_versions` finds its rows by `memory_id`
-through that column's bloom index. The oldest open job of `knowledge_ingestions`, a
-worker's gauge over every org, scans every open job, which the index would not change.
+`use_skip_indexes_if_final_exact_mode = 0` (`naming.FINAL_SKIPS_RESERVED`), which apply to
+every `FINAL` read in the statement. Exact mode also reads every granule of every part
+whose key range meets a kept granule's: a small fresh part whose one granule holds rows of
+`acl-team` and `team-a` spans `acl-team~derived` and the code stores between them, so a
+read in exact mode reads all their rows in the merged parts, and its rows read grow with
+theirs whenever a partition that takes writes holds such a part. Without exact mode the
+reads take only the kept granules of each part, and a skip index is safe only on sort-key
+columns, whose values every version of a key shares, so that no skipped granule holds a
+version of a kept key. `memory_records` and `agent_turn_usage`, and the `label_sets`,
+`service_accounts` and `namespaces` that these statements also read under `FINAL`, have no
+other kind, and `tests/unit/test_reserved_namespace_index.py` checks that they keep none.
+`loom.memory` has indexes on `status`, `tags` and other columns outside its sort key,
+which without exact mode would skip the granule of a key's newest version and keep an
+older one, so its reads send `naming.MEMORY_FINAL_SKIPS_RESERVED`, which names each in
+`ignore_data_skipping_indices` (`naming.MEMORY_UNKEYED_INDEXES`; the same test checks that
+the list holds every unkeyed index of the table and no keyed one). A new unkeyed index on
+`loom.memory` goes on that list one release before the migration that adds it: ClickHouse
+ignores a name the table lacks, and during a rolling upgrade the older build reads the
+newer schema, so it must already ignore the index. A first unkeyed index on one of the
+other tables takes the same order, with an ignore list on the reads that send these
+settings. The org-wide decision owners' count, which only the gauge's pass runs, sends
+`use_skip_indexes_if_final = 1` with exact mode on and reads by every index: a worker read
+with no caller keeps the indexes. One namespace's count sends neither setting. On `chunks`
+the index is not among the text indexes `exclude_materialize_skip_indexes_on_merge` names,
+so merges build it whatever `knowledge_text_index_merges` says. Parts written before
+migration 536 read as before until a merge rewrites them, and the same `MATERIALIZE INDEX`
+step on each of these tables builds the index at once. The org-wide reads of the other
+tables gain nothing from the index. The rows of `events`, `code_search_outcome`,
+`memory_exposures`, `conversation_threads` and `learnings_queue` take the namespace of the
+request that wrote them, never a reserved one, and the `CHECK` of `read_receipts` refuses
+a reserved name. A reserved namespace holds a few state rows in `knowledge_sources`,
+`code_index_state` and `knowledge_source_stats`. The read of `code_pr_history` lists its
+namespaces, which the sort key narrows to, and the read of `memory_versions` finds its
+rows by `memory_id` through that column's bloom index. The oldest open job of
+`knowledge_ingestions`, a worker's gauge over every org, scans every open job, which the
+index would not change.
 
 Sort and partition keys are `CREATE`-only. A migration that changes one declares
 `-- loom: rebuild-if-empty <table>` above the full `CREATE TABLE`. The runner swaps an

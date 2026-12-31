@@ -204,6 +204,31 @@ async def test_no_owner_reads_nothing() -> None:
     assert await store.count_by_owner("o", "n", {}, ch=_Refused()) == []  # type: ignore[arg-type]
 
 
+async def test_the_org_wide_count_reads_by_every_index_in_exact_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the org-wide count, a worker read with no caller, gives up exact mode or
+    an index under `FINAL`, or when one namespace's count sends a setting."""
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=targets, shadows={})
+
+    class _Settings:
+        def __init__(self) -> None:
+            self.sent: list[Any] = []
+
+        async def query_all(self, *_: Any, settings: Any = None) -> list[dict[str, Any]]:
+            self.sent.append(settings)
+            return []
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    ch = _Settings()
+    await store.count_by_owner("o", None, OWNERS, ch=ch)  # type: ignore[arg-type]
+    await store.count_by_owner("o", "n", OWNERS, ch=ch)  # type: ignore[arg-type]
+    exact = {"use_skip_indexes_if_final": 1, "use_skip_indexes_if_final_exact_mode": 1}
+    assert ch.sent == [exact, None]
+
+
 class _Directory:
     """The deactivated users SCIM answers and the person keys each email resolves to."""
 
