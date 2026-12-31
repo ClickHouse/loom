@@ -10,10 +10,12 @@ import pytest
 import server.transport.lean_results as lr
 from server.code.api.models_search import CodeSearchInput
 from server.code.app.search.shared import page_plan
+from server.code.domain.extract.lang_reference import REFERENCE_HEAD_CHARS, reference_chunk
 from server.code.domain.units import CodeUnit, budget_units, estimate_json_tokens
+from server.core import request_work
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
-from server.transport import code_lean
+from server.transport import code_place_source
 from server.transport.code_lean import lean_code
 from server.transport.mcp_call import _validated_input
 from server.transport.mcp_outcome import _answer_kept
@@ -129,16 +131,16 @@ def test_source_comes_with_bodies_auto_and_cards_stay_places() -> None:
     assert full["results"][0]["unit_id"] and full["route"] == "hybrid"
 
 
-def test_matching_lines_are_few_short_in_source_order_and_numbered_only_on_whole_bodies() -> None:
+def test_matching_lines_are_few_short_and_in_source_order() -> None:
     body = "".join(f"    quota_{i} = usage_limit({i})  # {'x' * 200}\n" for i in range(6))
     whole = _unit("quota.py", "def quota():\n" + body, start=100)
     query = {"query": "where is the quota usage_limit set"}
     lines = lean_code("code.search", _reply([whole, _unit("b.py", "x = 1\n")]), query)["results"][
         0
     ]["lines"]
-    assert len(lines) == code_lean.PLACE_MATCHING_LINES
+    assert len(lines) == code_place_source.PLACE_MATCHING_LINES
     assert [line.split(":")[0] for line in lines] == ["101", "102"]
-    assert all(len(line) <= code_lean.PLACE_LINE_CHARS + len("101: ") for line in lines)
+    assert all(len(line) <= code_place_source.PLACE_LINE_CHARS + len("101: ") for line in lines)
     skeleton = _unit(
         "cls.py",
         "class Quota:\n    def usage_limit(self):\n    # … body elided (indexed as its own chunk) …\n",
@@ -150,6 +152,64 @@ def test_matching_lines_are_few_short_in_source_order_and_numbered_only_on_whole
     )
     assert out["results"][0]["lines"] == ["class Quota:", "def usage_limit(self):"]
     assert "lines" not in lean_code("code.search", _reply(_two()), {"query": "zz"})["results"][0]
+
+
+def test_a_skeleton_can_have_as_many_lines_as_the_class() -> None:
+    # A prepended doc comment can offset the missing method body.
+    row = _unit(
+        "quota.py",
+        "Quota checks\nclass Quota:\n    def check(self):\n    # … body elided …\n",
+        kind="class_skeleton",
+    )
+    place = lean_code("code.search", _reply([row]), {"query": "quota"})["results"][0]
+    assert "body" not in place
+    assert place["lines"] == ["Quota checks", "class Quota:"]
+
+
+def test_a_reference_head_can_have_as_many_lines_as_the_fixture() -> None:
+    path = "tests/queries/0/0100.reference"
+    text = "filename\u2028".ljust(REFERENCE_HEAD_CHARS, "x") + "\noriginal second line\n"
+    chunk = reference_chunk(path, text.encode())
+    row = _unit(path, chunk.content, start=1, end_line=chunk.end_line, kind=chunk.kind)
+    for budget in (0, 300):
+        args = {"query": "reference filename", "token_budget": budget}
+        place = lean_code("code.search", _reply([row]), args)["results"][0]
+        assert "body" not in place
+        assert place["lines"] == [text[: code_place_source.PLACE_LINE_CHARS]]
+
+
+def test_only_source_after_a_function_preface_gets_line_numbers() -> None:
+    row = _unit(
+        "quota.go",
+        "Quota counts requests.\nOne per call.\nfunc Quota() int {\r\n    return count\r\n}\r\n",
+        start=1,
+        end_line=3,
+    )
+    place = lean_code("code.search", _reply([row]), {"query": "quota"})["results"][0]
+    assert "body" not in place
+    assert place["lines"] == ["Quota counts requests.", "1: func Quota() int {"]
+
+
+def test_matching_lines_follow_physical_line_breaks_in_a_continuation() -> None:
+    row = _unit(
+        "quota.py",
+        '# … continued from def check():\n    label = "a\u2028b"\n    return quota(label)\n',
+        start=51,
+        end_line=52,
+    )
+    place = lean_code("code.search", _reply([row]), {"query": "label quota"})["results"][0]
+    assert place["lines"] == ['51: label = "a\u2028b"', "52: return quota(label)"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["x = quota  # … line continues\n", "quota\r", "quota\n… continued at line 11\n"],
+)
+def test_an_incomplete_line_or_window_is_never_a_whole_definition(body: str) -> None:
+    row = _unit("quota.py", body, end_line=10, kind="other")
+    place = lean_code("code.search", _reply([row]), {"query": "quota"})["results"][0]
+    assert "body" not in place
+    assert place["lines"] == [body.split("\n")[0].strip()]
 
 
 @pytest.mark.parametrize(
@@ -169,10 +229,10 @@ def test_a_line_the_chunker_wrote_is_no_matching_line_in_any_language(marker: st
     lines = lean_code("code.search", _reply([piece, _unit("b.py", "x = 1\n")]), query)["results"][
         0
     ]["lines"]
-    assert [line.split(": ", 1)[1] for line in lines] == [
-        source.strip(),
-        "// the limit",
-    ]
+    if marker.startswith("… continued at line"):
+        assert lines == [source.strip(), "// the limit"]
+    else:
+        assert lines == [f"11: {source.strip()}", "12: // the limit"]
 
 
 def test_places_fit_the_budget_and_a_call_can_set_its_own() -> None:
@@ -296,7 +356,7 @@ def test_search_places_limit_the_query_words_used_for_matching(
     ]
 
 
-def test_the_first_place_carries_short_source_only_when_nothing_competes() -> None:
+def test_a_score_lead_can_put_short_source_in_the_first_place() -> None:
     query = {"query": "save"}
     alone = lean_code("code.search", _reply([_unit("a.py", SAVE, via="symbol")]), query)
     assert alone["results"] == [
@@ -310,7 +370,7 @@ def test_the_first_place_carries_short_source_only_when_nothing_competes() -> No
             "body": SAVE,
         }
     ]
-    lead = code_lean.TOP_SOURCE_LEAD
+    lead = code_place_source.TOP_SOURCE_LEAD
     for second, has_source in ((0.03 / lead, True), (0.03 / (lead - 0.3), False)):
         rows = [_unit("a.py", SAVE), _unit("b.py", SAVE, score=second)]
         first, runner_up = lean_code("code.search", _reply(rows), query)["results"]
@@ -321,6 +381,471 @@ def test_the_first_place_carries_short_source_only_when_nothing_competes() -> No
     # two namespaces rank on separate scales: a score lead across them is no lead
     rows = [_unit("a.py", SAVE, namespace="code-a"), _unit("b.py", SAVE, score=0.01)]
     assert "body" not in lean_code("code.search", _reply(rows), query)["results"][0]
+
+
+def _quota_places(source: str, *, preface: str = "") -> list[dict[str, Any]]:
+    quota = _unit(
+        "rate.py", preface + source, symbol="rate::apply_quota", end_line=9 + source.count("\n")
+    )
+    notes = "# The quota for this request comes from the rate limit on the account.\n" * 2
+    return [quota, *[_unit(f"other{i}.py", notes) for i in range(4)]]
+
+
+def test_a_named_behavior_gets_source_within_the_cost_of_ordinary_places() -> None:
+    source = "def apply_quota(request):\n    if request.quota <= 0:\n        return False\n    return True\n"
+    rows = _quota_places(source, preface="Apply the quota to a request.\n")
+    rows[1] = _unit("caller.py", "def submit(request):\n    return apply_quota(request)\n")
+    rows[2] = _unit(
+        "rate.py", "class Rate:\n    def apply_quota(request): ...\n", kind="class_skeleton"
+    )
+    rows[3] = _unit("reset.py", "def reset(request):\n    request.quota = 0\n")
+    query = {"query": "How does apply_quota reject a request at its limit?"}
+    ordinary = _served({**query, "token_budget": 0}, rows)["results"]
+    places = _served(query, rows)["results"]
+    assert "body" not in ordinary[0]
+    assert places[0]["body"] == source and "lines" not in places[0]
+    assert [s["path"] for s in places] == [s["path"] for s in ordinary]
+    assert estimate_json_tokens(places) <= estimate_json_tokens(ordinary)
+    assert "11: return apply_quota(request)" in places[1]["lines"]
+    assert all("lines" not in place for place in places[2:])
+
+
+def test_a_question_about_two_options_gets_both_guards_and_their_actions() -> None:
+    rows = _quota_places(
+        "def apply_quota(request):\n"
+        "    if 'strict' in request:\n"
+        "        validate(request)\n"
+        + "    record_event()\n"
+        * 30
+        + "    if 'cached' in request:\n"
+        "        reuse(request)\n"
+    )
+    query = {"query": "Does apply_quota honor 'strict' and 'cached' for this request?"}
+    places = _served(query, rows)["results"]
+    lines = places[0]["lines"]
+    assert "11:     if 'strict' in request:" in lines
+    assert "12:         validate(request)" in lines
+    assert "43:     if 'cached' in request:" in lines
+    assert "44:         reuse(request)" in lines
+    assert estimate_json_tokens(places) <= estimate_json_tokens(
+        _served({**query, "token_budget": 0}, rows)["results"]
+    )
+
+
+def test_the_written_owner_can_pick_a_later_definition_without_moving_it() -> None:
+    rows = _quota_places("def apply_quota(request):\n    return False\n")
+    source = "def apply_quota(request):\n    return request.quota > 0\n"
+    rows[0]["symbol"] = "rate::Fallback::apply_quota"
+    rows[1] = _unit("account.py", source, symbol="users::Account::apply_quota")
+    query = {"query": "When does Account.apply_quota accept a request?"}
+    places = _served(query, rows)["results"]
+    assert [s["path"] for s in places] == [s["path"] for s in rows]
+    assert "body" not in places[0]
+    assert "lines" not in places[0]
+    assert places[1]["body"] == source
+    # Removing the owner makes the two definitions ambiguous again.
+    query = {"query": "When does apply_quota accept a request?"}
+    assert _served(query, rows)["results"] == _served({**query, "token_budget": 0}, rows)["results"]
+
+
+def test_a_different_owner_cannot_take_the_space_for_the_named_class() -> None:
+    rows = _quota_places("def apply_quota(self, request):\n    return request.quota > 0\n")
+    rows[0]["symbol"] = "rate::Fallback::apply_quota"
+    rows[1] = _unit(
+        "account.py",
+        "class Account:\n    def apply_quota(self, request): ...\n",
+        kind="class_skeleton",
+        symbol="users::Account",
+    )
+    query = {"query": "When does Account.apply_quota accept a request?"}
+    assert _served(query, rows)["results"] == _served({**query, "token_budget": 0}, rows)["results"]
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Which functions call apply_quota?",
+        "When is apply_quota called?",
+        "Which clients use apply_quota?",
+        "Here is an example. When is Rate.apply_quota() called?",
+        "Who references apply_quota? What happens when the request is blocked?",
+        "Which functions are calling apply_quota?",
+        "When is apply_quota being called?",
+        "List all callers of apply_quota. What does it return?",
+    ],
+)
+def test_a_caller_question_keeps_the_calls(question: str) -> None:
+    rows = _quota_places(
+        "def apply_quota(request):\n" + "    record(request)\n" * 7 + "    return True\n"
+    )
+    for i in range(1, len(rows)):
+        rows[i] = _unit(
+            f"{i}.py",
+            f"def submit_{i}(request):\n    return apply_quota(request)\n",
+            symbol=f"m::submit_{i}",
+        )
+    places = _served({"query": question}, rows)["results"]
+    assert all("11: return apply_quota(request)" in row["lines"] for row in places[1:])
+
+
+def test_a_call_in_the_setup_does_not_ask_for_callers() -> None:
+    source = "def apply_quota(request):\n    return request.quota > 0\n"
+    rows = _quota_places(source)
+    query = {"query": "My client calls apply_quota(request). What does it return for quota zero?"}
+    assert _served(query, rows)["results"][0]["body"] == source
+
+
+def _message_places() -> list[dict[str, Any]]:
+    notes = "# The next message from the queue can contain a value or an exception.\n" * 2
+    method = "async def message(self):\n    data = await self.read()\n    return decode(data)\n"
+    helper = (
+        "async def read(self):\n    data = await self.queue.get()\n"
+        "    if isinstance(data, Exception):\n        raise data\n    return data\n"
+    )
+    return [
+        _unit("guide.py", notes),
+        _unit("queue.py", method, symbol="queue::Queue::message"),
+        _unit("client.py", notes),
+        _unit("queue.py", helper, 42, symbol="queue::Queue::read", unit_id="read"),
+        _unit("event.py", notes),
+    ]
+
+
+def test_a_test_scenario_can_show_a_named_call_and_its_short_helper() -> None:
+    rows = _message_places()
+    query = {"query": "In a test I await Queue.message(). What if the next value is an exception?"}
+    ordinary = _served({**query, "token_budget": 0}, rows)["results"]
+    places = _served(query, rows)["results"]
+    assert [p["path"] for p in places] == [r["path"] for r in rows]
+    assert [p["body"] for p in places if "body" in p] == [rows[1]["body"], rows[3]["body"]]
+    assert estimate_json_tokens(places) <= estimate_json_tokens(ordinary)
+
+
+def test_test_setup_retains_the_test_that_calls_the_named_method() -> None:
+    rows = _message_places()
+    rows[0] = _unit("socket.test.ts", "function testNext() { return socket.message(); }\n")
+    source = "message() {\n  return this.queue.shift();\n}\n"
+    rows[1] = _unit("socket.ts", source, symbol="socket::Socket::message")
+    query = {"query": "My test calls Socket.message(). Which value does it return from the queue?"}
+    places = _served(query, rows)["results"]
+    assert "socket.message()" in places[0]["lines"][0]
+    assert places[1]["body"] == source
+
+
+def test_test_setup_can_set_a_named_argument_and_describe_several_steps() -> None:
+    rows = _message_places()
+    question = (
+        "My test calls Queue.message(path='/tmp'). The next item is an exception. "
+        "What happens when the queue receives it?"
+    )
+    places = _served({"query": question}, rows)["results"]
+    assert places[1]["body"] == rows[1]["body"]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "My test calls Queue.message(). Which tests cover the exception?",
+        "My test calls Queue.message(). Which callers handle the exception?",
+        "My test calls Queue.message(). Where is the method defined?",
+        "My test calls Queue.message(). How can I test the returned value?",
+        "My test calls Queue.message(). What does Queue.read return?",
+        "My test calls Other.message(). What is the next value?",
+        "My test calls message(). What is the next value?",
+        "Find the test that calls Queue.message(). What does it assert?",
+        "My test calls Queue.message(). Show the tests. What does it return?",
+        "In my test I call Queue.message(). Find callers. What does it return?",
+        "In my test I call Queue.message(). Show its docs. What does it return?",
+        "My test calls Queue.message() in tests/socket.py. What does it return?",
+        "The test suite is flaky. I call Queue.message(). What is the next value?",
+        "Our test calls Queue.message() and Server.notify(). What value do I get?",
+        "In our test I call Queue.message(). Which call sites handle the exception?",
+        "I'm writing a test for Queue.message(). What does it return?",
+        "My test calls Queue.message(). Which functions call it?",
+        "My test calls Queue.message(). What other code calls this method?",
+        "My test calls Queue.message(). When is it invoked?",
+        "My test calls Queue.message(). List call sites. What does it return?",
+        "In test.py I call Queue.message(). What error does my assertion expect?",
+        "In test.py I call Queue.message(). What is the next value?",
+        "My test calls Queue.message(). What error does my assertion expect?",
+        "My test calls Queue.message(), then close(). What result does the second call return?",
+    ],
+)
+def test_a_request_for_tests_or_another_method_keeps_ordinary_matches(query: str) -> None:
+    rows = _message_places()
+    ordinary = _served({"query": query, "token_budget": 0}, rows)["results"]
+    assert _served({"query": query}, rows)["results"] == ordinary
+
+
+@pytest.mark.parametrize(
+    "other",
+    ["Queue.close()", "Queue.close", "close()", ".close()", "`.close()`", "Other.message()"],
+)
+def test_a_competing_method_can_be_absent_from_the_results(other: str) -> None:
+    rows = _message_places()
+    rows[0] = _unit(
+        "test_queue.py",
+        "async def test_close(self):\n    result = await self.queue.close()\n    assert result == 'closed'\n",
+        symbol="test_queue::TestQueue::test_close",
+    )
+    query = f"My test calls Queue.message(). What result does {other} return?"
+    ordinary = _served({"query": query, "token_budget": 0}, rows)["results"]
+    assert _served({"query": query}, rows)["results"] == ordinary
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "different owner",
+        "ambiguous",
+        "elided",
+        "not a call",
+        "discarded result",
+        "different source",
+    ],
+)
+def test_only_an_unambiguous_short_helper_can_gain_a_body(reason: str) -> None:
+    rows = _message_places()
+    if reason == "different owner":
+        rows[3]["symbol"] = "queue::Other::read"
+    if reason == "ambiguous":
+        rows[4] = {**rows[3], "symbol": "queue::Queue::read#2", "unit_id": "again"}
+    if reason == "elided":
+        rows[3]["elided"] = True
+    if reason == "not a call":
+        rows[1]["body"] = rows[1]["body"].replace("await self.read()", "'self.read()'")
+    if reason == "discarded result":
+        rows[1]["body"] = rows[1]["body"].replace("decode(data)", "None")
+    if reason == "different source":
+        rows[3]["body"] = rows[3]["body"].replace("def read(", "def poll(")
+    query = {"query": "In my test I await Queue.message(). What if the next value is an exception?"}
+    places = _served(query, rows)["results"]
+    assert places[1]["body"] == rows[1]["body"]
+    assert "body" not in places[3]
+
+
+@pytest.mark.parametrize("call", ["allowed", "self.allowed"])
+def test_a_wrapper_cannot_displace_the_answer_from_its_helper(call: str) -> None:
+    rows = [
+        _unit(
+            "rate.py",
+            f"def apply_quota(request):\n    return {call}(request)\n",
+            symbol="rate::apply_quota",
+        ),
+        _unit(
+            "check.py",
+            "def allowed(request):\n    return request.quota > 0 and not request.suspended\n",
+            symbol="check::allowed",
+        ),
+    ]
+    query = {"query": "How does apply_quota decide whether to accept a suspended request?"}
+    places = _served(query, rows)["results"]
+    assert "11: return request.quota > 0 and not request.suspended" in places[1]["lines"]
+    assert estimate_json_tokens(places) <= estimate_json_tokens(
+        _served({**query, "token_budget": 0}, rows)["results"]
+    )
+
+
+def test_a_generic_call_keeps_its_helpers_matches() -> None:
+    rows = [
+        _unit(
+            "rate.ts",
+            "function applyQuota(request: Request) {\n    return allowed<Request>(request);\n}\n",
+            symbol="rate::applyQuota",
+        ),
+        _unit(
+            "check.ts",
+            "function allowed<T extends Request>(request: T) {\n"
+            "    return request.quota > 0 && !request.suspended;\n}\n",
+            symbol="check::allowed",
+        ),
+    ]
+    query = {"query": "How does applyQuota decide whether to accept a suspended request?"}
+    places = _served(query, rows)["results"]
+    assert "11: return request.quota > 0 && !request.suspended;" in places[1]["lines"]
+
+
+def test_an_override_keeps_the_matching_lines_of_a_same_named_helper() -> None:
+    rows = [
+        _unit(
+            "rate.py",
+            "    def apply_quota(self, request):\n        return super().apply_quota(request)\n",
+            start=5,
+            symbol="rate::Account::apply_quota",
+        ),
+        _unit(
+            "rate.py",
+            "    def apply_quota(self, request):\n"
+            "        return request.quota > 0 and not request.suspended\n",
+            start=2,
+            symbol="rate::BaseAccount::apply_quota",
+        ),
+    ]
+    query = {"query": "How does Account.apply_quota decide whether to accept a suspended request?"}
+    places = _served(query, rows)["results"]
+    assert "3: return request.quota > 0 and not request.suspended" in places[1]["lines"]
+
+
+def test_a_clipped_match_keeps_its_indentation_inside_a_branch() -> None:
+    long_line = "        return reject(request, 'at its limit' + '" + "x" * 130 + "')"
+    rows = _quota_places(
+        "def apply_quota(request):\n    if request.quota <= 0:\n"
+        + long_line
+        + "\n    return True\n"
+        + "    record_event()\n" * 36
+    )
+    query = {"query": "How does apply_quota reject a request at its limit?"}
+    lines = _served(query, rows)["results"][0]["lines"]
+    assert "12: " + long_line[:120] in lines
+    assert "13:     return True" in lines
+
+
+def test_a_statement_in_a_docstring_cannot_center_the_excerpt() -> None:
+    rows = _quota_places(
+        "def apply_quota(request):\n"
+        '    """Examples\n'
+        "    if request.quota <= 0: reject(request)\n" + "    More notes.\n" * 32 + '    """\n'
+        "    if request.quota:\n"
+        "        return True\n"
+        "    return False\n"
+    )
+    query = {"query": "How does apply_quota reject a request at its limit?"}
+    lines = _served(query, rows)["results"][0]["lines"]
+    assert "46:     if request.quota:" in lines
+    assert "48:     return False" in lines
+    assert "47:         return True" in lines
+
+
+def test_a_named_window_keeps_source_matches_and_the_code_under_a_separate_comment() -> None:
+    rows = _quota_places(
+        "def apply_quota(request):\n"
+        "    request.quota = load_quota(request)\n"
+        + "    record_event()\n"
+        * 30
+        + "    # Reject a request at the limit\n"
+        "    if blocked:\n"
+        "        return False\n"
+    )
+    query = {"query": "How does apply_quota reject a request at its limit?"}
+    ordinary = _served({**query, "token_budget": 0}, rows)["results"]
+    places = _served(query, rows)["results"]
+    assert estimate_json_tokens(places) <= estimate_json_tokens(ordinary)
+    lines = places[0]["lines"]
+    assert "11:     request.quota = load_quota(request)" in lines
+    assert lines[-3:] == [
+        "42:     # Reject a request at the limit",
+        "43:     if blocked:",
+        "44:         return False",
+    ]
+    numbers = [int(line.partition(":")[0]) for line in lines]
+    assert numbers == sorted(set(numbers))
+    assert 3 < len(lines) <= 14
+
+
+@pytest.mark.parametrize(
+    ("options", "peer"),
+    [
+        ({"query": "Where is apply_quota defined?"}, {}),
+        ({"query": "Which files have references to apply_quota?"}, {}),
+        ({"query": "Does the module declare apply_quota?"}, {}),
+        ({"query": "How does apply_quota call check_limit?"}, {"symbol": "local::check_limit"}),
+        ({}, {"symbol": "another::apply_quota"}),
+        ({}, {"namespace": "code-b"}),
+        ({"cursor": "page"}, {}),
+        ({"bodies": "none"}, {}),
+    ],
+)
+def test_focusing_a_named_function_requires_one_clear_target(
+    options: dict[str, Any], peer: dict[str, str]
+) -> None:
+    rows = _quota_places("def apply_quota(request):\n    return request.quota > 0\n")
+    rows[1].update(peer)
+    args = {"query": "How does apply_quota reject a request at its limit?", **options}
+    places = _served(args, rows)["results"]
+    assert all("body" not in place for place in places)
+    assert all(len(place.get("lines", [])) <= 2 for place in places)
+
+
+@pytest.mark.parametrize(
+    "partial",
+    [
+        {"granularity": "window"},
+        {"elided": True},
+        {"body": "# … continued here\ndef apply_quota(request):\n    return request.limit\n"},
+    ],
+)
+def test_a_partial_chunk_cannot_replace_other_places_matches(partial: dict[str, Any]) -> None:
+    rows = _quota_places("def apply_quota(request):\n    return request.limit\n")
+    rows[0].update(partial)
+    query = {"query": "How does apply_quota use the request limit?"}
+    assert _served(query, rows)["results"] == _served({**query, "token_budget": 0}, rows)["results"]
+
+
+def test_a_named_window_respects_the_source_limit_and_the_call_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = _quota_places(
+        "def apply_quota(request):\n    if request.quota:\n        return True\n    return False\n"
+    )
+    query = {"query": "How does apply_quota reject a request at its limit?"}
+    for cap in (0, 1, 2, 3, 30):
+        monkeypatch.setattr(settings, "code_search_places_source_max_lines", cap)
+        for budget in (250, 340, 600):
+            places = _served({**query, "token_budget": budget}, rows)["results"]
+            assert estimate_json_tokens(places) <= budget
+            assert len(places[0].get("lines", [])) <= max(2, cap)
+            assert len(places[0].get("body", "").splitlines()) <= cap
+
+
+def test_a_short_body_keeps_priority_over_optional_matching_lines() -> None:
+    rows = [
+        _unit("account.py", "quota=1\n", score=0.08),
+        _unit("limit.py", "def limit():\n    return 42\n"),
+    ]
+    query = {"query": "quota limit"}
+    expected = _served({**query, "token_budget": 0}, rows)["results"]
+    del expected[1]["lines"]
+    # Numbering this one line costs more than keeping the whole definition.
+    budget = estimate_json_tokens(expected)
+    assert _served({**query, "token_budget": budget}, rows)["results"] == expected
+
+
+def test_a_short_body_must_fit_beside_the_other_places() -> None:
+    query = {"query": "quota limit"}
+    line = "    check_quota(account, period, limit, previous_balance, pending_transfers, now)\n"
+    body = "def check_account():\n" + line * 20
+    rows = [
+        _unit("account.py", body, score=0.08),
+        _unit("limit.py", "def limit():\n    return 42\n"),
+    ]
+    full = _served({**query, "token_budget": 0}, rows)["results"]
+    assert full[0]["body"] == body
+    assert full[1]["lines"] == ["10: def limit():"]
+    cost = estimate_json_tokens(full)
+    assert _served({**query, "token_budget": cost}, rows)["results"] == full
+    with_body = [full[0], {k: v for k, v in full[1].items() if k != "lines"}]
+    required = estimate_json_tokens(with_body)
+    for budget in (cost - 1, required):
+        assert _served({**query, "token_budget": budget}, rows)["results"] == with_body
+    for budget in (required - 1, estimate_json_tokens(full[:1]), 200):
+        places = _served({**query, "token_budget": budget}, rows)["results"]
+        assert [p["path"] for p in places] == ["account.py", "limit.py"]
+        assert "body" not in places[0]
+        assert places[0]["lines"] == [f"{i}: {line.strip()}" for i in (11, 12)]
+        assert places[1] == full[1]
+        assert estimate_json_tokens(places) <= budget
+
+
+def test_a_single_short_body_with_long_lines_respects_the_default_places_budget() -> None:
+    body = "def quota():\n    return " + repr("x" * 3000) + "\n"
+    rows = [_unit("quota.py", body)]
+    places = _served({"query": "quota"}, rows)["results"]
+    assert places[0]["lines"] == ["10: def quota():"]
+    assert estimate_json_tokens(places) <= settings.code_search_places_token_budget
+    pointer = [{k: v for k, v in places[0].items() if k != "lines"}]
+    tight = {"query": "quota", "token_budget": estimate_json_tokens(pointer)}
+    assert _served(tight, rows)["results"] == pointer
+    assert _served({"query": "quota", "bodies": "auto"}, rows)["results"][0]["body"] == body
 
 
 def test_a_pasted_issue_matches_lines_by_its_longest_words() -> None:
@@ -369,10 +894,10 @@ def test_a_budget_the_call_names_bounds_the_lessons_after_the_places(
     query = {"query": "clear the cached relationship"}
     noted: list[tuple[str, dict[str, Any]]] = []
     monkeypatch.setattr(
-        code_lean.request_work, "note_reply_carried", lambda op, kept: noted.append((op, kept))
+        request_work, "note_reply_carried", lambda op, kept: noted.append((op, kept))
     )
     call = _validated_input(1, OPERATIONS_BY_NAME["code.search"], {**query, "token_budget": 9}, "r")
-    assert call.token_budget == 0
+    assert isinstance(call, CodeSearchInput) and call.token_budget == 0
 
     whole = lr.mcp_op_result("code.search", answer, query, None)
     assert whole["lessons"] == lessons and whole["lessons_left_out"] == 1 and noted == []

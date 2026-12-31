@@ -453,8 +453,9 @@ def revoked_in(subject: str, org: str, *, issued_at: int | None) -> bool:
 
 async def revoked_outright(jti: str) -> bool:
     """`is_revoked` read from loom.revoked_tokens itself, for a check that
-    cannot wait for this process's copy to catch up with another's write."""
-    from server.core.ch import decision_reads, get_client, own_write_reads
+    cannot wait for this process's copy to catch up with another's write. Private work
+    inside a request under ClickHouse-only (see `_next_version`)."""
+    from server.core.ch import decision_reads, get_client, own_write_reads, uncounted_in_request
 
     if is_revoked(jti):
         return True
@@ -463,7 +464,7 @@ async def revoked_outright(jti: str) -> bool:
 
         return await pg_revocation.revoked_outright([jti, SCIM_PREFIX + jti], jti)
     # Written a moment ago, maybe through another replica; a short read admits a revoked token.
-    with own_write_reads(), decision_reads():
+    with own_write_reads(), decision_reads(), uncounted_in_request():
         row = await get_client().query_one(
             """
             SELECT 1 FROM loom.revoked_tokens FINAL
@@ -866,11 +867,19 @@ async def record_cutoff(
         return written, False
 
 
+# Under ClickHouse-only `loom.revoked_tokens` sorts by `jti` alone, so a read of the rows at
+# some keys takes in the rest of their granules: every org's revocations and tokens. Inside a
+# request those reads are private work (`ch.uncounted_in_request`): `_next_version`, `stored`,
+# `revoked_outright` and `_read_revocations`. The writes stay counted. Under Postgres each is
+# one statement whatever other orgs hold, so it stays counted.
+
+
 async def _next_version(jti: str) -> int:
-    from server.core.ch import get_client
+    from server.core.ch import get_client, uncounted_in_request
     from server.core.versions import next_version
 
-    return await next_version(get_client(), "loom.revoked_tokens", {"jti": jti})
+    with uncounted_in_request():
+        return await next_version(get_client(), "loom.revoked_tokens", {"jti": jti})
 
 
 def never_lapses(row: dict[str, Any]) -> bool:
@@ -885,14 +894,15 @@ def never_lapses(row: dict[str, Any]) -> bool:
 async def stored(key: str) -> dict[str, Any] | None:
     """The unexpired revocation row of `key` (a subject's own, its key in one org
     `subject_key` gives, or one prefixed `CUTOFF_PREFIX` or `SCIM_PREFIX`), read as of
-    every write that landed."""
-    from server.core.ch import get_client, own_write_reads
+    every write that landed. Private work inside a request under ClickHouse-only (see
+    `_next_version`)."""
+    from server.core.ch import get_client, own_write_reads, uncounted_in_request
 
     if pg.enabled():
         from server.auth import pg_revocation
 
         return await pg_revocation.stored(key)
-    with own_write_reads():
+    with own_write_reads(), uncounted_in_request():
         row = await get_client().query_one(
             """
             SELECT jti, revoked_at, expires_at, reason, revoked_by, issued_before, version
@@ -1052,8 +1062,9 @@ def _subject_of(key: str) -> str:
 async def _read_revocations(keys: list[str], anywhere: Sequence[str] = ()) -> list[dict[str, Any]]:
     """The unexpired revocation rows for `keys`, and those of the revocations of the
     subjects `anywhere` in every org, read as of every write that landed, on whichever
-    replica the read reaches (Postgres's primary under the Postgres authority)."""
-    from server.core.ch import decision_reads, get_client, own_write_reads
+    replica the read reaches (Postgres's primary under the Postgres authority). Private
+    work inside a request under ClickHouse-only (see `_next_version`)."""
+    from server.core.ch import decision_reads, get_client, own_write_reads, uncounted_in_request
 
     if pg.enabled():
         from server.auth import pg_revocation
@@ -1073,7 +1084,7 @@ async def _read_revocations(keys: list[str], anywhere: Sequence[str] = ()) -> li
             "in_org_cutoff": CUTOFF_PREFIX + IN_ORG_PREFIX,
             "anywhere": list(anywhere),
         }
-    with own_write_reads(), decision_reads():
+    with own_write_reads(), decision_reads(), uncounted_in_request():
         return await get_client().query_all(
             f"""
             SELECT jti, issued_before, revoked_by, revoked_at, expires_at

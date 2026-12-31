@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from server.core.errors import CursorOrderChangedError, ValidationError
+from server.core.naming import shadow_of
 from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import (
     copy_freshness,
@@ -29,6 +30,7 @@ from server.memory.app.decision_lineage import RestorableCounts
 from server.observability import degradations
 
 NOW = datetime.now(UTC).replace(microsecond=0)
+SHADOW = shadow_of("eng")
 AT = (NOW - timedelta(days=2)).replace(tzinfo=None)
 
 
@@ -39,9 +41,10 @@ def doc(
     tags: tuple[str, ...] = (),
     doc_id: str = "",
     source_class: str = "",
+    namespace: str = "eng",
 ) -> dict[str, Any]:
     return {
-        "namespace": "eng",
+        "namespace": namespace,
         "source_uri": uri,
         "title": uri.removesuffix(".md"),
         "source_class": source_class,
@@ -67,6 +70,9 @@ class _World:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.rows: list[dict[str, Any]] = []
         self.records: dict[str, list[Removal]] = {}
+        # The records filed under the namespace's derived shadow, and the names read.
+        self.shadow_records: dict[str, list[Removal]] = {}
+        self.record_reads: list[str] = []
         self.events: dict[str, RemovalEvent] = {}
         self.sources: list[Any] = []
         self.lists: dict[str, Any] = {}
@@ -91,7 +97,9 @@ class _World:
             return [dict(r) for r in rows[: kw["limit"]]]
 
         async def records_of(org: str, ns: str, uris: Any) -> Any:
-            return {u: self.records[u] for u in uris if u in self.records}
+            self.record_reads.append(ns)
+            held = {"eng": self.records, SHADOW: self.shadow_records}.get(ns, {})
+            return {u: held[u] for u in uris if u in held}
 
         async def counts(org: str, ns: str, deleted: Any) -> Any:
             return {u: self.counts[u] for u in deleted if u in self.counts}
@@ -216,6 +224,31 @@ async def test_a_document_removed_for_privacy_is_not_listed(world: _World) -> No
     world.records = {"gone.md": [_privacy("gone.md", "d1")]}
     rows = (await world.page()).rows
     assert [r["source_uri"] for r in rows] == ["kept.md"]
+
+
+async def test_a_shadow_document_removed_for_privacy_is_not_listed(world: _World) -> None:
+    """Fails when a deleted document stored in the namespace's derived shadow, which the
+    page lists to a reader of its label, is listed once removed for privacy: its record is
+    filed under the name it is stored under, the shadow, as its tombstone, its purge and
+    its Postgres head are, and the page read the records under the namespace alone."""
+    world.rows = [
+        doc("gone.md", doc_id="d1", namespace=SHADOW),
+        doc("kept.md", doc_id="d2", namespace=SHADOW),
+        doc("old.md", doc_id="d3"),
+        doc("notes.md", doc_id="d4"),
+    ]
+    world.shadow_records = {"gone.md": [_privacy("gone.md", "d1")]}
+    world.records = {"old.md": [_privacy("old.md", "d3")]}
+    rows = (await world.page()).rows
+    assert sorted((r["namespace"], r["source_uri"]) for r in rows) == [
+        ("eng", "notes.md"),
+        (SHADOW, "kept.md"),
+    ]
+    # One read under each name the page holds; a page of the namespace's alone reads it.
+    assert sorted(world.record_reads) == ["eng", SHADOW]
+    world.rows, world.record_reads = [doc("notes.md")], []
+    await world.page()
+    assert world.record_reads == ["eng"]
 
 
 async def test_a_copy_its_active_source_excludes_reads_excluded(world: _World) -> None:

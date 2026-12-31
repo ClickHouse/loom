@@ -618,11 +618,12 @@ def test_hides_follows_the_pair_and_the_unread_namespaces(
     assert held.hides_address(namespace, source_uri, tags=()) is hidden
 
 
-def test_past_bound_only_keeps_the_sources_past_the_bound_alone() -> None:
+def test_ahead_of_legs_keeps_what_no_leg_serves() -> None:
     """Fails when the link filter's candidate read, ahead of the search legs, leaves out
-    more than the copies of sources past the bound: a copy of an unread namespace, a
-    native withhold's document or a namespace the audience cut would then never be a
-    candidate, though a leg may read it."""
+    a copy of an unread namespace, which a leg that reads its stamps may serve, or when it
+    keeps a document no leg serves: a copy of a source past the bound or withheld for an
+    acknowledgement, or a document a native withhold leaves out, which the candidate
+    bound would then count though the caller cannot read it."""
     pairs = frozenset({("docs", ONE)})
     held = copy_freshness.Withheld(
         pairs=pairs,
@@ -639,10 +640,14 @@ def test_past_bound_only_keeps_the_sources_past_the_bound_alone() -> None:
     )
     # Every field is set, so a field a later change adds fails here until it is.
     assert all(getattr(held, f.name) for f in dataclasses.fields(held))
-    # The copies of a source withheld for an acknowledgement are left out of the
-    # candidates too: no leg serves them, whatever it reads.
-    assert held.past_bound_only() == copy_freshness.Withheld(
-        pairs=pairs, held_copies=frozenset({("docs", TWO)})
+    # The copies of a source withheld for an acknowledgement and a native withhold's
+    # documents are left out of the candidates too: no leg serves them.
+    assert held.ahead_of_legs() == copy_freshness.Withheld(
+        pairs=pairs,
+        org="acme",
+        tagged=frozenset({("docs", "source:wiki")}),
+        unread_native=frozenset({"cards"}),
+        held_copies=frozenset({("docs", TWO)}),
     )
 
 

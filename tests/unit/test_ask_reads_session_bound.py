@@ -595,6 +595,7 @@ async def test_a_stored_answer_is_keyed_apart_from_one_whose_ask_read_outside_it
     unmarked["label_scope"] = {"beside": []}
     unmarked["held_turns"] = True
     unmarked["read_no_turn"] = True
+    unmarked["ranked_rows_in_scope"] = True
     hashed = await ask_shape_sha256(asked, live, scopes, held_out=True)
     assert hashed == digest({**unmarked, "side_reads_in_bounds": True})
     assert hashed != digest(unmarked)
