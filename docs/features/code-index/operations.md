@@ -1114,6 +1114,11 @@ results. Use `bodies: "auto"` for the regular page and its cursor.
 
 Over MCP a `code.search` reply lists places unless the call passes
 `bodies: "auto"`, `bodies: "paths"` or `bodies: "preview"`.
+Use places to locate code. When an answer depends on the order of checks,
+a return value or an exception, use `bodies: "auto"` to request source.
+This can cost more tokens. If you already know the file and line range,
+request just the missing lines with `code.read`.
+
 A place has `path`, `start_line`, `end_line`, `symbol`, `kind` and a `reason`.
 It normally shows up to two matching `lines` of at most 120 characters each.
 

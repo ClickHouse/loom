@@ -105,7 +105,7 @@ class _FakeCH:
                 for t in sorted({c["thread_id"] for c in in_reach})
             ]
         if "memory_belief_sources" in sql:
-            assert ("tombstoned_at IS NULL" in sql or "tomb_latest IS NULL" in sql) and params
+            assert "NOT tombstoned" in sql and params
             return self.links
         if "FROM loom.memory FINAL" in sql and "memory_id IN" in sql:
             assert params is not None

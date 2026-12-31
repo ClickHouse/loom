@@ -27,14 +27,16 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from server.auth import attempts, org_host, tenancy
 from server.auth.attempts import Attempts, address_key, client_address
 from server.auth.claim_codes import UNCLAIMED_SQL, is_unclaimed
 from server.auth.passwords import hash_password, verify_password_off_loop
 from server.core import pg, pg_registry, write_deadline
+from server.core.cell import ORG_MAX_BYTES
 from server.core.ch import get_client, own_write_reads
+from server.core.naming import sent_name_refusal
 from server.core.principals import subject_refusal
 
 if TYPE_CHECKING:
@@ -42,6 +44,22 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 router = APIRouter()
+
+
+def _org_within_bound(org: str) -> str:
+    if reason := sent_name_refusal("org", org):
+        raise ValueError(reason)
+    return org
+
+
+# An org a sign-in or a sign-up sends, measured as every call's org is: at most
+# `cell.ORG_MAX_BYTES` UTF-8 bytes. A longer one is refused with the body (422). JSON Schema
+# has no byte bound, so the OpenAPI document carries the character bound it implies.
+SentOrg = Annotated[
+    str,
+    AfterValidator(_org_within_bound),
+    Field(json_schema_extra={"maxLength": ORG_MAX_BYTES}),
+]
 
 
 # Credentials are `repr=False`: a model that reaches a log line or a
@@ -52,7 +70,7 @@ class LoginInput(BaseModel):
     password: Annotated[str, Field(min_length=1, max_length=256, repr=False)]
     # The org whose account signs in; empty: the org host's, else LOOM_SELF_SIGNUP_ORG.
     # Ignored on an org host, which names its own.
-    org: Annotated[str, Field(max_length=2048)] = ""
+    org: SentOrg = ""
 
 
 class LoginOutput(BaseModel):

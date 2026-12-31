@@ -15,7 +15,7 @@ from server.code.domain.anchor_rows import FollowRow
 from server.core import governance_journal, label_scope, naming, pg, pg_registry, request_work
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import naive_utc_now
-from server.core.final_reads import keyed_by_index
+from server.core.final_reads import keyed_by_index, keys_holding
 from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.schema import link_queue_view
@@ -1254,21 +1254,35 @@ async def link_states(
 async def live_links(
     org: str, idents: Sequence[tuple[str, str, str, str, str]], *, ch: _CHClient | None = None
 ) -> list[LinkRow]:
-    """Live links of the memories at these (namespace, agent, user_id, session_id,
-    memory_key), read through the memory_key index, a slice of the list at a time."""
+    """Live links of the memories served at these (namespace, agent, user_id,
+    session_id, memory_key), a slice of the list at a time: the memories' ids are read
+    from loom.memory by its sort key, under the request's label scope of the identities'
+    targets, then their links through the memory_id index. The read takes the link of
+    another namespace's memory stored under the same key only when that memory shares the
+    id or links code beside a link it reads, and its rows and bytes grow with such rows:
+    a shadow's kept version and a copy restored into another namespace keep the memory
+    id, so the index finds their links before the identities narrow them; and the link
+    table sorts by repository and path before the namespace, so a granule it reads for a
+    link holds the links of every namespace to the code beside it. The ids read can also
+    take a neighbouring namespace's or a derived shadow's memory rows in a granule at the
+    edge of a target's rows. So the request holds its store figures back by that scope
+    and the org first (`_held_heads_condition`), whatever the read finds; in an org that
+    holds no labelled row that keeps nothing back."""
     if not idents:
         return []
-    ch = ch or _default_client()
-    sql = (
-        f"SELECT * {_LIVE}"
-        + _by_index("org = {org:String} AND memory_key IN {mks:Array(String)}")
-        + " AND (namespace, agent, user_id, session_id, memory_key) "
+    params: dict[str, Any] = {"org": org, "ids": sorted(set(idents))}
+    names = await _held_heads_condition(params, org, [i[0] for i in idents])
+    ident = (
+        "(namespace, agent, user_id, session_id, memory_key) "
         "IN {ids:Array(Tuple(String, String, String, String, String))}"
     )
-    rows: list[dict[str, Any]] = []
-    # Not `query_all_sliced`, which slices one parameter: this statement binds two from
-    # one list. A slice's keys are inside its identities, so `mks` fits where `ids` does.
-    for part in chunks(sorted(set(idents))):
-        mks = sorted({i[4] for i in part})
-        rows += await ch.query_all(sql, params={"org": org, "ids": part, "mks": mks})
+    served = (
+        f"SELECT memory_id FROM loom.memory FINAL WHERE org = {{org:String}} AND {names} "
+        f"AND {ident} AND tombstoned_at IS NULL AND status IN ('active', 'conflicted')"
+    )
+    # memory_id is in the sort key, so every version of a key the index finds holds it
+    held = keys_holding(TABLE, _KEY, f"org = {{org:String}} AND memory_id IN ({served})")
+    rows = await query_all_sliced(
+        ch or _default_client(), f"SELECT * {_LIVE} AND {ident} AND {held}", params, "ids"
+    )
     return _links(rows)
