@@ -1340,28 +1340,47 @@ scope that leaves no row of the namespace out sends the statements it would send
 label, which read no document.
 
 `loom.document_label_heads` holds one row a document: its key, version, revision,
-deletion, writer and label columns, as its view (`document_label_heads_mv`) copies them
-inside every insert into `loom.documents`, and `FINAL` keeps the newest. It has no
-partition key, so the two statements read the granules of the held addresses there,
-whatever months the document's versions were written in, and no more rows than the
-namespace's documents; `loom.documents`, partitioned by month, would cost a granule of
-every partition for each address. No view sees a delete, so a delete of `loom.documents`
-rows at known addresses (a restore that takes itself back, a document purge, a purge of
-named revisions) writes those addresses' rows again from the newest row left
-(`document_label_heads.refresh`), and an erasure deletes the rows of its scope with the
-documents'. A held value whose document has no row there is left out of both, which fails
-closed: under the Postgres authority a document not yet published to `loom.documents`,
-and a document whose newest row a user's erasure took while another writer's older row
-stays, until its next write.
+deletion, ingestion time, writer and label columns, as its view
+(`document_label_heads_mv`) copies them inside every insert into `loom.documents`, and
+`FINAL` keeps the newest. It has no partition key, so the two statements read the granules
+of the held addresses there, whatever months the document's versions were written in, and
+no more rows than the namespace's documents; `loom.documents`, partitioned by month, would
+cost a granule of every partition for each address. No view sees a delete or an update in
+place, so each way a document's newest row leaves `loom.documents` keeps the table to
+what is left:
+
+- A restore that takes itself back, a document purge and a purge of named revisions
+  delete rows at known addresses, then write those addresses' rows again from the newest
+  row left (`document_label_heads.refresh`). A label reach's erasure deletes only versions
+  older than one that stays, which leaves the head as it is.
+- An erasure deletes the head rows of its scope in its own step,
+  `document_label_heads.delete`, after the documents step, and
+  `loom erasure-re-verify --purge` deletes the head rows an older build's erasure stamped
+  with the documents'. A document whose newest row a user's erasure took is judged by
+  another writer's older head row while the table holds it unmerged, and has no head once
+  a merge has dropped that row, until its next write.
+- An update in place (a people scrub, the stamp of an erased original, a user erasure's
+  supersede of the versions the user's replaced) rewrites columns no head copies, or
+  `superseded_at`, which the label term does not read.
+- The retention window that expires the documents' rows expires each head at the
+  `ingested_at` of the row it copies, the same column and window, and neither takes a TTL
+  under the Postgres authority.
+
+`tests/unit/test_document_label_heads.py` holds every function that deletes or rewrites
+`loom.documents` rows to one of these. A held value whose document has no row there is
+left out of both, which fails closed: under the Postgres authority a document not yet
+published to `loom.documents`, and the user's erasure above.
 
 Each of these reads takes that scope, and holds the store figures back by it and the org
 (`documents.judged_scope`), before its first read of the held rows: a release or a purge
 reads a hidden document's held row by its id and then judges it, and the list's page and
 the count read past a hidden document's held rows and its row to leave them out. So neither
 `Server-Timing` nor the ledger row carries a statement count, rows or bytes read that tell
-such a row from none. Two channels still depend on the reads a hidden row adds: the
+such a row from none. Three channels still depend on the reads a hidden row adds: the
 request's time (`app` and `handler` in `Server-Timing`, `latency_ms` on the ledger row),
-and the ledger row's `out_ch_share_wait_ms` and `out_ch_share_peak`.
+the ledger row's `out_ch_share_wait_ms` and `out_ch_share_peak`, and whether a statement
+passes a server limit, its deadline or its memory: one that does not fails the list and
+leaves `held_now` null.
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only

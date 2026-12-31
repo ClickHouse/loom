@@ -9,7 +9,7 @@ from typing import Final
 TABLE: Final = "loom.document_label_heads"
 # Every column, as its view and a refresh copy them from a document's row.
 COLUMNS: Final = (
-    "org, namespace, source_uri, version, revision, superseded_at, input_namespaces, "
-    "label_set_id, reach_removed, derived_from_run, agent, user_id, session_id, actor, "
-    "source_class"
+    "org, namespace, source_uri, version, revision, superseded_at, ingested_at, "
+    "input_namespaces, label_set_id, reach_removed, derived_from_run, agent, user_id, "
+    "session_id, actor, source_class"
 )

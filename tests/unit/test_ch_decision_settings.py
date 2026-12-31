@@ -223,6 +223,7 @@ from server.knowledge.store import (
     catalog,
     discussion_turns,
     document_facets,
+    document_label_heads,
     document_purge,
     document_removals,
     documents,
@@ -4474,6 +4475,21 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "docs",
         "kb://acme/notes.md",
         ["0123abcd"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A delete of documents rows writes each address's label head again from what is left,
+    # or deletes it: the heads decide which held values a reader is shown.
+    "label heads a delete writes again": lambda c: document_label_heads.refresh(
+        "acme",
+        "docs",
+        ["kb://acme/notes.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The label heads an erasure left without their step: the answer is what is erased.
+    "label heads an erasure left": lambda c: steps_memory.label_heads_left(
+        "acme",
+        "user_id",
+        "alice",
         ch=c,  # type: ignore[arg-type]
     ),
     # A write that does not land puts these back; a move copies these where it goes.

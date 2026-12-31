@@ -307,6 +307,13 @@ written before it: such an erasure may have left them computed from erased vecto
 With `--resume` each is re-centred from the rows left, one namespace at a time under
 its clusters lease and beside the documents a legal hold covers, and those rows are deleted
 ([clusters of the coded copy](../architecture/clickhouse.md#clusters-of-the-coded-copy)).
+For a saga whose `steps_completed` names no `document_label_heads.delete`, as one a build
+without that step completed, it also counts the scope's rows of
+`loom.document_label_heads` whose document holds no row at that version in
+`loom.documents`: the label heads the documents step left. A document written since the
+erasure, or one a legal hold keeps, holds its row, so its head is not counted. With
+`--resume` they are deleted beside the documents a legal hold covers, under the step's
+name ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 A user saga's receipt and credit counts each read every row of the org under the DDL
 deadline (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with `--resume`, when one finds rows,
 its step's delete and a recount read them again: `--org` and `--id` narrow a run. A user

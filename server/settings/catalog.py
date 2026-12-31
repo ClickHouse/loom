@@ -12726,9 +12726,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # count reads the labels of the documents at every listed source's held addresses
     # (`held_items.held_counts`), one row a document in `loom.document_label_heads`. On
     # clickhouse-local with 8 threads, in a namespace of 10 million documents, that count
-    # measured 220-270 ms at 60,000 held values, 490-550 ms at 1 million and 2.1 s at 10
-    # million, beside the list's own 300 ms: the budget holds to about 4 million held
-    # values, interpolated between the measured counts, and a larger hold answers late.
+    # measured 215 ms at 60,000 held values, 548 ms at 1 million and 2.1 s at 10 million,
+    # beside the list's own 300 ms: the budget holds to about 4 million held values,
+    # interpolated between the measured counts, and a larger hold answers late.
     "knowledge.source.list": {"unresolved": 1500, "held_labels": 1500},
     # "assigned": a source assigned to a worker subject, whose copies the request retires
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in

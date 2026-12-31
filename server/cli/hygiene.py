@@ -633,9 +633,11 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
     and the documents that name them as their publisher, protector or hidden-passage
     reviewer since before it (`PERSON_COLUMNS`), which an older build's erasure did not
     know either. So are the clustered copies an older build's erasure left without
-    re-centring them (`_clusters_left`). 1 while any are left or a user saga's directory
-    cannot be read, else 0. The checks run inside the removal path `erasure.request`, as
-    quorum writes, and write no record: the erasure's own covers them."""
+    re-centring them (`_clusters_left`), and the label heads of a saga that completed
+    without their step (`_label_heads_left`). 1 while any are left or a user saga's
+    directory cannot be read, else 0. The checks run inside the removal path
+    `erasure.request`, as quorum writes, and write no record: the erasure's own covers
+    them."""
     from server.core import governance_journal
     from server.erasure.app.saga_steps import erased_scope
     from server.erasure.store import mutations as erasure_mutations
@@ -685,8 +687,62 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
                 ch, row, scope_type, scope, spellings, cut, resume=resume
             )
             clusters = await _clusters_left(ch, row, scope_type, scope, cut, resume=resume)
-    left = (links, late, history, living, drafts, principals, people, lineage, turns, clusters)
+            heads = await _label_heads_left(ch, row, scope_type, scope, resume=resume)
+    left = (
+        links,
+        late,
+        history,
+        living,
+        drafts,
+        principals,
+        people,
+        lineage,
+        turns,
+        clusters,
+        heads,
+    )
     return int(any(left))
+
+
+async def _label_heads_left(
+    ch: Any,
+    row: Mapping[str, Any],
+    scope_type: str,
+    scope: str | Sequence[str],
+    *,
+    resume: bool,
+) -> int:
+    """The label heads (`loom.document_label_heads`) an erasure left whose saga completed
+    without their step (`LABEL_HEADS_STEP`), as one run by a build that had no such step
+    did: the scope's head rows whose document holds no row at that version. A document
+    written since the census, or one a legal hold keeps, holds its row, so its head stays.
+    Counted, and with `resume` deleted, beside the documents a legal hold covers, under
+    the step's own name. How many are left; none for a saga whose steps name it."""
+    from server.erasure.app.saga_steps import LABEL_HEADS_STEP, beside_holds
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import steps_memory
+
+    if LABEL_HEADS_STEP in (row.get("steps_completed") or ()):
+        return 0
+    org = str(row["org"])
+    found = await steps_memory.label_heads_left(org, scope_type, scope, ch=ch)
+    if not found or not resume:
+        print(f"    label heads an erasure without their step left: {len(found)}")
+        return len(found)
+
+    async def delete() -> int:
+        return await steps_memory.delete_label_heads_left(org, scope_type, scope, found, ch=ch)
+
+    with (
+        erasure_mutations.saga_scope(str(row["id"])),
+        erasure_mutations.step_scope(LABEL_HEADS_STEP),
+    ):
+        deleted = await beside_holds(
+            org, scope_type, scope, delete, user_id=_held_user(scope_type, scope), ch=ch
+        )
+    left = len(await steps_memory.label_heads_left(org, scope_type, scope, ch=ch))
+    print(f"    label heads an erasure without their step left: deleted {deleted}; left {left}")
+    return left
 
 
 # The copy step of a build before the re-centre: it deleted the copy rows under no
@@ -1696,7 +1752,7 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         "the failed ones (UTC unless it names an offset): after a rollout, the erasures "
         "the previous build ran, and any erasure whose census a read receipt or citation "
         "credit landed after. "
-        "Ten things are counted: their orphan row links (entity_triple_rows, "
+        "Eleven things are counted: their orphan row links (entity_triple_rows, "
         "entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no "
         "live row and no row written since the census); the read receipts and citation "
         "credits that landed after the census (a namespace's stamped before the second the "
@@ -1712,12 +1768,14 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         "as the writer of a version of a memory not their own, from before the census, and "
         "the document versions of any writer, with the Postgres authority's heads and owed "
         "rows, that name them as publisher, protector or hidden-passage reviewer before it; "
-        "and for a saga whose steps name chunk_ivf.delete, the clustered document copies "
-        "that erasure may have left computed from erased vectors. A build without those "
-        "steps left them; --resume deletes them, rewrites to <erased> a user named on a "
-        "memory or in a document, and re-centres each clustered copy from the rows left, "
-        "one namespace at a time under its clusters lease, then deletes the scope's copy "
-        "rows written before the census",
+        "for a saga whose steps name chunk_ivf.delete, the clustered document copies "
+        "that erasure may have left computed from erased vectors; and for a saga whose "
+        "steps name no document_label_heads.delete, the scope's document_label_heads rows "
+        "whose document holds no row at that version. A build without those steps left "
+        "them; --resume deletes them, rewrites to <erased> a user named on a memory or in "
+        "a document, and re-centres each clustered copy from the rows left, one namespace "
+        "at a time under its clusters lease, then deletes the scope's copy rows written "
+        "before the census",
     )
     p_erv.add_argument(
         "--purge",

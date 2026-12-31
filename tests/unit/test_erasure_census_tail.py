@@ -1191,8 +1191,9 @@ def _no_living_documents(monkeypatch) -> None:
 
 
 def _no_lineage_edges(monkeypatch) -> None:
-    """The scope holds no lineage edge written before the census, and no clustered copy
-    whose centroids were named before it."""
+    """The scope holds no lineage edge written before the census, no clustered copy
+    whose centroids were named before it, and no label head of a document row it
+    deleted."""
     from server.knowledge.app import vector_ivf_maintenance
 
     async def none_counted(org, st, sv, *, verified_at, ch=None):
@@ -1201,7 +1202,11 @@ def _no_lineage_edges(monkeypatch) -> None:
     async def none_named(org, namespaces, *, before, left, **_):
         return 0
 
+    async def no_heads(org, scope_type, scope, *, ch=None):
+        return []
+
     monkeypatch.setattr(lineage_steps, "count_before", none_counted)
+    monkeypatch.setattr(memory_steps, "label_heads_left", no_heads)
     monkeypatch.setattr(vector_ivf_maintenance, "count_stale", none_named)
     monkeypatch.setattr(vector_ivf_maintenance, "reverify", none_named)
 
@@ -3088,6 +3093,7 @@ async def test_re_verify_completed_reads_and_resumes_inside_the_erasure_request_
         "_document_people_left",
         "_decision_sources_left",
         "_discussion_turns_left",
+        "_label_heads_left",
     )
     seen: dict[str, tuple[frozenset[str], bool]] = {}
 

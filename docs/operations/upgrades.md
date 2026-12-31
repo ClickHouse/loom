@@ -4522,8 +4522,10 @@ such erasure again once the newer build serves alone
 A namespace or user erasure the previous build completes once the label heads exist
 (migration 547), during the rollout or after a rollback, leaves the rows of its scope in
 `loom.document_label_heads`: addresses, versions, label columns and writers, no text, and
-reports no residue. Request each such erasure again once the newer build serves alone
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 1149).
+reports no residue. Once the newer build serves alone, run
+`loom erasure-re-verify --completed-since <the rollout's start> --resume`: it finds each
+erasure whose steps name no `document_label_heads.delete` and deletes the head rows its
+scope left ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1149).
 
 Do not roll back past the build that adds the label columns (migration 350) while a row
 carries a label or a `reach_removed` entry, or a namespace's label settings name a default

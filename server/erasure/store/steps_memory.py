@@ -2565,9 +2565,8 @@ async def delete_documents_by_namespace(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Delete the namespace's whole-document rows, every version, then each document's
-    label head (`loom.document_label_heads`), which its view wrote from them."""
-    n = await count_then_mutate(
+    """Delete the namespace's whole-document rows, every version."""
+    return await count_then_mutate(
         "loom.documents",
         count_where=ORG_NS,
         mutation="DELETE",
@@ -2575,8 +2574,26 @@ async def delete_documents_by_namespace(
         params={"org": org, "ns": namespace},
         ch=ch,
     )
-    return n + await delete_scoped(
-        LABEL_HEADS_TABLE, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+
+
+async def delete_label_heads_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Delete the label head of each of the namespace's documents
+    (`loom.document_label_heads`), every row its view wrote, after the documents step:
+    a step of its own (`document_label_heads.delete`), so a saga that completed without it
+    names no such step (`loom erasure-re-verify --completed-since`)."""
+    return await count_then_mutate(
+        LABEL_HEADS_TABLE,
+        count_where=ORG_NS,
+        mutation="DELETE",
+        mutation_where=ORG_NS,
+        params={"org": org, "ns": namespace},
+        final=False,
+        ch=ch,
     )
 
 
@@ -2625,14 +2642,10 @@ async def delete_documents_by_user(
     ch: _CHClient | None = None,
 ) -> int:
     """Delete every version of the documents the user wrote, in any namespace of the org,
-    after superseding another writer's versions that one of theirs replaced, then the
-    label head (`loom.document_label_heads`) of each document whose newest row the user
-    wrote. Such a document keeps no label head until its next write: another writer's
-    version, superseded, stays, and the held rows' label term keeps none of its held
-    values for a reader whose labels hide rows of the namespace."""
+    after superseding another writer's versions that one of theirs replaced."""
     ch = ch or _default_client()
     await supersede_replaced_by_user(org, user_id, ch=ch)
-    n = await count_then_mutate(
+    return await count_then_mutate(
         "loom.documents",
         count_where=ORG_UID,
         mutation="DELETE",
@@ -2641,15 +2654,84 @@ async def delete_documents_by_user(
         final=False,  # every version the user wrote, the replaced ones too
         ch=ch,
     )
-    return n + await count_then_mutate(
+
+
+async def delete_label_heads_by_user(
+    org: str,
+    user_id: str,
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Delete the label head rows the user wrote (`loom.document_label_heads`), in any
+    namespace of the org: the user saga's `document_label_heads.delete`, after the
+    documents step. A document whose newest row was the user's is then judged by another
+    writer's older head row while the table holds it unmerged, and has no head once a
+    merge has dropped that row, until its next write: none of its held values is listed
+    or counted then where the caller's labels hide rows of the namespace. The supersede
+    before the documents' delete updates their rows in place, which no view sees: that
+    older head row keeps no `superseded_at`, which the label term does not read."""
+    return await count_then_mutate(
         LABEL_HEADS_TABLE,
         count_where=ORG_UID,
         mutation="DELETE",
         mutation_where=ORG_UID,
         params={"org": org, "uid": user_id},
-        final=False,
+        final=False,  # every row the view wrote, the older ones too
         ch=ch,
     )
+
+
+# The scope of a saga as the label heads and documents both hold it: a namespace saga's
+# namespaces, or a user saga's own rows.
+def _heads_scope(scope_type: str, scope: str | Sequence[str]) -> tuple[str, dict[str, Any]]:
+    if scope_type == "namespace":
+        names = [scope] if isinstance(scope, str) else list(scope)
+        return "namespace IN {ns:Array(String)}", {"ns": names}
+    return "user_id = {uid:String}", {"uid": str(scope)}
+
+
+async def label_heads_left(
+    org: str, scope_type: str, scope: str | Sequence[str], *, ch: _CHClient | None = None
+) -> list[int]:
+    """The keys, `cityHash64(namespace, source_uri, version)`, of the scope's label head
+    rows whose document holds no row at that version in `loom.documents`: what an erasure
+    run by a build with no `document_label_heads.delete` step left. A head whose row
+    stays, a document written since the erasure or one a legal hold keeps, is no such
+    row. Read as a decision: the answer decides what is erased."""
+    client = ch or _default_client()
+    where, params = _heads_scope(scope_type, scope)
+    with decision_reads():
+        rows = await client.query_all(
+            "SELECT DISTINCT cityHash64(namespace, source_uri, version) AS k "
+            f"FROM {LABEL_HEADS_TABLE} WHERE org = {{org:String}} AND {where} "
+            "AND (namespace, source_uri, version) NOT IN (SELECT namespace, source_uri, "
+            f"version FROM loom.documents WHERE org = {{org:String}} AND {where})",
+            params={"org": org, **params},
+        )
+    return sorted(int(r["k"]) for r in rows)
+
+
+async def delete_label_heads_left(
+    org: str,
+    scope_type: str,
+    scope: str | Sequence[str],
+    keys: Sequence[int],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Delete the scope's label head rows `label_heads_left` answered `keys` for."""
+    where, params = _heads_scope(scope_type, scope)
+    deleted = 0
+    for part in chunks(list(keys)):
+        deleted += await delete_scoped(
+            LABEL_HEADS_TABLE,
+            org=org,
+            scope_where=f"{where} AND cityHash64(namespace, source_uri, version) IN "
+            "{keys:Array(UInt64)}",
+            params={**params, "keys": part},
+            ch=ch,
+        )
+    return deleted
 
 
 _Original = tuple[str, str]  # (namespace, sha)

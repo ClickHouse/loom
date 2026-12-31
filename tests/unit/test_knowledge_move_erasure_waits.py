@@ -36,7 +36,7 @@ ANA = "ana@acme.com"
 _ERASING = move._erasing  # the handler's own read: the `store` fixture stands one in
 _TABLES = (
     "documents",
-    "document_label_heads",  # each document's newest row, its view's, erased with it
+    "document_label_heads",  # each document's newest row, its view's, erased after it
     "legal_holds",
     "knowledge_mirrors",  # a hold read takes a mirror's holds from its namespace
     "erasure_hold_waits",
@@ -200,8 +200,9 @@ async def test_a_document_stays_out_of_an_address_a_namespace_erasure_waits_on(
     assert [d[:3] for d in await world.documents()] == [("dst", 5, True), ("src", 10, False)]
 
     with mutations.doc_filter_scope(await world.leg_filter("dst")):
-        # the document's one row and its label head
-        assert await steps_memory.delete_documents_by_namespace(ORG, "dst", ch=world.ch) == 2
+        assert await steps_memory.delete_documents_by_namespace(ORG, "dst", ch=world.ch) == 1
+        # and its label head, in the step after it
+        assert await steps_memory.delete_label_heads_by_namespace(ORG, "dst", ch=world.ch) == 1
     assert [d[:3] for d in await world.documents()] == [("src", 10, False)]
     heads = await world.ch.query_all("SELECT namespace, version FROM loom.document_label_heads")
     assert [tuple(h.values()) for h in heads] == [("src", 10)]
