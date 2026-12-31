@@ -95,8 +95,13 @@ class ProvisioningContracts(unittest.TestCase):
         self.assertEqual(writes, ["_backfill", "_compile", "_backfill", "_compile"])
         self.assertEqual(provision._rpc.call_args.args[1]["compiler_snapshots"], {head: snapshot})
 
-    def test_history_notes_declare_outside_content_through_one_token_per_slot(self):
+    def seed_history(self, kind, notes, reads):
+        """Run `_prepare_group` for one group with two history slots until its read-back
+        number `reads` refuses. Returns each write's operation, namespace, credential and
+        `labels`, and the roles each token was minted with."""
+        head = "b" * 40
         provision = Mock()
+        provision.output = self.root
         minted = {}
 
         def mint(org, roles, name):
@@ -105,30 +110,36 @@ class ProvisioningContracts(unittest.TestCase):
             path.write_text(name)
             return path
 
+        installer = self.root / "installer.token"
+        installer.write_text("installer")
         provision._mint.side_effect = mint
-        provision._mint_setup.side_effect = lambda org, namespaces, name: mint(org, {}, name)
-        provision._source.return_value = ("b" * 40, {"src/a.py": "source"})
-        provision._gets.side_effect = RuntimeError("Reached the read-back")
+        provision._mint_setup.return_value = installer
+        provision._source.return_value = (head, {"src/a.py": "source"})
+        rows = {note["key"]: {"found": True, "content_sha256": "sha"} for note in notes}
+        provision._gets.side_effect = [(rows, {"checked_head": head})] * (reads - 1) + [
+            RuntimeError("Reached the read-back")
+        ]
+        answers = {
+            "anchor_fingerprints": {"anchors": {}},
+            "audit": {"source_scope": {}, "compiler_rows": {}, "provenance": {}},
+        }
+        provision._rpc.side_effect = lambda operation, body=None: answers.get(operation)
+        provision._status.return_value = {"response": {"git_head": head}, "request_id": "r"}
         writes = []
 
         def api(operation, body, credential, *, phase):
-            if operation == "memory.set":
-                writes.append((body["namespace"], credential, body["labels"]))
+            if operation.startswith("memory."):
+                writes.append((operation, body["namespace"], credential, body.get("labels")))
             return {}
 
         provision._api.side_effect = api
-        note = {
-            "revision": "B",
-            "operation": "set",
-            "key": "a",
-            "value": "v",
-            "files": ["src/a.py"],
-        }
         group = {
             "task_id": "task",
             "org": "org",
             "namespace": "code",
             "index_tier": "treesitter",
+            "producer": "tree-sitter",
+            "producer_count_fields": {},
             "memory_slots": [
                 {"order": 2, "arm": "loom-treesitter-memory"},
                 {"order": 7, "arm": "loom-treesitter-memory"},
@@ -140,7 +151,7 @@ class ProvisioningContracts(unittest.TestCase):
                 "task:treesitter",
                 group,
                 {"task": {"source_roots": ["src"]}},
-                {"task": {"data": {"kind": "historical-snapshot", "history_events": [note]}}},
+                {"task": {"data": {"kind": kind, "history_events": notes}}},
                 [],
                 {"2": {"repository_tag": "repo:task"}, "7": {"repository_tag": "repo:task"}},
                 {},
@@ -149,9 +160,37 @@ class ProvisioningContracts(unittest.TestCase):
                 {},
                 {},
             )
-        self.assertEqual(writes, [("memory-2", "seed-code-2", []), ("memory-7", "seed-code-7", [])])
+        return writes, minted
+
+    def test_history_notes_declare_outside_content_through_one_token_per_slot(self):
+        note = {"revision": "B", "operation": "set", "key": "a", "value": "v", "files": []}
+        writes, minted = self.seed_history("historical-snapshot", [note], reads=1)
+        self.assertEqual(
+            writes,
+            [
+                ("memory.set", "memory-2", "seed-code-2", []),
+                ("memory.set", "memory-7", "seed-code-7", []),
+            ],
+        )
         self.assertEqual(minted["seed-code-2"], {"memory-2": "writer"})
         self.assertEqual(minted["seed-code-7"], {"memory-7": "writer"})
+
+    def test_history_updates_go_through_the_slot_token(self):
+        notes = [
+            {"revision": "A", "operation": "set", "key": "a", "value": "v1", "files": []},
+            {"revision": "B", "operation": "update", "key": "a", "value": "v2", "files": []},
+        ]
+        # Revision A reads each slot back once, and revision B before its writes.
+        writes, _ = self.seed_history("authored", notes, reads=5)
+        self.assertEqual(
+            writes,
+            [
+                ("memory.set", "memory-2", "seed-code-2", []),
+                ("memory.set", "memory-7", "seed-code-7", []),
+                ("memory.update", "memory-2", "seed-code-2", None),
+                ("memory.update", "memory-7", "seed-code-7", None),
+            ],
+        )
 
     def test_namespace_installer_and_attempt_tokens_use_distinct_claim_shapes(self):
         from examples.software_factory.harbor.native_setup import external

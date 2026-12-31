@@ -1275,6 +1275,7 @@ class Provisioner:
             .read_text()
             .strip()
             for slot in history_slots
+            if seeded
         }
         self._rpc("init", {"org": group["org"], "namespace": group["namespace"]})
         events = {slot["order"]: [] for slot in slots}
