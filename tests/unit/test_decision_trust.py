@@ -882,6 +882,24 @@ async def test_a_chat_edge_serves_no_flags(reads):
 
 
 @pytest.mark.asyncio
+async def test_a_mined_decision_stored_in_the_shadow_speaks_by_its_namespace_s_edges(reads):
+    """A labelled mined decision with no shared row at its key is stored in the derived
+    shadow, while the extractor writes its edges and re-derivations under the namespace's
+    key (`upstream.RowRef.under_target`). Fails when they are read under the shadow's key,
+    which finds none: the row then serves no origin of its own, quote or check flags."""
+    row = _row(ns=f"{NS}~derived")
+    at_target = {**row, "namespace": NS}
+    _with_edge(reads, at_target, _edge(at_target, check_flags=(_flag(),)))
+    reads.rederiving[_key(at_target)] = {"v2"}
+    reads.facts[(NS, "zoom://m")] = _facts()
+    t = await _one(row, with_links=True)
+    assert t.origin == "meeting"
+    assert t.quote is not None and t.quote.text == QUOTE.text
+    assert [(f.text, f.recording_file) for f in t.check_flags] == [("18", 1)]
+    assert t.rederiving
+
+
+@pytest.mark.asyncio
 async def test_a_confirm_at_the_current_content_reviews_every_flag(reads):
     from server.memory.domain.review_state import ReviewRecord
 
@@ -1016,6 +1034,24 @@ async def test_a_read_of_every_trust_field_reads_the_people_but_no_address(
     row = _row("beta-date", agent="claude")
     records.by_ns = {NS: [_people_record(row, owner="Ana Ruiz")]}
     people = (await _one(row)).people
+    assert people is not None and people.owner is not None and people.owner.name == "Ana Ruiz"
+    assert records.calls == [(NS, ["beta-date"])]
+
+
+@pytest.mark.asyncio
+async def test_a_shadow_row_s_records_are_read_under_its_target_s_label_scope(reads, records):
+    """A decision stored in the derived shadow is matched to the records read under its
+    target's name, whose label scope admits the shadow rows the request may read, as a
+    read at stored names is scoped (`label_scope.where_stored`). Fails when the records
+    are read under the shadow's own name, whose scope holds none of its label sets and
+    admits every record stored there, another person's kept one among them."""
+    shadow = f"{NS}~derived"
+    row = _row("beta-date", agent="claude", ns=shadow)
+    records.by_ns = {
+        NS: [_people_record(row, owner="Ana Ruiz")],
+        shadow: [_people_record(row, owner="Mal Hidden")],
+    }
+    people = (await _one(row, want=frozenset({"owner"}))).people
     assert people is not None and people.owner is not None and people.owner.name == "Ana Ruiz"
     assert records.calls == [(NS, ["beta-date"])]
 

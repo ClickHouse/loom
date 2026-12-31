@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, NamedTuple
 
@@ -138,7 +138,8 @@ MARKED_WRONG_REASON = "marked wrong in review "
 # A person's records, and a process's, by the kind of confirmation they are.
 PERSON_ACTIONS = ("confirm", "correct")
 # The action of a caller's own standing review as reads serve it (`caller_review`): their
-# mark on a rejected decision, else their confirm or correct; '' when none stands.
+# mark on a rejected decision, else their confirm or correct, or else their mark still
+# standing on an active decision, as their withdraw takes them back; '' when none stands.
 CallerReview = Literal["", "confirm", "correct", "reject"]
 # A decision's standing review by a person, whoever made it: confirmed or corrected at its
 # current content, marked wrong, or neither yet.
@@ -166,6 +167,10 @@ class ReviewRecord:
     reason: str = ""
     note: str = ""
     withdraws: str = ""
+    # The version of the decision's row the record was made on; 0 for one a build before
+    # migration 535 stored, or one not read back from the table. An adopted upgrade record
+    # names no version, so records compare without it.
+    reviewed_version: int = field(default=0, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -817,7 +822,10 @@ def allowed_actions(
             actions.append(action)
     if not person:
         refused["withdraw"] = PERSON_REQUIRED
-    elif mine is not None:
+    elif mine is not None or own_reject(records, caller) is not None:
+        # Their own mark too, standing on an active decision: a person's edit since set it
+        # active (`expected_status`), or the withdraw that reopened it folds for no reader
+        # of the version served. The withdraw takes the mark back and reopens nothing.
         actions.append("withdraw")
     for action in PROPOSAL_ACTIONS if proposed else ():
         if why := _proposal_refusal(action, person=person, can_write=can_write, stale=stale):

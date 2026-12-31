@@ -401,10 +401,11 @@ async def test_a_read_by_key_stays_on_an_identity_whose_newest_version_under_a_n
     older one it reads, beside another agent's readable version written after the
     shadow's, which a lookup of another identity would choose: the caller's identity
     holds the key, so the read looks up no other identity and serves nothing of the
-    other agent, as `holders_at` counts an identity by each name's newest version. The
-    hidden version is the newer, so it decides and the key answers as one never written.
-    Fails when the identity is judged by its newest version across the names: the read
-    widens and serves the other agent's version."""
+    other agent, as `holders_at` counts an identity by each name's newest version. Each
+    name is judged apart, as the live read resolves a head under each name: the hidden
+    version hides the key under the namespace's name alone, and the shadow's version is
+    served. Fails when the identity is judged by its newest version across the names: the
+    read widens and serves the other agent's version."""
     hidden = _values(NS, _READ, (0, ()), (REMOVAL,))
     shadow = _values(SHADOW, _ASKED, _MINE)
     other = _values(NS, _READ, (0, ()), agent="b")
@@ -414,7 +415,9 @@ async def test_a_read_by_key_stays_on_an_identity_whose_newest_version_under_a_n
     with request_work.http_owner({}):
         read = await past_time.read_keys(ORG, NS, _KEY[:3], ["k"], instants)
     answer = read.answers["k"]
-    assert (answer.verdict, answer.row) == ("no_recorded_assertion", None)
+    row = answer.row
+    assert row is not None and answer.serves_value
+    assert (row.namespace, row.agent, row.version) == (SHADOW, "a", record_bound_ns(_ASKED))
     assert not _widened(ch)
 
 

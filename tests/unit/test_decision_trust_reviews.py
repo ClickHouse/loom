@@ -5,6 +5,8 @@ note only for the namespace's writers."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,11 +25,14 @@ from server.memory.domain.review_state import ReviewRecord
 from server.memory.store import decision_reviews
 from server.observability import degradations
 from server.operations.base import Role
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.test_decision_trust import _HEAD_COLUMNS, ORG
 from tests.unit.test_decision_trust import reads as reads  # the fixture
 
 SHA = _HEAD_COLUMNS["content_sha256"]
+# The store's own records read, before the `reads` fixture stubs it.
+_RECORDS_OF = decision_reviews.records_of
 BEFORE = "b" * 64
 AT = datetime(2026, 3, 2, 12, tzinfo=UTC)
 
@@ -146,6 +151,226 @@ async def test_a_decision_over_the_record_cap_alone_reads_unconfirmed(reads, mon
     unread = out[full["memory_id"]].confirmation
     assert unread is None or unread.state == "unconfirmed"
     assert any("decision_trust: review_records_over_cap" in n for n in noted)
+
+
+async def _shadow_world(
+    monkeypatch: pytest.MonkeyPatch,
+    path: Path,
+    *,
+    head_version: int,
+    history: list[int],
+    reviewed: int | None = None,
+) -> dict[str, Any]:
+    """A decision stored in the derived shadow at `head_version`, whose history there holds
+    `history` under the label set 5, which the caller reads, and a person's confirmation at
+    its content made on the version `reviewed` (by default the head), read by the store's
+    own records read on clickhouse-local."""
+    row = _decision(namespace=naming.shadow_of("team"), version=head_version)
+    kept = KeptCH(path, ddl("memory_versions"), ddl("decision_reviews"))
+    key = {c: row[c] for c in ("memory_id", "agent", "user_id", "session_id", "memory_key")}
+    stored = {**key, "org": ORG, "namespace": row["namespace"], "memory_type": "decision"}
+    await kept.insert(
+        "loom.memory_versions",
+        [
+            {**stored, "version": v, "value": "Ship on Monday.", "content_sha256": SHA}
+            | {"label_set_id": 5, "input_namespaces": ["board"]}
+            for v in history
+        ],
+    )
+    confirm = decision_reviews.record_row(
+        ORG,
+        row,
+        row["memory_id"],
+        at=AT,
+        review_id="r1",
+        action="confirm",
+        via="decision.review",
+        actor="human:ana@acme.com",
+        participant=True,
+        sha_before=SHA,
+        sha_after=SHA,
+        reviewed_version=head_version if reviewed is None else reviewed,
+        note="checked",
+    )
+    await decision_reviews.insert_records([confirm], ch=kept)
+    monkeypatch.setattr(decision_reviews, "records_of", _RECORDS_OF)
+    monkeypatch.setattr(decision_reviews, "_default_client", lambda: kept)
+    monkeypatch.setattr(label_scope, "_loader", _reads_held_set)
+    return row
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_shadow_row_folds_the_records_of_a_version_it_reads(reads, monkeypatch, tmp_path):
+    row = await _shadow_world(monkeypatch, tmp_path, head_version=7, history=[7])
+    t = await _one(row, with_reviews=True)
+    assert t.confirmation is not None and t.confirmation.state == "confirmed"
+    assert t.reviews is not None and [e.note for e in t.reviews] == ["checked"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_shadow_row_folds_the_records_of_the_head_it_is_served_before_its_history_has_it(
+    reads, monkeypatch, tmp_path
+):
+    """A row served at its projected version 3 without the columns the fold reads, whose
+    head, as a Postgres authority answers it, is version 7, which the shadow's history does
+    not hold yet: a person's confirmation of that head, whose columns the fold reads,
+    folds. Fails when only a version the label scope admits in the history counts, which
+    leaves a correction's record out until its version is projected, or when the served
+    row's own version stands for its head's."""
+    row = await _shadow_world(monkeypatch, tmp_path, head_version=7, history=[3])
+    served = {k: v for k, v in row.items() if k not in _HEAD_COLUMNS} | {"version": 3}
+    reads.head_rows[(ORG, *decision_trust._key(row))] = {**_HEAD_COLUMNS, "version": 7}
+    t = await _one(served, with_reviews=True)
+    assert t.confirmation is not None and t.confirmation.state == "confirmed"
+    assert t.reviews is not None and [e.note for e in t.reviews] == ["checked"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    ("listed", "sent"), [(7, [False]), (3, [False, True])], ids=["head", "moved"]
+)
+async def test_a_shadow_row_s_records_are_read_beside_its_head_and_again_only_once_it_moved(
+    reads, monkeypatch, tmp_path, listed, sent
+):
+    """A row listed at version `listed` without the columns the fold reads, as a conflict
+    row is, whose head is version 7, which a person confirmed: its records statement is
+    sent before the head read answers, with the row's own version, and sent again with the
+    head's only when the head is another version, and the confirmation folds. Fails when
+    the records statement waits for the head read, which spends the read's one deadline on
+    the two in turn."""
+    row = await _shadow_world(monkeypatch, tmp_path, head_version=7, history=[listed])
+    served = {k: v for k, v in row.items() if k not in _HEAD_COLUMNS} | {"version": listed}
+    key = (ORG, *decision_trust._key(row))
+    answered, records_sent = asyncio.Event(), asyncio.Event()
+    statements: list[bool] = []  # whether the head read had answered, per records statement
+
+    async def records_of(org, pairs, **kw):
+        statements.append(answered.is_set())
+        records_sent.set()
+        return await _RECORDS_OF(org, pairs, **kw)
+
+    async def guidance_heads(keys):
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(records_sent.wait(), 2)
+        answered.set()
+        return {key: {**_HEAD_COLUMNS, "version": 7}} if key in keys else {}
+
+    monkeypatch.setattr(decision_reviews, "records_of", records_of)
+    monkeypatch.setattr(decision_trust, "guidance_heads", guidance_heads)
+    t = await _one(served, with_reviews=True)
+    assert statements == sent
+    assert t.confirmation is not None and t.confirmation.state == "confirmed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("head", "statements"), [(7, 1), (9, 2)], ids=["current", "moved"])
+async def test_a_search_hit_stored_in_the_shadow_reads_its_records_again_only_once_it_moved(
+    reads, head, statements
+):
+    """A search page holding a confirmed decision stored in the derived shadow, its
+    document built from version 7, whose head is version `head`: its records are read
+    once with the document's version, and again with the head's only when the head is
+    another version, and the confirmation folds. Fails when the hit's trust row carries no
+    version, which reads the records with none and every such hit as moved."""
+    from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+    from server.memory.app.search import guidance
+
+    row = _decision(namespace=naming.shadow_of("team"))
+    reads.head_rows[(ORG, *decision_trust._key(row))] = {**_HEAD_COLUMNS, "version": head}
+    reads.records[row["memory_id"]] = [_record(row["memory_id"], "confirm")]
+    hit = _MemorySearchHit(
+        memory_key=row["memory_key"],
+        memory_type="decision",
+        content_excerpt="Ship on Monday.",
+        distance=0.1,
+        similarity=0.9,
+        version=7,
+    )
+    hit._row_identity = (row["agent"], row["user_id"], row["session_id"])
+    hit._row_namespace = row["namespace"]
+    hit._memory_id = row["memory_id"]
+    body = MemorySearchInput(org=ORG, namespace="team", query="q")
+    out = await guidance._hit_trust(body, [hit], set(), 1.0, parked=False)
+    assert len(reads.record_calls) == statements
+    assert out[0].confirmation is not None and out[0].confirmation.state == "confirmed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("again", ["failing", "slow"])
+async def test_a_moved_row_whose_records_are_not_read_again_alone_reads_unconfirmed(
+    reads, monkeypatch, again
+):
+    """Two confirmed decisions on one page: a shadow row listed at version 3 without the
+    columns the fold reads, whose head is version 7, and a row of the namespace. The
+    second records statement, which reads the moved row's records with its head's version,
+    fails or outlasts the page's deadline: that row alone reads unconfirmed, named in
+    `degraded`, and the other folds its confirmation. Fails when the second statement runs
+    inside the bound of the whole records read, which leaves every row of the page
+    unconfirmed."""
+    row = _decision(namespace=naming.shadow_of("team"), version=3)
+    moved = {k: v for k, v in row.items() if k not in _HEAD_COLUMNS}
+    kept = _decision(memory_key="other")
+    reads.head_rows[(ORG, *decision_trust._key(row))] = {**_HEAD_COLUMNS, "version": 7}
+    for r in (moved, kept):
+        reads.records[r["memory_id"]] = [_record(r["memory_id"], "confirm")]
+    stubbed = decision_reviews.records_of
+
+    async def records_of(org, pairs, **kw):
+        if any(a.served == 7 for a in kw.get("apart", ())):
+            if again == "failing":
+                raise RuntimeError("decision_reviews unreachable")
+            await asyncio.sleep(5)
+        return await stubbed(org, pairs, **kw)
+
+    monkeypatch.setattr(decision_reviews, "records_of", records_of)
+    with degradations.scoped() as noted:
+        out = await trust_fields(ORG, [moved, kept], timeout_s=0.5)
+    assert out[kept["memory_id"]].confirmation.state == "confirmed"  # type: ignore[union-attr]
+    unread = out[moved["memory_id"]].confirmation
+    assert unread is None or unread.state == "unconfirmed"
+    assert any(n.startswith("decision_trust: review_records_unread") for n in noted)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("reviewed", [4, 0], ids=["unread_version", "older_build"])
+async def test_a_shadow_row_folds_no_record_of_another_version_or_of_an_older_build(
+    reads, monkeypatch, tmp_path, reviewed
+):
+    """A person's confirmation at the row's content made on a version of its key the
+    caller is neither served nor reads in its history, or one an older build stored, which
+    names no version: it does not fold, and the decision reads unconfirmed with no
+    records."""
+    row = await _shadow_world(monkeypatch, tmp_path, head_version=9, history=[9], reviewed=reviewed)
+    t = await _one(row, with_reviews=True)
+    assert t.confirmation is not None and t.confirmation.state == "unconfirmed"
+    assert t.reviews == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_shadow_row_whose_records_went_unread_reads_unconfirmed(
+    reads, monkeypatch, tmp_path
+):
+    """The statement that reads a shadow row's records, and tests each against the versions
+    the caller reads, fails: the decision reads unconfirmed with no records and the read
+    names its records unread, never a confirmation folded from records it could not
+    judge."""
+    row = await _shadow_world(monkeypatch, tmp_path, head_version=7, history=[7])
+
+    def unreachable(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise RuntimeError("decision_reviews unreachable")
+
+    failing = RecordingCH().on("FROM loom.decision_reviews", unreachable)
+    monkeypatch.setattr(decision_reviews, "_default_client", lambda: failing)
+    with degradations.scoped() as noted:
+        t = await _one(row, with_reviews=True)
+    assert t.confirmation is None or t.confirmation.state == "unconfirmed"
+    assert t.reviews is None
+    assert any(n.startswith("decision_trust: review_records_unread") for n in noted)
 
 
 @pytest.mark.asyncio
@@ -559,6 +784,24 @@ async def test_caller_review_is_the_callers_own_standing_confirmation_edit_or_ma
 
 
 @pytest.mark.asyncio
+async def test_caller_review_names_the_mark_a_withdraw_takes_back_on_an_active_decision(reads, ana):
+    """A person's edit after Ana's mark set the decision active and left the mark standing:
+    the withdraw offered to her takes the mark back, and `caller_review` names it, so a
+    client labels the withdraw by what it undoes. Fails when an active decision's
+    `caller_review` names the caller's confirmation alone."""
+    row = _decision()
+    mid = row["memory_id"]
+    reads.records[mid] = [_record(mid, "reject", actor="human:ana")]
+    t = await _one(row, with_actions=True)
+    assert t.caller_review == "reject" and "withdraw" in (t.review_actions or [])
+    reads.records[mid] = [
+        _record(mid, "reject", actor="human:ana"),
+        _record(mid, "confirm", actor="human:ana"),
+    ]
+    assert (await _one(row, with_actions=True)).caller_review == "confirm"
+
+
+@pytest.mark.asyncio
 async def test_only_an_admin_reopens_another_persons_mark(reads, ana, monkeypatch):
     row = {**_decision(), "status": "rejected"}
     reads.records[row["memory_id"]] = [_record(row["memory_id"], "reject", actor="human:ben")]
@@ -961,6 +1204,24 @@ async def test_a_read_by_id_serves_the_people_and_the_lead_they_wait_for(reads, 
     served = out.model_dump(mode="json")
     assert (served["owner"], served["owner_basis"]) == ("Ann", "field")
     assert by_id.fields is not None and by_id.fields.review_kinds == ["people_lead"]
+
+
+@pytest.mark.asyncio
+async def test_a_person_s_kept_version_waits_for_no_review(reads, ana):
+    """A person's kept version keeps the decision's id beside the shared version and takes
+    the namespace's record, its lead with it, while decision.review acts on the shared
+    version alone. Fails when the kept version is named the people lead the shared one
+    waits for."""
+    shared = _decision()
+    kept = _decision(
+        memory_id=shared["memory_id"],
+        namespace=naming.shadow_of("team"),
+        input_namespaces=["user:ana@acme.com#kept"],
+    )
+    reads.active = [_active(shared, {"outcome": "Ship", "owner": "Ann", "owner_basis": "field"})]
+    assert (await _one(shared, with_actions=True)).review_kinds == ["people_lead"]
+    t = await _one(kept, with_actions=True)
+    assert (t.lead, t.review_kinds) == (True, [])
 
 
 @pytest.mark.asyncio

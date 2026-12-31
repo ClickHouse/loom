@@ -362,10 +362,12 @@ def review_choice(
     """`review_offer`, with the sentence of each refusal naming only the caller's own
     spellings (`ids`), the item's kind and `source`, the name of the source it came from
     ('' unless the caller may read its document: `CitedFacts.source`), and the action of
-    the caller's own standing review: their mark on a rejected decision, else their
-    confirmation. A decision stored in its namespace's derived shadow (`row.stored_apart`)
-    is offered neither correct nor accept, open or refused: its rewrite refuses it as one
-    with no live record, which decision.review answers to either."""
+    the caller's own standing review, the record their withdraw takes back: their mark on
+    a rejected decision, else their confirmation, or else their mark still standing on an
+    active decision (`decision_review._own_to_withdraw`). A decision stored in its
+    namespace's derived shadow (`row.stored_apart`) is offered neither correct nor accept,
+    open or refused: its rewrite refuses it as one with no live record, which
+    decision.review answers to either."""
     offer = review_offer(
         caller=caller,
         ids=ids,
@@ -382,7 +384,9 @@ def review_choice(
         actions = [a for a in actions if a not in REWRITE_ACTIONS]
         refusals = {a: why for a, why in refusals.items() if a not in REWRITE_ACTIONS}
     mine = (
-        own_reject(records, caller) if row.status == "rejected" else own_standing(records, caller)
+        own_reject(records, caller)
+        if row.status == "rejected"
+        else own_standing(records, caller) or own_reject(records, caller)
     )
     action = mine.action if mine is not None else ""
     return ReviewChoice(
@@ -1476,12 +1480,15 @@ async def _records_round(
     them, with `with_addresses` their addresses for the reader (one lookup for the page,
     `served_addresses`): one record read per namespace, side by side, then the address
     lookup, all within `timeout_s`. Each is read under the key it is stored under
-    (`_stored_key`), and a live row under each name takes it. A decision whose record was
-    not found is absent. A record read that fails, or runs past its bound, finds none and
-    names `decision_trust: people_unread` in `degraded`; an address lookup that does serves
-    no address (`decision_people: person_unread`). A per-item decision, read in a mirror,
-    serves as a name alone an owner the list of its item no longer admits
-    (`decision_review_rights.served_owners`)."""
+    (`_stored_key`), and a live row under each name takes it: a record is stored in its
+    namespace, and the read runs under that namespace's label scope, as
+    `label_scope.where_stored` scopes a read at stored names. A scope built for a derived
+    shadow's own name holds none of its label sets and admits every row of it. A decision
+    whose record was not found is absent. A record read that fails, or runs past its bound,
+    finds none and names `decision_trust: people_unread` in `degraded`; an address lookup
+    that does serves no address (`decision_people: person_unread`). A per-item decision,
+    read in a mirror, serves as a name alone an owner the list of its item no longer
+    admits (`decision_review_rights.served_owners`)."""
     deadline = None if timeout_s is None else time.monotonic() + timeout_s
     by_ns: dict[str, dict[tuple[str, str, str, str], list[str]]] = {}
     for r in decisions:
@@ -1814,14 +1821,19 @@ async def _review_round(
     """The review records of every decision, the heads of the rows served without the
     columns the fold reads, with `with_reviews` or `actions` the namespaces the caller may
     write, and with `actions` the caller's spellings, side by side; a failed read is named
-    in `degraded`. A row whose head was not read is left out of the facts."""
+    in `degraded`. A row whose head was not read is left out of the facts, and so is one
+    whose records `_records_of` read again and could not. A row stored in a derived shadow
+    folds only the records made on its versions the request reads, the one it was served
+    always among them (`_records_of`)."""
     lacking = [r for r in decisions if _lacks_facts(r)]
     namespaces = sorted({str(_field(r, "namespace")) for r in decisions})
-    pairs = [(str(_field(r, "namespace")), str(_field(r, "memory_id"))) for r in decisions]
     actor = deciding_actor() if actions else ""
+    heads_read = asyncio.ensure_future(
+        _bounded(guidance_heads([(org, *_key(r)) for r in lacking]), timeout_s)
+    )
     heads, records, writable, ids = await asyncio.gather(
-        _bounded(guidance_heads([(org, *_key(r)) for r in lacking]), timeout_s),
-        _bounded(decision_reviews.records_of(org, pairs), timeout_s),
+        heads_read,
+        _records_of(org, decisions, heads_read, timeout_s=timeout_s),
         _bounded(_roles(org, namespaces, admin=actions), timeout_s)
         if with_reviews or actions
         else skipped((set[str](), set[str](), True)),
@@ -1835,9 +1847,12 @@ async def _review_round(
     if isinstance(heads, BaseException):
         degradations.partial("decision_trust", "heads_unread", heads)
         heads = {}
+    unread: frozenset[str] = frozenset()
     if isinstance(records, BaseException):
         degradations.partial("decision_trust", "review_records_unread", records)
         records = None
+    else:
+        records, unread = records
     administered: set[str] = set()
     if isinstance(writable, BaseException):
         degradations.partial("decision_trust", "roles_unread", writable)
@@ -1849,6 +1864,8 @@ async def _review_round(
     unfolded = False
     for r in decisions:
         merged: Row = r
+        if str(_field(r, "memory_id")) in unread:
+            continue  # its records went unread (`_records_of` named them)
         if _lacks_facts(r):
             head = heads.get((org, *_key(r)))
             if not head:
@@ -1870,6 +1887,70 @@ async def _review_round(
         ids,
         roles_read,
     )
+
+
+async def _records_of(
+    org: str,
+    decisions: Sequence[Row],
+    heads_read: asyncio.Future[dict[Any, dict[str, Any]]],
+    *,
+    timeout_s: float | None,
+) -> tuple[decision_reviews.RecordsRead, frozenset[str]]:
+    """The records of `decisions`, those of a row stored in a derived shadow read only where
+    made on the version it was served or on one of its versions the request's label scope
+    admits (`decision_reviews.records_of`'s `apart`), and the memory ids whose records went
+    unread. The statement is sent at once, with each row's own version, within `timeout_s`;
+    past it, or failing, the read fails. A row served without the columns the fold reads
+    is folded on its head's in their place, so once `heads_read` answers, the records of
+    such a row whose head is another version are read again with the head's, within what
+    is left of `timeout_s`: past it, or failing, only those rows' records go unread, named
+    in `degraded`, and the others keep the first read. A row whose head was not read keeps
+    the first read, and the fold leaves it out (`_review_round`)."""
+    deadline = None if timeout_s is None else time.monotonic() + timeout_s
+    pairs = [(str(_field(r, "namespace")), str(_field(r, "memory_id"))) for r in decisions]
+    shadowed = [r for r in decisions if is_shadow(_key(r)[0])]
+    read = await _bounded(
+        decision_reviews.records_of(
+            org, pairs, apart=[_apart(r, _field(r, "version")) for r in shadowed]
+        ),
+        timeout_s,
+    )
+    lacking = [r for r in shadowed if _lacks_facts(r)]
+    if not lacking:
+        return read, frozenset()
+    await asyncio.wait([heads_read])
+    if heads_read.cancelled() or heads_read.exception() is not None:
+        return read, frozenset()
+    heads = heads_read.result()
+    moved = [
+        _apart(r, head.get("version"))
+        for r in lacking
+        if (head := heads.get((org, *_key(r))))
+        and int(head.get("version") or 0) != int(_field(r, "version") or 0)
+    ]
+    if not moved:
+        return read, frozenset()
+    ids = [a.memory_id for a in moved]
+    left = None if deadline is None else deadline - time.monotonic()
+    try:
+        if left is not None and left <= 0:
+            raise TimeoutError("no time left to read the moved rows' records again")
+        again = await _bounded(
+            decision_reviews.records_of(
+                org, [(a.namespace, a.memory_id) for a in moved], apart=moved
+            ),
+            left,
+        )
+    except Exception as e:  # noqa: BLE001 — the moved rows go unread, never the whole page
+        degradations.partial("decision_trust", "review_records_unread", e)
+        return read, frozenset(ids)
+    return read.with_read(again, ids), frozenset()
+
+
+def _apart(row: Row, version: Any) -> decision_reviews.Apart:
+    """The shadow row `row` as `decision_reviews.records_of` reads its records, served at
+    `version`."""
+    return decision_reviews.Apart(*_key(row), str(_field(row, "memory_id")), int(version or 0))
 
 
 async def _roles(

@@ -345,6 +345,34 @@ async def test_a_record_version_alone_checks_under_the_record_lease(
     assert all(lock.released for lock in taken)
 
 
+async def test_a_record_version_of_a_decision_stored_in_the_shadow_is_its_namespace_s(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision stored in its namespace's derived shadow, whose record is kept in the
+    namespace: the trust read stamps its `review_record_version` from that record
+    (`decision_trust._records_round` under `_stored_key`), and decision.review checks the
+    stamp against the same record under the record lease of the namespace's key, which a
+    record write takes (`record_lock_name` names a shadow's target). Fails when the review
+    reads the record under the shadow's name, where the stamp memory.get_by_id served
+    answers 409, or when the lease it takes is the shadow's own, which keeps no record
+    write out."""
+    from server.memory.app import decision_trust
+    from server.memory.store.key_write_lock import record_lock_name
+    from tests.unit.claims_fake import held_leases
+
+    op = people.m.op
+    shadow = shadow_of("ns")
+    op.held[MID] = shadow
+    op.world.heads[MID] = op.head.model_copy(update={"namespace": shadow})
+    monkeypatch.setattr(decision_trust, "active_decision_records", dr.active_decision_records)
+    read = await decision_trust._records_round("o", [op.head], with_addresses=False, timeout_s=None)
+    stamp = decision_trust.review_record_stamp(read.held[MID])
+    taken = held_leases(monkeypatch)
+    assert (await _review(BEN, if_record_version=stamp)).changed
+    key = record_lock_name("o", "ns", "decision", op.head.memory_key)
+    assert any(lock.name == key for lock in taken)
+
+
 async def test_a_new_owner_after_the_review_read_stops_the_correction(
     people: _People, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -845,6 +873,57 @@ async def test_a_reader_is_refused_both_on_a_decision_marked_wrong(
             await _decide(ANA, action)
         assert e.value.to_detail()["reason"] == "writer_required"
     assert people.states == [] and people.rewrites == []
+
+
+async def test_an_accept_sent_again_answers_no_record_its_readers_do_not_fold(
+    people: _People,
+) -> None:
+    """Ben accepted a decision's revision, and a labelled write has since stored its row in
+    the derived shadow, where his `correct` record of that accept is on a version the
+    caller does not read. His accept sent again is a repeat that answers no record of his,
+    as no read folds it. Fails when the repeat names the caller's standing review among
+    every record of the id, which serves the id of a record on a version they do not
+    read."""
+    head = people.m.op.head
+    people.m.op.held[MID] = shadow_of("ns")
+    people.m.op.world.heads[MID] = head.model_copy(
+        update={"namespace": shadow_of("ns"), "label_set_id": 21}
+    )
+    named = ("ns", head.agent, head.user_id, head.session_id, head.memory_key)
+    people.propose(key=named, state="accepted")
+    mine = people.m.op.world.add("correct", BEN, 1)
+    people.m.op.world.hidden.add(mine.review_id)
+    again = await _decide(BEN, "accept")
+    assert (again.changed, again.review_id) == (False, "")
+    assert people.rewrites == [] and people.states == []
+
+
+async def test_an_accept_sent_again_answers_no_record_only_the_columns_stand_for(
+    people: _People,
+) -> None:
+    """As above, but Ben's record is a confirm on a version the caller does not read, and
+    the head's attestation columns, carried by the write that stored the row in the shadow,
+    still name him: the answer folds a confirmation of his built from those columns, stored
+    nowhere. His accept sent again answers no record of his. Fails when an accept's
+    repeat names that unstored record, whose id no record holds."""
+    head = people.m.op.head
+    people.m.op.held[MID] = shadow_of("ns")
+    people.m.op.world.heads[MID] = head.model_copy(
+        update={
+            "namespace": shadow_of("ns"),
+            "label_set_id": 21,
+            "verified_by": BEN,
+            "verified_sha256": head.content_sha256,
+            "verified_at": T0,
+        }
+    )
+    named = ("ns", head.agent, head.user_id, head.session_id, head.memory_key)
+    people.propose(key=named, state="accepted")
+    mine = people.m.op.world.add("confirm", BEN, 0)
+    people.m.op.world.hidden.add(mine.review_id)
+    again = await _decide(BEN, "accept")
+    assert (again.changed, again.review_id) == (False, "")
+    assert people.rewrites == [] and people.states == []
 
 
 async def test_a_decided_revision_is_settled_only_as_it_was_decided(people: _People) -> None:
