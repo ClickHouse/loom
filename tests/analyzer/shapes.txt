@@ -295,7 +295,6 @@
 082a01e18e51	SELECT concat(?, c.session_id, ?, toString(c.chunk_index)) AS memory_key, c.namespace AS namespace, c.parent_memory_key AS parent_memory_key, c.label_set_id AS label_set_id, c.reach_removed AS reach_r
 082f758547f2	SELECT kind, name, declared, shown_state, state_since FROM loom.ontology_code_refs FINAL WHERE tombstoned_at IS NULL AND org = {org:String} AND namespace = {ns:String} AND shown_state IN (?, ?, ?) AND
 0835fb416563	SELECT namespace, agent, user_id, session_id, memory_key, memory_type, content_excerpt, toString(created_at) AS created_at, toString(valid_at) AS valid_at, version, source_class, verified, label_set_i
-0841d4c4fd1a	SELECT schema_name, memory_key, field_name, prior_value, incoming_value, toString(prior_record_id) AS prid, toString(incoming_record_id) AS irid, toString(prior_memory_id) AS pmid, toString(incoming_m
 0850ff67bb1e	SELECT source_uri, count() AS n FROM loom.document_mark_events WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND (cityHash64(namespace, source_uri) IN {f_d0:Array(UInt64)}) GROUP BY sou
 0853d6f5d581	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, e.content_sha256 AS sha, cosineDistance(e.embedding, {q:Array(Float32)}) AS value_distance FROM l
 0857c34a2529	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
@@ -3257,7 +3256,6 @@
 5b5d0b9521b4	SELECT count() AS n FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND tombstoned_at IS NULL AND status != ? AND user_id = {uid:String} AND session_id = {sid:String}
 5b62cc78e103	SELECT transform(answer_ns, {ns:Array(String)}, {repos:Array(String)}, ?) AS repo_key, answer_client AS client_id, toMonday(answer_ts, ?) AS week_start, answer_tool_name AS tool_name, outcome_level, c
 5b6877dec594	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, value_len > ? AS value_truncated, confidence, version, pinned, pinned_by, char_limit, created_at, updated_at, exp
-5b6bf0ec6c20	SELECT schema_name, memory_key, field_name, prior_value, incoming_value, toString(prior_record_id) AS prid, toString(incoming_record_id) AS irid, toString(prior_memory_id) AS pmid, toString(incoming_m
 5b7547b85be8	SELECT s.memory_key, s.value, cosineDistance(e.embedding, {emb:Array(Float32)}) AS dist FROM loom.shared s FINAL JOIN loom.memory_embeddings e FINAL ON e.org = s.org AND e.namespace = s.namespace AND
 5b79e8d7a421	SELECT count() AS n, uniqExact(scope, item_key, version) AS keys, countIf((scope, item_key, version) NOT IN (SELECT ?, arrayStringConcat([hex(kind), leftPad(hex(number), ?, ?)], ?), version FROM loom.
 5b7b5a422caa	SELECT toString(memory_id) AS id FROM loom.memory FINAL WHERE org = {org:String} AND ((namespace = {ls_t0:String}) AND empty(reach_removed)) AND tombstoned_at IS NULL AND status IN {statuses:Array(Str
@@ -6208,6 +6206,7 @@ aef13d8f8bb1	SELECT d_subject AS subject, {shown:String} AS relation, d_object A
 aef3f84ad4db	DELETE FROM loom.address_aliases WHERE org = {org:String} AND namespace = {ns:String} AND owner_uri IN {full:Array(String)} SETTINGS lightweight_deletes_sync = ?
 aef7f2dda0bb	SELECT count() AS n FROM loom.memory_belief_sources WHERE org = {org:String} AND (namespace, memory_key) IN (SELECT namespace, memory_key FROM loom.memory WHERE org = {org:String} AND user_id = {uid:S
 aefcc4984eb6	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, value_len > ? AS value_truncated, confidence, version, pinned, pinned_by, char_limit, created_at, updated_at, exp
+af0040758da5	SELECT schema_name, memory_key, field_name, prior_value, incoming_value, toString(prior_record_id) AS prid, toString(incoming_record_id) AS irid, toString(prior_memory_id) AS pmid, toString(incoming_m
 af0d34fdbeaf	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, ? - cosineDistance(e.embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(e.temporal_
 af1d144c0dbe	SELECT namespace, source_uri, chunk_idx, doc_version, cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.chunk_ivf WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND em
 af2552b83434	SELECT namespace, countIf(kind = ? AND status = ? AND NOT (kind, name) IN (SELECT kind, name FROM loom.namespace_ontology WHERE org = {org:String} AND namespace = ? AND kind = ?)) AS own_types, countI
@@ -6385,6 +6384,7 @@ b44e1e56578a	DELETE FROM loom.memory WHERE (org = {org:String} AND user_id = {ui
 b44e7cf34e77	SELECT count() AS n FROM loom.memory_change_requests WHERE org = {org:String} AND namespace = {ns:String} AND (session_id = {sid:String} OR asked_session = {sid:String})
 b44edb6ddcc9	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, ifNull(toString(accurateCastOrNull(value, ?)), toString(value_json)), value)
 b46040563e02	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, ? - cosineDistance(e.embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(e.temporal_
+b463c8dd9aaa	SELECT schema_name, memory_key, field_name, prior_value, incoming_value, toString(prior_record_id) AS prid, toString(incoming_record_id) AS irid, toString(prior_memory_id) AS pmid, toString(incoming_m
 b46c798ef3d4	WITH voting AS ( SELECT DISTINCT org, namespace, entity, memory_id, agent, user_id, session_id, memory_key FROM loom.entity_type_rows WHERE org = {org:String} AND namespace = {ns:String} AND entity IN
 b47aae5c560e	SELECT namespace, groupUniqArray(author) AS authors FROM (SELECT namespace, author FROM loom.code_pr_history FINAL WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND lower(author) IN {l
 b47cf7519ece	SELECT c.category_id AS category_id, count() AS rows FROM (SELECT memory_key, category_id FROM loom.memory_categories FINAL WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND tombstone

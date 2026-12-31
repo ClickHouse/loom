@@ -30432,17 +30432,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       writer's memory row at the key carries a removal the request does not hold, as
       `memory.record.query` judges them (`record_query.hidden_records`). It judges them in
       the conflict statement before its `LIMIT`, which then reads the namespace's records
-      and its writers' memory rows, and under the Postgres authority such a request first
-      waits at the namespace's delivery barrier for memory rows and answers 503
-      `PROJECTION_BEHIND` past it. N holds the request's store figures back by its label
-      scope before the statement (`request_work.withhold_store_parts_under`), so its
-      `Server-Timing` carries no `ch` part and its ledger row no `out_ch_*` where the
-      scope reads a label column or the org may hold a labelled row. N-1 serves every
-      conflict row of the namespace to every viewer and keeps its figures. While both
-      serve, a reader who lacks a removal is served by N-1 the conflict rows, both values
-      included, of a record N leaves out, and the page and its `truncated` can differ by
-      the replica that serves it. Both builds read and write the same rows, so a rollback
-      needs no step, and the upgrade needs no operator step.
+      and its writers' memory rows, limited by the request's schema and key filters, and
+      under the Postgres authority such a request first waits at the namespace's delivery
+      barrier for memory rows and answers 503 `PROJECTION_BEHIND` past it. N holds such a
+      request's store figures back before the statement
+      (`request_work.withhold_store_parts`), so its `Server-Timing` carries no `ch` part
+      and its ledger row no `out_ch_*`. Any other request reads the conflict rows alone on
+      both builds and keeps its figures. N-1 serves every conflict row of the namespace to
+      every viewer and keeps its figures. While both serve, a reader who lacks a removal is
+      served by N-1 the conflict rows, both values included, of a record N leaves out, and
+      the page and its `truncated` can differ by the replica that serves it. Both builds
+      read and write the same rows, so a rollback needs no step, and the upgrade needs no
+      operator step.
       `tests/unit/test_record_conflicts_label_scope.py` checks N's side; the mixed-version
       gate does not check this rule.
 

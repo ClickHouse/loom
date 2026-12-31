@@ -1505,21 +1505,24 @@ The other labelled tables follow the same placement:
   record history serve nothing of one whose writer's newest `loom.memory` row there,
   deleted or not, carries an entry the request does not hold
   (`record_query.hidden_records`, [columns](#every-rewrite-carries-them)).
-- A record conflict row carries no label columns and quotes
-  the values of the two records its fold compared. While the condition leaves out rows of
-  the namespace, `memory.record.conflicts` takes a row only when both of its records are
-  records of the namespace whose own row the condition admits after `FINAL`, neither of
-  them an active record whose writer's memory row at the key carries an entry the
-  request does not hold (`record_query.record_conflicts`, which reads those rows as where
-  a record history starts reads them). The judgement runs before the page's `LIMIT`, so
+- A record conflict row carries no label columns and quotes the values of the two
+  records its fold compared. While the condition leaves out rows of the namespace,
+  `memory.record.conflicts` takes a row only when both of its records are records of the
+  namespace whose own row the condition admits after `FINAL`, neither of them an active
+  record whose writer's memory row at the key carries an entry the request does not hold
+  (`record_query.record_conflicts`, which reads those rows as where a record history
+  starts reads them). The judgement runs before the page's `LIMIT`, so
   the page and its `truncated` are those of a namespace that never held a record the
-  request may not read, and the request's store figures are held back by its scope
-  before the statement (`request_work.withhold_store_parts_under`). The statement then
-  reads the namespace's records and its writers' memory rows, once for both records of
-  every row. Under the Postgres authority ClickHouse's copy of the writers' rows trails
-  their commits, so such a request first waits at the namespace's delivery barrier, and
-  answers 503 `PROJECTION_BEHIND` past the wait. A request whose condition leaves out no
-  row of the namespace reads the conflict rows alone.
+  request may not read, and the request's store figures are held back before the
+  statement (`request_work.withhold_store_parts`). The statement then reads the
+  namespace's records and its writers' memory rows, once for both records of every row,
+  each read of records limited by the request's schema and key filters. Under the
+  Postgres authority ClickHouse's copy of the writers' rows trails their commits, so such
+  a request first waits at the namespace's delivery barrier, and answers 503
+  `PROJECTION_BEHIND` past the wait. A request whose condition leaves out no row of the
+  namespace reads the conflict rows alone and keeps its figures: no conflict row carries
+  a label or is stored in a derived shadow, so every viewer of the namespace reads every
+  row that read takes.
 - The session brief listing takes each brief's newest version, then the condition on it;
   a get, a delete and a close read a hidden brief as missing. A save reads the newest
   version whatever the caller may see (`held_current`), so it continues the revision

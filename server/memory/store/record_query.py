@@ -438,56 +438,93 @@ def _build_record_query_at(
     return label_scope.fill(sql, label, params), params
 
 
-# The versions of the active records the read drops after it by their writer's memory row
-# at the key (`hidden_records`): a record carries the removals that row had when it was
-# written, so it lacks one the row took since, and none of its versions is served. At run
-# time the statement reads the records `hidden_records` judges (`_judged_records`) into a
-# set of their writers; reads `loom.memory` under FINAL in the namespace itself and none of
-# its shadows (`/*writers*/`), where each writer's row at the key is, keeping each row in
-# that set whose newest version, deleted or not, carries a removal the request does not
-# hold (`/*removals*/`, `label_scope.removals_and`); and reads the judged records again for
-# the ids of those the kept rows wrote. So it reads the namespace's memory rows at most,
-# and every set it builds is bound by the namespace's judged records.
+# The term that leaves out of a read of records each active record a record read drops
+# after it by its writer's memory row at the key (`hidden_records`): a record carries the
+# removals that row had when it was written, so it lacks one the row took since, and none
+# of it is served. Where a record history starts, none of that record's versions counts
+# (`record_history_start`); in the record conflicts, no conflict row that quotes it is
+# served (`record_conflicts`). At run time the term reads the records `hidden_records`
+# judges (`_judged_records`), of the schema and key a statement asks where it names them
+# (`/*r_keys*/`, `/*w_keys*/`, `_record_keys`), into a set of their writers; reads
+# `loom.memory` under FINAL in the namespace itself and none of its shadows
+# (`/*writers*/`), where each writer's row at the key is, keeping each row in that set
+# whose newest version, deleted or not, carries a removal the request does not hold
+# (`/*removals*/`, `label_scope.removals_and`); and reads the judged records again for the
+# ids of those the kept rows wrote. So it reads the namespace's memory rows at most, and
+# every set it builds is bound by the namespace's judged records, or by those of the key
+# asked.
 _HIDDEN_BY_WRITER = f"""
   AND record_id NOT IN (
     SELECT r.record_id FROM loom.memory_records AS r FINAL
-    WHERE {_judged_records("r.")}
+    WHERE {_judged_records("r.")}/*r_keys*/
       AND (r.namespace, r.identity_agent, r.user_id, r.session_id, r.memory_key) IN (
         SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory FINAL
         WHERE org = {{org:String}} AND /*writers*/
           AND (namespace, agent, user_id, session_id, memory_key) IN (
             SELECT w.namespace, w.identity_agent, w.user_id, w.session_id, w.memory_key
-            FROM loom.memory_records AS w FINAL WHERE {_judged_records("w.")})
+            FROM loom.memory_records AS w FINAL WHERE {_judged_records("w.")}/*w_keys*/)
           AND NOT (1/*removals*/)))"""
 
 
-# The most elements of a set the history start's statement hands the primary index, as
-# `sql.INDEX_SET_CAP` caps a key set, but lower. The setting caps each set of the statement
-# alike: the writer keys of the judged records, one a record (50 agents with 20 keys each
-# make 1,000), the writers' rows among them that carry a removal, and the ids of the
-# records those rows wrote. Under FINAL each writer key's rows in `loom.memory`
-# (granularity 128) are a range of their own, and over 10,000,000 rows of a namespace,
-# 1,000 keys pruned read faster than all the rows, 2,000 took more CPU and 5,000 five
-# times the CPU. A set past the cap still filters, over the rows unpruned.
+# The most elements of a set a statement that judges the writers' rows
+# (`_HIDDEN_BY_WRITER`) hands the primary index, as `sql.INDEX_SET_CAP` caps a key set, but
+# lower. The setting caps each set of the statement alike: the writer keys of the judged
+# records, one a record (50 agents with 20 keys each make 1,000), the writers' rows among
+# them that carry a removal, the ids of the records those rows wrote and, in the record
+# conflicts, the ids of the records a conflict row may quote. Under FINAL each writer
+# key's rows in `loom.memory` (granularity 128) are a range of their own, and over
+# 10,000,000 rows of a namespace, 1,000 keys pruned read faster than all the rows, 2,000
+# took more CPU and 5,000 five times the CPU. A set past the cap still filters, over the
+# rows unpruned.
 # not a setting: follows the cost of ClickHouse's ranges under FINAL, not a deployment's load
 _WRITER_INDEX_MAX_KEYS = 1_000
-# The settings of a history start that judges the writers' rows: a decision statement's
-# consistency, as `label_heads_by_identity_keys` reads those rows, and each set the
-# statement hands the primary index kept from it past `_WRITER_INDEX_MAX_KEYS`.
+# The settings of a statement that judges the writers' rows, a history start's or the
+# record conflicts': a decision statement's consistency, as `label_heads_by_identity_keys`
+# reads those rows, and each set the statement hands the primary index kept from it past
+# `_WRITER_INDEX_MAX_KEYS`.
 _WRITER_SETTINGS = (
     f"\n{_SEQUENTIAL}, use_index_for_in_with_subqueries_max_values = {_WRITER_INDEX_MAX_KEYS}"
 )
 
 
-def _hidden_by_writer(label: label_scope.LabelScope, namespace: str, params: dict[str, Any]) -> str:
-    """`_HIDDEN_BY_WRITER` under `label`, its values bound in `params`: a writer's row at a
-    record's key is in the record's namespace, never a shadow. Its `/*label:*/` places are
-    left for `label_scope.fill`."""
+def _record_keys(
+    params: dict[str, Any], schema_name: str = "", memory_key: str = "", alias: str = ""
+) -> str:
+    """The terms that bound a read of records, or of their conflict rows, over `alias` (''
+    or a table alias with its dot) to `schema_name` and `memory_key` where they are given,
+    each as an `AND …` clause, their values bound in `params`."""
+    terms = ""
+    if schema_name:
+        params["schema"] = schema_name
+        terms += f" AND {alias}schema_name = {{schema:String}}"
+    if memory_key:
+        params["key"] = memory_key
+        terms += f" AND {alias}memory_key = {{key:String}}"
+    return terms
+
+
+def _hidden_by_writer(
+    label: label_scope.LabelScope,
+    namespace: str,
+    params: dict[str, Any],
+    *,
+    schema_name: str = "",
+    memory_key: str = "",
+) -> str:
+    """`_HIDDEN_BY_WRITER` under `label`, over the records of `schema_name` and `memory_key`
+    where they are given, its values bound in `params`: a writer's row at a record's key is
+    in the record's namespace, never a shadow. Its `/*label:*/` places are left for
+    `label_scope.fill`."""
     names = label_scope.key_sql(
         label_scope.without_shadows(label), params, prefix="hw", table="loom.memory"
     )
     removals = label_scope.removals_and(label, namespace, params, prefix="hw")
-    return _HIDDEN_BY_WRITER.replace("/*writers*/", names).replace("/*removals*/", removals)
+    return (
+        _HIDDEN_BY_WRITER.replace("/*writers*/", names)
+        .replace("/*removals*/", removals)
+        .replace("/*r_keys*/", _record_keys(params, schema_name, memory_key, "r."))
+        .replace("/*w_keys*/", _record_keys(params, schema_name, memory_key, "w."))
+    )
 
 
 def judges_writers(label: label_scope.LabelScope, namespace: str) -> bool:
@@ -660,27 +697,27 @@ async def record_conflicts(
     `label`, the request's label scope of `input.namespace`. A conflict row carries no
     label columns and quotes the values of the two records its fold compared, so while the
     scope leaves out rows of the namespace (`LabelScope.narrows`) a row is taken only when
-    both are records the request reads (`_QUOTED_RECORDS`), of the row's schema and key,
-    which the request's filters bound too. The judgement runs before the LIMIT, so the page
-    and whether more follow are those of a namespace that never held a record the request
-    may not read. Where it reads the writers' rows it runs as `record_history_start` does:
-    a decision statement at sequential consistency, by the copy of those rows ClickHouse
-    holds, which under the Postgres authority a caller first waits for
-    (`judges_writers`)."""
+    both are records the request reads (`_QUOTED_RECORDS`), every read of records limited
+    by the request's schema and key filters. The judgement runs before the LIMIT, so the
+    page and whether more follow are those of a namespace that never held a record the
+    request may not read. Where it reads the writers' rows it runs as
+    `record_history_start` does: a decision statement at sequential consistency, by the
+    copy of those rows ClickHouse holds, which under the Postgres authority a caller first
+    waits for (`judges_writers`)."""
     params: dict[str, Any] = {"org": input.org, "ns": input.namespace, "limit": input.limit + 1}
-    keyed = ""
-    if input.schema_name:
-        keyed += " AND schema_name = {schema:String}"
-        params["schema"] = input.schema_name
-    if input.memory_key:
-        keyed += " AND memory_key = {key:String}"
-        params["key"] = input.memory_key
+    keyed = _record_keys(params, input.schema_name, input.memory_key)
     terms = keyed + (" AND resolved_at IS NULL" if input.open_only else "")
     judged = judges_writers(label, input.namespace)
     if label.narrows:
         quoted = _QUOTED_RECORDS + keyed
         if judged:
-            quoted += _hidden_by_writer(label, input.namespace, params)
+            quoted += _hidden_by_writer(
+                label,
+                input.namespace,
+                params,
+                schema_name=input.schema_name,
+                memory_key=input.memory_key,
+            )
         terms += f" AND incoming_record_id IN ({quoted}) AND prior_record_id IN ({quoted})"
     sql = _CONFLICTS.replace("/*filters*/", terms)
     if judged:
