@@ -24,16 +24,18 @@ a request holds its store figures back by its scope
 
 A list names its keys with one more statement (`scope_reduction`): one row a key of the
 scope, in key order after a cursor, named where the head the history had at the record
-bound under some name passes, each name reduced apart. It reads without `FINAL` (measured
-at an eighth more time with it over 2,500,000 version rows and half again over 50,000:
+bound under some name passes, each name reduced apart. It tests the whole condition on
+each version and names a key only where, under some name, a version that may decide at
+the bound is one the request may read. It reads without `FINAL` (measured at an eighth
+more time with it over 2,500,000 version rows and half again over 50,000:
 `tests/integration/test_past_time_list_scale.py`), so it flags a key whose head version
 holds rows that differ and leaves that key to the statements above, which do read with
-`FINAL`. It reads each version under the whole condition, so it names no key the request
-reads no version of.
+`FINAL`.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -42,6 +44,7 @@ from typing import Any
 from server.core import label_scope, pg, request_work
 from server.core.ch import sequential_reads, uncounted_in_request
 from server.core.ch_params import chunks, chunks_multi, rendered_width
+from server.core.datetimes import as_aware_utc, fits_datetime_column
 from server.core.label_scope import LabelScope
 from server.core.past_time import settle_seconds
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -714,8 +717,9 @@ class ScopeQuery:
     user_id: str
     session_id: str
     prefix: str | None = None
-    # None for a list about a world time: every key whose head at the bound is not a
-    # delete is a candidate, and the rule judges each over its versions.
+    # None for a list about a world time: a key whose head at the bound is not a delete,
+    # with a version the request may read that may decide then (`scope_reduction`), is a
+    # candidate, and the rule judges each over its versions.
     head: HeadFilters | None = None
 
 
@@ -805,6 +809,37 @@ def _head_of(column: str, order: str) -> str:
     return f"argMaxIf({column}, (version, {order}), {_COUNTED})"
 
 
+# Each of these is an aggregate over the versions of a key under one name, which
+# `scope_reduction` reduces apart. Each compares plain versions, so a group keeps a few
+# numbers rather than a tuple; maxIf answers 0 where no row matched, and a version is
+# never 0.
+#
+# Whether the label condition admits a row of the newest counted version, the head there
+# at the record bound: the newest counted version it admits is that one. The condition is
+# tested on each row read without `FINAL`: a version's row changes in place only by a
+# redaction, which keeps its label columns, and where rows share the head version an
+# admitted one counts, so a key the read may list is never left out.
+_ADMITTED_HEAD = f"maxIf(version, {_COUNTED} AND /*label*/) = maxIf(version, {_COUNTED})"
+# Whether the label condition admits a counted version that is not a delete and is not
+# below the newest counted delete: `decide` serves only a version above the last delete.
+# A live row that shares the delete's version counts, as either may be read first.
+_ADMITTED_LIVE = (
+    f"maxIf(version, {_COUNTED} AND tombstoned_at IS NULL AND /*label*/)"
+    f" >= greatest(maxIf(version, {_COUNTED} AND tombstoned_at IS NOT NULL), 1)"
+)
+# About a world time, whether the head at the record bound decides as it does about the
+# record alone: every row of the head version starts by the world time, to the second, so
+# every counted version with a later start is below the head. The start tested is the one
+# `domain.past_time.world_start` takes, or a later stand-in where that one falls back past
+# it. A bounded correction does not change this: `memory.amend` writes the copy above it
+# with a start no earlier than the span's end, where `decide` would lift it to, and writes
+# both in one microsecond, so no record time holds the correction as the head.
+_HEAD_DECIDES = (
+    f"maxIf(version, {_COUNTED} AND coalesce(valid_at, temporal_anchor, created_at)"
+    f" > toDateTime({{w_s:UInt32}}, 'UTC')) < maxIf(version, {_COUNTED})"
+)
+
+
 def _reduction_params(
     query: ScopeQuery, record_ns: int, since_s: int, margin_s: int
 ) -> dict[str, Any]:
@@ -846,6 +881,7 @@ def scope_reduction(
     limit: int,
     since_s: int,
     margin_s: int,
+    world: datetime | None,
 ) -> tuple[str, dict[str, Any]]:
     """The statement that reduces a namespace's versions to the keys held at
     `record_ns`, in key order after `after`, with each key's head version then, and its
@@ -862,17 +898,44 @@ def scope_reduction(
     state, so a key whose head version holds rows that differ in a column the statement
     judges a head by (`head_differs`, over `_state` of the columns `query.head` tests)
     is returned whatever its head passes: the caller judges it over the versions it
-    reads with `FINAL`. Each version is read under `label`'s whole condition, so no key
-    is named that the request reads no version of, and another writer's rows of a set
-    the request reads on its own rows alone name nothing; a key whose newest version the
-    request may not read is named by the versions it may, and the guards drop it when
-    they read its versions again (`app.past_time.judge`). Each name a key is held under,
-    the target and each readable shadow, is reduced apart, as a read by key judges each
-    (`app.past_time.judge_names`), and the key is returned when its head under some name
-    passes: a delete under one name, such as the one a rewrite that moved the key to the
-    other name leaves, does not hide the version the other name serves. The guards then
-    pick across the names as a read by key does. `head_version` is the newest of the
-    heads that pass."""
+    reads with `FINAL`.
+
+    Each name a key is held under, the target and each readable shadow, is reduced apart,
+    as a read by key judges each (`app.past_time.judge_names`), and the key is returned
+    when its head under some name passes: a delete under one name, such as the one a
+    rewrite that moved the key to the other name leaves, does not hide the version the
+    other name serves. The guards then pick across the names as a read by key does.
+    `head_version` is the newest of the heads that pass.
+
+    A name passes only when `label` admits a version of the key under it that may decide
+    at the bound (`_ADMITTED_HEAD`, `_HEAD_DECIDES`, `_ADMITTED_LIVE`), so a key whose
+    deciding version is hidden under each name takes no place among the keys a page names
+    and checks in the common shapes, and another writer's rows of a set the request reads
+    on its own rows alone name nothing. About the record alone the version that decides is
+    the name's head then. About the world time `world` it is too, unless a row of the head
+    version starts after the world time, and then any live version not below that name's
+    last delete may decide. Before 1970 no stored start is at or before the world time, so
+    every name takes the live-version test; past the end of a DateTime column every stored
+    start is, so every name takes the head test. A scope with nothing to leave out admits
+    every row the statement reads, so it renders the statement the plain filter had,
+    whose whole condition is the names alone. The caller still judges each key it names
+    over its versions, read by the names alone with their label columns.
+
+    The statement leaves out one kind of key the read lists. The retention window drops
+    a version whose first write it has passed before the rule runs (`app.past_time.judge`),
+    and a restore writes a snapshot's older first write at a new version. Where such a
+    restored version is hidden and is the head at the bound, and the window has passed
+    its first write but not that of a readable version below it, the read serves the
+    version below while the statement judges the restored head and leaves the key out.
+
+    A key whose hidden head at the bound sits above a readable version under the same
+    name, where no other name passes, counts in no gap of the page's, where a namespace
+    without that head names the key by the version below and counts it: when the key's
+    readable head today is missing from the history (`pending`), or is in the history and
+    past the retention window (`retention_window`). The statement leaves the key out and
+    `heads_behind` finds a readable history row of it under the head's name. When the
+    missing head was written at or before the bound, the page leaves out, with no gap, a
+    key a read by key answers `pending` for."""
     params = _reduction_params(query, record_ns, since_s, margin_s)
     params["page"] = int(limit)
     where = _key_filters(query, scope, params)
@@ -906,6 +969,23 @@ def scope_reduction(
         if head.tag_filter is not None:
             tested["head_tags"] = "tags"
             having.append(tag_where(head.tag_filter, params, "head_tags"))
+    if not label.reads_labels:
+        admitted = ""
+    elif world is None:
+        admitted = _ADMITTED_HEAD
+    else:
+        world_s = math.floor(as_aware_utc(world).timestamp())
+        if fits_datetime_column(world):
+            params["w_s"] = world_s
+            admitted = f"if({_HEAD_DECIDES}, {_ADMITTED_HEAD}, {_ADMITTED_LIVE})"
+        else:
+            # Before 1970 the live test, past the end of a DateTime column the head test.
+            admitted = _ADMITTED_LIVE if world_s < 0 else _ADMITTED_HEAD
+    selected = f",\n               {admitted} AS admitted" if admitted else ""
+    kept = " AND admitted" if admitted else ""
+    # Under a label-reading scope each name's versions are read by the names alone, so the
+    # head and the live versions are the ones the rule judges, and `admitted` judges them.
+    names = "/*key*/" if admitted else "/*label*/"
     state = _state(tested.values())
     columns = ",\n               ".join(
         f"{_head_of(c, state)} AS {name}" for name, c in (heads | tested).items()
@@ -918,12 +998,12 @@ def scope_reduction(
         SELECT namespace, {_KEY_COLS},
                {columns},
                {_head_of(state, state)} != {_head_of(state, f"bitNot({state})")} AS head_differs,
-               countIf({_COUNTED}) AS counted_rows
+               countIf({_COUNTED}) AS counted_rows{selected}
         FROM loom.memory_versions
-        WHERE org = {{org:String}} AND /*label*/{where}
+        WHERE org = {{org:String}} AND {names}{where}
           AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
         GROUP BY namespace, {_KEY_COLS}
-        HAVING counted_rows > 0 AND (head_differs OR ({passes}))
+        HAVING counted_rows > 0{kept} AND (head_differs OR ({passes}))
         )
         GROUP BY {_KEY_COLS}
         ORDER BY {_KEY_COLS}
@@ -953,9 +1033,11 @@ async def keys_at(
     limit: int,
     since_s: int,
     margin_s: int,
+    world: datetime | None,
     ch: _CHClient | None = None,
 ) -> list[ReducedKey]:
-    """The first `limit` keys `scope_reduction` returns after `after`."""
+    """The first `limit` keys `scope_reduction` returns after `after`, about the world
+    time `world` when one is given."""
     ch = ch or _default_client()
     sql, params = scope_reduction(
         query,
@@ -966,6 +1048,7 @@ async def keys_at(
         limit=limit,
         since_s=since_s,
         margin_s=margin_s,
+        world=world,
     )
     return [
         ReducedKey(_key_id(r), int(r["head_version"]), bool(r["head_differs"]))
