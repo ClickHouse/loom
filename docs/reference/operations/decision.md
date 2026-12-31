@@ -93,8 +93,8 @@ BEFORE deciding, ask what was decided in similar situations: semantic search ove
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `owner` | `str \| None` | `None` | Only decisions this person owns, named by a person address (entity:&lt;kind>/&lt;key>, as `owner_address` serves it) or an email a Loom account holds verified; any other value is a 422. |
-| `decision_maker` | `str \| None` | `None` | Only decisions this person made, in the forms `owner` takes. |
+| `owner` | `str \| None` | `None` | Only decisions this person owns and that are not `high`; the person is named by a person address (entity:&lt;kind>/&lt;key>, as `owner_address` serves it) or an email a Loom account holds verified, and any other value is a 422. |
+| `decision_maker` | `str \| None` | `None` | Only decisions this person made and that are not `high`, in the forms `owner` takes. |
 | `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | `None` | Only decisions mined from a meeting, chat, email, issue or document while a source of that origin is still read or kept, or `recorded` ones (written by decision.record, or mined from sources that are all gone). |
 | `since` | `AwareDatetime \| None` | `None` | Only decisions said at or after this time, ISO 8601 with an offset: a decision's valid_at (a mined decision's said time), else when it was written. |
 | `until` | `AwareDatetime \| None` | `None` | Only decisions said at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |

@@ -1030,7 +1030,9 @@ the step, which runs again.
    already stores that its field refuses does not stop the rewrite: a field row that holds
    it is written again as stored, and with no field row the value is written `absent`,
    null in the record's JSON. A rewritten record's JSON holds an infinity or a NaN as its
-   text, so it stays text the JSON functions read.
+   text, so it stays text the JSON functions read. A field a record stores `unknown` or
+   `rejected` is written again in that state, with its evidence id, while its value is
+   empty or the stored one; a value the scrub changes is written as a value.
 2. Each scrubbed version's quotes, and the speaker of an edge left supporting no other
    version, are emptied under the erasure cause, which no later extraction replaces, and
    each memory version holding its text is redacted as `memory.redact` redacts one,

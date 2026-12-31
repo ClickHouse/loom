@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import math
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,8 @@ from bench import content_scale_fit as fits
 from bench import content_scale_gates as gates
 from bench import embedder_cost
 from bench.content_scale_fit import PlanningLine
+from server.knowledge.app import shard_reads
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -42,6 +45,19 @@ def _search(cls: str, share: float, cache: str, layout: str = gates.LAYOUTS[0]) 
         "late_change_share": 0.1,
         "unmarked_short": 0,
         "ingesting": True,
+    }
+
+
+def _chain(steps: Sequence[str], p99_ms: float) -> dict[str, Any]:
+    return {
+        "steps": [{"step": s, "p50_ms": 20.0, "p99_ms": 60.0} for s in steps],
+        "p50_ms": 200.0,
+        "p99_ms": p99_ms,
+        "count": 400,
+        "kinds": {
+            "add": {"p99_ms": 480.0, "count": 300},
+            "upsert": {"p99_ms": p99_ms, "count": 100},
+        },
     }
 
 
@@ -76,7 +92,10 @@ def passing_results() -> dict[str, Any]:
             ],
         },
         "transitions": {name: {"before": 0.96, "after": 0.97} for name in gates.TRANSITIONS},
-        "write_chain": {"steps": [{"step": s} for s in gates.WRITE_STEPS], "p99_ms": 500.0},
+        "write_chain": _chain(gates.WRITE_STEPS, 500.0),
+        "get": [
+            {"share": s, "p50_ms": 20.0, "p99_ms": 60.0, "count": 1000} for s in gates.GET_SHARES
+        ],
         "vector_growth": {
             "fit": {"status": "fit", "b": 0.45, "interval": [0.4, 0.5], "proven": True},
             "parts_per_partition": gates.PARTS,
@@ -627,15 +646,81 @@ def test_write_chain_needs_the_log_first_and_the_p99() -> None:
     steps = list(gates.WRITE_STEPS)
     steps.remove("batch log")
     steps.insert(steps.index("heads") + 1, "batch log")
-    results["write_chain"] = {"steps": [{"step": s} for s in steps], "p99_ms": 601.0}
+    results["write_chain"] = _chain(steps, 601.0)
 
     checks = {c.name: c for c in _line("write_chain", results).checks}
 
     assert checks["the log first"].verdict == "fail"
     assert checks["chain p99"].verdict == "fail"
-    results["write_chain"]["steps"] = [{"step": "rows"}]
+    assert checks["chain p99"].detail == "601 ms against 600 over 400 writes"
+    results["write_chain"]["steps"] = [{"step": "rows", "p50_ms": 20.0, "p99_ms": 60.0}]
     checks = {c.name: c for c in _line("write_chain", results).checks}
     assert checks["step lease re-check"].detail == "not timed"
+    assert checks["step rows"].detail == "p50 20 ms, p99 60 ms"
+
+
+def test_write_chain_judges_each_kinds_p99_beside_the_chains() -> None:
+    results = passing_results()
+    found = _line("write_chain", results)
+
+    assert found.verdict == "pass"
+    checks = {c.name: c for c in found.checks}
+    assert (checks["add p99"].verdict, checks["add p99"].detail) == (
+        "pass",
+        "480 ms against 600 over 300 writes",
+    )
+    assert checks["upsert p99"].detail == "500 ms against 600 over 100 writes"
+    # Slow upserts fail the gate though the chain's p99 over every write is within it.
+    results["write_chain"]["kinds"]["upsert"]["p99_ms"] = 900.0
+    checks = {c.name: c for c in _line("write_chain", results).checks}
+    assert (checks["chain p99"].verdict, checks["upsert p99"].verdict) == ("pass", "fail")
+    # So does a kind with no write timed.
+    del results["write_chain"]["kinds"]["upsert"]
+    results["write_chain"]["kinds"]["add"]["count"] = 0
+    found = _line("write_chain", results)
+    assert found.verdict == "fail"
+    checks = {c.name: c for c in found.checks}
+    assert {checks[f"{k} p99"].detail for k in gates.WRITE_KINDS} == {"none timed"}
+
+
+def test_the_get_gate_passes_at_the_catalogs_budget_and_fails_above_it(monkeypatch) -> None:
+    budget = OP_SHAPE_BUDGETS_P99_MS["knowledge.get"][shard_reads.GET_SHAPE]
+    assert (gates.GET_OP, gates.GET_SHAPE) == ("knowledge.get", shard_reads.GET_SHAPE)
+    results = passing_results()
+    results["get"][0]["p99_ms"] = float(budget)
+    results["get"][1]["p99_ms"] = budget + 1.0
+
+    found = _line("get", results)
+
+    checks = {c.name: c for c in found.checks}
+    assert checks["get p99 at f = 1"].verdict == "pass"
+    assert checks["get p99 at f = 0.01"].verdict == "fail"
+    assert checks["get p99 at f = 0.01"].detail == (
+        f"{budget + 1:.0f} ms against {budget}, p50 20 ms over 1000"
+    )
+    assert found.then == "the get's shard statement or its key read is fixed"
+    # The budget is the catalog's when judged, not a copy taken before.
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS["knowledge.get"], "content", budget + 1)
+    assert _line("get", results).verdict == "pass"
+    # A reader with no get timed has no p99 to pass on.
+    results["get"][0].update(p50_ms=0.0, p99_ms=0.0, count=0)
+    checks = {c.name: c for c in _line("get", results).checks}
+    assert checks["get p99 at f = 1"].verdict == "fail"
+
+
+def test_the_get_and_write_chain_sections_missing_fail_as_not_measured() -> None:
+    results = passing_results()
+    del results["get"], results["write_chain"]
+
+    for gate in ("get", "write_chain"):
+        found = _line(gate, results)
+        assert found.verdict == "fail"
+        assert {c.detail for c in found.checks} == {"not measured"}
+    # A share no row holds is not measured either.
+    results["get"] = [{"share": 1.0, "p50_ms": 20.0, "p99_ms": 60.0, "count": 1000}]
+    checks = {c.name: c for c in _line("get", results).checks}
+    assert checks["get p99 at f = 0.01"].detail == "not measured"
+    assert "get" in gates.RUNGS["L"].gates
 
 
 def test_vector_growth_past_the_planning_line_raises_it_and_the_cost_line() -> None:
