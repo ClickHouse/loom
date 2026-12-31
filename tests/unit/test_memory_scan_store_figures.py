@@ -1,27 +1,31 @@
 """The `loom.memory` reads behind `conflicts.list`, `conflicts.propose_revision`,
 `memory.proposals`, `memory.dedup_list` and `memory.dedup_collapse`, and a few reads of
-other tables that hold labelled rows (`loom.working_memory`, `loom.memory_embeddings`),
-locate their rows by the namespace's names, with no key or with a key or id that is no
-prefix of the sort key past the namespace. Once parts merge, the granule that holds a
-namespace's last rows can hold its derived shadow's first rows, so what such a read reads,
-and the `ch` part of `Server-Timing` and the ledger's store figures with it, grows with a
-row the caller is not served. Each holds the request's store figures back before its first
-statement, or before it builds the condition a statement takes
-(`request_work.withhold_store_parts_under`): by its scope where that reads a label column,
-and by the org where the org may hold a labelled row. In an org that holds none, a read
-under the plain filter keeps them.
+other tables that hold labelled rows or a shadow's events (`loom.working_memory`,
+`loom.memory_embeddings`, `loom.memory_usage_events`), locate their rows by the namespace's
+names, with no key or with a key or id that is no prefix of the sort key past the
+namespace. Once parts merge, the granule that holds a namespace's last rows can hold its
+derived shadow's first rows, so what such a read reads, and the `ch` part of
+`Server-Timing` and the ledger's store figures with it, grows with a row the caller is not
+served. Each holds the request's store figures back before its first statement, or before
+it builds the condition a statement takes (`request_work.withhold_store_parts_under`): by
+its scope where that reads a label column, and by the org where the org may hold a
+labelled row. A read that takes the rows whatever its caller reads holds by the org alone
+(`request_work.withhold_store_parts_in`). In an org that holds none, a read under the plain
+filter keeps them. Under the Postgres authority, the reads that come before a scan, or
+stand in for it, hold first too.
 
 A defect these fail on: a reader whose figures differ with a hidden row read beside the
-namespace's rows; a reader that sends a statement before the request holds its figures
-where the org may hold a labelled row, or under a scope that reads a label set; and a
-reader that holds them in an org with no labelled row under the plain filter.
+namespace's rows; a reader that sends a statement on such a table, or calls the Postgres
+read, before the request holds its figures where the org may hold a labelled row, or under
+a scope that reads a label set; and a reader that holds them in an org with no labelled
+row under the plain filter.
 """
 
 from __future__ import annotations
 
 import dataclasses
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Any
 
 import pytest
@@ -37,13 +41,23 @@ from server.memory.api.models_graph import MemoryDedupCollapseInput, MemoryDedup
 from server.memory.api.models_proposals import MemoryProposalsInput
 from server.memory.app import conflicts_ops, procedure, proposals_ops, scratchpad
 from server.memory.app import dedup as dedup_ops
-from server.memory.store import conflicts, dedup, entities, proposals, usage
+from server.memory.app.search import pg_validation
+from server.memory.store import (
+    conflicts,
+    dedup,
+    entities,
+    pg_memory,
+    pg_working_memory,
+    proposals,
+    usage,
+)
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
 
 ORG, NS = "acme", "team"
 SHADOW = shadow_of(NS)
 MEMORY_ID = "00000000-0000-0000-0000-000000000001"
+PEER_ID = "00000000-0000-0000-0000-000000000002"
 
 # The scopes a reader of NS may hold: the plain filter, and one that reads label set 1 of
 # the shadow.
@@ -53,6 +67,13 @@ READS_A_SET = LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, org=ORG)
 # The rows each statement reads: the namespace's own, and with a hidden row of the shadow
 # in the granule at their edge, one more.
 SHOWN, WITH_HIDDEN = 3, 4
+
+# The tables a hidden row sorts in: `loom.memory`, the tables that copy its rows or record
+# events under the name a row is stored in (`loom.memory_embeddings`,
+# `loom.memory_usage_events`), and `loom.working_memory`. A read of another table, such as
+# the namespace directory a handler reads to learn whose captures its caller sees, takes no
+# such row.
+LABELLED = ("loom.memory", "loom.working_memory")
 
 
 class Statements:
@@ -64,26 +85,54 @@ class Statements:
 
     def __init__(self, rows: int) -> None:
         self.rows = rows
-        self.held: list[bool] = []
+        self.sent: list[tuple[str, bool]] = []
 
-    def _sent(self) -> None:
+    def _sent(self, sql: str) -> None:
         kept = request_work.store_parts_withheld() or diagnostics.codes_only()
-        self.held.append(kept or not request_work.in_request())
+        self.sent.append((sql, kept or not request_work.in_request()))
         request_work.note_ch_summary(
             {"read_rows": self.rows, "read_bytes": 100 * self.rows, "elapsed_ns": 4_000_000}
         )
 
+    @property
+    def held(self) -> list[bool]:
+        """For each statement that reads a table a hidden row sorts in, whether it went out
+        held."""
+        return [held for sql, held in self.sent if any(t in sql for t in LABELLED)]
+
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
-        self._sent()
+        self._sent(sql)
         return []
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
-        self._sent()
+        self._sent(sql)
         return None
 
 
 # A read, given the client it reads through; the client is also the process's.
 Read = Callable[[Any], Awaitable[Any]]
+
+
+async def _peers(ch: Any) -> Any:
+    """`conflicts.revision_rows` past its target, found with one peer: the read of the
+    target and its peers, which no hold of `lookup_target` comes before."""
+
+    async def found(*_: Any, **__: Any) -> conflicts.ConflictTarget:
+        return conflicts.ConflictTarget(
+            memory_id=MEMORY_ID, conflict_with=(PEER_ID,), status="conflicted"
+        )
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(conflicts, "lookup_target", found)
+        return await conflicts.revision_rows(
+            ORG, NS, MEMORY_ID, peer_id=None, scope=WHOLE_NAMESPACE, ch=ch
+        )
+
+
+async def _newest(ch: Any) -> Any:
+    """The pick of the served-reads and credit steps, under the reader's label."""
+    label = await label_scope.scope(ORG, [NS])
+    return await usage.newest_key_ids(ORG, {NS: ["k"]}, label=label, ch=ch)
 
 
 READERS: dict[str, Read] = {
@@ -119,6 +168,7 @@ READERS: dict[str, Read] = {
     "conflicts.lookup_target": lambda ch: conflicts.lookup_target(
         ORG, NS, MEMORY_ID, scope=WHOLE_NAMESPACE, ch=ch
     ),
+    "conflicts.revision_rows, the peers": _peers,
     # memory.proposals: the listing, the count, and the condition every read of the pending
     # proposals takes
     "memory.proposals": lambda ch: proposals_ops.handle_memory_proposals(
@@ -149,9 +199,23 @@ READERS: dict[str, Read] = {
     "usage.live_memories_by_key": lambda ch: usage.live_memories_by_key(
         ch, ORG, NS, ["k"], scope=WHOLE_NAMESPACE
     ),
-    # a search's and memory.ask's scratchpad: a run's blocks, then the session's
+    # the served-reads and credit steps' pick, and the reads of a row's usage events by
+    # the name it is stored under and its id
+    "usage.newest_key_ids": _newest,
+    "usage.rejection_count": lambda ch: usage.rejection_count(ORG, NS, MEMORY_ID, ch=ch),
+    "usage.evidence_recorded_by": lambda ch: usage.evidence_recorded_by(
+        ORG, [(NS, MEMORY_ID)], "a", ch=ch
+    ),
+    "usage.session_signals": lambda ch: usage.session_signals(
+        ORG, [NS], [MEMORY_ID], ["r1"], ch=ch
+    ),
+    # a search's and memory.ask's scratchpad: a run's blocks, then the session's; and the
+    # session's alone, for a call that names no run
     "scratchpad.load": lambda ch: scratchpad.load(
         ORG, NS, "a", "-", "s1", "r1", max_chars=1000, ch=ch
+    ),
+    "scratchpad.load, a session's blocks": lambda ch: scratchpad.load(
+        ORG, NS, "a", "-", "s1", None, max_chars=1000, ch=ch
     ),
     # procedure.match's goal axis and a search's entities, by key across the writers
     "procedure._load_key_embeddings": lambda ch: procedure._load_key_embeddings(
@@ -161,6 +225,9 @@ READERS: dict[str, Read] = {
         ch, org=ORG, namespaces=[NS], keys=["k"], scope=WHOLE_NAMESPACE
     ),
 }
+
+# The readers that take the rows whatever their caller reads: they hold by the org alone.
+ORG_ONLY = {"usage.rejection_count", "usage.evidence_recorded_by", "usage.session_signals"}
 
 
 @pytest.fixture
@@ -253,7 +320,7 @@ async def test_a_scan_under_the_plain_filter_keeps_its_figures_in_an_org_with_no
         assert int(ran.columns["out_ch_statements"]) > 0, ran.columns
 
 
-@pytest.mark.parametrize("name", sorted(READERS))
+@pytest.mark.parametrize("name", sorted(set(READERS) - ORG_ONLY))
 async def test_a_scope_that_reads_a_label_set_holds_the_figures_of_its_scan(
     name: str, scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -265,3 +332,97 @@ async def test_a_scope_that_reads_a_label_set_holds_the_figures_of_its_scan(
     ran = await _run(READERS[name], monkeypatch)
     assert ran.held
     assert ran.sent_held == [True] * len(ran.sent_held), ran.sent_held
+
+
+class _Refused(Exception):
+    """The wait for owed deliveries refusing, which ends the request before its scan."""
+
+
+@pytest.fixture
+def under_postgres(
+    scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+) -> list[bool]:
+    """The Postgres memory authority, its reads stubbed: each notes whether the request
+    held its store figures back when it was called. The wait for owed deliveries refuses,
+    so a request that reaches it answers the refusal, whose figures are the wait's."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    seen: list[bool] = []
+
+    async def wait(*_: Any, **__: Any) -> bool:
+        seen.append(request_work.store_parts_withheld())
+        raise _Refused
+
+    async def no_rows(*_: Any, **__: Any) -> list[Any]:
+        seen.append(request_work.store_parts_withheld())
+        return []
+
+    monkeypatch.setattr(pg_validation, "admit_review_rows", wait)
+    monkeypatch.setattr(pg_memory, "revision_heads", no_rows)
+    monkeypatch.setattr(pg_working_memory, "run_blocks", no_rows)
+    monkeypatch.setattr(pg_working_memory, "session_blocks", no_rows)
+    return seen
+
+
+# Each read under Postgres whose first statement is the authority's: the wait before a
+# listing's scan, the target's and its peers' heads, a run's and a session's blocks.
+PG_READERS: dict[str, Callable[[], Awaitable[Any]]] = {
+    "memory.dedup_list": lambda: dedup_ops.handle_memory_dedup_list(
+        MemoryDedupListInput(org=ORG, namespace=NS)
+    ),
+    "memory.proposals": lambda: proposals_ops.handle_memory_proposals(
+        MemoryProposalsInput(org=ORG, namespace=NS)
+    ),
+    "conflicts.propose_revision": lambda: conflicts_ops.handle_conflicts_propose_revision(
+        ConflictsProposeRevisionInput(org=ORG, namespace=NS, memory_id=MEMORY_ID)
+    ),
+    "scratchpad.load": lambda: scratchpad.load(ORG, NS, "a", "-", "s1", "r1", max_chars=1000),
+    "scratchpad.load, a session's blocks": lambda: scratchpad.load(
+        ORG, NS, "a", "-", "s1", None, max_chars=1000
+    ),
+}
+
+
+async def _run_pg(read: Callable[[], Awaitable[Any]]) -> bool:
+    """`read` in a request of its own, a refusal of the wait answered: whether the request
+    held its store figures back."""
+    clear_all()
+    with _request() as work, suppress(_Refused):
+        await read()
+    return work.store_parts_withheld
+
+
+@pytest.mark.parametrize("name", sorted(PG_READERS))
+@pytest.mark.parametrize(
+    ("scope", "possible"), [(PLAIN, True), (READS_A_SET, False)], ids=["labels_may_be", "a_set"]
+)
+async def test_under_postgres_the_first_read_goes_out_held_where_a_hidden_row_may_move_it(
+    name: str,
+    scope: LabelScope,
+    possible: bool,
+    scope_of: Callable[[LabelScope], None],
+    under_postgres: list[bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In an org that may hold a labelled row, or under a scope that reads a label set,
+    each Postgres read goes out after the request held its figures back: the wait reads
+    the deliveries owed under every name the scope reads, a shadow's included, and its
+    refusal is the answer."""
+    scope_of(scope)
+    _labels(monkeypatch, possible)
+    assert await _run_pg(PG_READERS[name])
+    assert under_postgres and all(under_postgres), under_postgres
+
+
+@pytest.mark.parametrize("name", sorted(PG_READERS))
+async def test_under_postgres_a_read_keeps_its_figures_in_an_org_with_no_labelled_row(
+    name: str,
+    scope_of: Callable[[LabelScope], None],
+    under_postgres: list[bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In an org that holds no labelled row, under the plain filter, no Postgres read is
+    held and the request keeps its figures."""
+    scope_of(PLAIN)
+    _labels(monkeypatch, False)
+    assert not await _run_pg(PG_READERS[name])
+    assert under_postgres and not any(under_postgres), under_postgres

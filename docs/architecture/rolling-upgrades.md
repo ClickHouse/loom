@@ -29550,11 +29550,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       document copies, parses, marks or links, conversation turns, evidence turns,
       records, record fields or record conflicts, or whose namespace tuning read, run
       derivation or report key read, curator citing-row read, precedents' evidence read,
-      `namespace.summary` type count, conflict read, pending proposal read or duplicate
-      read over `loom.memory`, scratchpad block read over `loom.working_memory` or key
-      read over `loom.memory_embeddings`, reads under a scope whose condition reads a
-      label column, or under any scope in an org that may hold a labelled row (the merged
-      granule that holds a target's last rows can hold a shadow's first rows):
+      `namespace.summary` type count, conflict read, pending proposal read, duplicate read
+      or served-reads and credit pick over `loom.memory`, scratchpad block read over
+      `loom.working_memory` or key read over `loom.memory_embeddings`, reads under a scope
+      whose condition reads a label column, or under any scope in an org that may hold a
+      labelled row (the merged granule that holds a target's last rows can hold a shadow's
+      first rows), or whose read of a row's usage events by its stored name and id runs in
+      such an org:
       `knowledge.list`, `knowledge.search`, `knowledge.inspect`, `knowledge.grep`,
       `knowledge.dedup_list`, `knowledge.source.inspect`, the duplicate checks of
       `knowledge.add`, `conversation.search`, `conversation.threads`,
@@ -29563,8 +29565,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `memory.ask`, `curator.status`, `curator.opinions_request`, `namespace.taxonomy`,
       `namespace.summary`, `namespace.tune`, `run.complete`, `run.get`, `conflicts.list`,
       `conflicts.propose_revision`, `memory.proposals`, `memory.dedup_list`,
-      `memory.dedup_collapse`, `memory.health` and `procedure.match` among them, under
-      either memory authority. Its `Server-Timing` carries no `ch` or `pg` part and
+      `memory.dedup_collapse`, `memory.health`, `procedure.match`, `memory.outcome`,
+      `session.receipt`, the served-reads step of `memory.for_file`, `memory.stack`,
+      `context.pack` and `search.query`, and an import's `memory.set` and
+      `memory.bulk_set` among them, under either memory authority. Its `Server-Timing` carries no `ch` or `pg` part and
       its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
       `out_pg_wait_ms`. N-1 counts them, so while both builds serve, the figures N-1
       reports for such a request still grow with a row the caller is not served. Both
