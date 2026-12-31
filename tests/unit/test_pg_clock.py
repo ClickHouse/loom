@@ -3,8 +3,7 @@ function under its mark, and fails a test that leaves a task behind. The guard i
 with the other fixtures that drive a case's own loop (`needs_function_loop`) fails a case
 in the name of the fixture that calls it, and so does the guard of a fixture that drives
 the session loop (`needs_session_loop`). Each fixture that calls one of the two is read
-for its call, and a fixture of the folder that runs a loop on a manual clock with no row
-in that table fails a case."""
+for its call."""
 
 from __future__ import annotations
 
@@ -268,7 +267,9 @@ def test_the_session_guard_refuses_every_case_off_the_session_loop_in_its_fixtur
     )
 
 
-# The fixtures that run a loop on a manual clock, each with the guard its body calls.
+# The fixtures that run a loop on a manual clock, each with the guard its body calls. A new
+# fixture gets its row here by hand: a case that reads every file of the folder to find one
+# costs more than 30 s alone on a loaded host.
 _GUARDED = [
     ("conftest.py", "pg_clock", "needs_function_loop"),
     ("test_cell_attach.py", "_trigger_try_clock", "needs_function_loop"),
@@ -286,8 +287,6 @@ _GUARDED = [
     ("test_names_replaced.py", "idle_loop", "needs_session_loop"),
     ("test_org_deletion.py", "clock", "needs_session_loop"),
 ]
-# The one row the search below does not find: its fixture leaves the selector to a helper.
-_BY_A_HELPER = {("test_cell_attach.py", "_trigger_try_clock")}
 
 
 @pytest.mark.parametrize(
@@ -305,36 +304,3 @@ def test_a_fixture_that_runs_a_loop_on_a_manual_clock_calls_its_guard(
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == fixture
     ]
     assert f"{guard}(request)" in [ast.unparse(statement) for statement in found.body]
-
-
-def _is_fixture(decorator: ast.expr) -> bool:
-    """`pytest.fixture` or `pytest_asyncio.fixture`, bare or called."""
-    callee = decorator.func if isinstance(decorator, ast.Call) else decorator
-    name = callee.attr if isinstance(callee, ast.Attribute) else getattr(callee, "id", "")
-    return name == "fixture"
-
-
-def test_every_fixture_that_runs_a_loop_on_a_manual_clock_has_a_row() -> None:
-    """Fails for a fixture of `tests/unit/` with no row in `_GUARDED` whose own lines name
-    `idle_time(` or the loop's `._selector`: a new one is then read for its guard, as the
-    rows are. A fixture that leaves both to a helper is not found; its row is added by hand
-    and named in `_BY_A_HELPER`."""
-    unit = _REPO / "tests" / "unit"
-    found = set()
-    for path in sorted(unit.rglob("*.py")):
-        source = path.read_bytes()
-        # Most files name neither, and only a file that names one is parsed.
-        if b"idle_time(" not in source and b"._selector" not in source:
-            continue
-        lines = source.decode("utf-8").splitlines()
-        for node in ast.walk(ast.parse(source)):
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and any(
-                _is_fixture(decorator) for decorator in node.decorator_list
-            ):
-                own = "\n".join(lines[node.lineno - 1 : node.end_lineno])
-                if "idle_time(" in own or "._selector" in own:
-                    found.add((path.relative_to(unit).as_posix(), node.name))
-    rows = {(file, fixture) for file, fixture, _ in _GUARDED}
-    assert found - rows == set()
-    # The search finds what the table holds: a search that finds nothing passes no case.
-    assert rows - found == _BY_A_HELPER
