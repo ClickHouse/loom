@@ -413,7 +413,8 @@ def test_the_child_runs_its_own_entry_point_not_the_serving_app() -> None:
         "import sys, server.worker_main\n"
         "assert 'server.main' not in sys.modules, 'the serving app was imported'\n"
     )
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+    done = run_inner([sys.executable, "-c", code])
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 class _Ch:

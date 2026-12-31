@@ -16,6 +16,7 @@ from unittest.mock import patch
 import pytest
 
 from server.cli._proc import TERMINATED_EXIT, Terminated, cancel_on_sigterm
+from tests._inner_run import run_inner
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 
@@ -158,8 +159,8 @@ def test_sigterm_preserves_cleanup_started_by_sigint(tmp_path: Path, during_setu
             raise SystemExit(TERMINATED_EXIT)
         """
     )
-    result = subprocess.run([sys.executable, "-c", script], cwd=ROOT, timeout=20, check=False)
-    assert result.returncode == 130
+    result = run_inner([sys.executable, "-c", script], cwd=ROOT)
+    assert result.returncode == 130, result.stdout + result.stderr
     assert marker.exists()
 
 

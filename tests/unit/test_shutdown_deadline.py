@@ -5,7 +5,6 @@ that waits on a stalled settle, a client close or the heartbeat's thread."""
 from __future__ import annotations
 
 import asyncio
-import subprocess
 import sys
 import textwrap
 import time
@@ -17,6 +16,7 @@ import pytest
 from server import boot
 from server.core import rmt_carry
 from server.insights.app import provider_barrier as barrier
+from tests._inner_run import run_inner
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -151,13 +151,7 @@ barrier.record_retirement.assert_not_awaited()
 
 
 def test_the_process_exits_without_waiting_on_a_stuck_heartbeat() -> None:
-    done = subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(_EXIT)],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
+    done = run_inner([sys.executable, "-c", textwrap.dedent(_EXIT)], cwd=ROOT)
     assert done.returncode == 0, done.stderr[-2000:]
     (line,) = [ln for ln in done.stdout.splitlines() if ln.startswith("retiring ")]
     retiring = float(line.split()[1])
