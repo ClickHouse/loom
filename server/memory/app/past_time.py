@@ -15,11 +15,14 @@ decides: one it leaves out hides the key, and no version below it answers instea
 name a key is held under, the target and each readable shadow, is judged apart over its
 own versions, bounds and head, and a read by key picks across the names as the live read
 picks a head (`judge_names`), so a row the request cannot read under one name changes no
-answer under another. `read_scope` answers one page of a namespace's keys the same way:
-one statement names the page's keys in key order, and the keys are then read as
-`read_keys` reads them, under the caller-shaped row limit, so a scope too large to read
-is refused before it is read. A key those checks drop takes no place on a page: the page
-is the one a scope that never held the key answers with.
+answer under another. The statements leave out another person's kept version
+(`label_scope.unkept_and`), so it decides nothing among a name's versions, while one
+that is the newest version under its name is still that name's head, which the request
+may not read, so that name contributes nothing. `read_scope` answers one page of a
+namespace's keys the same way: one statement names the page's keys in key order, and
+the keys are then read as `read_keys` reads them, under the caller-shaped row limit, so
+a scope too large to read is refused before it is read. A key those checks drop takes
+no place on a page: the page is the one a scope that never held the key answers with.
 
 With ClickHouse alone, a read that serves a key under the identity asked sends three
 statements: the versions, the bounds with the heads and the namespace's directory row,
@@ -370,11 +373,13 @@ def judge(
 ) -> KeyAnswer:
     """What one key answers: the head check, the fence and the label check, then the
     rule over the versions read. A read by key and a list both ask it, each with the
-    `rule` of its own read. `rows` hold the versions the request may not read too, and
-    `label`, the request's label scope of the namespace, judges the version that
-    decides, one withheld for its unstated start too: one it leaves out answers as a key
-    that never existed. A delete decides as the delete it is, which serves no version,
-    so a hidden version never gives its place to the version below it."""
+    `rule` of its own read. `rows` hold the versions the request may not read too, but
+    for another person's kept versions, which the statements leave out
+    (`label_scope.unkept_and`), and `label`, the request's label scope of the namespace,
+    judges the version that decides, one withheld for its unstated start too: one it
+    leaves out answers as a key that never existed. A delete decides as the delete it
+    is, which serves no version, so a hidden version never gives its place to the
+    version below it."""
     newest = max(rows, key=lambda r: r.version, default=None)
 
     def absent(*gaps: str, verdict: Verdict | None = None) -> KeyAnswer:

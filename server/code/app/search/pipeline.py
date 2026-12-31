@@ -9,6 +9,7 @@ from server.code.api.models_search import CodeDeliveredRange
 from server.code.app.read import PreviewReader
 from server.code.app.search import delivery, preview_index
 from server.code.app.search.calibrate import _calibrate
+from server.code.app.search.constructors import place_constructor
 from server.code.app.search.fusion import _fuse
 from server.code.app.search.gather import _gather_legs
 from server.code.app.search.preview import _MAX_FILES, set_preview_intent
@@ -155,10 +156,7 @@ async def search(
     )
     # Only the vector leg can use a second model from the deployment's allowlist.
     vec_embedder, shortlist_n, default_vm = _resolve_vector_arm(
-        vector_model,
-        vector_shortlist,
-        embedder,
-        scope,
+        vector_model, vector_shortlist, embedder, scope
     )
     work = {"lexical_queries": 0, "vector_queries": 0, "symbol_queries": 0, "embedding_calls": 0}
     result.retrieval_work = work
@@ -267,6 +265,8 @@ async def search(
             preview=preview and not track_path,
             allow_source_pick=allow_source_pick and unmodified,
         )
+        if questions and bodies == "auto" and query == as_sent:
+            ranked = place_constructor(st, ranked, query, top_k)
         ranked = await _order_window(
             repo,
             org,

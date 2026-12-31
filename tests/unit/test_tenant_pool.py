@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 from server.auth import attempts
+from server.clients import embedding_route
 from server.code.app import index_status
 from server.core import admission, ch, object_store, pg, retirement, tenant_pool, tenant_slots
 from server.core.admission import Admission, PayloadTooLargeError, ServerBusyError
@@ -1333,6 +1334,12 @@ OUTSIDE_RESERVE = {
     "its org's scan slots (`Account`): one request's own gate",
     ("server/knowledge/app/composite_run.py", "_SLOTS[reach]"): "the parts one live.query "
     "request runs at once, kept under the request's reach: one request's own gate",
+    ("server/knowledge/app/embed_drain.py", "calls_at_once()"): "one content drain turn's "
+    "routed parts, bounded by the number of reply buffers a process holds",
+    ("server/knowledge/app/embed_drain.py", "self.slots[key]"): "one content drain turn's "
+    "calls for a single org and role, shared with no other org",
+    ("server/knowledge/app/search.py", "self._gate"): "the statements of one request's "
+    "audience count (`_AtOnce` in `_cut_nearest`): one request's own gate",
     ("server/memory/app/handlers.py", "width="): "the width of one request's best-effort "
     "claim: one request's own gate",
     ("server/code/app/index/egress.py", "self._slots"): "the tunnels of one repository job's "
@@ -1527,6 +1534,7 @@ def test_every_per_process_pool_keeps_the_reserve(monkeypatch: pytest.MonkeyPatc
         ):
             pools[f"bucket {name}"] = object_store._slots(registry, size)
         pools["auth check slots"] = attempts._slots()
+        pools["embedding reply buffers"] = embedding_route._buffer()
 
     asyncio.run(of_a_loop())
     for name, pool in pools.items():

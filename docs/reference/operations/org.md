@@ -241,25 +241,28 @@ The org's route: its URL, whether a key is set, its verified spaces and state; n
 | --- | --- | --- | --- |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `role` | `Literal['served']` | `'served'` |  |
+| `role` | `Literal['served', 'content']` | `'served'` | Which route: "served" or "content", as `org.set_embedding_endpoint` takes it. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
-| `role` | `Literal['served']` |  |
-| `base_url` | `str` | The endpoint's API root; "" when no route is set. |
+| `role` | `Literal['served', 'content']` |  |
+| `base_url` | `str` | The path can carry text the org admin chose, beyond the admitted host. |
 | `has_key` | `bool` | Whether a key is stored; the key itself is never returned. |
 | `fallback_to_deployment` | `bool` |  |
-| `concurrency` | `int` |  |
+| `concurrency` | `int` | Calls at once one Loom process sends the endpoint: the saved number, or the deployment's embedding_route_max_concurrency when that is lower. |
+| `model` | `str` | The model name the endpoint is sent and must answer as, for the deployment's current embedding space; "" while the deployment's embedder takes no route. |
+| `dims` | `int` | The width of the vectors the endpoint must return; 0 while no route can be set. |
 | `spaces` | `list[VerifiedSpace]` | The embedding spaces the endpoint passed verification for. |
 | `state` | `Literal['none', 'verified', 'not_verified', 'failing', 'held', 'gateway_required']` |  |
 | `last_error` | `str` | The last failure in Loom's own words (a status, a kind, a canary's cosine), never the endpoint's text; "" when none. |
 | `admitted_host` | `str` | The host a platform admin admitted for this org's route, "" for none; whether it is a private host reached only inside its admitted address ranges. |
 | `admitted_private` | `bool` |  |
 | `note` | `str` | What the route moves: embedding calls only. |
-| `updated_by` | `str` |  |
+| `generation` | `int` | Moves when the route's URL, key or verified spaces change, when it is cleared and when a recheck stores a new failure: a save sends it back as `expected_generation`. |
+| `updated_by` | `str` | The org admin who last set or cleared the route, and when; a call's failure, a recheck and a platform admin's change move neither. |
 | `updated_at` | `datetime \| None` |  |
 
 ## `org.export_ontology`
@@ -697,29 +700,33 @@ Set, replace or clear (an empty `base_url`) the org's route.
 | --- | --- | --- | --- |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `role` | `Literal['served']` | `'served'` |  |
+| `role` | `Literal['served', 'content']` | `'served'` | Which route: "served" embeds for the deployment's embedding model, "content" for the content embedding model under the Postgres authority. |
 | `base_url` | `str` | `''` | The endpoint's API root (https, one host, no credentials, query or fragment), whose `/embeddings` answers the OpenAI embeddings request; "" clears the route. |
 | `api_key` | `str \| None` | `None` | The endpoint's key, sent as a bearer token; sealed at rest and never returned. |
 | `fallback_to_deployment` | `bool` | `False` | True lets a call the route does not serve go to the deployment's embedding provider; false (the default) holds it instead, so the org's stored text never goes there. |
 | `concurrency` | `int` | `4` | Calls at once one Loom process sends the endpoint, 1 to the deployment's embedding_route_max_concurrency. |
+| `expected_generation` | `int \| None` | `None` | The route's `generation` as `org.embedding_endpoint` read it: the save answers 409 PRECONDITION_FAILED with nothing stored when the route changed since. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
-| `role` | `Literal['served']` |  |
-| `base_url` | `str` | The endpoint's API root; "" when no route is set. |
+| `role` | `Literal['served', 'content']` |  |
+| `base_url` | `str` | The path can carry text the org admin chose, beyond the admitted host. |
 | `has_key` | `bool` | Whether a key is stored; the key itself is never returned. |
 | `fallback_to_deployment` | `bool` |  |
-| `concurrency` | `int` |  |
+| `concurrency` | `int` | Calls at once one Loom process sends the endpoint: the saved number, or the deployment's embedding_route_max_concurrency when that is lower. |
+| `model` | `str` | The model name the endpoint is sent and must answer as, for the deployment's current embedding space; "" while the deployment's embedder takes no route. |
+| `dims` | `int` | The width of the vectors the endpoint must return; 0 while no route can be set. |
 | `spaces` | `list[VerifiedSpace]` | The embedding spaces the endpoint passed verification for. |
 | `state` | `Literal['none', 'verified', 'not_verified', 'failing', 'held', 'gateway_required']` |  |
 | `last_error` | `str` | The last failure in Loom's own words (a status, a kind, a canary's cosine), never the endpoint's text; "" when none. |
 | `admitted_host` | `str` | The host a platform admin admitted for this org's route, "" for none; whether it is a private host reached only inside its admitted address ranges. |
 | `admitted_private` | `bool` |  |
 | `note` | `str` | What the route moves: embedding calls only. |
-| `updated_by` | `str` |  |
+| `generation` | `int` | Moves when the route's URL, key or verified spaces change, when it is cleared and when a recheck stores a new failure: a save sends it back as `expected_generation`. |
+| `updated_by` | `str` | The org admin who last set or cleared the route, and when; a call's failure, a recheck and a platform admin's change move neither. |
 | `updated_at` | `datetime \| None` |  |
 
 ## `org.set_identity_source`

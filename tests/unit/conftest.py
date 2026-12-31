@@ -121,6 +121,24 @@ def no_key_versions(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def no_cell_move_content(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An org's move between cells finds no content: its content leg, which
+    `test_cell_move_content.py` tests, stops nothing and writes nothing."""
+    from server.cli import cell_move_content
+
+    async def none(*_a: Any) -> list[Any]:
+        return []
+
+    async def no_rows(*_a: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(cell_move_content, "blockers", none)
+    monkeypatch.setattr(cell_move_content, "writers", none)
+    monkeypatch.setattr(cell_move_content, "take_over", no_rows)
+    monkeypatch.setattr(cell_move_content, "leave", no_rows)
+
+
+@pytest.fixture
 def every_row_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """An evidence export's caller reads every row its chunks and links name: the reads of
     the rows it hides (`hidden_keys`, `withheld_writer_keys`) answer none, and no live row
@@ -1835,18 +1853,14 @@ async def pg_clock(
     function loop (`pytest.mark.asyncio(loop_scope="function")`): on the session loop, or
     in a plain function under that mark, those clocks would never move. A task the test
     leaves on that loop is cancelled and fails the test."""
-    marker = request.node.get_closest_marker("asyncio")
-    if marker is None or marker.kwargs.get("loop_scope") != "function":
-        pytest.fail("pg_clock needs pytest.mark.asyncio(loop_scope='function')")
-    if not pytest_asyncio.is_async_test(request.node):
-        pytest.fail("pg_clock needs an async test function, not a plain one under the mark")
+    # Not imported at module level: the import-binding guard's tests import it first.
+    from tests.unit.clock_fake import ManualClock, idle_time, needs_function_loop
+
+    needs_function_loop(request)
     from server.cli import cell_control
     from server.core import pg
     from server.core.schema import pg_migrate
     from server.insights.app import provider_barrier
-
-    # Not imported at module level: the import-binding guard's tests import it first.
-    from tests.unit.clock_fake import ManualClock, idle_time
 
     # Not 0: a deadline read before any wait must not be falsy (`end or default`).
     clock = ManualClock(t=1000.0)

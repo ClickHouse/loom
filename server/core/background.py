@@ -8,7 +8,11 @@ the process: every write it makes for the next hour carries that one
 request's `log_comment`, request id and auth context.
 
 `detached_task` is `create_task` with a fresh `contextvars.Context()`, so a task started
-this way belongs to the process, not to the request that happened to start it. A deferred
+this way belongs to the process, not to the request that happened to start it. One with
+`keep_keys` is a write the request moves off its path: it starts with the request's tenant
+key and ClickHouse quota key (`callers_keys`) and nothing else, so its statements count in
+the pools' tenant reserve where the request's own do, and against the request's quota
+unless the write sends none (`server.core.ch.without_quota_key`). A deferred
 task keeps the request's context but not its ClickHouse `best_effort()`, `bulk_share()` or
 `stops_when_cut()` block (`server.core.ch.shared_context`): it outlives the block, so it
 takes neither the block's slots nor a `best_effort()` block's deadline. It does keep the
@@ -70,14 +74,32 @@ def create_deferred_task[T](
     return register_deferred_task(asyncio.create_task(coro, name=name, context=outside_request()))
 
 
-def detached_task[T](coro: Coroutine[Any, Any, T], *, name: str) -> asyncio.Task[T]:
+def detached_task[T](
+    coro: Coroutine[Any, Any, T], *, name: str, keep_keys: bool = False
+) -> asyncio.Task[T]:
     """Schedule `coro` on the running loop with an empty context: no query
     tag, no request id, no auth, no capture level inherited from the caller.
     For a task that belongs to no request: a process-lifetime loop, or a read shared by
     every caller. A per-request write is `create_deferred_task` or `TaskSet.spawn`, which
     keep the request's context outside a best-effort block (a bare `create_task` would keep
-    the block too)."""
-    return asyncio.get_running_loop().create_task(coro, name=name, context=contextvars.Context())
+    the block too). `keep_keys`: the context holds the caller's tenant and quota keys
+    (`callers_keys`), for a write a request moves off its path."""
+    context = callers_keys() if keep_keys else contextvars.Context()
+    return asyncio.get_running_loop().create_task(coro, name=name, context=context)
+
+
+def callers_keys() -> contextvars.Context:
+    """An empty context but for the caller's tenant key (`server.core.tenant_pool`) and
+    ClickHouse quota key, taken now: a task started in it counts in the pools' tenant
+    reserve under the caller's org and against the caller's quota, whenever it runs."""
+    # Imported here: ch imports this module, and tenant_pool loads the settings.
+    from server.core import tenant_pool
+    from server.core.ch import quota_key_var
+
+    ctx = contextvars.Context()
+    ctx.run(tenant_pool.set_key, tenant_pool.current_key())
+    ctx.run(quota_key_var.set, quota_key_var.get())
+    return ctx
 
 
 def outside_request() -> contextvars.Context:
@@ -232,13 +254,19 @@ class TaskSet:
         self._tasks: set[asyncio.Task[Any]] = set()
 
     def spawn[T](
-        self, coro: Coroutine[Any, Any, T], *, name: str, detached: bool = False
+        self,
+        coro: Coroutine[Any, Any, T],
+        *,
+        name: str,
+        detached: bool = False,
+        keep_keys: bool = False,
     ) -> asyncio.Task[T]:
-        """Schedule `coro` on the running loop (`detached`: with an empty
-        context, see `detached_task`) and hold it until it is done. Raises
-        RuntimeError without a running loop, like `create_task`."""
-        if detached:
-            t = detached_task(coro, name=name)
+        """Schedule `coro` on the running loop (`detached`: with an empty context;
+        `keep_keys`: with only the caller's tenant and quota keys; see `detached_task`) and
+        hold it until it is done. Raises RuntimeError without a running loop, like
+        `create_task`."""
+        if detached or keep_keys:
+            t = detached_task(coro, name=name, keep_keys=keep_keys)
         else:
             t = asyncio.get_running_loop().create_task(coro, name=name, context=outside_request())
         self._tasks.add(t)

@@ -15,7 +15,7 @@ from clickhouse_connect.driver.external import ExternalData
 from server.core import pg, pg_groups, write_deadline
 from server.core.errors import BackendUnavailableError, ScopeTooLargeError
 from server.core.event_source import ALL_EVENTS
-from server.core.naming import ANONYMOUS_IDS
+from server.core.naming import ANONYMOUS_IDS, FINAL_SKIPS_RESERVED
 from server.core.repo_base import _CHClient, _default_client
 from server.observability.budget import SPEND_SINCE_SQL
 from server.settings import settings
@@ -175,12 +175,13 @@ def select_dims(dims: Iterable[str]) -> str:
     return ", ".join("toDate(ts) AS day" if d == "day" else _SCAN_DIM_SQL.get(d, d) for d in dims)
 
 
-def scan_source(dims: Sequence[str]) -> str:
-    """Both ledger streams as `e`, with the group membership when `idp_group` is grouped:
-    under the Postgres authority the head's, which the read sends (`scan_table`)."""
+def scan_source(dims: Sequence[str], events: str = ALL_EVENTS) -> str:
+    """Both ledger streams (`events`, `ALL_EVENTS` unless a reader selects more columns) as
+    `e`, with the group membership when `idp_group` is grouped: under the Postgres
+    authority the head's, which the read sends (`scan_table`)."""
     if "idp_group" not in dims:
-        return f"{ALL_EVENTS} AS e"
-    return f"{ALL_EVENTS} AS e" + (HEAD_GROUP_JOIN if pg.enabled() else GROUP_JOIN)
+        return f"{events} AS e"
+    return f"{events} AS e" + (HEAD_GROUP_JOIN if pg.enabled() else GROUP_JOIN)
 
 
 async def scan_table(org: str, dims: Sequence[str]) -> ExternalData | None:
@@ -763,13 +764,6 @@ async def recorded_turn_times(
     return {r["message_id"]: r["recorded_at"].replace(tzinfo=UTC) for r in rows}
 
 
-# Sent, not left to a profile's default: `FINAL` reads no skip index without it, and an
-# org-wide scope skips the reserved namespaces' granules through `reserved_namespace_minmax`.
-# Exact mode is not needed, since the index is a function of a sort-key column and every
-# version of a key shares its value.
-_FINAL_SKIPS_RESERVED: Final = {"use_skip_indexes_if_final": 1}
-
-
 async def agent_summary_rows(
     org: str,
     from_date: date,
@@ -822,4 +816,4 @@ async def agent_summary_rows(
         ORDER BY cost_usd DESC
         LIMIT 5000
     """
-    return list(await ch.query_all(sql, params=params, settings=_FINAL_SKIPS_RESERVED))
+    return list(await ch.query_all(sql, params=params, settings=FINAL_SKIPS_RESERVED))

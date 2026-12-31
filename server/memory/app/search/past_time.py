@@ -42,7 +42,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from server.core import label_scope, tenant_slots
+from server.core import label_scope, request_work, tenant_slots
 from server.core.background import gather_or_cancel
 from server.core.ch import caller_shaped, get_client, sequential_reads
 from server.core.datetimes import as_aware_utc
@@ -53,6 +53,7 @@ from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
 from server.identity.app.request_scope import request_scope
 from server.knowledge.app import vector_index_read
+from server.llm.embedding_route import Reads
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app import past_time
 from server.memory.app.past_time import (
@@ -217,7 +218,10 @@ async def _query_vector(input: MemorySearchInput, embedder: Any) -> list[float] 
     if input.search_mode == "lexical":
         return None
     try:
-        return await bounded_embed(embedder, input.query)
+        # The search at another time reads the addressed namespace's history alone.
+        return await bounded_embed(
+            embedder, input.query, reads=Reads.of(input.org, (input.namespace,))
+        )
     except Exception as e:  # noqa: BLE001 — the words leg answers when the embedder cannot
         log.warning("past-time search: query embed failed, words leg only: %s", type(e).__name__)
         degradations.partial("embedder", "words_leg_only", e)
@@ -261,6 +265,7 @@ async def _legs(
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
     label = await label_scope.scope(input.org, [input.namespace])
+    await request_work.withhold_store_parts_under(input.org, label)
     as_of = store.as_of_set(
         search,
         instants.record_ns,
@@ -477,6 +482,7 @@ async def _shared_legs(
         if vector is None:
             return []
         label = await label_scope.scope(org, [namespace])
+        await request_work.withhold_store_parts_under(org, label)
         sql, params = store.shared_vector_leg(
             org, namespace, model, vector, limit, *types, label=label
         )
