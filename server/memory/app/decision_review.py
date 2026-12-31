@@ -161,6 +161,7 @@ from server.memory.domain.review_state import (
     REDERIVING,
     REVIEW_HISTORY_FULL,
     REVISION_ID,
+    REWRITE_ACTIONS,
     TEXT_FIELDS,
     WRITER_REQUIRED,
     Confirmation,
@@ -1042,6 +1043,9 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
         raise AuthInsufficientError(
             refusal_text(input.action, reason, origin="recorded"), reason=reason
         )
+    # Before the checks below: a version of a shadow row would sit apart from its record.
+    if input.action in REWRITE_ACTIONS:
+        labels.refuse_kind_row_in_shadow(_REVIEW, row.namespace, row.memory_type, row.tags)
     _check_version(input, row)
     if input.action in HASHED_ACTIONS:
         _check_hash(row, input.if_match_sha256)  # refused early; decided under the lease
@@ -1257,7 +1261,6 @@ async def _review(
             reads,
             stored,
             records,
-            answered.head_set,
             revision,
             actor,
             sha,
@@ -1920,8 +1923,8 @@ async def _live_writer(head: MemoryRow, active: ActiveRecord) -> WriterRecord:
     also sees records that a label hides from this reviewer. It is read under the name
     `head` is stored under: a version is rewritten there with no label
     (`rewrite_decision`), and a decision's records are kept only beside a row of the
-    namespace itself, so a decision stored in the derived shadow has none, and a
-    correction or an accepted revision of it refuses."""
+    namespace itself; a decision stored in the derived shadow is refused before this read
+    (`handle_decision_review`)."""
     writer = await live_writer_record(head.org, head.namespace, head.memory_key)
     if (
         writer is None
@@ -2106,7 +2109,6 @@ async def _review_revision(
     reads: _ReviewReads,
     stored: list[ReviewRecord],
     records: Sequence[ReviewRecord],
-    head_set: Sequence[ReviewRecord],
     revision: _Revision,
     actor: str,
     sha: str,
@@ -2117,17 +2119,18 @@ async def _review_revision(
     past_limit: bool,
 ) -> DecisionReviewOutput:
     """Accept or decline the proposed revision `revision`, over the decision's `stored` review
-    records as `records` reads them and as its answer folds them, those of them the projection
-    folds too (`head_set`, `_Answered.head_set`). A revision already in the state the action
-    asks for (another person's decision first, a decline sent again, or an accept sent again
-    with the decision's current content_sha256) is a repeat, answered with nothing written, an
-    accept with the caller's own standing review its answer folds; an accept sent again with the
-    hash it was first sent with was refused 409 `CHANGED` before this, as a correction's retry
-    is. One otherwise no longer pending (a later statement replaced it, or it was decided the
-    other way) refuses 409 `no_pending_revision`, and an accept of one whose base is no longer
-    the current version 409 `proposed_revision_stale`. A caller below writer is refused either
-    action in every state, and a decision marked wrong takes neither. Who decided is not kept on
-    the proposal: the audit row names them, and an accept's review record."""
+    records as `records` reads them. An accept reaches here only for a row of the namespace's
+    own name (the handler refuses one stored in the derived shadow), so its answer folds every
+    record. A revision already in the state the action asks for (another person's decision
+    first, a decline sent again, or an accept sent again with the decision's current
+    content_sha256) is a repeat, answered with nothing written, an accept with the caller's own
+    standing review its answer folds; an accept sent again with the hash it was first sent with
+    was refused 409 `CHANGED` before this, as a correction's retry is. One otherwise no longer
+    pending (a later statement replaced it, or it was decided the other way) refuses 409
+    `no_pending_revision`, and an accept of one whose base is no longer the current version 409
+    `proposed_revision_stale`. A caller below writer is refused either action in every state,
+    and a decision marked wrong takes neither. Who decided is not kept on the proposal: the
+    audit row names them, and an accept's review record."""
     action = input.action
     decided = {"accept": "accepted", "decline": "declined"}[action]
     p = revision.proposal
@@ -2141,7 +2144,7 @@ async def _review_revision(
     if not revision.pending:
         if p.state != decided:
             raise _no_revision()
-        record = own_standing(head_set, actor) if action == "accept" else None
+        record = own_standing(records, actor) if action == "accept" else None
         return await _answer(
             head, stored, record, changed=False, sha=sha, action=action, reopening=False
         )

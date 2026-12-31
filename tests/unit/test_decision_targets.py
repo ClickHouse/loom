@@ -70,7 +70,7 @@ def record(key: str, payload: dict[str, Any], *, user: str = "-", **kw: Any) -> 
 
 
 def history(payload: dict[str, Any], *, ordinal: int = 1, user: str = "-") -> RecordHistory:
-    return RecordHistory(ordinal, json.dumps(payload), T0.replace(tzinfo=None), user, "-", 1)
+    return RecordHistory(ordinal, json.dumps(payload), T0.replace(tzinfo=None), user, "-", 1, False)
 
 
 class Store:

@@ -89,7 +89,7 @@ class _Reads:
 
         async def ordinal_of(org: str, ns: str, keys: list[str], **kw: Any) -> Any:
             self.ordinal_scopes.append(sequential_reads_active())
-            return {KEY: RecordHistory(ordinal, "{}", T0, "-", "-", 1)}
+            return {KEY: RecordHistory(ordinal, "{}", T0, "-", "-", 1, False)}
 
         async def restamp(org: str, ns: str, schema: str, key: str, changes: Any, **kw: Any) -> int:
             self.restamps.append(dict(changes))

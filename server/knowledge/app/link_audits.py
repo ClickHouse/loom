@@ -14,9 +14,10 @@ their profiles and the labels, the profiles in one statement for each batch of s
 its life old is read again behind the links reads that still take it, so only a missing
 one is read on their path. Every read runs in a context of its own, charged to the org
 and counted in no caller's request (`_shared_read`). Namespace admins are listed the
-lead-serving versions in their worklist (`due_versions`) and in the source list
-(`fill_serving`), and the governance worker counts the versions below the floor across
-the deployment (`below_floor_count`).
+lead-serving versions in their worklist (`due_versions`) and each version's serving
+state in the source list (`fill_serving`), with no count of its labels, and the
+governance worker counts the versions below the floor across the deployment
+(`below_floor_count`).
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ import dataclasses
 import logging
 import math
 import time
+from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -107,6 +109,9 @@ DRAW_ROUNDS: Final = 3
 # not a setting: the owners whose text one read takes, and the waiting samples a call
 # reads at a time
 _TEXT_BATCH: Final = 50
+# not a setting: the samples of a version one read of an answer's counts takes, and one
+# check judges
+COUNT_PAGE: Final = 2_000
 # A title and a body joined as the one text a sample's span counts characters in.
 _TITLE_GAP: Final = "\n\n"
 _EPOCH: Final = datetime(1970, 1, 1)
@@ -350,31 +355,27 @@ async def downgrade_for(org: str, namespaces: Collection[str]) -> Downgraded:
     return StrongOnly(frozenset(pairs))
 
 
-def _due_word(s: Serving) -> str:
-    """Why a lead-serving version waits: too few labels, below the floor, or neither
-    passing nor below it."""
-    if s.verdict is Verdict.BELOW_FLOOR:
-        return "below_floor"
-    if s.labels < settings.knowledge_extractor_audit_min_labels:
-        return "too_few_labels"
-    return "undecided"
-
-
 def due_label(a: Audited) -> str:
-    """A lead-serving version as its worklist entry names it: with the correct labels that
-    would promote it, or that no number of them can."""
+    """A lead-serving version as its worklist entry names it, from its verdict and the floor
+    alone, with no count of its labels: every admin of the namespace is listed the entry,
+    and a count would take samples an admin may not read
+    (docs/architecture/links.md#extractor-audits). Their own counts are on
+    `knowledge.links.audit`."""
     head = f"{a.source.name}: {a.extractor} v{a.version}"
-    k = a.serving.labels_to_promote
-    if k is not None:
-        return f"{head}: {k} more correct label{'' if k == 1 else 's'} to promote"
+    if settings.knowledge_extractor_precision_floor >= 1.0:
+        return f"{head}: no number of correct labels promotes it at this floor"
     if a.serving.verdict is Verdict.BELOW_FLOOR:
-        return f"{head}: below the floor; change the rule and apply a new version"
-    return f"{head}: no number of correct labels promotes it at this floor"
+        return (
+            f"{head}: below the floor; label more samples, or change the rule and apply a "
+            "new version"
+        )
+    return f"{head}: undecided; label samples to decide it"
 
 
 @dataclass(frozen=True, slots=True)
 class Due:
-    """A lead-serving version of a namespace's source, as its worklist entry lists it."""
+    """A lead-serving version of a namespace's source, as its worklist entry lists it: why
+    it waits, its verdict (`below_floor` or `undecided`), and its label (`due_label`)."""
 
     audited: Audited
     state: str
@@ -398,13 +399,15 @@ async def due_versions(org: str, namespace: str) -> list[Due]:
         ),
         key=lambda a: (a.source.name, a.extractor),
     )
-    return [Due(a, _due_word(a.serving), due_label(a)) for a in due]
+    return [Due(a, a.serving.verdict.value, due_label(a)) for a in due]
 
 
 async def fill_serving(org: str, namespace: str, entries: Sequence[KnowledgeSourceEntry]) -> None:
-    """Each listed extractor's serving state, labels, lower bound and labels to pass, from
-    the serving index, for a namespace admin. A version the index does not list keeps
-    them null, and so does every version when it cannot be read, which is noted."""
+    """Each listed extractor's serving state, from the serving index, for a namespace admin:
+    no label count, interval or labels to pass, which count every label of the version,
+    those of samples the caller may not read too; their own are on `knowledge.links.audit`.
+    A version the index does not list keeps it null, and so does every version when it
+    cannot be read, which is noted."""
     index = await serving_index(org)
     if index is None:
         degradations.partial("knowledge.source.list", "extractor_serving_unread")
@@ -417,8 +420,7 @@ async def fill_serving(org: str, namespace: str, entries: Sequence[KnowledgeSour
     for entry in entries:
         for x in entry.extractors:
             if (s := audits.get((entry.name, x.id, x.version))) is not None:
-                x.serving, x.labels = s.serving, s.labels
-                x.lower_bound, x.labels_to_promote = s.lower, s.labels_to_promote
+                x.serving = s.serving
 
 
 @dataclass(slots=True)
@@ -490,8 +492,9 @@ async def handle_knowledge_links_audit(
     and before any read, where a field class of the namespace is hidden from the request
     (`field_masking.refuse_hidden`). Only the version the profile runs now is sampled or
     labelled; sample and label wait for every live replica to run the link writers. The
-    counts are the version's, samples the caller may not read included, and their read
-    runs as private work (docs/architecture/links.md#extractor-audits)."""
+    counts, the interval and the labels to promote are of the samples the caller may read
+    (`_counted`); the serving state and the verdict are the version's, every label
+    counted (docs/architecture/links.md#extractor-audits)."""
     _check_args(input)
     if input.action != "status":
         document_rules.require_person("link_audit")
@@ -515,15 +518,29 @@ async def handle_knowledge_links_audit(
     audit = (org, src.namespace, src.name, spec.rule.id, version)
     shown: list[LinkAuditSample] = []
     with query_tag("knowledge.links.audit"):
+        # Every action's counts are judged under it, so every call takes it.
+        scope = await item_links_read.scope_for(org, src.namespace)
         if input.action == "sample":
-            shown = await _sample(src, stored, spec, input)
+            shown = await _sample(src, stored, spec, input, scope)
         elif input.action == "label":
-            await _label(src, spec, input, audit)
-        # Read over every stored sample of the version, those the caller may not read too.
-        correct, incorrect, unlabelled = await item_links_read.uncounted(store.label_counts(*audit))
+            await _label(src, spec, input, audit, scope)
+        mine, version_labels = await item_links_read.uncounted(_counted(scope, src, audit))
     floor = settings.knowledge_extractor_precision_floor
     min_labels = settings.knowledge_extractor_audit_min_labels
-    s = serving_of(spec.origin, correct, incorrect, floor=floor, min_labels=min_labels)
+    # The version's, every label counted: its links serve at one authority for every
+    # reader, wherever they are read.
+    v = serving_of(
+        spec.origin,
+        version_labels["correct"],
+        version_labels["incorrect"],
+        floor=floor,
+        min_labels=min_labels,
+    )
+    # The caller's own: an interval over every label would give back the labels of the
+    # samples it may not read, which bounds and a count of labels to promote invert to.
+    own = serving_of(
+        spec.origin, mine["correct"], mine["incorrect"], floor=floor, min_labels=min_labels
+    )
     return KnowledgeLinksAuditOutput(
         source=src.name,
         extractor=spec.rule.id,
@@ -532,18 +549,19 @@ async def handle_knowledge_links_audit(
         # version's alone.
         origin=spec.origin if current else None,
         # An earlier version's rows read as leads until the backfill re-derives them.
-        serving=s.serving if current else "lead",
-        verdict=s.verdict.value,
-        labels=s.labels,
-        correct=correct,
-        incorrect=incorrect,
-        unlabelled=unlabelled,
-        lower_bound=s.lower,
-        upper_bound=s.upper,
+        serving=v.serving if current else "lead",
+        verdict=v.verdict.value,
+        labels=own.labels,
+        correct=mine["correct"],
+        incorrect=mine["incorrect"],
+        unlabelled=mine["unlabelled"],
+        lower_bound=own.lower,
+        upper_bound=own.upper,
         floor=floor,
         min_labels=min_labels,
-        # No label promotes an earlier version: only the current one is labelled.
-        labels_to_promote=s.labels_to_promote if current else None,
+        # No label promotes an earlier version, only the current one is labelled, nor one
+        # whose links serve strong already.
+        labels_to_promote=own.labels_to_promote if current and v.serving == "lead" else None,
         samples=shown,
     )
 
@@ -553,11 +571,12 @@ async def _label(
     spec: ExtractorSpec,
     input: KnowledgeLinksAuditInput,
     audit: tuple[str, str, str, str, int],
+    scope: LinkScope,
 ) -> None:
-    """Label one sample the caller may read, while its owner is at the revision its span
-    was cut at, the text the caller was shown; a sample it may not read, or one of a
-    source whose items the caller's link scope does not read (`_reads_owners`), is
-    answered as a missing one. A removal of the source, or an apply that stops running
+    """Label one sample the caller may read under its link scope `scope`, while its owner
+    is at the revision its span was cut at, the text the caller was shown; a sample it may
+    not read, or one of a source whose items the scope does not read (`_reads_owners`),
+    is answered as a missing one. A removal of the source, or an apply that stops running
     the version, retires its labels; one that does so while the label is written is
     found by the check after it (`_holds_labels`), which retires the label again and
     refuses it, so no later source of the name, nor rule of the id and version, counts
@@ -565,7 +584,6 @@ async def _label(
     read and checked as private work (`_stored_sample`), so one the caller may not read
     leaves the request's figures as a missing one does
     (docs/architecture/links.md#extractor-audits)."""
-    scope = await item_links_read.scope_for(src.org, src.namespace)
     row, read = await item_links_read.uncounted(
         _stored_sample(scope, src, audit, str(input.sample_id))
     )
@@ -604,6 +622,37 @@ async def _stored_sample(
     if row is None or not _reads_owners(scope, src, str(row["owner_namespace"])):
         return row, None
     return row, await _readable(scope, str(row["owner_namespace"]), [row])
+
+
+async def _counted(
+    scope: LinkScope, src: KnowledgeSource, audit: tuple[str, str, str, str, int]
+) -> tuple[Counter[str], Counter[str]]:
+    """The version's samples the caller may read under `scope`, by label, and every live
+    sample of the version by label, which its verdict is computed over. A sample counts
+    for the caller when the caller's link scope reads the source's items where it is
+    stored (`_reads_owners`) and the caller may read its owner and both ends
+    (`_readable`), the check `label` and the samples answered pass; one whose check could
+    not verify counts for no caller, and the check marks the answer the server's. The
+    samples are read `COUNT_PAGE` at a time in sample-id order, each page judged before
+    the next is read, to the version's last. The reads take every stored sample and the
+    checks judge owners and ends the caller may not read, so the handler runs it as
+    private work (docs/architecture/links.md#extractor-audits)."""
+    mine: Counter[str] = Counter()
+    version_labels: Counter[str] = Counter()
+    after = ""
+    while True:
+        page = await store.counted_samples(*audit, after=after, limit=COUNT_PAGE)
+        version_labels.update(str(r["label"]) for r in page)
+        stored_in: dict[str, list[dict[str, Any]]] = {}
+        for r in page:
+            stored_in.setdefault(str(r["owner_namespace"]), []).append(r)
+        for owner_namespace, rows in sorted(stored_in.items()):
+            if _reads_owners(scope, src, owner_namespace):
+                read = await _readable(scope, owner_namespace, rows)
+                mine.update(str(r["label"]) for r in rows if read.shows(r))
+        if len(page) < COUNT_PAGE:
+            return mine, version_labels
+        after = str(page[-1]["sample_id"])
 
 
 async def _holds_labels(src: KnowledgeSource, spec: ExtractorSpec) -> bool:
@@ -713,12 +762,13 @@ async def _sample(
     stored: StoredProfile,
     spec: ExtractorSpec,
     input: KnowledgeLinksAuditInput,
+    scope: LinkScope,
 ) -> list[LinkAuditSample]:
-    """Up to `count` unlabelled samples the caller may read: those already drawn first,
-    then new ones drawn from the version's live links, then those whose match is no
-    longer in their owner's text, which show no text and which the call retires. A
-    mirrored source's are drawn from its namespace's live mirror, and none while it has
-    none or while the caller's link scope does not read its copies (`_reads_owners`).
+    """Up to `count` unlabelled samples the caller may read under its link scope `scope`:
+    those already drawn first, then new ones drawn from the version's live links, then
+    those whose match is no longer in their owner's text, which show no text and which
+    the call retires. A mirrored source's are drawn from its namespace's live mirror, and
+    none while it has none or while the scope does not read its copies (`_reads_owners`).
     Only the samples answered are built (`_shown`), so neither a read receipt nor a
     retained proof names an owner the answer leaves out. The field classes of the
     namespaces their ends are stored in are read once the draw is stored: when they
@@ -733,7 +783,6 @@ async def _sample(
     if ce is None:  # a rule this build cannot compile writes no link
         return []
     owner_namespace, tag = domain.home(src)
-    scope = await item_links_read.scope_for(src.org, src.namespace)
     if not _reads_owners(scope, src, owner_namespace):
         return []
     relations = await load_relations(src.org, src.namespace)
