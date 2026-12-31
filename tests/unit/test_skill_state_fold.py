@@ -26,6 +26,7 @@ from server.identity.domain.skill_state import (
     forked_from_of,
     lineage_of,
     nearest_import,
+    restored_seqs,
     serving_ended,
 )
 
@@ -485,3 +486,84 @@ def test_a_stored_origin_names_a_fork_only_with_its_four_values() -> None:
     for key in PLATFORM:
         partial = {k: v for k, v in PLATFORM.items() if k != key}
         assert forked_from_of(json.dumps({"forked_from": partial})) is None, key
+
+
+def test_restored_seqs_identifies_restores_and_replaced_revisions() -> None:
+    """`restored_seqs` marks only `publish` rows that re-serve an earlier published
+    revision (either replacing another served revision or restoring a non-latest
+    revision from an archived skill)."""
+    rows = [
+        _row(1, "save", 1, H1),
+        _row(2, "publish", 1, H1),  # initial publish of rev 1
+        _row(3, "save", 2, H2),
+        _row(4, "publish", 2, H2),  # initial publish of rev 2
+        _row(5, "publish", 1, H1),  # restore rev 1, replacing rev 2
+        _row(6, "publish", 2, H2),  # restore rev 2, replacing rev 1
+        _row(7, "archive", 2, H2),
+        _row(8, "publish", 2, H2),  # re-publish latest withdrawn rev 2 (not a restore)
+        _row(9, "archive", 2, H2),
+        _row(10, "publish", 1, H1),  # restore earlier withdrawn rev 1 from archived (replaced=0)
+    ]
+    assert restored_seqs(rows) == {5: 2, 6: 1, 10: 0}
+
+
+def test_restored_seqs_and_served_restored_survive_delete_and_roll_forward() -> None:
+    """Deleting a replaced revision never erases the restore record, and `Served.restored`
+    identifies completed restores including roll-forward and archived-with-draft restores."""
+    normal = [_row(1, "save", 1, H1), _row(2, "publish", 1, H1)]
+    normal_state = fold(normal)
+    assert normal_state.served is not None and normal_state.served.restored is False
+
+    # Restore rev 1 over rev 2, then delete rev 2 (both before and after rev 2's rows leave).
+    restore_origin = json.dumps({"restored": True, "replaced_revision": 2})
+    restored_rows = [
+        *normal,
+        _row(3, "save", 2, H2),
+        _row(4, "publish", 2, H2),
+        _row(5, "publish", 1, H1, origin=restore_origin),
+    ]
+    after_delete = [*restored_rows, _row(6, "delete", 2, H2)]
+    assert restored_seqs(after_delete) == {5: 2}
+    # Even without origin on the restore row, chronological void tracking preserves {5: 2}.
+    no_origin_after_delete = [
+        *normal,
+        _row(3, "save", 2, H2),
+        _row(4, "publish", 2, H2),
+        _row(5, "publish", 1, H1),
+        _row(6, "delete", 2, H2),
+    ]
+    assert restored_seqs(no_origin_after_delete) == {5: 2}
+    # After ClickHouse removes rev 2's save/publish rows, the restore publish row's origin holds it.
+    after_purge = [
+        *normal,
+        _row(5, "publish", 1, H1, origin=restore_origin),
+        _row(6, "delete", 2, H2),
+    ]
+    assert restored_seqs(after_purge) == {5: 2}
+    purged_state = fold(after_purge)
+    assert purged_state.served is not None and purged_state.served.restored is True
+
+    # Roll-forward restore to latest revision 2 marks Served.restored True.
+    roll_forward = [
+        *restored_rows,
+        _row(6, "publish", 2, H2, origin=json.dumps({"restored": True, "replaced_revision": 1})),
+    ]
+    rf_state = fold(roll_forward)
+    assert (
+        rf_state.served is not None and rf_state.served.revision == 2 and rf_state.served.restored
+    )
+
+    # Publish 1 -> save 2 draft -> archive -> restore 1 marks Served.restored True.
+    archived_draft_restore = [
+        *normal,
+        _row(3, "save", 2, H2),
+        _row(4, "archive", 1, H1),
+        _row(5, "publish", 1, H1, origin=json.dumps({"restored": True, "replaced_revision": 0})),
+    ]
+    assert restored_seqs(archived_draft_restore) == {5: 0}
+    adr_state = fold(archived_draft_restore)
+    assert (
+        adr_state.served is not None
+        and adr_state.served.revision == 1
+        and adr_state.served.restored
+    )

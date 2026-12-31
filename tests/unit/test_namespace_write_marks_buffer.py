@@ -152,6 +152,37 @@ def test_timer_coalesces_touches_within_the_interval(settings_override) -> None:
     assert len(ch.inserts) == 1 and len(ch.inserts[0][1]) == 2
 
 
+def test_the_timers_flush_counts_under_dash_whichever_request_armed_it(
+    settings_override, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The flush sends the marks of every write since the last in one insert, so it
+    counts under the `-` tenant key with no quota key, though its timer runs in the
+    context of the request that armed it. Fails when the flush keeps that request's keys:
+    every org's marks would then count against that one org."""
+    from server.core import tenant_pool
+    from server.core.ch import quota_key_var, set_quota_key
+
+    settings_override(namespace_write_marks_flush_interval_s=0.05)
+    seen: list[tuple[str, str]] = []
+
+    class _Keyed(_CH):
+        async def insert(self, table, rows, settings=None, **kw):
+            seen.append((tenant_pool.current_key(), quota_key_var.get()))
+            await super().insert(table, rows, settings, **kw)
+
+    ch = _Keyed()
+    monkeypatch.setattr(m, "_default_client", lambda: ch)
+
+    async def run() -> None:
+        tenant_pool.set_key("o")
+        set_quota_key("o:alice")
+        m.touch("o", "a", "memory")
+        await asyncio.sleep(0.2)
+
+    asyncio.run(run())
+    assert seen == [("-", "")] and len(ch.inserts) == 1
+
+
 def test_last_writes_folds_this_process_pending_marks_in() -> None:
     db_ts = datetime(2026, 9, 14, 22, 0, tzinfo=UTC)
     ch = _CH([{"namespace": "a", "last_write": db_ts.replace(tzinfo=None)}])

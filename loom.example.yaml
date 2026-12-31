@@ -71,7 +71,13 @@ settings:
   # A ClickHouse of more than one replica sets it to the cluster that holds
   # `loom.chunk_vectors`: under a name the server does not know the gate checks only the
   # server each read reaches, and a cluster with a replica that does not answer leaves
-  # every graph cold. [restart]
+  # every graph cold. A failed knowledge write waits for its unanswered sends on every
+  # replica of this cluster, and on self-hosted ReplicatedMergeTree reads whether its
+  # document landed on each of them. On a replicated or Shared ClickHouse the write
+  # keeps its chunks, with a warning, when this is '' or a name the server does not
+  # know, a cluster of more than one shard, or on ReplicatedMergeTree one that lists
+  # fewer replicas than Loom's tables have (`default` on ClickHouse Cloud lists every
+  # replica). [restart]
   # ch_cluster: "default"
 
   # Connect over HTTPS. Unset infers TLS from the port (8443 on, anything else off).
@@ -84,9 +90,9 @@ settings:
   # ch_replicated_mergetree: null
 
   # Append `sql:<shape12> <first 200 chars>` of each statement to its `log_comment`
-  # ("<op> <request_id>"), so query_log rows group by shape. A statement that carries a
-  # secret, or one run as the analyst, gets its shape alone. Off by default: readers
-  # that split log_comment on spaces gain tokens. [restart]
+  # ("<op> <request_id> <call tag>"), so query_log rows group by shape. A statement that
+  # carries a secret, or one run as the analyst, gets its shape alone. Off by default:
+  # readers that split log_comment on spaces gain tokens. [restart]
   # ch_log_comment_statement_digest: false
 
   # Append `seq@<module.function>` to the `log_comment` of a sequentially consistent
@@ -471,6 +477,9 @@ settings:
   # escalates to strong once. [restart]
   # memory_ask_mid_model: ""
 
+  # Model for extracting facts from messages. "" uses llm_model. [restart]
+  # memory_extract_model: ""
+
   # The durability check on a coding capture: one batched call per capture per listed
   # model (CSV) judges each fact durable or not, folds same-claim paraphrases and
   # replaced states, and names the facts a stored memory already states. A fact is
@@ -622,6 +631,57 @@ settings:
   # PROVIDER_UNAVAILABLE; an attempt in flight keeps the embedder's own request timeout
   # (http_client_timeout_s, or llm_request_timeout_s on Bedrock). [live]
   # embedding_retry_total_s: 60.0
+
+  # An org's embedding route (org.set_embedding_endpoint, docs/architecture/
+  # embedding-routes.md): the least cosine each verification canary's vector from the
+  # org's endpoint must reach against the deployment embedder's vector of the same text.
+  # [restart]
+  # embedding_route_min_cosine: 0.99
+
+  # The most calls at once one Loom process sends an org's embedding route; an org admin
+  # picks its route's own number from 1 to this. [restart]
+  # embedding_route_max_concurrency: 32
+
+  # Seconds a process keeps its copy of which namespaces of a routed org the route may
+  # carry: its repositories, and the namespaces whose own admin opted them in. A new
+  # repository leaves the route's scope in another process within it, and an opt-out
+  # stops routing there within it. [live]
+  # embedding_route_scope_refresh_s: 30.0
+
+  # True lets a platform admin admit a loopback host (a range inside 127.0.0.0/8) for
+  # one org's embedding route, reached over plain http: for development and the
+  # integration suite only. [restart]
+  # embedding_route_allow_loopback_http: false
+
+  # Failed calls in a row that open an embedding route's breaker in a process: nothing
+  # is sent to the route while it is open. As many searches' queries in a row the route
+  # does not answer in their short wait send that process's searches to the deployment's
+  # embedder for embedding_route_breaker_open_s. [restart]
+  # embedding_route_breaker_failures: 3
+
+  # Seconds an embedding route's breaker stays open before one call tries the route
+  # again. [live]
+  # embedding_route_breaker_open_s: 30.0
+
+  # Seconds an embedding route's connection has to open. [live]
+  # embedding_route_connect_timeout_s: 1.0
+
+  # Seconds a request's call to an embedding route may take, with no retry. [live]
+  # embedding_route_request_timeout_s: 10.0
+
+  # Seconds a background job's call to an embedding route may take, with no retry.
+  # [live]
+  # embedding_route_job_timeout_s: 30.0
+
+  # Megabytes of reply buffers one process gives the calls to every org's embedding
+  # route at once, each up to about 3.2 MB: 256 runs at most 83 route calls at once.
+  # [live]
+  # embedding_route_reply_buffer_mb: 256
+
+  # Seconds between the re-verifications of every embedding route against the
+  # deployment's vectors; a queued model change, or a content model switch, re-verifies
+  # at once. A route that fails serves nothing until one passes. [live]
+  # embedding_route_recheck_interval_s: 3600.0
 
   # OpenAI's API root, for the Responses API (<root>/responses) and embeddings: point it
   # at an OpenAI-compatible inference gateway in front of OpenAI (its /v1 root).
@@ -4496,8 +4556,10 @@ settings:
   # Chunks a content shard holds: an org whose chunks pass a tenth of them while it has
   # chunks on pooled shards is reported for dedicated shards by `loom content status`,
   # and by `loom doctor` while it has none
-  # (docs/architecture/content-directory.md#dedicated-shards). The default is an
-  # estimate, not yet measured on a shard. [live]
+  # (docs/architecture/content-directory.md#dedicated-shards), and a namespace that
+  # holds more of them on one shard is reported by both to spread over shards
+  # (docs/architecture/content-shards.md#a-namespace-larger-than-a-shard). The default
+  # is an estimate, not yet measured on a shard. [live]
   # content_shard_chunks: 1000000000
 
   # Content namespaces of the cell that change embedding model at once
@@ -4655,6 +4717,40 @@ settings:
   # parked rows, while it deletes the rows of a namespace the drain has nothing to send
   # for. Read at each namespace; the default is an estimate. [live]
   # content_restore_queue_page_rows: 10000
+
+  # The insert-time span of a content namespace's rows a move copies and checks in one
+  # statement a table, from the source shard to the target
+  # (docs/architecture/content-shards.md#moving-a-namespace). Read at each range; the
+  # default is an estimate. [live]
+  # content_move_range_seconds: 86400
+
+  # The `postings` rows of a content namespace a move copies in one statement, a range
+  # in the order of their key that ends at the key the source reads that many rows on:
+  # the copy holds the hash of each target row of its range in memory, about 16 bytes a
+  # row. Read at each range; the default is an estimate. [live]
+  # content_move_postings_rows: 20000000
+
+  # The `term_df` rows, one a (term, level), a split reads at once from its target at
+  # the flip and inserts negated on its source, so the source's counts leave out the
+  # buckets it moved
+  # (docs/architecture/content-shards.md#a-namespace-larger-than-a-shard). Read at each
+  # page; the default is an estimate. [live]
+  # content_move_term_df_rows: 100000
+
+  # The deadline of each statement of a content namespace's move: a range's copy or
+  # check, the read of where a postings range ends, a whole table's copy. Read at each
+  # statement; the default is an estimate. [live]
+  # content_move_statement_seconds: 3600
+
+  # The times a move copies an insert-time range again when its check still finds source
+  # rows the target lacks; past them the run stops and a run started again goes on from
+  # its last finished step. Read at each range. [live]
+  # content_move_check_attempts: 3
+
+  # The native protocol port a move's copy reads the source shard's writer service at,
+  # when the target's is another service; 0 derives it from the service's HTTP port,
+  # 9440 for 8443 (TLS) and 9000 otherwise. Read at each move. [live]
+  # content_move_native_port: 0
 
   # The ClickHouse Cloud API, which the backup configuration of each content warehouse's
   # Cloud service is read from. [restart]
@@ -5509,9 +5605,11 @@ settings:
 
   # A page of a mirrored Drive source's permission feed in a content namespace gives
   # each corpus the source reads (each shared drive item's, and the account's own for
-  # its other items) an even share of this many changes, at least 1, and reads it up to
-  # the request that passes the share: at most the share and one request's 1,000 from
-  # each corpus. [live]
+  # its other items) an even share of this many changes, at least 1. Each request asks
+  # for one more than the share, at most 1,000, so a corpus gives at most twice its
+  # share and one more. A drain whose first page's own list reads do not fit its time
+  # halves the feed's page size, down to one change for each corpus, and one that
+  # applies pages with none cut doubles it back toward this. [live]
   # knowledge_source_feed_changes_per_page: 1000
 
   # Most seconds a source assigned to a worker with mirrored access may trust a copy's
@@ -7143,8 +7241,8 @@ settings:
   # cached. [live]
   # memory_bm25_cache_ttl_s: 300.0
 
-  # Most memories one blacklist sweep takes from ClickHouse's match (under the Postgres
-  # authority it also reads the heads ClickHouse keeps refusing, this many at a time).
+  # Most memories one blacklist sweep takes of the matches its caller reads, and of the
+  # rest: ClickHouse's rows, or under the Postgres authority the authority's live heads.
   # [live]
   # memory_blacklist_sweep_limit: 5000
 
@@ -7711,7 +7809,8 @@ settings:
   # "off" reads the value vector only; "auto" turns it on per namespace when its
   # key-reuse share is at or above memory_search_key_axis_auto_reuse_share (re-read in
   # the background once memory_search_key_axis_auto_ttl_seconds old; a failed first
-  # probe reads as off). A per-request `key_axis` wins. [live]
+  # probe reads as off), and is off for a caller bound below the namespace or whose
+  # labels hide rows of it. A per-request `key_axis` wins. [live]
   # memory_search_key_axis: "auto"
 
   # "auto" key-axis threshold: share of a namespace's keys written more than once. 0.05
@@ -8045,8 +8144,8 @@ settings:
   # Smallest window share verbatim chunks keep when the pool has them. 0.0 = off. [live]
   # memory_search_chunk_min_share: 0.0
 
-  # Which cosine the abstain gate reads: "first" = the fused rank-1 row, "window" = the
-  # best cosine among returned rows. [live]
+  # The abstain gate reads the first cosine in fused order ("first") or the highest
+  # cosine ("window"). With no cosine, both use the first row's score. [live]
   # memory_search_abstain_top_sim_scope: "first"
 
   # Vector rows a namespace holds past which a bm25_hybrid search that reads it whole

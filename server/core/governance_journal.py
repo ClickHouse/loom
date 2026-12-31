@@ -374,15 +374,17 @@ _PATHS: dict[str, PathRule] = {
     "memory.delete_version": _removal(_MEMORY_RETIRE),
     "memory.clear": _removal(_MEMORY),
     "memory.demote": _removal(_SHARED),
-    # The version's text and every row derived from it: search documents, excerpts, kind
-    # records and the decision proposals built on them, cached answers and precedents that
-    # quote the key, link suggestions, and what agents asked to change on the memory.
+    # The version's text and every row derived from it: search documents, excerpts, the
+    # operands stated beside its text, kind records and the decision proposals built on
+    # them, cached answers and precedents that quote the key, link suggestions, and what
+    # agents asked to change on the memory.
     "memory.redact": _removal(
         frozenset(
             {
                 "loom.memory",
                 "loom.memory_embeddings",
                 "loom.memory_chunks",
+                "loom.derived_facts",
                 "loom.memory_records",
                 "loom.memory_record_versions",
                 "loom.memory_record_fields",
@@ -783,6 +785,18 @@ _PATHS: dict[str, PathRule] = {
             "id, an org deletion dropped or a move took elsewhere, which no directory row "
             "places there, and an org's current rows before their backed-up copy and the "
             "batch logs since bring them back; what ended them was recorded"
+        ),
+    ),
+    # A split's source shard (`server/knowledge/app/content_move.py`): the rows of the
+    # buckets it moved, once a backup of the target holds them.
+    "content.move": PathRule(
+        "housekeeping",
+        _SHARD_CONTENT,
+        "cli",
+        reason=(
+            "deletes from a split's source shard the rows of the writer buckets the split "
+            "moved, once a backup of the target that holds them is complete; every read "
+            "serves those buckets from the target since the flip"
         ),
     ),
     # A dropped content namespace's batch logs, term statistics and org lists' records,

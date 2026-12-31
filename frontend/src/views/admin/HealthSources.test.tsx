@@ -973,8 +973,8 @@ describe("HealthSources for a namespace admin", () => {
     expect(administered(whoami, null, "acme")).toEqual([]);
   });
 
-  // An org or platform admin's own reach covers no repository: its sources are read only
-  // by a maintainer.
+  // An org admin's own reach covers no repository: its sources are read only by a
+  // maintainer.
   it("counts a repository by the repository's own role, never by an admin's reach alone", () => {
     const own = { authenticated: true as const, subject: "o@example.com", org: "acme", roles: ["ORG_ADMIN"] };
     const whoami = { ...own, reads_org: true };

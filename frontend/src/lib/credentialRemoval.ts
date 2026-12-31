@@ -26,6 +26,8 @@ export const REMOVAL_BY_KIND: Record<CredentialKind, string> = {
   model_provider: ROTATED,
   service_secret: ROTATED,
   audit_key: ROTATED,
+  embedding_route:
+    "Goes when an org admin clears the org's embedding route (org.set_embedding_endpoint with an empty base_url) or a platform admin clears it (/v1/admin/embedding_endpoint.set), or when the org is deleted.",
 };
 
 /** A row whose value Loom does not hold. */
@@ -51,6 +53,7 @@ export const KIND_LABEL: Record<CredentialKind, string> = {
   model_provider: "Model provider",
   service_secret: "Service secret",
   audit_key: "Audit key",
+  embedding_route: "Embedding route",
 };
 
 /** "Sealed under": the root secret a sealed value opens under, in words. */

@@ -407,6 +407,8 @@ async def _with_kept_row(
     op finds no one row of it (`id_namespace.namespace_for_id`): this list reads `namespace`
     alone. Nor one of a decision's or another kind's row whose disclosure would store it
     apart (`disclosure.kind_disclosure_refusal`), which `memory.publish_request` refuses.
+    An id a restore left under two keys of one name is judged by that name's newest head of
+    it alone, though the read by id reads the older one too.
 
     One read of the shadow's heads, then, for the heads kept for `person`, the scope, and
     one read of the namespace's own heads for those the scope admits and whose disclosure

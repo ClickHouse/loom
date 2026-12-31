@@ -117,6 +117,11 @@ from server.knowledge.domain.conversations import (
     clickhouse_refuses,
     metadata_object,
 )
+from server.knowledge.domain.data_uris import (
+    SENSITIVITY_CHANGE,
+    SensitivityChange,
+    elide_data_uris,
+)
 from server.knowledge.domain.session_reach import delete_verdict
 from server.knowledge.domain.session_refs import (
     SessionRef,
@@ -128,6 +133,7 @@ from server.knowledge.domain.session_refs import (
 )
 from server.knowledge.store import erasure_hold, pg_threads, session_lexical
 from server.llm import customer
+from server.llm.embedding_route import Stored
 from server.memory.app import after_write, labels
 from server.memory.app.provenance import session_owner, writer_actor
 from server.memory.domain.labels import LabelSet, Outcome
@@ -821,6 +827,14 @@ async def _append_turn(
             return ConversationAppendOutput(
                 msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
             )
+    # A mapped writer marks a stored turn that an instance transfer moves: its text stays.
+    if mapped_writer is None:
+        # Derive the id from the original turn. Different images can have the same header.
+        try:
+            content = await asyncio.to_thread(elide_data_uris, input.content)
+        except SensitivityChange as exc:
+            raise ValidationError(SENSITIVITY_CHANGE) from exc
+        input = input.model_copy(update={"content": content})
     never_embedded = await _never_embedded_reason(input.role, input.content)
     meta = dict(input.metadata)
     if source_class:
@@ -1327,7 +1341,9 @@ async def _embed_turns(
             turns=len(excerpts),
             excerpt_len=sum(len(excerpt) for excerpt in excerpts),
         ):
-            vectors = await document_vectors(embedder, excerpts, path="conversation")
+            vectors = await document_vectors(
+                embedder, excerpts, path="conversation", stored=Stored(org, namespace)
+            )
     except Exception as e:
         # A failed embed is returned to the caller, not raised, unless `hold` lets it out.
         # Telling whose failure it is can cost a probe, sent only where the answer changes

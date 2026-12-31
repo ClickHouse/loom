@@ -1333,8 +1333,10 @@ retirement takes the row's operands out of the count, the sum and the item list 
 write to the table, and a restore brings them back. The test reads `loom.memory` at the
 keys of the operands the aggregate matched, never the namespace, and a failed read drops
 the aggregate. Under the Postgres memory authority it reads the published copy of the
-row. An operand row carries no hash of the value it was written for, so the operands of
-a value a live row was revised from still count.
+row. The test judges the row, not the value an operand was stated beside, so the operands
+of a value a live row was revised from still count. An operand row carries the content
+hash of that value (`content_sha256`), by which `memory.redact` deletes the operands
+stated beside the text it scrubs (`derived_fact_scrub`).
 
 Edges fence on a weaker rule (`HOLDS_VALUE_SQL`) that counts a proposal, so a proposal's
 co-occurrence edges are written when it is proposed. Its triples are not, and accepting
@@ -2981,13 +2983,14 @@ committed (a write can answer at its commit, before ClickHouse has its row). The
 own call does not wait for its own tombstone, which the check sets aside; a retry and the
 background worker do, since they look for it. Other keys' rows are neither waited for nor
 published by the wait, which publishes only the key's own rows whose delivery lease ran
-out. A wait that runs out answers 503 and leaves the check owed. The worker's checks of
-one pass share one wait budget: once it is spent, a check whose key is still unpublished
-fails at once rather than hold the key's lock through a wait of its own. A write below the
-head never becomes the head there, so a row is copied back only when the head is this
-delete's tombstone, and only over that very head: a write since refuses the copy. The
-delete's own call runs its check again and answers 503 only after a second refusal; a
-retry or the worker leaves it owed.
+out. A wait that runs out leaves the check owed: the delete's own call answers 503, and a
+retry answers `found=false` (below). The worker's checks of one pass share one wait
+budget: once it is spent, a check whose key is still unpublished fails at once rather than
+hold the key's lock through a wait of its own. A write below the head never becomes the
+head there, so a row is copied back only when the head is this delete's tombstone, and
+only over that very head: a write since refuses the copy. The delete's own call runs its
+check again and answers 503 only after a second refusal; a retry or the worker leaves it
+owed.
 
 Only when the key did not move on does the delete stand and retire the removed version's
 vectors and chunks: every chunk row its value's passages can hold (`passage_identities`:
@@ -2999,16 +3002,19 @@ own identity and every other row of the key that search serves (live, not expire
 its validity, of a served status, and not `sensitivity: high`) and the delete may read: the
 whole namespace for a token that reads it, or the user or session a bounded token reads. The
 delete puts back the shared chunks any of those rows cuts, then reads them again to retire
-those chunks once more if a delete or a write landed in between. A `memory.delete` whose
-insert lands after that read can still answer `tombstoned` alongside it, as two racing
-`memory.delete` calls can. When the `delete_version_check` worker runs the check, these
-reads count only the rows of the user the delete named: the bound of the token that deleted
-is not kept, and no token is held to one session, as a request names the session it reads. A
-check whose run was not marked done thus retires again a passage the request put back for
-another user's row. Between the tombstone and a write back, the key reads as deleted, and a
-`memory.delete` in that window answers `found=false`. A delete of a decision row, by either
-op, also tombstones the key's decision record unless the record's writer still has a live
-decision row under the key.
+those chunks once more if a delete or a write landed in between. These reads take no label
+scope: a value the caller is not served keeps its chunks, which search serves by the label
+columns each chunk keeps, and every such restore holds the answer's store figures back, so
+its statements tell nothing of that value ([labels](labels.md#one-current-version-per-key)).
+A `memory.delete` whose insert lands after that read can still answer `tombstoned` alongside
+it, as two racing `memory.delete` calls can. When the `delete_version_check` worker runs the
+check, these reads count only the rows of the user the delete named: the bound of the token
+that deleted is not kept, and no token is held to one session, as a request names the
+session it reads. A check whose run was not marked done thus retires again a passage the
+request put back for another user's row. Between the tombstone and a write back, the key
+reads as deleted, and a `memory.delete` in that window answers `found=false`. A delete of a
+decision row, by either op, also tombstones the key's decision record unless the record's
+writer still has a live decision row under the key.
 
 The delete refuses the text it removes: its tombstone's insert records a content refusal
 for the row's user in the namespace ([memory consent](memory-consent.md)). A call with
@@ -3094,20 +3100,25 @@ retry's tombstone of the same version when one committed, or writes one first wh
 came after the removed version, at a new version so the namespace's watermark moves, and
 then runs as after any tombstone: the delete finishes. When the key moved on, it writes
 nothing and answers `version_changed` (a live row) or `found=false` (another remover's
-tombstone, or in a request a head the caller's label scope leaves out). An insert that
-timed out can still commit late: every tombstone aimed at the same version (a late or
-retried insert, or a copy written back) is this same delete, so the check judges the
-newest version other than those, writes a live one back above all of them, and copies
-another remover's tombstone on top unless the newest of them already carries that row in
-the same sense. A retry of the same delete runs the owed check and answers as the delete
-would have (when the tombstone's insert is what failed, the retry finds the row live and
-deletes it again); otherwise the `delete_version_check` worker runs it under the key lock
-(`memory/workers/delete_version_check.py`), by default within about six minutes (a
-60-second grace, then a pass at most 300 seconds later). Until the check runs,
-`memory.get` and the list ops read the key as deleted (as live, when the tombstone's
-insert failed), search can still return the removed value from its vectors and chunks, and
-a write the tombstone hid is not served; it comes back when the check runs. A write that
-lands under such a tombstone, aimed at an older version, writes itself again above it.
+tombstone, or in a request a head the caller's label scope leaves out). An insert that timed
+out can still commit late: every tombstone aimed at the same version (a late or retried
+insert, or a copy written back) is this same delete, so the check judges the newest version
+other than those, writes a live one back above all of them, and copies another remover's
+tombstone on top unless the newest of them already carries that row in the same sense. A
+retry of the same delete runs the owed check and answers as the delete would have (when the
+tombstone's insert is what failed, the retry finds the row live and deletes it again). It
+looks the check up under the namespace and under its derived shadow, since a check is filed
+under the name the removed version is stored in, and runs it only for a caller served that
+version: any other caller is answered `found=false`, as for no check. During a backend
+failure or a publication lag before that is known, a retry answers `found=false` too, for
+every caller, and the worker finishes the check. Otherwise the `delete_version_check` worker
+runs it under the key lock (`memory/workers/delete_version_check.py`), by default within
+about six minutes (a 60-second grace, then a pass at most 300 seconds later). Until the
+check runs, `memory.get` and the list ops read the key as deleted (as live, when the
+tombstone's insert failed), search can still return the removed value from its vectors and
+chunks, and a write the tombstone hid is not served; it comes back when the check runs. A
+write that lands under such a tombstone, aimed at an older version, writes itself again
+above it.
 
 Expiry is the writer's choice. `ttl_seconds`, `valid_to`, a type's or namespace's
 `retention_days`, or `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS` set `expires_at` and
@@ -3264,8 +3275,8 @@ replaces the current belief. After a revision's checks (ownership, a kind's row 
 in the derived shadow, lock, expiry, hash precondition, size, refused value) it writes
 two version rows of the key in one insert over the head it read
 (`insert_versions_over_heads(..., exact=True)`): on ClickHouse one committed insert
-under the key's write fence, under the Postgres authority one commit. A head that moved since the read answers 503 `ADMISSION_CONTENDED` with
-nothing written.
+under the key's write fence, under the Postgres authority one commit. A head that moved
+since the read answers 503 `ADMISSION_CONTENDED` with nothing written.
 
 - **The correction** holds the corrected text with `valid_at` and `valid_to` set to the
   span. Its `source_trace` is the caller's trace behind the `amend:` prefix
@@ -3323,15 +3334,21 @@ kind's row refuses one stored apart (`label_too_wide`, `detail.cause` `record`) 
 anything is stored: a `memory.set` path (`memory.set`, `memory.pin`, `memory.bulk_set`'s
 labelled entries, the kind and decision ops, `decision.review`'s corrections and accepted
 revisions, an accepted user correction's write, a curated document's import, a correction
-plan's item, a kept row's disclosure copy), each of which sets `MemorySetInput._kind_row`
-(judged again by the type a classify hook gives), whose label, joined with that of the
-version of the key it is served, is stored apart (`write._set_fetch_existing`), and again by
-its final type and tags when a held restatement keeps the held head's type (`_as_held`), and
-a revision (`memory.update_by_id`, `memory.update`, `memory.apply_everywhere`,
-`memory.amend`, an accepted change request, a pipeline's) or a restore (`memory.restore`, an
-Undo) of such a row stored in the shadow (`labels.refuse_kind_row_in_shadow`), which names
-no namespace. A disclosure's preview and confirm refuse such a row they would store apart, a
-kept row's copy and a labelled row rewritten in place alike
+plan's item, a kept row's disclosure copy, a `memory.move` whose written row is one, or
+whose source is one while it keeps a redirect), each of which sets
+`MemorySetInput._kind_row` (judged again by the type a classify hook gives), whose label,
+joined with that of the version of the key it is served, is stored apart
+(`write._set_fetch_existing`), and again by its final type and tags when a held restatement
+keeps the held head's type (`_as_held`), and a revision (`memory.update_by_id`,
+`memory.update`, `memory.apply_everywhere`, `memory.amend`, an accepted change request, a
+pipeline's) or a restore (`memory.restore`, an Undo) of such a row stored in the shadow
+(`labels.refuse_kind_row_in_shadow`), which names no namespace. A copy (`memory.copy_to`,
+`memory.cross_promote`, a copy rule's run) keeps its source's type and tags, and a copy of a
+kind's row whose own label is stored apart is refused the same way, naming the label's
+namespaces (`labels.label_for_copy`), judged by the source row the caller is served and the
+copy's label before the destination is read; a copy rule's run reports the row `refused`
+with `kind_row_apart`. A disclosure's preview and confirm refuse such a row they would store
+apart, a kept row's copy and a labelled row rewritten in place alike
 (`disclosure.kind_disclosure_refusal`), and so does a request for a kept row's publication.
 Which applies turns on whether the caller reads the row: a write it makes to publish a row
 it reads (a share, a disclosure, a request) is refused, since the refusal tells it nothing
@@ -3340,18 +3357,14 @@ not read the row, rewrite it in place with its text unchanged, where a refusal w
 the caller the type of a row it may not read. The record is not filtered by its row's label
 alone either: a record read judges it by its writer's memory row at the key
 (`record_query.hidden_records`), so the reason is the pairing, which reads the namespace's
-versions. `memory.move` and the copies (`memory.copy_to`, `memory.cross_promote`, a copy
-rule's run) set no flag and still store a kind's row in the shadow when their label is
-stored apart, `memory.consolidate` stores a summary under its last member's type and its
+versions. `memory.consolidate` stores a summary under its last member's type and its
 members' tags, in the shadow when a member is labelled, `namespace.restore` writes a
 snapshot's rows under the names they were stored under, and the maintenance writes keep such
 a row where it is: an in-process copy of a stored row (a touch, a tombstone), a verify, an
 unpin, an item re-point (`labels._repoint_rows`) and `governance.declassify`, which rewrites
 one whose new label still names a namespace in the shadow. A curator draft's promotion and
 rewrite store a `semantic` row only where the reviewer is served no live row, so they store
-no kind's row. Such a row pairs with no record: a move's source records stay at the old key,
-retired when the move deletes the source, and paired with that key's versions under the
-target; a copy writes no record; and the destination key's records stay paired with its
+no kind's row. Such a row pairs with no record: the key's records stay paired with its
 target versions, so a redaction of the target version a record was written with purges the
 record even while the row in the shadow states its text. A rename of a row of another type,
 or a labelled `memory.set` of another type over a kind's key, stores that row in the shadow,
@@ -3432,26 +3445,30 @@ edges follow the records as the attestation does.
 A record names its decision by `memory_id` with the row's identity tuple, its `action`
 (`confirm`, `correct`, `reject`, `withdraw`, `cleared`, `process_checked`,
 `needs_evidence`), `via`, the case-folded `actor`, the content hashes before and after,
-the names of the fields a correction changed (never text), a reason and a note. A
-`confirm` or `correct` an agent made with a person's token names `as_agent` among its
-fields, which no read serves: `projection` puts the confirmations people made themselves
-before it, and the attestation it projects alone is marked `verified_via` `agent`. The
-person's own confirmation after it is no repeat. A `withdraw` names the record it
-undoes; one of a confirmation also undoes the earlier `as_agent` ones of the same actor
-and content. `server/memory/domain/review_state.py` holds every fold, with no I/O:
-`live_reviews`, `derive_confirmation`, `projection`, `repeat_of`, `adopted`,
-`standing_reject`, `expected_status`, `edge_moves`, `allowed_actions`.
+the version of the row it was made on (`reviewed_version`, by which a decision stored in
+a derived shadow folds its records: [labels](labels.md)), the names of the fields a
+correction changed (never text), a reason and a note. A `confirm` or `correct` an agent
+made with a person's token names `as_agent` among its fields, which no read serves:
+`projection` puts the confirmations people made themselves before it, and the attestation
+it projects alone is marked `verified_via` `agent`. The person's own confirmation after
+it is no repeat. A `withdraw` names the record it undoes; one of a confirmation also
+undoes the earlier `as_agent` ones of the same actor and content.
+`server/memory/domain/review_state.py` holds every fold, with no I/O: `live_reviews`,
+`derive_confirmation`, `projection`, `repeat_of`, `adopted`, `standing_reject`,
+`expected_status`, `edge_moves`, `allowed_actions`.
 `server/memory/store/decision_reviews.py` holds every statement, and
 `server/memory/app/decision_review.py` the writes.
 
 - **Writes.** `memory.verify` and `stewardship.review` of a decision take the decision's
   review lease (`decision_review:<org>:<memory_id>`, 15 seconds), read the records and
   the head, write the record, then the projected attestation. A repeat by an actor who
-  already stands at the current content writes no record: its `verified_at` moves to the
-  first whole second after the newest record, so an event that made the memory stale
-  reads fresh again. An agent's or a service account's call over a person's own
-  confirmation moves `confirmed_at` instead and leaves `verified_at`. A revoke decides
-  from the records, not from the column, whether anything stands.
+  already stands at the current content, among the records the answer folds (for a
+  decision stored in a derived shadow, those made on a version the caller reads:
+  [labels](labels.md)), writes no record: its `verified_at` moves to the first whole
+  second after the newest record, so an event that made the memory stale reads fresh
+  again. An agent's or a service account's call over a person's own confirmation moves
+  `confirmed_at` instead and leaves `verified_at`. A revoke decides from the records, not
+  from the column, whether anything stands.
 - **A person's review.** `decision.review` takes the same lease, reads the head, the
   records, the decision's edges, the cited meeting's facts, the caller's verified emails
   and their write and admin roles on the namespace side by side, and decides on the head
@@ -4168,20 +4185,21 @@ through `guidance_heads`, which reads Postgres heads there.
   list whose answer notes what the request's per-item scope leaves out or asks for (its
   `applied` entry and left-out count: under a scope that counts, or a recency list that
   folds in or asks for the per-item decisions) skips the probe and reads `loom.memory`,
-  which answers it the same with or without a hidden row's ref, and every list under
-  `instruction_state` leaves its statement count and bytes read out of `Server-Timing`. A
-  list that takes the probe reads the shadow's refs whatever the caller's labels serve, so
-  whether it reads `loom.memory` after it, and what its subquery reads, depend on a
-  labelled row's ref the caller does not read, and its ledger row and compute count those
-  statements: only `Server-Timing` leaves them out. A score-ordered list the probe answers
-  empty loads no label scope: it serves no row, so the run's record holds the listed
-  namespace alone, as a loaded scope would leave it, and its coverage reads the audience
-  the gate noted. A `known_version` poll under `instruction_state` is never answered
-  `unchanged`: a sync writes refs and no version of the namespace, so the namespace
-  version stands while the memories the filter matches change. `marker` lists the memory
-  whose id starts with the marker's 12 hex digits and reads `loom.memory` only, since a
-  marker in an open rules pull request has no ref yet. Both are refused beside a time
-  field: they read today's state.
+  which answers it the same with or without a hidden row's ref. A list that takes the
+  probe reads the shadow's refs whatever the caller's labels serve, so whether it reads
+  `loom.memory` after it, and what its subquery reads, depend on a labelled row's ref the
+  caller does not read. So every list under `instruction_state` leaves its statement
+  count and bytes read out of `Server-Timing` and of its ledger row, and its compute out
+  of `cost.summary` except for an org admin
+  ([held rows](../guides/debugging.md#1-capture-the-requests-ids)).
+  A score-ordered list the probe answers empty loads no label scope: it serves no row,
+  so the run's record holds the listed namespace alone, as a loaded scope would leave
+  it, and its coverage reads the audience the gate noted. A `known_version` poll under
+  `instruction_state` is never answered `unchanged`: a sync writes refs and no version
+  of the namespace, so the namespace version stands while the memories the filter
+  matches change. `marker` lists the memory whose id starts with the marker's 12 hex
+  digits and reads `loom.memory` only, since a marker in an open rules pull request has
+  no ref yet. Both are refused beside a time field: they read today's state.
 - **Authorization.** The op names a list of namespaces, so the transport only checks that
   the token reads somewhere in the org (`row_scoped`, role viewer); the handler records
   only in the namespaces where `row_reach` admits the caller at writer, failing closed,
