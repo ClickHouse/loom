@@ -1802,6 +1802,70 @@ reason, for a converted read that keeps a namespace term of its own, and for a f
 that takes `label_scope.every_row` without its reason in `PLAIN_SCOPE` or builds a
 `LabelScope` by hand.
 
+### The key-axis probe
+
+Under `LOOM_MEMORY_SEARCH_KEY_AXIS=auto` a memory search also ranks its fact leg by the key
+embedding when the namespace reuses its keys: when the share of its keys held by more than
+one live row, import keys left out, is at or above
+`LOOM_MEMORY_SEARCH_KEY_AXIS_AUTO_REUSE_SHARE` (`retrieval.key_axis.key_axis_auto`). One
+statement over the target's live rows in `memory_embeddings` computes the share without the
+condition; no row of the shadow counts. The process caches the share per org and namespace
+and reads it again in the background once `LOOM_MEMORY_SEARCH_KEY_AXIS_AUTO_TTL_SECONDS`
+old.
+
+Only a request that reads every row the probe counts is decided by it
+(`key_axis.reads_every_row`): its read scope is the whole namespace, and its label scope
+leaves none of the namespace's own rows out (`LabelScope.leaves_out`). The shadow rows a
+request reads beside the target decide nothing, since the probe counts none. Any other
+request is decided off, the value distance alone, and its search never waits on the probe:
+
+- a token or a request bound below the namespace (`own_user`, `own_session`, a token pinned
+  to a user), a request made for an audience, which reads only rows of no user, or a read
+  scope that does not resolve;
+- a label scope that leaves out rows of the target itself: an entry of a lapsed removal the
+  request does not hold, or a removal summary it could not read
+  ([lapsed removals](#lapsed-removals)).
+
+The removal summary is the org's. A failed read of it, kept as failed for
+`LOOM_ACL_WATERMARK_POLL_SECONDS`, or an org holding more than `LOOM_LABEL_REMOVALS_MAX`
+entries, leaves out every row that carries one in every namespace of the org, so every
+authenticated search in the org ranks without the key axis until a read succeeds, and an
+org past the bound never ranks on it under auto. That is the decision failing closed.
+
+A row such a request cannot read could move the share across the threshold. A writer who
+holds the share at the threshold and then writes a key would learn from the decision, in
+`retrieval_work.key_axis` or in the ranking, whether a row it cannot read already holds
+that key, and a key names a fact. A request with an explicit `key_axis`, or a deployment
+set to `on` or `off`, is decided by that value, which no row moves.
+
+The share is a corpus statistic of the namespace, kept once for every reader of it
+(`LABEL_SCOPE_EXEMPT`), rather than a share over each request's readable rows. Over one
+reader's rows it reads otherwise: in a namespace of 30,000 rows whose keys are reused across
+100 users at a share of 0.062, which turns the axis on, no user's own rows reach 0.05
+(median 0.003). A share kept per label scope and read bounds would also run the statement
+once per scope and TTL, in a cache of 50,000 entries.
+
+The statement runs as a task with an empty context (`contextvars.Context()`): it carries its
+own query tag and the org's quota key, counts in no `ch` part of the waiting search's
+`Server-Timing` and in no figure of its ledger row, and none of its spans is under the
+search's trace. Each decision is noted on the request's work as the leg takes it
+(`request_work.note_key_axis`), and a search's reply reports, in every mode, the notes for
+the namespaces it searched in `retrieval_work.key_axis`: `off` when any of them ranked
+without the key axis, `on` when every one ranked with it. It names what the legs took,
+whatever the cache, the threshold or the mode says by the time the reply is built, and
+never the share, which a caller who writes keys could read before and after its writes to
+count the keys it does not read. A search no leg of which noted a decision names the
+request's `key_axis` or a fixed mode, and nothing under auto. The namespaces a search takes
+up rank by decisions of their own, which `retrieval_work.key_axis` does not cover: it says
+nothing of how the `taken_up_results` were ranked.
+
+A request decided by the probe reads every row the probe counts, so the decision depends on
+no row it is not served. The first search of a namespace in a process waits on the
+statement, so every timing that search reports includes the wait: `app` and `handler` in
+`Server-Timing`, `retrieval_work.stage_ms`, the coverage's `ms`, the ledger row's latency
+and `out_stage_ms`, and its `loom.search_trace_log` row. Later searches read the cached
+share and wait on nothing.
+
 ### Lapsed removals
 
 A grant or setting change hides rows in place: no row is rewritten, moved or embedded
