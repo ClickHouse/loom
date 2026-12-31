@@ -1487,9 +1487,11 @@ version it was written over, and the rollback's audit row names who rolled back
   `label_removals_max`, the shadow more label sets than one read loads (50,000), or the
   shadow's label sets that carry items and whose entries the caller holds number more than
   1,000 or hold more than 20,000 item rows. The rollback is then refused again until the
-  organization holds fewer, and the message names the bound; only `label_removals_max` is
-  a setting an operator can raise. The refusal follows the caller's label state alone, so
-  it is the same whatever rows the scope hides.
+  organization holds fewer removal entries, or the shadow fewer such label sets or item
+  rows, and the message names the bound; only `label_removals_max` is a setting an
+  operator can raise. The refusal is decided from the label state alone, before any memory
+  row is read: rows the caller does not read move it only by the label sets they add to a
+  bound's count.
 - In the shadow, and in the namespace when the caller's reads of it leave rows out, the
   call writes a key, to delete or to set back, only over the live row it read: a live row
   written since, whatever its label, is left and counts under `skipped_already_gone`;
