@@ -27,9 +27,10 @@ import { NotAppliedError } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
 import { goToConnectionConsent } from "../lib/navigation";
 import { urlParam, useStore } from "../lib/state";
-import { PROVIDER_LABELS } from "../lib/connections";
+import { lacksSignInSession, PROVIDER_LABELS } from "../lib/connections";
 import { clearConnectionRefusal, readConnectionRefusal, refusalWords } from "../lib/connectionRefusal";
 import { canCallOwnConnections, isOwnPerson } from "../lib/ownConnections";
+import { SIGN_IN_SESSION_LINES } from "../lib/errorWords";
 import { utcDate, utcTime } from "../lib/format";
 import { coveredWords } from "../lib/sourceCovering";
 import { dropPresent, keepPresent, takePresent, type PendingPresent } from "../lib/presentAfterConnect";
@@ -65,12 +66,19 @@ export function ConnectedAccounts() {
       </p>
       {available && whoami?.subject ? (
         <>
-          <OwnConnections
-            key={JSON.stringify([org, whoami.subject])}
-            org={org}
-            subject={whoami.subject}
-            onConnections={onConnections}
-          />
+          {/* A token with no sign-in session is refused the list: none is read. */}
+          {lacksSignInSession() ? (
+            <p role="status" className="text-sm text-text-muted">
+              {SIGN_IN_SESSION_LINES.signIn}
+            </p>
+          ) : (
+            <OwnConnections
+              key={JSON.stringify([org, whoami.subject])}
+              org={org}
+              subject={whoami.subject}
+              onConnections={onConnections}
+            />
+          )}
           {!!namespace && (
             <PresentToSources
               key={JSON.stringify(["present", org, namespace, whoami.subject])}
@@ -123,7 +131,8 @@ function OwnConnections({
       s.identity?.org === org &&
       s.whoami?.org === org &&
       s.whoami.subject === subject &&
-      canCallOwnConnections(s.whoami)
+      canCallOwnConnections(s.whoami) &&
+      !lacksSignInSession()
     );
   };
   const [connections, setConnections] = useState<ConnectionEntry[] | null>(null);
