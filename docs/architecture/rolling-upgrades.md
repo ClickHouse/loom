@@ -30454,14 +30454,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N-1. Where the scope reads the shadow only on the writer's own rows, N's review queue
       picks its records' read by the shadow it now names, so each page reads the records
       after the heads, one sequential round more than on N-1, whatever the page holds. Both
-      builds decide the read's hold of the store
-      figures on the scope the request holds. Neither build serves a version an open
-      publication request lets in through this read, nor a head its caller may not read, and
-      each stores what it decides. Nothing is stored in a new form, so a rollback needs no
-      step. `tests/unit/test_memory_label_table.py`, `tests/unit/test_heads_by_ids.py`,
-      `tests/unit/test_pg_memory_reads.py`, `tests/unit/test_review_queue.py` and
-      `tests/unit/test_keyed_read_store_figures.py` check N's side; the mixed-version gate
-      does not check this rule.
+      builds decide the read's hold of the store figures on the scope the request holds.
+      Neither build serves a version an open publication request lets in through this read,
+      nor a head its caller may not read, and each stores what it decides. Nothing is stored
+      in a new form, so a rollback needs no step. `tests/unit/test_memory_label_table.py`,
+      `tests/unit/test_heads_by_ids.py`, `tests/unit/test_pg_memory_reads.py`,
+      `tests/unit/test_review_queue.py` and `tests/unit/test_keyed_read_store_figures.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

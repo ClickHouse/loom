@@ -80,12 +80,15 @@ class _Memory:
             ids = set(p["ids"])
             sets = p["ls_l0"] if "label_set_id IN {ls_l0:Array(UInt64)}" in sql else None
             own = p["ls_l0_k"] if "label_set_id IN {ls_l0_k:Array(UInt64)}" in sql else None
+            # The writer filters the own sets' rows only where the term names it.
+            writer = "label_set_id IN {ls_l0_k:Array(UInt64)} AND actor = {ls_o:String}" in sql
 
             def in_term(r: dict[str, Any]) -> bool:
                 if (sets is None and own is None) or r["namespace"] != p["ls_s0"]:
                     return True
                 label = r.get("label_set_id", 0)
-                mine = own is not None and label in own and r.get("actor") == p["ls_o"]
+                mine = own is not None and label in own
+                mine = mine and (not writer or r.get("actor") == p["ls_o"])
                 return (sets is not None and label in sets) or mine
 
             located = {
