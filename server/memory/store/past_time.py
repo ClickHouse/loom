@@ -37,7 +37,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core import label_scope, pg
-from server.core.ch import sequential_reads
+from server.core.ch import sequential_reads, uncounted_in_request
 from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.label_scope import LabelScope
 from server.core.past_time import settle_seconds
@@ -1245,7 +1245,10 @@ async def namespaces_of_id(org: str, memory_id: str, *, ch: _CHClient | None = N
     read of the past looks for an id that has no live head. Empty when the id is held
     by `NAMESPACES_PER_ID` namespaces or more: the list would be cut, and the read
     answers as for an id held by none. A reserved namespace is not named: the caller
-    reads each namespace named under its label condition."""
+    reads each namespace named under its label condition. The statement reads the
+    versions of namespaces the caller cannot reach too, so inside a request it runs
+    uncounted in it (`ch.uncounted_in_request`), as the read of an id's live holders does
+    (`id_namespace._apart_read`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "mid": memory_id, "cap": NAMESPACES_PER_ID}
     sql = await label_scope.filled(
@@ -1261,7 +1264,8 @@ async def namespaces_of_id(org: str, memory_id: str, *, ch: _CHClient | None = N
         targets=None,
         table="loom.memory_versions",
     )
-    rows = await ch.query_all(sql, params=params)
+    with uncounted_in_request():
+        rows = await ch.query_all(sql, params=params)
     if len(rows) >= NAMESPACES_PER_ID:
         return []
     return [str(r["namespace"]) for r in rows]

@@ -1325,10 +1325,29 @@ def withhold_store_parts() -> None:
     `Server-Timing`: the request asked for rows that may be a per-item copy or decision
     its caller is not admitted to. The bytes read tell a row a skip index finds and the
     check then refuses from no row, however the check itself is counted, so every answer
-    of such a request leaves them out, whether or not anything was refused."""
+    of such a request leaves them out, whether or not anything was refused. Inside private
+    work (`diagnostics.private_work`), whose statements the request does not count, it
+    holds nothing back: a private check of a row the caller may not read must not tell by
+    the answer's diagnostics that it ran."""
+    if codes_only():
+        return
     for bag in (_current.get(), _http_owner.get()):
         if bag is not None:
             bag.store_parts_withheld = True
+
+
+async def withhold_store_parts_in(org: str) -> None:
+    """`withhold_store_parts` for a write's read that takes the rows of `org` at a key or
+    an id whatever its caller reads, when `org` may hold a row not every reader of its
+    namespace reads (`label_scope.may_hold_labelled_rows`, a yes when its label state
+    cannot be read): what such a read takes, and what the write does next, can follow a
+    row its caller is not served. In an org with no label set and no removal entry every
+    reader reads every row at the key, and the answer keeps its figures. Outside a request
+    and inside private work there is nothing to hold back and nothing is read."""
+    if codes_only() or (_current.get() is None and _http_owner.get() is None):
+        return
+    if await label_scope.may_hold_labelled_rows(org):
+        withhold_store_parts()
 
 
 def store_parts_withheld() -> bool:

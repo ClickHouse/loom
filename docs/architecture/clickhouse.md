@@ -4762,8 +4762,11 @@ Private work inside a request (`diagnostics.private_work`), which counts in none
 request's work, sends no request id: its `log_comment` is empty, or the first word of the
 tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure, source-name
 and grouped `idp_group` reads of `cost.summary`, a derived shadow's document heads read by
-address and the read that fills one of the process caches below, `ch.uncounted_in_request`;
-for a links read's pages and the reads that find its starting items, `knowledge.links.read`,
+address, the read that fills one of the process caches below, and the lookup of the
+namespaces that hold an id an op is addressed by, with each holder's reach check:
+`reads.live_heads` with no namespace, `id_namespace._holders_verdicts`, and
+`past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`; for a
+links read's pages and the reads that find its starting items, `knowledge.links.read`,
 `knowledge.links.expand`, `knowledge.links.filter`, `knowledge.links.derived` or
 `code.bisect.causes`, and the op itself for a tracker's edges, the decision chain and the
 code plane's closing read), it sends no `query_id` of Loom's (ClickHouse assigns one), and
