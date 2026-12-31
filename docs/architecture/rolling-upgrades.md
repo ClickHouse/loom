@@ -29333,28 +29333,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       requirement's, hypothesis's or experiment's row, or of a row tagged a decision,
       whose label, joined with that of the version of the key it is served, names a
       namespace, a person or items (`memory.set`, `memory.pin`, a labelled
-      `memory.bulk_set` entry, the kind and decision ops, `memory.user_corrections.accept`,
-      `memory.import_curated`, and a held restatement that keeps a decision's type), and
-      a revision or a restore of such a row stored in the derived shadow
-      (`memory.update_by_id`, `memory.update`, `memory.apply_everywhere`,
-      `memory.restore`). N-1 stores such a write's row in the shadow and its typed record
-      in the namespace, and revises and restores such a row there. So during the upgrade
-      the same write lands on N-1 and is refused on N, by the replica that answers; a
-      client that reads the refusal saves the text under a type of no kind, or from a call
-      that reads none of the label. A row N-1 stored in the shadow stays: N serves,
-      deletes and redacts it and refuses to revise or restore it, while a
-      `memory.consolidate` summary and `namespace.restore` still store one there on both
-      builds. N's `memory.redact` reads a kind's records under the target, whichever name
-      holds the redacted version, and pairs them with the target's versions alone. A record
-      N-1 wrote beside a shadow row states a text no target version holds, so N pairs it
-      with no version and purges it only when that shadow version is redacted, which names
-      its text; N-1 reads records under the redacted version's own name and purges none for
-      a shadow version. N counts in `records_deleted` the purged records the caller's labels
-      admit, judged by their own removal entries and, under ClickHouse, by their writer's
-      newest memory row at the key, and N-1 every purged record. A redaction on N also
-      purges the records of the versions an earlier redaction scrubbed on either build, once
-      they are not of the live head's run. After a rollback N-1 stores such rows again and
-      leaves the records of the redactions it serves; a rollback needs no step.
+      `memory.bulk_set`, `memory.import` or `memory.set_from_messages` entry, the kind and
+      decision ops, `memory.user_corrections.accept`, `memory.import_curated`,
+      `memory.move`, and a held restatement that keeps a kind's type), and a revision or a
+      restore of such a row stored in the derived shadow (`memory.update_by_id`,
+      `memory.update`, `memory.apply_everywhere`, an accept on
+      `memory.change_request_decide`, `memory.restore`). N-1 stores such a write's row in
+      the shadow, and the key's typed records stay in the namespace; it revises and
+      restores such a row there. So during the upgrade the same write lands on N-1 and is
+      refused on N, by the replica that answers; a client that reads the refusal saves the
+      text under a type of no kind, or from a call that reads none of the label. A row N-1
+      stored in the shadow stays: N serves, deletes and redacts it and refuses to revise
+      or restore it. A `memory.consolidate` summary and `namespace.restore` store one there
+      on both builds, and `memory.move` does on N-1, while N refuses the move as it refuses
+      any such write. N's `memory.redact` reads a kind's records under the target, whichever
+      name holds the redacted version, and pairs them with the target's versions alone. A
+      record N-1 wrote beside a shadow row whose text no target version holds is paired with
+      no version, and N purges it only when that shadow version is redacted, which names its
+      text; one that restates a target version's text goes with that version. N-1 reads
+      records under the redacted version's own name and purges none for a shadow version. N
+      counts in `records_deleted` the purged records the caller's labels admit, judged by
+      their own removal entries and, under ClickHouse, by their writer's newest memory row
+      at the key, and N-1 every purged record. A redaction on N also purges the records of
+      the versions an earlier redaction scrubbed on either build, once they are not of the
+      live head's run. After a rollback N-1 stores such rows again and leaves the records of
+      the redactions it serves; a rollback needs no step.
       `tests/unit/test_label_one_version.py`, `tests/unit/test_restore_labelled_key.py` and
       `tests/unit/test_redact_kind_records.py` check N's side, and the mixed-version gate
       does not check this rule.
