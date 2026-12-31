@@ -83850,6 +83850,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub cascade: CascadeCounts,
     #[serde(default = "default_knowledge_source_inspect_output_decisions")]
     pub decisions: SourceDecisions,
+    #[serde(default = "default_knowledge_source_inspect_output_counts_withheld")]
+    pub counts_withheld: Option<bool>,
     #[serde(default = "default_knowledge_source_inspect_output_card")]
     pub card: Option<SourceCardSummary>,
     #[serde(default = "default_knowledge_source_inspect_output_contract")]
@@ -84301,6 +84303,8 @@ pub struct KnowledgeSourceEntry {
     pub rules: Option<Vec<RuleOut>>,
     #[serde(default = "default_knowledge_source_entry_cascade")]
     pub cascade: Option<CascadeCounts>,
+    #[serde(default = "default_knowledge_source_entry_counts_withheld")]
+    pub counts_withheld: Option<bool>,
     #[serde(default = "default_knowledge_source_entry_card")]
     pub card: Option<SourceCardSummary>,
     #[serde(default = "default_knowledge_source_entry_contract")]

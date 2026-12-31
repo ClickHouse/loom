@@ -1,12 +1,14 @@
 """Whether an op that counts every document of a namespace may answer and record its
 counts (docs/architecture/labels.md#counts-over-every-document): a legal hold's, a source
-removal's and the previews of a retention change and of an exclusion rule. Each counts
-every document it reaches, those its caller is not served included, since that is what it
-keeps or deletes. So the counts go to a caller whose label scope keeps every row of the
-namespace (`counts_whole`) and to no other caller in part, and an audit row, which every
-reader of the namespace lists, records them only in an org where no reader is hidden a
-row (`held_back`, `recorded`). Each is decided by the label state alone, before any count
-is read."""
+removal's, the previews of a retention change and of an exclusion rule, and the governance
+counts a source read answers. Each counts every document it reaches, those its caller is
+not served included, since that is what it keeps or deletes. So the counts go to a caller
+whose label scope keeps every row of the namespace (`counts_whole`) and to no other caller
+in part, and an audit row, which every reader of the namespace lists, records them only in
+an org where no reader is hidden a row (`held_back`, `recorded`). A pending change is
+listed to every reader too, so only there may what a change finds decide whether it waits
+its hour (`plan_decides`). Each is decided by the label state alone, before any count is
+read."""
 
 from __future__ import annotations
 
@@ -14,10 +16,9 @@ from contextvars import ContextVar
 
 from server.core import label_scope, request_work
 
-# Whether this request's audit row may record its counts: every reader of the namespace
-# lists the row, so only in an org that holds no row some reader is not served
-# (`label_scope.may_hold_labelled_rows`). Unset, it records none.
-_recorded: ContextVar[bool] = ContextVar("loom_served_counts_recorded", default=False)
+# Whether the org holds no row some reader of its namespaces is not served
+# (`label_scope.may_hold_labelled_rows`), as `held_back` read it. Unset, it may hold one.
+_unlabelled: ContextVar[bool] = ContextVar("loom_served_counts_unlabelled", default=False)
 
 
 async def counts_whole(org: str, namespace: str) -> bool:
@@ -34,17 +35,29 @@ async def held_back(org: str) -> None:
     (`label_scope.may_hold_labelled_rows`, a yes when its label state cannot be read),
     hold the request's store figures back (`request_work.withhold_store_parts`), since its
     reads take every row of the namespace whatever the caller reads, and record no count
-    in its audit row (`recorded`)."""
+    in its audit row (`recorded`), nor let what a change finds decide whether it waits its
+    hour (`plan_decides`)."""
     labelled = await label_scope.may_hold_labelled_rows(org)
     if labelled:
         request_work.withhold_store_parts()
-    _recorded.set(not labelled)
+    _unlabelled.set(not labelled)
 
 
 def records() -> bool:
     """Whether this request's audit row may record its counts (`held_back`); False in a
     request that never asked."""
-    return _recorded.get()
+    return _unlabelled.get()
+
+
+def plan_decides() -> bool:
+    """Whether what a retention change, follow-the-store or a rule finds may decide whether
+    it waits its hour as a pending change or is in force at once (`held_back`): only in an
+    org with no row some reader is not served. Every reader of the namespace lists a
+    pending change, so elsewhere one that waited only because its plan found a document
+    would tell a reader whose labels hide that document that it exists, and the change's
+    values decide, for a caller who reads every row too. False in a request that never
+    asked."""
+    return _unlabelled.get()
 
 
 def recorded[T](value: T) -> T | None:

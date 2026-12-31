@@ -30366,6 +30366,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       pending change N opened applies on N-1 as on N.
       `tests/unit/test_source_counts_served.py` checks N's side; the mixed-version gate does
       not check this rule.
+1160. **A source read answers its governance counts only to a caller whose labels hide no
+      document of the namespace, and in an org that may hold a labelled row a change waits
+      its hour by its values alone** (no migration, no setting, no stored form; wire field
+      `counts_withheld` on a `knowledge.source.list` entry and on `knowledge.source.inspect`;
+      `label_scope.keeps_every_row`, `label_scope.may_hold_labelled_rows`). For a caller
+      whose label scope may hide a row of the namespace or of its derived shadow, N answers
+      list and inspect with `retention_pending` and `retention_unknown_time` 0,
+      `excluded_items` `{}`, each pending change's `documents` and `by_type`, each rule's
+      `removed`, `excluded` and `unchecked`, the store check's counts and
+      `sync.store_deleted_held` null, and `counts_withheld: true`, and holds the request's
+      store figures back; N-1 counts them. In an org that may hold a labelled row, or whose
+      label state cannot be read, N opens a pending change for every retention change that
+      may delete, every turn-on of follow-the-store and every added rule but a `document`
+      rule, of every caller, whatever it finds; N-1 opens one for a caller who reads every
+      document only when its plan finds a document, and puts one that finds none in force
+      at once. While both serve, the same change can wait its hour on N and apply at once on
+      N-1, and a reader of either can tell from that whether such a change found a
+      document. No field's type changes: each null is in a field rule 1159 made nullable,
+      and the 0 and `{}` keep their types, so an N-1 client decodes the answer, renders the
+      nulls as it renders a withheld `knowledge.source.set_retention` answer, shows the 0
+      counts as none and ignores `counts_withheld`. A rollback needs no step: a pending
+      change N opened applies on N-1 as on N.
+      `tests/unit/test_source_governance_counts_served.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

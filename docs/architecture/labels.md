@@ -3688,15 +3688,29 @@ caller counts every row.
   plan passes 200,000 rows answers `SCOPE_TOO_LARGE`. The withheld hash costs no read, so
   a caller can probe that bound by varying `retention_days`. The bound stays as the limit
   on one request's work.
-- Still open: `knowledge.source.inspect` and `knowledge.source.list` answer such a caller
-  the counts of `pending_changes[]`, of `rules[]` and of the store check as they answer
-  any caller, and a `document` rule's add still tells whether its document is stored. A
-  change another admin opened is decided by what that admin reads: a retention change of
-  a caller who reads every copy opens a pending change only when its plan finds a
-  document, and its rule only when the rule matches one. Such a caller sees that change
-  in the `change_pending` refusal, in the `pending_change` of an answer that changed
-  nothing, and in `rules[].pending_change`, so where every document it reaches is hidden
-  from them, its presence tells them hidden documents exist.
+- `knowledge.source.list` and `knowledge.source.inspect` answer such a caller, a
+  namespace admin included, none of the counts a source's governance makes over every
+  document, decided from its label scope before any is read, and `counts_withheld: true`:
+  `retention_pending` and `retention_unknown_time` read 0 and `excluded_items` `{}`, and
+  each pending change's `documents` and `by_type`, each rule's `removed`, `excluded` and
+  `unchecked`, the store check's `checked`, `total` and `missing_at_store` and
+  `sync.store_deleted_held` are null. The rows they come from are read for every caller,
+  so the statements are the same, and the request holds its store figures back, since
+  the rows' size moves with those counts and with the address where a pass stopped.
+  `rule_counts` counts the rules, not documents, and is answered to every reader.
+- Every reader of the namespace lists a pending change: in list and inspect, in the
+  `change_pending` refusal, in the `pending_change` of an answer that changed nothing,
+  and in `rules[].pending_change`. So in an org that may hold a labelled row, or whose
+  label state cannot be read, whether a change waits its hour is decided by its values
+  for every caller, a caller who reads every copy included
+  (`served_counts.plan_decides`): a retention change that may delete
+  (`source_controls.may_delete`), turning follow-the-store on and every added rule but a
+  `document` rule open a pending change whatever they find, and a change that may not
+  delete is in force at once. Otherwise a change that waited only because its plan found
+  a document would tell a reader whose labels hide that document that it exists. Such a
+  change that finds nothing waits its hour with no candidate. Only in an org that holds
+  no labelled row does what a change finds decide, as there no reader is hidden a row.
+- Still open: a `document` rule's add still tells whether its document is stored.
 - An audit row of these ops records its counts only in an org that may hold no labelled
   row (`served_counts.recorded`), and none for any caller elsewhere: every reader of the
   namespace's audit lists the row, and a reader's scope at read time cannot vouch for

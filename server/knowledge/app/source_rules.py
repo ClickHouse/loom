@@ -251,6 +251,13 @@ def rule_outs(
     return sorted(out, key=lambda r: (rule_number(r.rule_id), r.rule_id))
 
 
+def untallied(rules: Sequence[RuleOut]) -> list[RuleOut]:
+    """`rules` as a caller whose labels may hide a stored item reads them: what each
+    removed, kept out and could not check counts every item, so none is answered."""
+    tally = {"removed": None, "excluded": None, "unchecked": None}
+    return [r.model_copy(update=tally) for r in rules]
+
+
 # ======================================================================================
 # What rules match among the stored items
 # ======================================================================================

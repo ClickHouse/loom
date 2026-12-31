@@ -15168,6 +15168,7 @@ type KnowledgeSourceEntry struct {
 	ExcludedItems            *map[string]int64                      `json:"excluded_items,omitempty"`
 	Rules                    Optional[[]RuleOut]                    `json:"rules,omitempty"`
 	Cascade                  Optional[CascadeCounts]                `json:"cascade,omitempty"`
+	CountsWithheld           Optional[bool]                         `json:"counts_withheld,omitempty"`
 	Card                     Optional[SourceCardSummary]            `json:"card,omitempty"`
 	Contract                 Optional[ContractView]                 `json:"contract,omitempty"`
 	TableContract            Optional[KnowledgeSourceTableContract] `json:"table_contract,omitempty"`
@@ -15469,6 +15470,7 @@ type KnowledgeSourceInspectOutput struct {
 	Rules                    Optional[[]RuleOut]                                `json:"rules,omitempty"`
 	Cascade                  *CascadeCounts                                     `json:"cascade,omitempty"`
 	Decisions                *SourceDecisions                                   `json:"decisions,omitempty"`
+	CountsWithheld           Optional[bool]                                     `json:"counts_withheld,omitempty"`
 	Card                     Optional[SourceCardSummary]                        `json:"card,omitempty"`
 	Contract                 Optional[ContractView]                             `json:"contract,omitempty"`
 	TableContract            Optional[KnowledgeSourceTableContract]             `json:"table_contract,omitempty"`

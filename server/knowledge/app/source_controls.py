@@ -4,10 +4,12 @@ pending for an hour (docs/architecture/source-governance.md).
 A change that deletes nothing (lengthen, clear, a scope that reaches less) is in force at
 once. One that deletes stored documents needs a dry run's `preview_sha256` and the
 source's name in `confirm`; it is then a pending change for `PENDING_DELAY`, which
-`cancel_pending` stops and the governance worker applies. Every plan, count and hash is
-read outside the namespace's sources lease; under it the op re-reads the state, compares
-its fingerprint with the one the plan was read on, and writes (`preview_stale` when the
-state moved).
+`cancel_pending` stops and the governance worker applies. In an org that may hold a
+labelled row, every change that may delete by its values waits the hour, whatever it
+finds (`served_counts.plan_decides`): every reader lists a pending change. Every plan,
+count and hash is read outside the namespace's sources lease; under it the op re-reads
+the state, compares its fingerprint with the one the plan was read on, and writes
+(`preview_stale` when the state moved).
 
 The state access here (`controls_of`, `controls_for_turn`, `write_controls`) is what the
 sync gate and governance read; an unreadable row is `ControlsUnreadable`, never the
@@ -676,6 +678,8 @@ class GovernanceView:
     unfurl_json: str = ""  # the unfurl option as stored, raw; '' when unreadable
     disclosure: str = "declassify_role"  # `off` when unreadable: no disclosure is offered
     mining_json: str = ""  # the mining options as stored, raw; '' when unreadable
+    # The counts above over every document were not made for the caller (`governance_views`).
+    counts_withheld: bool = False
 
     def fields(self) -> dict[str, Any]:
         """The entry fields list and inspect set; `backfill_days` only when a window is
@@ -711,6 +715,7 @@ async def governance_views(
     sources: Sequence[KnowledgeSource],
     *,
     admin: bool,
+    counted: bool,
     syncs: Mapping[str, Mapping[str, str]] | None = None,
 ) -> dict[str, GovernanceView]:
     """One view per source that takes retention (`domain.retention_governed`): four
@@ -718,7 +723,11 @@ async def governance_views(
     admin shown a recording source (its store check rows), the namespace's retention,
     whatever the count, and the sync states when the caller has not read them (`syncs`). A
     failed read answers every view unreadable (the source's sync reads blocked too), never
-    the defaults."""
+    the defaults. The counts the rows hold are of every document, so a caller not
+    `counted` (`served_counts.counts_whole`) is answered none of them (`counts_withheld`):
+    what the last governance pass counted, a pending change's count and types, each rule's
+    tallies, what the rules kept out and the store check's counts. The rows read are the
+    same either way."""
     with_views = [s for s in sources if domain.retention_governed(s)]
     if not with_views:
         return {}
@@ -753,6 +762,11 @@ async def governance_views(
         rules_by.setdefault(str(r["source_name"]), []).append(r)
     views: dict[str, GovernanceView] = {}
     for s in with_views:
+        shown = (
+            store_check.view(store_check.decoded(checks.get(s.name), s), now)
+            if admin and s.kind == "recording"
+            else None
+        )
         view = _view(
             s,
             controls.get(s.name),
@@ -761,13 +775,20 @@ async def governance_views(
             ns_days,
             ns_owner,
             admin=admin,
-            check_view=store_check.view(store_check.decoded(checks.get(s.name), s), now)
-            if admin and s.kind == "recording"
-            else None,
+            counted=counted,
+            check_view=check_view(shown) if shown is not None and not counted else shown,
         )
         if domain.governed(s):  # an assigned source takes no exclusion rules
             sync = domain.json_object((syncs.get(s.name) or {}).get("detail", ""))
-            _rules_view(view, s, rules_by.get(s.name, []), states.get(s.name), sync, admin=admin)
+            _rules_view(
+                view,
+                s,
+                rules_by.get(s.name, []),
+                states.get(s.name),
+                sync,
+                admin=admin,
+                counted=counted,
+            )
         views[s.name] = view
     return views
 
@@ -780,14 +801,17 @@ def _rules_view(
     sync: Mapping[str, Any],
     *,
     admin: bool,
+    counted: bool,
 ) -> None:
-    """The view's rule fields: counts for every reader, the rules for an admin."""
+    """The view's rule fields: the rules by kind and what they kept out for every reader,
+    the rules for an admin; what the rules kept out, and each rule's tallies, only for a
+    `counted` caller, since they count every item."""
     ruleset, bad = source_rules.decoded(src, rows)
     view.rules_unreadable = bool(bad)
     view.rule_counts = source_rules.rule_counts(ruleset, bad)
-    view.excluded_items = source_rules.excluded_items(ruleset, sync)
+    view.excluded_items = source_rules.excluded_items(ruleset, sync) if counted else {}
     if admin:
-        view.rules = source_rules.rule_outs(
+        rules = source_rules.rule_outs(
             ruleset,
             bad,
             gov_detail=state.detail
@@ -800,6 +824,7 @@ def _rules_view(
                 if p.cause.startswith("rule:")
             },
         )
+        view.rules = rules if counted else source_rules.untallied(rules)
 
 
 def _unread_view(src: KnowledgeSource) -> GovernanceView:
@@ -827,8 +852,10 @@ def _view(
     ns_owner: str,
     *,
     admin: bool,
+    counted: bool,
     check_view: StoreCheck | None,
 ) -> GovernanceView:
+    """A source's view; with no count of every document for a caller not `counted`."""
     controls_unreadable = False
     try:
         controls = (
@@ -849,9 +876,11 @@ def _view(
             changes_unreadable = True
             continue
         if change.state == "pending":
-            pending.append(pending_view(change, admin=admin))
+            pending.append(pending_view(change, admin=admin, withheld=not counted))
     counts = (
-        counts_of(state.detail) if state and state.source_id == src.source_id else counts_of({})
+        counts_of(state.detail)
+        if counted and state and state.source_id == src.source_id
+        else counts_of({})
     )
     held = counts["retention_pending_held"]
     follows = src.kind == "recording" and controls.follow_store
@@ -885,6 +914,7 @@ def _view(
         unfurl_json=controls.unfurl_json,
         disclosure="off" if controls_unreadable else controls.disclosure,
         mining_json=controls.mining_json,
+        counts_withheld=not counted,
     )
 
 
@@ -995,7 +1025,10 @@ async def _retention_call(
     deletes, confirms = await _takes_confirm(plan, as_of)
     matched = await _confirmed(src, input, plan, as_of, held, deletes=deletes) if confirms else None
     chosen = await asyncio.to_thread(plan.at, matched) if matched is not None else []
-    return await _write_change(change, chosen, held, opens=confirms, withheld=False)
+    # Every reader lists a pending change: where a reader may be hidden a document, the
+    # values decide whether it waits its hour, not what the plan found.
+    opens = confirms if served_counts.plan_decides() else may_delete(before, after, src.kind)
+    return await _write_change(change, chosen, held, opens=opens, withheld=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1180,8 +1213,9 @@ async def _checked(
 
 async def _takes_confirm(plan: Plan, as_of: datetime) -> tuple[bool, bool]:
     """(deletes, confirms): a change that deletes documents or cuts messages from threads,
-    held ones included as they go once the hold ends, takes the typed confirm and the
-    pending hour; any other is in force at once."""
+    held ones included as they go once the hold ends, takes the typed confirm. Where the
+    plan decides (`served_counts.plan_decides`) it also takes the pending hour, and any
+    other change is in force at once; elsewhere the values do (`may_delete`)."""
     deletes = bool(await asyncio.to_thread(plan.at, as_of))
     return deletes, deletes or bool(await asyncio.to_thread(plan.shortened, as_of))
 
@@ -1392,10 +1426,11 @@ async def _follow_on(
 ) -> KnowledgeSourceSetRetentionOutput:
     """Turn follow-the-store on against a done check: what it found Zoom deleted is
     previewed and confirmed like a retention change, then pending for PENDING_DELAY as a
-    `store_check` change. With nothing to delete it is on at once, and no change settles
-    the check's candidates (their documents are gone already); their open records would
-    hide those addresses from the follow sweeps, so the check id goes into `unsettled`
-    under the lease and its candidates are cancelled after it. A `withheld` caller is
+    `store_check` change. With nothing to delete, in an org where no reader is hidden a
+    row (`served_counts.plan_decides`), it is on at once, and no change settles the
+    check's candidates (their documents are gone already); their open records would hide
+    those addresses from the follow sweeps, so the check id goes into `unsettled` under
+    the lease and its candidates are cancelled after it. A `withheld` caller is
     previewed no count, with a hash of the values and the check id alone, both checked
     before any stored item is scanned or planned (`_withheld_confirmed`), and its confirm
     always opens the pending change, which deletes what the check found when its hour is
@@ -1423,7 +1458,9 @@ async def _follow_on(
         would = await would_delete_answer(plan, as_of, held, with_hash=True)
         would.store_check = shown
         return await _answer(src, before, changed=False, would_delete=would, store_check=shown)
-    opens = withheld or bool(plan.items)
+    # Every reader lists a pending change: where a reader may be hidden a document, it
+    # opens whatever the check found (`served_counts.plan_decides`).
+    opens = withheld or not served_counts.plan_decides() or bool(plan.items)
     if plan.items and not withheld:
         await _confirmed(src, input, plan, as_of, held)
     change: Change | None = None

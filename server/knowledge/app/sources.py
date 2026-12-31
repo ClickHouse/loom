@@ -2910,13 +2910,23 @@ async def _governance(
     (`domain.retention_governed`), from its controls, acting changes, governance row, rules
     and sync state (`syncs`, the caller's read; read here when None): four statements and
     the namespace's retention, whatever the count. One admin check: every pending change
-    field and the rules show to an admin only."""
+    field and the rules show to an admin only. What the rows count is of every document,
+    so it goes only to a caller whose labels hide no row of the namespace
+    (`served_counts.counts_whole`), decided before they are read; to any other caller the
+    views answer none of it, and the rows' figures are held back too
+    (`request_work.withhold_store_parts`), since their size moves with those counts and
+    with the addresses where a pass stopped."""
     from server.knowledge.app import source_controls  # it imports this module
 
     if not any(domain.retention_governed(s) for s in found):
         return {}
     admin = await source_controls.is_admin(org, namespace)
-    return await source_controls.governance_views(org, namespace, found, admin=admin, syncs=syncs)
+    counted = await served_counts.counts_whole(org, namespace)
+    if not counted:
+        request_work.withhold_store_parts()
+    return await source_controls.governance_views(
+        org, namespace, found, admin=admin, counted=counted, syncs=syncs
+    )
 
 
 def _fill_governance(
@@ -2926,13 +2936,16 @@ def _fill_governance(
 ) -> None:
     """The retention, window, reaction and exclusion rule fields of each source with a
     view, and a recording source's held store deletions in its sync block; a source whose
-    retention or rules cannot be read shows blocked."""
+    retention or rules cannot be read shows blocked. `counts_withheld` where the view's
+    counts were not made for the caller."""
     for src, entry in zip(found, entries, strict=True):
         view = views.get(src.name)
         if view is None:
             continue
         for field, value in view.fields().items():
             setattr(entry, field, value)
+        if view.counts_withheld:
+            entry.counts_withheld = True
         if entry.sync is not None and view.store_deleted_held:
             entry.sync.store_deleted_held = view.store_deleted_held
         if view.unreadable and entry.sync is not None:
