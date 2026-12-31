@@ -1743,9 +1743,9 @@ async def test_a_restore_of_one_org_on_a_splits_source_waits_for_the_drops_claim
     split = await _now(org, "docs")
     assert split.shards == (ShardRange(0, 1, a), ShardRange(2, 3, c))
 
-    with pytest.raises(ShardRefused, match=f"docs moved buckets off shard {a}"):
+    with pytest.raises(ShardRefused, match=f"namespace '{org}/docs' moved buckets off shard {a}"):
         await content_restore.plan(a, org)
-    with pytest.raises(ShardRefused, match=f"docs moved buckets off shard {a}"):
+    with pytest.raises(ShardRefused, match=f"namespace '{org}/docs' moved buckets off shard {a}"):
         await content_restore.restore_org(a, org)
     open_runs = await pg.fetchval(
         "SELECT count(*) FROM loom.content_restores WHERE shard = $1 AND org = $2 "

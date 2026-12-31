@@ -59,7 +59,7 @@ async def test_a_namespace_that_is_not_active_is_named_as_one_quoted_scope(
 
     monkeypatch.setattr(content_move, "_entry", entry)
     with pytest.raises(ShardRefused) as refused:
-        await content_move._start("acme", "docs", 0)
+        await content_move._start("acme", "docs", 0, None)
     assert str(refused.value) == "namespace 'acme/docs' is dropping: retry after it"
 
 
@@ -74,7 +74,7 @@ async def test_a_namespace_whose_name_cannot_be_listed_is_named_by_its_ids(
 
     monkeypatch.setattr(content_move, "_entry", entry)
     with pytest.raises(ShardRefused) as refused:
-        await content_move._start("o" * ORG_MAX_BYTES, "docs", 0)
+        await content_move._start("o" * ORG_MAX_BYTES, "docs", 0, None)
     assert str(refused.value) == (
         "namespace (name not shown) with (org_id, ns_id) (7, 11) is dropping: retry after it"
     )
@@ -120,12 +120,30 @@ async def test_a_backup_older_than_a_flip_names_the_moved_scope_quoted() -> None
         "started_at": T0,
         "flipped_at": T0,
         "ended_at": T0,
+        "drop_before": None,
     }
     with pytest.raises(ShardRefused) as refused:
         await moves.check_backup(_Conn(row), 2, "acme", "B0", T0)
     assert str(refused.value) == (
         f"backup B0 started before the move of 'acme/docs' flipped onto shard 2 "
         f"({iso_utc_ms(T0)}), whose source copy is not kept: restore from a backup taken since"
+    )
+
+
+class _Split:
+    """A transaction whose one read finds a split of `docs` whose drop has not begun."""
+
+    async def fetchval(self, *_a: Any) -> str:
+        return "docs"
+
+
+async def test_a_split_whose_drop_has_not_begun_is_named_as_one_quoted_scope() -> None:
+    with pytest.raises(ShardRefused) as refused:
+        await moves.check_no_split(_Split(), 1, "acme")
+    assert str(refused.value) == (
+        "namespace 'acme/docs' moved buckets off shard 1 and its drop has not begun: run its "
+        "move until it does, which waits for a backup of the target, or restore the whole "
+        "shard"
     )
 
 

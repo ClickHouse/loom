@@ -468,9 +468,9 @@ async def check_no_split(conn: Any, shard: int, org: str) -> None:
     )
     if found is not None:
         raise ShardRefused(
-            f"namespace {org}/{found} moved buckets off shard {shard} and its drop has not "
-            "begun: run its move until it does, which waits for a backup of the target, or "
-            "restore the whole shard"
+            f"namespace {quoted_scope(org, found)} moved buckets off shard {shard} and its "
+            "drop has not begun: run its move until it does, which waits for a backup of the "
+            "target, or restore the whole shard"
         )
 
 
