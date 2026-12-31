@@ -15,6 +15,7 @@ from typing import Any, Final, Literal, Protocol
 
 from server.code.domain.run_links import PR_NUMBER_MAX
 from server.core.datetimes import UNIX_EPOCH
+from server.core.naming import key_names
 from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.removals import PRIVACY_CAUSES, TERMS_CAUSES
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
@@ -121,7 +122,7 @@ FLAGS_MAX: Final = 10  # not a setting: the most check flags one decision carrie
 DECIDABLE_STATUSES: Final = ("active", "conflicted", "proposed")
 # What an edge records of its decision's label for a purge (`purged_label`): the name that
 # held the head and the removal entries it carried. UNKNOWN_LABEL, the column's default,
-# names no namespace, so no label condition admits it.
+# names no namespace: that of an edge no purge recorded a label on.
 PurgedLabel = tuple[str, tuple[str, ...]]
 UNKNOWN_LABEL: Final[PurgedLabel] = ("", ())
 
@@ -145,13 +146,27 @@ def purged_label(head: Any) -> PurgedLabel:
     newest row under its namespace's name as the purge reads it: that name and the head's
     removal entries, which decide the namespace's own rows for a reader. The tombstone a
     move leaves there (`labels.left_by_a_move`) carries no label whatever label the moved
-    row carries, so it records the label as not known."""
+    row carries, so it records the key's other name, where the move stored the row, with
+    no entry: no reader's condition on the namespace's own rows admits it."""
+    namespace = str(column(head, "namespace"))
     if left_by_a_move(head):
+        return (next(n for n in key_names(namespace) if n != namespace), ())
+    return (namespace, tuple(str(e) for e in column(head, "reach_removed") or ()))
+
+
+def joined_label(labels: Iterable[PurgedLabel], namespace: str) -> PurgedLabel:
+    """One label for `labels`, those the edges of `namespace` record of one decision, that
+    admits a reader only where each of them does: a label not known says nothing and is
+    left out, one that names another namespace (no reader's condition on `namespace`'s own
+    rows admits it) stands for them all, and otherwise `namespace` carries every removal
+    entry of them. UNKNOWN_LABEL when none is known."""
+    known = sorted({label for label in labels if label != UNKNOWN_LABEL})
+    elsewhere = [label for label in known if label[0] != namespace]
+    if elsewhere:
+        return elsewhere[0]
+    if not known:
         return UNKNOWN_LABEL
-    return (
-        str(column(head, "namespace")),
-        tuple(str(e) for e in column(head, "reach_removed") or ()),
-    )
+    return (namespace, tuple(sorted({e for _, removed in known for e in removed})))
 
 
 @dataclass(frozen=True, slots=True)

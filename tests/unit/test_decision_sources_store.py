@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.core import ch_params
+from server.core.label_scope import LabelScope
 from server.memory.domain.lineage import LineageEdge, Quote
 from server.memory.store import decision_sources as store
 from tests.unit import schema_ddl
@@ -405,7 +406,7 @@ async def test_write_edges_lands_at_the_version_given() -> None:
 
 async def test_kept_edges_names_served_rows_by_key_and_id() -> None:
     ch = RecordingCH().on("FROM loom.decision_sources FINAL", [])
-    await store.kept_edges("o", "ns", 5, ch=ch)
+    await store.kept_edges("o", "ns", 5, scope=LabelScope(targets=("ns",)), ch=ch)
     (read,) = ch.statements()
     assert "(memory_key, memory_id) IN (" in read.sql and "loom.memory FINAL" in read.sql
 

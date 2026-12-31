@@ -10,6 +10,7 @@ they call, and a provider round trip has no place in a statement corpus.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import importlib
 import inspect
@@ -24,6 +25,7 @@ from typing import Any
 
 from server.auth.context import OrgScopeFilter
 from server.core import label_scope
+from server.core.errors import PreconditionFailedError
 from server.core.label_scope import LabelScope
 from server.core.naming import not_reserved_sql, shadow_of
 from server.core.tag_sql import TagFilter
@@ -2154,6 +2156,13 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
         for s in scrubs:  # the recorder counts no rows, so the purges are sent here
             await ch.execute(s.update_sql(), params=s.params)
     await R.set_chunk_count(ORG, NS, AGENT, "u1", "k1", ch=ch)
+    # The operands stated beside a redacted text and those of no row, then those of no
+    # row alone, as for a version stored without a content hash: the count, then the
+    # delete.
+    for sha in ("a" * 64, "0"):
+        facts = R.derived_fact_scrub(key, sha)
+        await R.run_scrubs([facts], apply=False, ch=ch)
+        await ch.execute(facts.update_sql(), params=facts.params)
     # A redacted kind version's records: the two reads, then each purge and its count. The
     # records with their current fields too, as a narrowing reads them.
     await R.key_versions(key, [_UUID], ch=ch)
@@ -3848,7 +3857,11 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.set_edge_state([edge], state="deleted", cause="retention", ch=ch)
     await store.set_edge_state([edge], state="deleted", cause="erasure", ch=ch)
     # A purge records each head's label on its key's edges, which its deleted edge keeps.
-    await store.record_purged_labels(ORG, {key: (_UUID, (NS, ("r#0:default_label",)))}, ch=ch)
+    # Every read back answers the seeded edge with no label, so the record writes each of
+    # its rounds and then stops the purge.
+    with contextlib.suppress(PreconditionFailedError):
+        label = (NS, ("r#0:default_label",))
+        await store.record_purged_labels(ORG, {key: (_UUID, label)}, ch=ch)
     await store.set_edge_state(
         [edge], state="deleted", cause="retention", recorded_label=True, ch=ch
     )
@@ -3858,7 +3871,7 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.stamp_versions(ORG, key, [_UUID], active_id=None, cause="redact", ch=ch)
     await store.drop_edges(ORG, [edge], ch=ch)
     await store.kept_ids(ORG, [_UUID], ch=ch)
-    await store.kept_edges(ORG, NS, 20, ch=ch)
+    await store.kept_edges(ORG, NS, 20, scope=LabelScope(targets=(NS,)), ch=ch)
     # A decision filter's check of the keys found: by one origin, and by `recorded` (any).
     await store.keys_of_origin(ORG, NS, ["k1"], "chat", ch=ch)
     await store.keys_of_origin(ORG, NS, ["k1"], "recorded", ch=ch)
@@ -3870,10 +3883,15 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.content_authors(ORG, NS, [("k1", "a" * 64)], ch=ch)
     await store.document_fingerprints(ORG, [NS, "docs"], ch=ch)
     await store.candidates(ORG, NS, [NS], 2001, rotation=7, ch=ch)
-    await store.cascade_counts(ORG, NS, ch=ch)
-    await store.cascade_counts(ORG, NS, source_name="drive", ch=ch)
-    await store.cascade_by_sources(ORG, NS, ["drive", "notes"], ch=ch)
-    await store.source_decisions(ORG, NS, "drive", ch=ch)
+    # The cascade's counts of a caller every row is served to, and of one whose scope
+    # leaves rows of the namespace out, which judges each edge by its decision's row.
+    every = LabelScope(targets=(NS,))
+    removed = LabelScope(targets=(NS,), unheld={NS: ("acme/private#0:everyone",)})
+    for scope in (every, removed):
+        await store.cascade_counts(ORG, NS, scope=scope, ch=ch)
+        await store.cascade_counts(ORG, NS, scope=scope, source_name="drive", ch=ch)
+        await store.cascade_by_sources(ORG, NS, ["drive", "wiki"], scope=scope, ch=ch)
+    await store.source_decisions(ORG, NS, "drive", scope=every, ch=ch)
     await store.orphans(ORG, ch=ch)
     await store.last_versions(ORG, NS, ["k1"], ch=ch)
     await documents.head_facts(ORG, NS, ["a.md"], ch=ch)
@@ -3910,6 +3928,10 @@ _DECISION_EDGE_ROWS = rows_by_substring(
                 "speaker": "Ana",
                 "speaker_keys": [],
                 "record_ids": [_UUID],
+                "memory_id": _UUID,
+                "version": 5,
+                "label_namespace": "",
+                "label_removed": [],
             }
         ]
     }

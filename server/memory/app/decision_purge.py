@@ -6,16 +6,16 @@ Per namespace, in groups of at most `GROUP_KEYS` keys: the ids and records are r
 each head's label is recorded on its key's edges (not for an erasure, whose confirm deletes
 them), and the names only the group's rows hold are pruned from the entity alias map (again
 once its rows are gone); then, inside the rule-256 fence a forget takes
-(`refusals.forget_fence`), the label of each key whose head changed since recorded again,
-the Postgres authority's rows (the memory heads, then the record heads and the record jobs'
-copies, each step waiting out the sends it scrubbed), under Postgres the wait for the
-namespace's content sends in flight, and then every other ClickHouse table of
-`DECISION_PURGE_TABLES`; then a residue check, of the
-Postgres heads too, and only for the keys with nothing left, once each one's lineage links
-are deleted under the review lease of the row it held (`decision_lineage_links.erase_purged`,
-which also sends the set of each decision that links to it without that link, or with the
-link naming the namespace that holds it once its rows here are gone), are the lineage edges
-written `deleted`, each keeping the label it recorded. A key whose rows are still readable
+(`refusals.forget_fence`), the label of each key whose head changed since is recorded
+again, then come the Postgres authority's rows (the memory heads, then the record heads and
+the record jobs' copies, each step waiting out the sends it scrubbed), under Postgres the
+wait for the namespace's content sends in flight, and then every other ClickHouse table of
+`DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads too, and only for the
+keys with nothing left, once each one's lineage links are deleted under the review lease of
+the row it held (`decision_lineage_links.erase_purged`, which also sends the set of each
+decision that links to it without that link, or with the link naming the namespace that
+holds it once its rows here are gone), are the lineage edges written `deleted`, each
+keeping the label it recorded. A key whose rows are still readable
 (a running mutation, a fence that was busy, a delivery that landed during the deletes) or
 whose links were not deleted keeps its edges and is answered unconfirmed, for the caller's
 next call, as is the group while a content send of its namespace may still land. No content
@@ -769,7 +769,8 @@ async def _record_labels(org: str, heads: Mapping[IdentityKey, MemoryRow]) -> No
     carries (`lineage.purged_label`), which the key's `deleted` edges keep
     (`decision_sources.record_purged_labels`): before any delete, on each call that reads
     a head, since the call that confirms the key may find its rows gone, and its edges
-    then keep what an earlier call recorded."""
+    then keep what an earlier call recorded. Edges that rewrites keep taking from the
+    record raise PreconditionFailedError, and the group deletes nothing."""
     await decision_sources.record_purged_labels(
         org,
         {ident[1:]: (str(row.memory_id), purged_label(row)) for ident, row in heads.items()},
@@ -782,8 +783,8 @@ async def _relabel_changed(
     """Inside the fence, which holds the keys' writes back until the deletes: the heads
     read again, and the label recorded again for each key whose head now names another id
     or label than the one recorded before the fence (a move into the shadow leaves a
-    tombstone, whose label is not known). A key with no head left keeps what was recorded:
-    its rows are going already."""
+    tombstone, which records the key's other name). A key with no head left keeps what was
+    recorded: its rows are going already."""
     with decision_reads():
         heads = await memory_rows_by_identity_keys(
             identities, sequential=True, include_tombstoned=True

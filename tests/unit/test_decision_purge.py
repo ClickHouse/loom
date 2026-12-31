@@ -17,10 +17,11 @@ import pytest
 
 from server.core import ch_params, content_keys, governance_journal, lease_writes, rmt_carry
 from server.core.datetimes import UNIX_EPOCH
+from server.core.naming import shadow_of
 from server.knowledge.app import resting_documents
 from server.memory.app import decision_purge as app
 from server.memory.domain.labels import SUPERSEDED_TRACE
-from server.memory.domain.lineage import EXTRACTOR_AGENT, UNKNOWN_LABEL
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.memory.store import decision_purge as store
 from server.memory.store import pg_memory
@@ -751,14 +752,15 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
     assert world.labels == [{_key("team", "decision:a"): ("m2", ("team", ()))}]
 
 
-async def test_each_head_read_records_its_label_and_a_move_s_tombstone_none(
+async def test_each_head_read_records_its_label_and_a_move_s_tombstone_the_other_name(
     world: _World,
 ) -> None:
     """Fails when a purge does not record on a key's edges, before any delete, the label of
     the head it read under the namespace's name (that name and the head's removal entries),
-    which the key's `deleted` edges keep, when it records a label for the plain tombstone a
-    move left there (the decision lives on under the other name, whose label it does not
-    read), or when a call that finds no head records anything over what an earlier call
+    which the key's `deleted` edges keep, when it records the plain tombstone a move left
+    there as a plain head (the decision lives on under the other name, whose label it does
+    not read, so it records that name, which no reader of the namespace's own rows
+    admits), or when a call that finds no head records anything over what an earlier call
     recorded."""
     moved = {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace": SUPERSEDED_TRACE}
     world.heads = {
@@ -771,7 +773,7 @@ async def test_each_head_read_records_its_label_and_a_move_s_tombstone_none(
     assert world.labels == [
         {
             _key("team", "decision:a"): ("m-a", ("team", ("r#0:default_label",))),
-            _key("team", "decision:b"): ("m-b", UNKNOWN_LABEL),
+            _key("team", "decision:b"): ("m-b", (shadow_of("team"), ())),
         }
     ]
     assert world.log.index("labels") < world.log.index("rows@fence")
@@ -787,9 +789,9 @@ async def test_a_head_changed_before_the_fence_records_its_label_again_inside_it
 ) -> None:
     """Fails when a purge keeps the label it recorded before its fence for a key whose head
     changed before the fence held the key's writes back: a move into the shadow leaves the
-    plain tombstone, whose label is not known, so the decision would count for a reader of
-    the plain name. A key whose head did not change, or whose rows are gone, is not
-    recorded again."""
+    plain tombstone, which records the other name, so the decision would count for a
+    reader of the plain name. A key whose head did not change, or whose rows are gone, is
+    not recorded again."""
     moved = {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace": SUPERSEDED_TRACE}
     a, b, c = (_key("team", k) for k in ("decision:a", "decision:b", "decision:c"))
     world.heads = {
@@ -806,7 +808,7 @@ async def test_a_head_changed_before_the_fence_records_its_label_again_inside_it
     plain = ("team", ())
     assert world.labels == [
         {a: ("m-a", plain), b: ("m-b", plain), c: ("m-c", plain)},
-        {a: ("m-a", UNKNOWN_LABEL)},
+        {a: ("m-a", (shadow_of("team"), ()))},
     ]
     log = world.log
     assert log.index("labels") < log.index("heads@fence") < log.index("labels@fence")

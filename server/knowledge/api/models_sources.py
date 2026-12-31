@@ -746,9 +746,9 @@ class ProfilePreview(BaseModel):
     """What a profile change would do to the source's stored items: a sample of them,
     read as the caller may read them, and nothing written."""
 
-    # The items previewed, at most 200: of a mirrored source the copies the caller's
-    # listing of it selects first. An item the caller cannot read is neither listed nor
-    # counted.
+    # The items previewed, at most 200: of a mirrored or observed source the copies the
+    # caller's listing of it selects first. An item the caller cannot read is neither
+    # listed nor counted.
     sampled: int
     # The items with a change, a match, a drop or a refusal, at most 50.
     items: list[PreviewItem] = Field(default_factory=list)
@@ -3676,8 +3676,9 @@ class KnowledgeSourceEntry(BaseModel):
     cascade: CascadeCounts | None = Field(
         None,
         description="Decisions mined from this source's documents that were retired, deleted "
-        "for good or kept after their document was removed, of those you are served; null "
-        "when unread.",
+        "for good or kept after their document was removed; null when the counts could not "
+        "be read. Counts the decisions whose row you can read, a purged one by the label its "
+        "purge recorded.",
     )
     card: SourceCardSummary | None = Field(default=None, description=_CARD)
     contract: ContractView | None = Field(default=None, description=_CONTRACT)
@@ -5703,7 +5704,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         "namespace admins only, null otherwise.",
     )
     # Decisions mined from this source's documents that the cascade retired, deleted for
-    # good or kept after their document was removed, of those you are served.
+    # good or kept after their document was removed, of those whose row you can read, a
+    # purged one by the label its purge recorded.
     cascade: CascadeCounts = Field(default_factory=CascadeCounts)
     # Decisions mined from this source's live documents: those a removal would retire or
     # delete, and those a person stands behind that would stay. Approximate: a row a

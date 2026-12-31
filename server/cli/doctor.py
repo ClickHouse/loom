@@ -2277,10 +2277,11 @@ def _findings_line(
 def _content_capacity_checks() -> list[tuple[str, str, str]]:
     """Under the Postgres authority, the `content_capacity` line: each org whose chunks
     pass a tenth of a content shard's while it holds chunks on pooled shards and has no
-    dedicated shard, which takes them, the pooled shards or an org's dedicated ones when
-    no shard of the set that placement draws from is under its target size, the shards
-    that placement leaves out for totals more than an hour behind, and the shards that did
-    not answer (`content_capacity.findings`); nothing under ClickHouse-only."""
+    dedicated shard, which takes them, each namespace that holds more chunks on one shard
+    than a shard holds, which spreads over shards, the pooled shards or an org's dedicated
+    ones when no shard of the set that placement draws from is under its target size, the
+    shards that placement leaves out for totals more than an hour behind, and the shards
+    that did not answer (`content_capacity.findings`); nothing under ClickHouse-only."""
     from server.core import pg
 
     if not pg.enabled():
@@ -2289,7 +2290,8 @@ def _content_capacity_checks() -> list[tuple[str, str, str]]:
 
     passed = (
         f"every org past {content_capacity.dedicated_chunks()} chunks has dedicated shards, "
-        "and new namespaces have a shard under its target size to start on"
+        "no namespace holds more chunks on one shard than a shard holds, and new namespaces "
+        "have a shard under its target size to start on"
     )
     return _findings_line("content_capacity", content_capacity.findings, passed)
 

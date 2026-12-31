@@ -108,13 +108,14 @@ def folded_join(writer: str = "") -> str:
          AND usage.usage_key = memory.memory_key AND usage.usage_mid = memory.memory_id"""
 
 
-# The summed usage of every memory of one namespace.
+# The summed usage of every memory of one namespace. Both totals reads convert the
+# maximum to DateTime before nullIf: SimpleAggregateFunction cannot be nullable.
 SCOPE_TOTALS = """
     SELECT memory_id,
            sum(evidence_count) AS evidence_count,
            sum(recall_count) AS recall_count,
            -- Events other than recalls carry the epoch here.
-           nullIf(max(last_recalled_at), toDateTime(0)) AS last_recalled_at
+           nullIf(toDateTime(max(last_recalled_at)), toDateTime(0)) AS last_recalled_at
     FROM loom.memory_usage_totals
     WHERE org = {org:String} AND namespace = {ns:String}
     GROUP BY memory_id
@@ -126,7 +127,7 @@ TOTALS_BY_NAME = """
     SELECT namespace, toString(memory_id) AS mid,
            sum(evidence_count) AS evidence_count,
            sum(recall_count) AS recall_count,
-           nullIf(max(last_recalled_at), toDateTime(0)) AS last_recalled_at
+           nullIf(toDateTime(max(last_recalled_at)), toDateTime(0)) AS last_recalled_at
     FROM loom.memory_usage_totals
     WHERE org = {org:String} AND namespace IN {nss:Array(String)}
       AND memory_id IN {ids:Array(UUID)}

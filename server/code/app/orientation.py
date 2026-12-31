@@ -63,9 +63,7 @@ async def _walk(
     return paths, imports
 
 
-async def _examples(
-    repo: CodeRepo, org: str, ns: str, paths: list[str], outlines: dict[str, list[tour.Row]]
-) -> list[tour.Row]:
+async def _test_imports(repo: CodeRepo, org: str, ns: str, paths: list[str]) -> list[tour.Row]:
     tests = await repo.edges_for_symbols(
         org,
         ns,
@@ -84,8 +82,15 @@ async def _examples(
         present.update(
             await repo.live_paths_present(org, ns, candidates_by_path[offset : offset + 500])
         )
+    return [r for r in tests if r["path"] in present]
+
+
+async def _examples(
+    repo: CodeRepo, org: str, ns: str, paths: list[str], outlines: dict[str, list[tour.Row]]
+) -> list[tour.Row]:
+    tests = await _test_imports(repo, org, ns, paths)
     candidates, _ = await repo.list_files(org, ns, glob_re=tour.TEST_FILES, limit=1000)
-    return tour.examples([r for r in tests if r["path"] in present], candidates, paths, outlines)
+    return tour.examples(tests, candidates, paths, outlines)
 
 
 async def _source(repo: CodeRepo, org: str, ns: str, model: str, paths: list[str]) -> tour.Excerpts:
@@ -177,16 +182,38 @@ async def _publishing(repo: CodeRepo, org: str, ns: str) -> bool:
 
 
 async def reading_list(
-    repo: CodeRepo, org: str, ns: str, model: str, token_budget: int
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    model: str,
+    token_budget: int,
+    *,
+    ranked: list[str] | None = None,
 ) -> list[str]:
     # The head check around the map catches completed advances. A paused
     # writer can expose some new files while the head still names the base.
     if not await _publishing(repo, org, ns):
-        lines = await _read_tour(repo, org, ns, model, token_budget)
+        if ranked is None:
+            lines = await _read_tour(repo, org, ns, model, token_budget)
+        else:
+            lines = await _ranked_example(repo, org, ns, model, ranked)
         if not await _publishing(repo, org, ns):
             return lines
     degradations.partial("code_index", "tour_index_updating")
     return []
+
+
+async def _ranked_example(
+    repo: CodeRepo, org: str, ns: str, model: str, entries: list[str]
+) -> list[str]:
+    """Use a direct test import without walking the whole package graph."""
+    links = await _test_imports(repo, org, ns, entries)
+    tests = tour.examples(links, [], entries, {})
+    if not tests:
+        return []
+    first = tests[0]
+    paths = [first["to_qualified_name"], first["path"]]
+    return tour.entry_example(first, await _source(repo, org, ns, model, paths))
 
 
 async def _read_tour(repo: CodeRepo, org: str, ns: str, model: str, token_budget: int) -> list[str]:
