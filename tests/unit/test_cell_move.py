@@ -20,6 +20,9 @@ from server.core.errors import OrgMovingError, PreconditionFailedError
 from server.core.schema.staging_tables import SOURCE_SQL
 from server.core.schema.vector_codec_ddl import CODEC_SETTINGS_SQL
 
+# The content leg, which `test_cell_move_content.py` tests, finds no content.
+pytestmark = pytest.mark.usefixtures("no_cell_move_content")
+
 MOVE = cell_move_copy.Move("m" * 32, "o" * 32, "x")
 TABLE = cell_move_copy.ChTable(
     name="loom.t",

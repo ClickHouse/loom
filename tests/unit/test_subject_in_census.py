@@ -382,7 +382,7 @@ async def test_an_operator_keeps_no_private_notes_in_another_org(
 ) -> None:
     """Fails when an operator's private save in another org reads or makes a home for the
     member who shares its handle (`why_not`), when its reads there show that member's
-    private notes (`_asker`), or when its team writes are cut against them
+    private notes (`asking_person`, `_asker`), or when its team writes are cut against them
     (`session_person`)."""
     from server.memory.app import private_echo, private_notes
     from server.settings import settings
@@ -399,6 +399,7 @@ async def test_an_operator_keeps_no_private_notes_in_another_org(
     for provision in (True, False):
         assert await private_notes.why_not(OPERATOR, ORG, provision=provision) == ("operator", "")
     with acting_as(OPERATOR):
+        assert private_notes.asking_person(ORG) == ""
         assert await private_notes._asker(ORG, "team") is None
         assert private_echo.session_person(ORG) == ""
         assert private_echo.session_person(OPS) == "kim@example.com"
@@ -456,6 +457,100 @@ def test_an_operators_skill_draft_names_it_so_it_reviews_none_of_its_own() -> No
         origin={},
     )
     assert row["contributors"] == [AWAY]
+
+
+def test_an_operators_rate_limit_actor_is_spelled_in_the_org_it_acts_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an operator's draws in acme are not `platform:<subject>` (a `*` token's
+    would key acme's service account of the same name) or differ from the upload route's for
+    the same caller. In its own org the operator draws under its own subject, a member draws
+    its own, and a delegation token draws its bot's."""
+    from server.core import ratelimit
+    from server.knowledge.app import upload_routes
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    drawn: list[tuple[str | None, str | None]] = []
+
+    class Recorder:
+        def check(
+            self, *_a: Any, org: str | None = None, actor: str | None = None, **_k: Any
+        ) -> None:
+            drawn.append((org, actor))
+
+    def target(org: str) -> gates.Target:
+        return gates.Target(
+            org=org, namespace="team", named_namespace="team", register_namespace="team"
+        )
+
+    monkeypatch.setattr(ratelimit, "get_limiter", Recorder)
+    for auth, org in (
+        (_token(Role.PLATFORM_ADMIN, org="*", service_account=True, subject="sa:ops"), ORG),
+        (OPERATOR, ORG),
+        (OPERATOR, OPS),
+        (_token(Role.WRITER, org=ORG), ORG),
+        (_token(Role.WRITER, org=ORG, act="sa:bot"), ORG),
+    ):
+        gates.rate_limit(OPERATIONS_BY_NAME["memory.set"], auth, target(org), "")
+    assert drawn == [
+        (ORG, "platform:sa:ops"),
+        (OPS, AWAY),
+        (OPS, "kim@example.com"),
+        (ORG, "kim@example.com"),
+        (ORG, "sa:bot"),
+    ]
+    monkeypatch.setattr(
+        ratelimit, "admit_route", lambda *_a, org, actor, **_k: drawn.append((org, actor))
+    )
+    upload_routes._admit(OPERATOR, ORG, "team")
+    assert drawn[-1] == (OPS, AWAY)
+
+
+def test_an_operators_report_cursor_reads_back_for_it_alone() -> None:
+    """Fails when the cursor of acme's vector search report issued to an operator reads
+    back for acme's org admin who shares its handle, or the admin's for the operator."""
+    from server.core.errors import ValidationError
+    from server.knowledge.api.models_vector_search import (
+        VectorSearchReportEntry,
+        VectorSearchReportInput,
+    )
+    from server.knowledge.app import vector_search_report
+
+    def entry(namespace: str, share: float) -> VectorSearchReportEntry:
+        return VectorSearchReportEntry(
+            org=ORG,
+            namespace=namespace,
+            vector_class="memory",
+            scope="shared",
+            scope_kind="memory",
+            configured="exact",
+            serving="exact",
+            threshold_state="over",
+            not_helping=False,
+            share=share,
+            binding="vector_rows",
+            scan_cpu_share=share,
+            scope_vectors=1,
+            projected_p95_ms=1.0,
+            cpu_ms_per_search=1.0,
+            rate_source="default",
+            evaluated_at="2026-01-01T00:00:00Z",
+        )
+
+    listed = [entry("first", 0.9), entry("second", 0.5)]
+    summary = {"report_share": 0.1}
+
+    def page(caller: AuthInfo, cursor: str | None = None) -> Any:
+        sent = VectorSearchReportInput(org=ORG, page_size=1, cursor=cursor)
+        return vector_search_report.paged(sent, listed, summary, caller)
+
+    admin = _token(Role.ADMIN, org=ORG)
+    for issued_to, other in ((OPERATOR, admin), (admin, OPERATOR)):
+        cursor = page(issued_to).next_cursor
+        assert [e.namespace for e in page(issued_to, cursor).entries] == ["second"]
+        with pytest.raises(ValidationError):
+            page(other, cursor)
 
 
 async def test_an_operator_reads_with_no_grant_of_a_namesake_member(
@@ -719,7 +814,8 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
     ),
     "server/assistant/app/routes.py::_opened": (
         1,
-        "the rate-limit bucket's actor, as `gates.rate_limit` keys it",
+        "the rate-limit bucket's actor, in the token's own org alone: the route answers in "
+        "`auth.org` and refuses a `*` token (`runtime.refuse_org_wide`)",
     ),
     "server/assistant/app/runtime.py::answer_token": (
         2,
@@ -728,7 +824,7 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
     ),
     "server/assistant/app/turn_keys.py::claim": (
         1,
-        "a turn key's scope, in the token's own org (`auth.org`)",
+        "a turn key's part, hashed in the token's own org (`auth.org`)",
     ),
     "server/auth/agents.py::bot_of": (1, CREDENTIAL),
     "server/auth/agents.py::root_bot": (3, CREDENTIAL),
@@ -1075,10 +1171,6 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
         1,
         "a source worker's own, in its own org alone (`auth.org != org` answers '')",
     ),
-    "server/knowledge/app/vector_search_report.py::paged": (
-        1,
-        "a cursor's caller key, for a report a platform admin reads across orgs",
-    ),
     "server/knowledge/domain/mcp_worker_setup.py::_require_authority": (
         3,
         "a setup's caller (`SetupCaller`), the owner of the approved account it read, no token",
@@ -1136,10 +1228,10 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
         "a personal namespace provisioned in the token's own org (`auth.org`)",
     ),
     "server/transport/gates.py::_trust_group": (1, CREDENTIAL),
-    "server/transport/gates.py::rate_limit": (1, "the rate-limit bucket's actor"),
     "server/transport/gates.py::idempotency_check": (
         1,
-        "an idempotency key's part, in the token's own org (`keyed_org`)",
+        "an idempotency key's part, hashed in the token's own org (`keyed_org`); the row "
+        "names the caller as `subject_in` gives it in `filed_under`",
     ),
     "server/transport/mcp.py::recall": (1, "a cache key's part, beside the token's own org and id"),
     "server/transport/mcp_runs.py::caller_session": (
@@ -1297,7 +1389,7 @@ PERSON_CALLS: dict[str, tuple[int, str]] = {
         1,
         "whose private notes a team write is cut against, none for an operator",
     ),
-    "server/memory/app/private_notes.py::_asker": (
+    "server/memory/app/private_notes.py::asking_person": (
         1,
         "whose private notes a read shows, none for an operator",
     ),

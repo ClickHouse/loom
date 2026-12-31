@@ -16,6 +16,18 @@ from server.code.domain.index.repos import RepoConfig
 NODE_SCRIPT = b"#!/usr/bin/env node\nimport('../lib/shim.mjs').then((s) => s.main('grep'));\n"
 
 
+def set_parse_memory_guard(limit: int) -> None:
+    """Cap a parser test child before it reads a large input."""
+    import resource
+
+    if sys.platform == "darwin":
+        # Python's initial mappings already exceed the entire test allowance.
+        from server.code.domain.extract.parse_child import _address_space
+
+        limit += _address_space()
+    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+
+
 def git_config(env: dict[str, str]) -> dict[str, str]:
     """The `-c key=value` pairs an environment hands git (`GIT_CONFIG_KEY_i`)."""
     n = int(env.get("GIT_CONFIG_COUNT", "0"))
@@ -69,7 +81,7 @@ def configure_repositories(monkeypatch: Any, *entries: RepoConfig) -> None:
     monkeypatch.setattr(trackers, "configured_namespaces", list)
     restricted = AsyncMock(return_value=frozenset())
     monkeypatch.setattr(namespace_classification, "restricted_set", restricted)
-    closed = {e.org: frozenset() for e in entries}
+    closed: dict[str, frozenset[str]] = {e.org: frozenset() for e in entries}
     monkeypatch.setattr(namespace_classification, "_closed", closed)
     monkeypatch.setattr(registration, "namespace_row", AsyncMock(return_value=None))
 
@@ -249,8 +261,7 @@ def grows_linearly(run: Callable[[int], object], small: int, big: int) -> None:
 def ample_disk_space(monkeypatch: Any) -> None:
     """Report far more free space than the code-index disk reserve to every
     `shutil.disk_usage` call, so a full index reaches its harness on any host."""
+    import shutil
     from types import SimpleNamespace
 
-    from server.code.app.index import disk_reserve
-
-    monkeypatch.setattr(disk_reserve.shutil, "disk_usage", lambda path: SimpleNamespace(free=2**60))
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: SimpleNamespace(free=2**60))

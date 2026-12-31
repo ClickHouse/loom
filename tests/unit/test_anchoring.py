@@ -20,6 +20,7 @@ from server.code.app.repo_scope import AnchorTarget, Repository
 from server.code.domain.anchor import Definition
 from server.code.domain.anchor_globs import matches_re2
 from server.code.domain.index import repo_documents
+from server.core import naming
 from server.core.hashing import sha256_document_text
 from server.core.yaml_shape import FRONTMATTER_BYTES_MAX
 from server.knowledge.app import anchor_views, anchoring, document_reads
@@ -105,6 +106,11 @@ class _World:
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    return install_world(monkeypatch)
+
+
+def install_world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    """A `_World` whose fakes answer the registry, the code index and the stores' reads."""
     w = _World()
 
     def resolve(org: str, ref: str) -> Repository | None:
@@ -1068,7 +1074,9 @@ async def test_a_waves_plans_read_records_once_a_namespace_and_targets_once_a_sc
     monkeypatch.setattr(anchoring, "anchor_targets", read_targets)
     billing = [_doc(GUIDE).model_copy(update={"source_uri": f"doc://g{i}.md"}) for i in range(5)]
     docs = [*billing, _doc(GUIDE, namespace="docs")]
-    wave = await anchoring.WaveReads.read((d.org, d.namespace, d.source_uri) for d in docs)
+    wave = await anchoring.WaveReads.read(
+        ((d.org, d.namespace, d.source_uri) for d in docs), answers=True
+    )
     plans = await asyncio.gather(
         *(
             anchoring.plan_revision(
@@ -1088,6 +1096,53 @@ async def test_a_waves_plans_read_records_once_a_namespace_and_targets_once_a_sc
     ]
     assert sorted(target_reads) == [(), (BILLING.repo_id,)]
     assert {r["repo_id"] for p in plans[:5] for r in p.anchors} == {BILLING.repo_id}
+
+
+async def test_a_waves_plans_read_the_episode_labels_of_its_shadow_documents_once(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two documents stored in a derived shadow, each holding an open mark, edited in one
+    wave: both plans parse their text and share one read of the labels of the open marks
+    at the wave's shadow addresses (`WaveReads.foreign`). Fails when each plan reads its
+    own, or one reads the labels of its marks alone."""
+    shadow = naming.shadow_of("docs")
+    docs = [_doc(GUIDE, namespace=shadow, source_uri=f"doc://g{i}.md") for i in range(2)]
+    held: list[Mark] = []
+    for d in docs:
+        first = await _plan(d)
+        world.store(first)
+        held.append(_open_mark_on(_by_declared(first)["src/billing.py#charge"]))
+    world.marks = held
+    label_reads: list[list[tuple[str, ...]]] = []
+
+    async def episode_labels(keys: Sequence[tuple[str, ...]], **_: Any) -> dict[Any, Any]:
+        label_reads.append(sorted(keys))
+        await asyncio.sleep(0)  # the wave's other plan asks meanwhile
+        return {}
+
+    monkeypatch.setattr(document_marks, "episode_labels", episode_labels)
+    edited = [
+        _doc(GUIDE + "\nMore.\n", namespace=shadow, version=2, source_uri=d.source_uri)
+        for d in docs
+    ]
+    wave = await anchoring.WaveReads.read(
+        ((d.org, d.namespace, d.source_uri) for d in edited), answers=False
+    )
+    plans = await asyncio.gather(
+        *(
+            anchoring.plan_revision(
+                d,
+                writer="ada",
+                writer_reads=_reads(BILLING.code_namespace),
+                at=T0,
+                close=anchoring.close_of(d, "ada", T0, channel="http"),
+                wave=wave,
+            )
+            for d in edited
+        )
+    )
+    assert all(p.parse is not None for p in plans)  # each parsed its text
+    assert label_reads == [sorted((ORG, shadow, m.source_uri, "code", m.mark_id) for m in held)]
 
 
 async def test_a_delete_tombstones_the_live_rows_and_the_record_as_the_deleter(

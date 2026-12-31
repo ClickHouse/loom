@@ -918,6 +918,11 @@ class Pair[R]:
         a write judges each it would remove as it judges the version it is served."""
         return tuple(r for r in rows if not _among(r, self.hidden))
 
+    def hidden_of(self, rows: Sequence[R]) -> tuple[R, ...]:
+        """The versions of `rows`, the pair's own, that the request's label scope does not
+        admit: those `admitted` leaves out."""
+        return tuple(r for r in rows if _among(r, self.hidden))
+
 
 def _among[R](row: R, rows: Sequence[R]) -> bool:
     return any(row is r for r in rows)

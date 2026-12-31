@@ -42,6 +42,7 @@ from typing import Any
 import pytest
 
 from server.knowledge.store.decision_mining import MiningRow
+from tests.integration._eventually import eventually
 from tests.integration._payloads import _post
 from tests.integration._resources import unique_org
 from tests.integration._sources import CONFIG, put_source
@@ -419,12 +420,17 @@ async def test_an_update_patches_the_options_and_the_list_and_coverage_count_the
     [entry] = [s for s in listed.json()["sources"] if s["name"] == NAME]
     assert (entry["sync"]["mining_queued"], entry["sync"]["pending_extract"]) == (1, 2)
     assert entry["sync"]["extract_error"] == "budget"
-    searched = _post(
-        control_plane_url,
-        admin,
-        "knowledge.search",
-        {"org": org, "namespace": NS, "query": "kiln firing", "coverage": "full"},
-    )
-    assert searched.status_code == 200, searched.text
-    [covered] = [s for s in searched.json()["coverage"]["sources"] if s["name"] == NAME]
-    assert covered["mining_queued"] == 1
+
+    # The first search starts the count. A later search serves it.
+    async def counted() -> int | None:
+        searched = _post(
+            control_plane_url,
+            admin,
+            "knowledge.search",
+            {"org": org, "namespace": NS, "query": "kiln firing", "coverage": "full"},
+        )
+        assert searched.status_code == 200, searched.text
+        [covered] = [s for s in searched.json()["coverage"]["sources"] if s["name"] == NAME]
+        return covered.get("mining_queued")
+
+    assert await eventually(counted, description="the source's queued mining count") == 1

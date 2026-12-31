@@ -117,10 +117,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "usage_reconcile": ("no_content", "raises usage counter rows"),
         "curator": (
             "carries",
-            "stores finding counts and opinions on pending proposals, beside the rows, "
-            "accepts the pending team copies a publication rule allows, and expires, rejects "
-            "or pins the rows a maintenance rule picks, each in a version that keeps its "
-            "label columns",
+            "stores finding counts and opinions on pending proposals, beside the rows, drafts "
+            "review candidates and correction plans from documents that carry no label set and "
+            "no removal, accepts the pending team copies a publication rule allows, and expires, "
+            "rejects, pins or unpins the rows a maintenance rule picks, each in a version that "
+            "keeps its label columns",
         ),
         "namespace_reminder": ("no_content", "writes reminder tasks"),
         "copy_rule_runs": (
@@ -411,6 +412,10 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "appends the governance outbox to its journal, no labelled table",
         ),
         "credential_upkeep": ("no_content", "counts stored credentials by age; writes no row"),
+        "embedding_route_recheck": (
+            "no_content",
+            "verifies embedding routes with fixed canary texts; stores their verdicts",
+        ),
         "security_canary": (
             "no_content",
             "sends the requests the deployment must refuse and stores each check's status",

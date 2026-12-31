@@ -2,15 +2,16 @@
 of the test's own (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/document-sources.md
 #permission-feeds), with a stub Drive change list: a permission removed upstream reaches the
 copy's head, from the change list's own permissions or a read of the file's, and the reader
-loses the copy while a reader who keeps access still reads it;
-each gap (an expired page token, a shared drive the account lost, a cursor of other corpora)
-admits nobody to its source's copies until a permissions listing that started after it
-completes, while another source keeps serving; a gap another process records refuses the
-next mirrored read here; no copy reaches a reader its list leaves out, and a lapsed feed
-admits nobody; a revocation whose head the writer did not acknowledge leaves the feed row as
-it was and lands on the next drain; a source in a namespace that is not a content namespace
-keeps the listing rule; the feed row's statements; org deletion; and the feed's fault
-cases."""
+loses the copy while a reader who keeps access still reads it; each gap (an expired page
+token, a shared drive the account lost, a cursor of other corpora) admits nobody to its
+source's copies until a permissions listing that started after it completes, while another
+source keeps serving; a gap another process records refuses the next mirrored read here; no
+copy reaches a reader its list leaves out, and a lapsed feed admits nobody; a revocation
+whose head the writer did not acknowledge leaves the feed row as it was and lands on the
+next drain; a page whose own list reads outrun the drain's time writes nothing and moves
+nothing, and the next turn's page of half as many changes lands though the cut turn kept no
+state; a source in a namespace that is not a content namespace keeps the listing rule; the
+feed row's statements; org deletion; and the feed's fault cases."""
 
 from __future__ import annotations
 
@@ -212,10 +213,14 @@ async def _drain(
 
     async def apply(page: permission_feeds.Page, may_wait: bool) -> bool:
         return await permission_feeds.apply_drive(
-            src, entry, "token", page, reads, set(), may_wait=may_wait
+            src, entry, "token", page, reads, set(), may_wait=may_wait, out_of_time=_never
         )
 
-    return await permission_feeds.drain(_key(src), feed, apply, out_of_time=lambda: False)
+    return await permission_feeds.drain(_key(src), feed, apply, out_of_time=_never)
+
+
+def _never() -> bool:
+    return False
 
 
 @pytest.mark.parametrize("inline", [True, False])
@@ -224,7 +229,7 @@ async def test_a_permission_removed_upstream_reaches_the_head_and_the_reader_los
 ) -> None:
     entry = await _mirror(shards, "pf-revoke")
     src = await _source(entry.org, "drive", entry.namespace)
-    feed = permission_feeds.DriveFeed("token", [""], 100)
+    feed = permission_feeds.DriveFeed("token", [""])
     await _listed(src, await feed.start())
     address = await _copy(entry, src, "file1", "ana@example.com", "bob@example.com")
     (before,) = await _heads(entry)
@@ -261,7 +266,7 @@ async def test_a_gap_admits_nobody_to_its_source_until_a_listing_that_started_af
     entry = await _mirror(shards, "pf-gap")
     hit = await _source(entry.org, "drive-hit", entry.namespace)
     kept = await _source(entry.org, "drive-kept", entry.namespace)
-    feed = permission_feeds.DriveFeed("token", [""], 100)
+    feed = permission_feeds.DriveFeed("token", [""])
     for src in (hit, kept):
         await _listed(src, await feed.start())
     hit_copy = await _copy(entry, hit, "hit1", "ana@example.com")
@@ -274,7 +279,7 @@ async def test_a_gap_admits_nobody_to_its_source_until_a_listing_that_started_af
         drive.fault = gdrive.NotFound("change list: shared drive not found")
     else:
         # The source reads a shared drive now, whose token the stored cursor lacks.
-        feed = permission_feeds.DriveFeed("token", ["", "drive-1"], 100)
+        feed = permission_feeds.DriveFeed("token", ["", "drive-1"])
 
     found = await _drain(entry, hit, feed)
 
@@ -334,7 +339,7 @@ async def test_a_revocation_the_writer_did_not_acknowledge_lands_on_the_next_dra
 ) -> None:
     entry = await _mirror(shards, "pf-lease")
     src = await _source(entry.org, "drive", entry.namespace)
-    feed = permission_feeds.DriveFeed("token", [""], 100)
+    feed = permission_feeds.DriveFeed("token", [""])
     await _listed(src, await feed.start())
     address = await _copy(entry, src, "file1", "ana@example.com", "bob@example.com")
     before = await feed_store.read(_key(src))
@@ -355,6 +360,71 @@ async def test_a_revocation_the_writer_did_not_acknowledge_lands_on_the_next_dra
     assert found.pages == 1 and len(sent) == 2
     assert await _admitted(entry, [src], ANA) == set()
     assert await _admitted(entry, [src], BOB) == {address}
+
+
+async def test_a_page_cut_by_the_drains_time_moves_nothing_and_its_smaller_page_lands(
+    shards: Shards, drive: _Drive, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _mirror(shards, "pf-cut")
+    src = await _source(entry.org, "drive", entry.namespace)
+    await _listed(src, json.dumps({"": "t0"}))
+    files = [f"cut{n}" for n in range(4)]
+    for file_id in files:
+        await _copy(entry, src, file_id, "ana@example.com", "bob@example.com")
+        drive.permissions[file_id] = _permissions("bob@example.com")
+    before_heads, before_row = await _heads(entry), await feed_store.read(_key(src))
+    assert before_row is not None
+    asked: list[tuple[str, int, int]] = []
+
+    async def changes(
+        token: Any, page_token: str, *, limit: int, page_size: int, **kw: Any
+    ) -> gdrive.ChangePage:
+        # The files from the token on, a request's worth: their changes carry no
+        # permissions, so each file's list is read on its own.
+        asked.append((page_token, limit, page_size))
+        start = int(page_token.removeprefix("t"))
+        found = files[start : start + page_size]
+        end = start + len(found)
+        page = [{"fileId": f, "file": {"id": f, "webViewLink": _link(f)}} for f in found]
+        return gdrive.ChangePage(page, f"t{end}", end == len(files))
+
+    monkeypatch.setattr(gdrive, "changes", changes)
+    monkeypatch.setattr(settings, "knowledge_source_feed_changes_per_page", 4)
+    reads = DriveReads(source_sync.source_uri_of, drive_access, sources.copies_of_files, 0.0)
+
+    def out_of_time() -> bool:
+        return len(drive.reads) >= 3  # the drain's time is three files' reads
+
+    turn = permission_feeds.TurnFeed(_key(src), src, reads, datetime.now(UTC))
+    await permission_feeds.drain_drive(turn, "token", out_of_time)
+
+    # The page's fourth file finds no time: nothing of the page is written or moved, and
+    # the row keeps half the page size.
+    assert asked == [("t0", 4, 5)] and drive.reads == files[:3]
+    assert await _heads(entry) == before_heads
+    assert await feed_store.read(_key(src)) == replace(before_row, page_size=2)
+    drive.reads.clear()
+
+    # The turn's listing runs out and its state is not written: the next turn starts with
+    # none, and its drain still asks for half as many changes, from the same cursor.
+    turn = permission_feeds.TurnFeed(_key(src), src, reads, datetime.now(UTC))
+    await permission_feeds.drain_drive(turn, "token", out_of_time)
+
+    # A request passes the share by one, and the three files' head rows land.
+    assert asked[1:] == [("t0", 2, 3)] and drive.reads == files[:3]
+    bobs = groups.list_group(
+        entry.ns_id, UUID(src.source_id), drive_access(src, _permissions("bob@example.com"))
+    )
+    moved = {str(h["source_uri"]): bytes.fromhex(h["g"]) == bobs.id for h in await _heads(entry)}
+    assert moved == {mirror_uri(_link(f), src.source_id): f in files[:3] for f in files}
+    row = await feed_store.read(_key(src))
+    assert row is not None
+    # The page applied doubles the size back to the setting's.
+    assert (json.loads(row.cursor), row.drained_to, row.page_size) == (
+        {"": "t3"},
+        before_row.drained_to,
+        0,
+    )
 
 
 async def test_a_source_outside_a_content_namespace_keeps_the_listing_rule(
@@ -401,7 +471,7 @@ async def test_the_feed_rows_statements(shards: Shards) -> None:
     base = {"org": key.org, "namespace": key.namespace, "source_id": key.source_id}
 
     def stored(
-        cursor: str, t0: datetime, drained: datetime, gap: datetime | None
+        cursor: str, t0: datetime, drained: datetime, gap: datetime | None, page_size: int = 0
     ) -> dict[str, Any]:
         return {
             **base,
@@ -409,6 +479,7 @@ async def test_the_feed_rows_statements(shards: Shards) -> None:
             "t0": t0,
             "drained_to": drained,
             "gap_at": gap,
+            "page_size": page_size,
         }
 
     # The first listing gives the feed its cursor, drained to the listing's start.
@@ -445,6 +516,19 @@ async def test_the_feed_rows_statements(shards: Shards) -> None:
     assert await feed_store.read(bare) == FeedRow("", t, t, None)
     await feed_store.listed(bare, started_at=t + hour, cursor="B")
     assert await feed_store.read(bare) == FeedRow("B", t + hour, t + hour, None)
+    # The drain's page size is the row's until a drain sets another; a listing, a page moved
+    # on and a gap leave it.
+    await feed_store.set_page_size(bare, 250)
+    await feed_store.listed(bare, started_at=t + 2 * hour, cursor="")
+    assert await feed_store.advance(bare, read_from="B", cursor="C", drained_to=None)
+    await feed_store.record_gap(bare, t + 3 * hour)
+    sized = FeedRow("C", t + 2 * hour, t + hour, t + 3 * hour, 250)
+    assert await feed_store.read(bare) == sized
+    assert await feed_store.evidence(key.org, [(bare.namespace, bare.source_id)]) == {
+        (bare.namespace, bare.source_id): sized
+    }
+    await feed_store.set_page_size(bare, 0)
+    assert await feed_store.read(bare) == replace(sized, page_size=0)
     # The evidence read: a content namespace's pair, with or without a row; any other
     # namespace's pair left out.
     await feed_store.listed(other, started_at=t, cursor="o")

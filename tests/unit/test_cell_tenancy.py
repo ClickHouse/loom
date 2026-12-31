@@ -640,6 +640,11 @@ _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
         {"org": "beta", "per_process": 10},
     ),
     "admin_content_embedding_set": (_INSIGHTS, "ContentEmbeddingSetInput", {"org": "beta"}),
+    "embedding_endpoint_set": (
+        _ACCOUNTS,
+        "EmbeddingEndpointAdminInput",
+        {"org": "beta", "action": "hold"},
+    ),
     "admin_vector_search_report": (_INSIGHTS, "VectorSearchReportInput", {"org": "beta"}),
 }
 
@@ -1544,6 +1549,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/consumers POST": "named",
     "/v1/admin/content_embedding.set POST": "named",
     "/v1/admin/credentials.list POST": "every org: each org's entries its view holds",
+    "/v1/admin/embedding_endpoint.set POST": "named",
     "/v1/admin/events.tail POST": "named",
     "/v1/admin/fleet.cost POST": "every org",
     "/v1/admin/models GET": "the cell's model configuration",

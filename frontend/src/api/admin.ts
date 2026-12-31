@@ -1322,8 +1322,8 @@ export interface ErasureListPage {
   user_erasure_sentence?: string | null;
 }
 
-/** Audit roll-up of every erasure ever issued in this org. Scoped
- *  by caller: platform/org admin sees all; others see only
+/** Audit roll-up of every erasure ever issued in this org. Scoped by caller: an org admin's
+ *  own token (`authz.org_reach`), or a call with sign-in off, sees all; others see only
  *  namespace-scoped erasures on their accessible namespaces. */
 export async function listErasures(
   id: Pick<Identity, "org">,
@@ -1566,7 +1566,9 @@ export async function getErasureStatus(erasureId: string, opts: RequestOpts = {}
 
 /** Mirrors `server/memory/api/models_crud.py::MemoryClearOutput`. */
 export interface MemoryClearResult {
-  /** Rows tombstoned per table; `loom.memory` is the memories. */
+  /** Rows tombstoned per table; `loom.memory` is the memories. A counted clear names every
+   *  table, 0 rows too; `{}` says the counts are withheld, since the caller's label scope
+   *  leaves out a row of the namespace, and `total` and `locked_skipped` are then 0. */
   rows_affected: Record<string, number>;
   total: number;
   locked_skipped: number;
@@ -2061,8 +2063,8 @@ export async function listCostRollup(
     // bytes).
     include_cache: opts.includeCache ?? false,
   };
-  // Omit namespace for the org-wide operator view — the backend then scopes by
-  // role (platform/org admin → every namespace; everyone else → their own).
+  // Omit namespace for the org-wide view: the backend then scopes by `resolve_org_scope`
+  // (an org admin's own token → every namespace it may read; everyone else → their own).
   if (!opts.orgWide) body.namespace = id.namespace;
   if (opts.operation) body.operation = opts.operation;
   // The measures read every org-keyed table and the query log: sent only when asked for.

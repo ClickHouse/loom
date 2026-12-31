@@ -104,6 +104,7 @@ Each row names how its kind's credential goes:
 | `bot_key`                                                      | Goes when a platform admin disables the bot (/v1/admin/bots.disable) or an operator runs loom bot disable.                                                                                                                                |
 | `sign_in_connection`                                           | Goes when an org admin deletes the sign-in connection (org.sso.delete with its connection_id, from the API, an SDK or loom call); no dashboard page holds it.                                                                             |
 | `signing_key`, `model_provider`, `service_secret`, `audit_key` | Rotated or replaced only, by a platform admin or the operator.                                                                                                                                                                            |
+| `embedding_route`                                              | Goes when an org admin clears the org's embedding route (org.set_embedding_endpoint with an empty base_url) or a platform admin clears it (/v1/admin/embedding_endpoint.set), or when the org is deleted.                                 |
 
 A source's row that names a sync-worker profile adds: The profile is replaced in the
 operator's secret store.
