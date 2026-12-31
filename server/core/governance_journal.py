@@ -374,15 +374,17 @@ _PATHS: dict[str, PathRule] = {
     "memory.delete_version": _removal(_MEMORY_RETIRE),
     "memory.clear": _removal(_MEMORY),
     "memory.demote": _removal(_SHARED),
-    # The version's text and every row derived from it: search documents, excerpts, kind
-    # records and the decision proposals built on them, cached answers and precedents that
-    # quote the key, link suggestions, and what agents asked to change on the memory.
+    # The version's text and every row derived from it: search documents, excerpts, the
+    # operands stated beside its text, kind records and the decision proposals built on
+    # them, cached answers and precedents that quote the key, link suggestions, and what
+    # agents asked to change on the memory.
     "memory.redact": _removal(
         frozenset(
             {
                 "loom.memory",
                 "loom.memory_embeddings",
                 "loom.memory_chunks",
+                "loom.derived_facts",
                 "loom.memory_records",
                 "loom.memory_record_versions",
                 "loom.memory_record_fields",

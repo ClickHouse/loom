@@ -825,7 +825,11 @@ benchmarks, lockfiles, CI workflows and documentation trees. A question that
 names a file or asks about one of those categories keeps its usual ranking.
 For a repository tour, search can lead with the source entry declared in the
 root `package.json` or a published workspace package. It favors a package whose
-directory matches the repository name. Path filters, exact symbol lookups and
+directory matches the repository name. A tour also ranks licenses, locale
+tables and scripts below implementation files. When a word of a prose question
+is the name of a source file that defines that word, search can lead with
+that file. The match ignores case, a class counts as a definition, and a generated
+file does not lead. Path filters, exact symbol lookups and
 a reranker's picks keep their order. If search finds no matches, it skips the
 package lookup.
 
@@ -2031,7 +2035,13 @@ most 12,000 effective over MCP.
 `code.ask` uses `code_ask_token_budget` when the request omits a budget; the setting
 defaults to `0`. An explicit request value of `0` overrides a finite deployment cap.
 The budget covers the estimated tokens in the code excerpts and their source labels,
-repository history and related memory. A prompt that fits stays unchanged.
+repository history and related memory. A prompt that fits and already contains
+source or history stays unchanged.
+
+If all the model would see is a list of pointers, the first result can supply
+its function body instead. The body must fit alongside its source label. A body
+larger than the pointer list must also contain the requested function name
+and another identifier from the question.
 
 When extra functions or records would take the prompt over budget, the answer
 model sees only the evidence that fits. If most search results are pointers,
