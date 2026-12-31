@@ -2,13 +2,15 @@
 // else. Kept apart from role.ts, which the boot chunk holds. `orgWideAdmin` also gates the
 // org settings the server keeps to `authz.org_reach`.
 import type { WhoAmI } from "../api";
-import { administersOrg, rolePerRow } from "./role";
+import { administersOrg } from "./role";
 
-/** The org-wide view (`authz.org_reach`): `administersOrg` on a token its principal uses
- *  itself, never a scoped or delegated one (`rolePerRow`). A public grant and a group on a
- *  restricted repository take it. */
+/** The org-wide view (`authz.org_reach`), as whoami answers it for the token's org
+ *  (`org_reach`): never a platform admin's token, a scoped, delegated or acting-for one, or a
+ *  third-party client's session. With sign-in off the server checks no caller. A public grant
+ *  and a group on a restricted repository take it. */
 export function orgWideAdmin(whoami: WhoAmI | null): boolean {
-  return administersOrg(whoami) && !(whoami && rolePerRow(whoami));
+  if (!whoami) return false;
+  return whoami.authenticated ? !!whoami.org_reach : administersOrg(whoami);
 }
 
 /** Whether the caller may add a public grant (`grants.create` of `public` on a collection,

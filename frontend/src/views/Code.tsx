@@ -41,7 +41,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { VerticalStepper } from "@clickhouse/click-ui/VerticalStepper";
 import { PageContainer } from "../layout/PageContainer";
 import { repoRoleWord } from "../lib/namespace";
-import { administersAccess, claimGap, holdsAdminGrant, holdsOrgAdmin, restrictedReason } from "../lib/namespaceUpdate";
+import { claimGap, holdsAdminGrant, holdsOrgAdmin, restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows, useRepositoryRoleRead } from "../lib/useGrantRows";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
@@ -4040,8 +4040,8 @@ export function AccessTab({
   const canManage = holdsAdminGrant(whoami, myGrant, held, id.namespace, id.org) && gateReason === null;
   // The readers' controls (requests, Add, Remove, invitations) are also an org admin's own
   // token's, which the server admits to the ops that administer access here and to nothing
-  // else of a maintainer's (`administersAccess`).
-  const canGrant = canManage || administersAccess(whoami, id.org);
+  // else of a maintainer's (`authz._administers_access`).
+  const canGrant = canManage || holdsOrgAdmin(whoami, id.org);
   // A maintainer's controls stay in view for anyone else once the readers are read, with what
   // they need, named by the repository's label; grants.list is a viewer read.
   const lockedId = useId();

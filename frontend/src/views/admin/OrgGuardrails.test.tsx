@@ -51,7 +51,13 @@ const PUBLIC: OrgPublicGrants = {
 };
 const scope = { org: "acme", namespace: "team" };
 /** An org admin of acme on a token they use themselves. */
-const ORG_ADMIN = { authenticated: true, subject: "ops@acme.example", org: "acme", roles: ["org_admin"] };
+const ORG_ADMIN = {
+  authenticated: true,
+  subject: "ops@acme.example",
+  org: "acme",
+  roles: ["org_admin"],
+  org_reach: true,
+};
 
 beforeEach(() => {
   useStore.setState({ identity: { ...scope, agent: "loom-ui" } });
@@ -275,7 +281,7 @@ describe("OrgGuardrails", () => {
   });
 
   it("lets an org admin on a scoped token turn public grants off, never on", async () => {
-    useStore.setState({ whoami: { ...ORG_ADMIN, ns_roles: { team: "admin" } } });
+    useStore.setState({ whoami: { ...ORG_ADMIN, ns_roles: { team: "admin" }, org_reach: false } });
     const { unmount } = render(<OrgGuardrails />);
     expect(await screen.findByRole("switch", { name: "Public grants" })).toBeDisabled();
     expect(

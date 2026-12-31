@@ -104,7 +104,8 @@ type Step = { values: SettingValues; preview: Preview };
  */
 export function LabelSettingsPanel({ field, subject, info, admin, disabled, reread, hold }: FieldControlProps) {
   const id = useId();
-  const orgAdmin = orgAdminFieldsShown(useStore((s) => s.whoami));
+  const whoami = useStore((s) => s.whoami);
+  const orgAdmin = orgAdminFieldsShown(whoami, subject.org);
   const stored = info.label_settings ?? DEFAULTS;
   const unreadable = (info.degraded ?? []).some((note) => note.startsWith(LABELS_UNREAD));
   const locked = disabled || !admin || unreadable;

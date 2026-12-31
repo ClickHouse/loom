@@ -18,18 +18,22 @@ describe("the settings' tabs", () => {
     expect(readOnlySections(subject, true)).toEqual([]);
   });
 
+  // Fails when a token the server refuses the fields to sees them: `_require_org_admin` asks an
+  // org admin's own reach over the subject's org (whoami's `org_reach`), which no platform
+  // admin, third-party client's session or token of another org holds.
   it.each([
-    [["platform_admin"], true],
-    [["org_admin"], true],
-    [["admin"], false],
-    [["writer"], false],
-    [[], false],
-  ])("show the org admin's fields to %j: %s", (roles, shown) => {
-    expect(orgAdminFieldsShown(who(roles))).toBe(shown);
+    ["an org admin's own token", { ...who(["org_admin"]), org_reach: true }, "dev", true],
+    ["a platform admin", who(["platform_admin"]), "dev", false],
+    ["an org admin's third-party session", { ...who(["org_admin"]), org_reach: false }, "dev", false],
+    ["an org admin of another org", { ...who(["org_admin"]), org_reach: true }, "acme", false],
+    ["a namespace admin", who(["admin"]), "dev", false],
+    ["sign-in off", { authenticated: false }, "dev", true],
+  ])("show the org admin's fields as the server admits them: %s", (_, whoami: WhoAmI, org, shown) => {
+    expect(orgAdminFieldsShown(whoami, org)).toBe(shown);
   });
 
   it("show no org admin's field before whoami is read", () => {
-    expect(orgAdminFieldsShown(null)).toBe(false);
+    expect(orgAdminFieldsShown(null, "dev")).toBe(false);
   });
 
   // Fails when a field an older server left out reads as served, or a null value as absent.
