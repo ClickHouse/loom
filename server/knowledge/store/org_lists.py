@@ -686,6 +686,8 @@ _DROP_NS_MODEL = (
     "/* content:org_model_space_delete */ DELETE FROM vector_codes_org "
     "WHERE org_id = {org_id:UInt64} AND model = {model:String} AND {ns_in}"
 )
+# Every row of some orgs on a restored shard, whose sets the restore dropped.
+_DROP_RESTORED = "/* content:org_restore_delete */ DELETE FROM vector_codes_org WHERE {orgs_in}"
 # Some namespaces' summed rows of a generation on the shard by range of lists: what the
 # masking pass adds.
 _RANGES = (
@@ -906,6 +908,19 @@ async def drop_namespace_model(
         return
     params: dict[str, Any] = {"org_id": org_id, "model": model}
     sql = _DROP_NS_MODEL.replace("{ns_in}", _one_of(params, "ns_id", ns_ids, "ns", "UInt64"))
+    with governance_journal.not_journalled("knowledge.org_lists"):
+        await client.execute(sql, params, form_params=True)
+
+
+async def drop_restored(client: ch.ContentShardClient, org_ids: Collection[int]) -> None:
+    """Delete every row of the orgs `org_ids` on a restored shard, in one statement: no set
+    holds them once the restore dropped the orgs' sets."""
+    if not org_ids:
+        return
+    params: dict[str, Any] = {}
+    sql = _DROP_RESTORED.replace(
+        "{orgs_in}", _one_of(params, "org_id", org_ids, "org_ids", "UInt64")
+    )
     with governance_journal.not_journalled("knowledge.org_lists"):
         await client.execute(sql, params, form_params=True)
 
@@ -1195,6 +1210,7 @@ __all__ = [
     "drop_orgs",
     "drop_other",
     "drop_relisted",
+    "drop_restored",
     "drop_versions",
     "filled_lists",
     "forget_namespaces",

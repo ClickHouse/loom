@@ -446,8 +446,9 @@ async def train(
     finally:
         os.close(lock)
     del sample
-    # Rows of no generation the cell holds, what a dropped set left (`after_restore`), go
-    # before the new one's lists reuse their ids.
+    # Rows of no generation on the shards that serve, what a dropped set left
+    # (`after_restore`), go before the new one's lists reuse their ids. A restored shard's
+    # went when the restore dropped the set (`after_shard_restore`).
     keep = () if done is None else (done.generation,)
     for shard in sorted(slices):
         client = await content_directory.writer_client(shard)
@@ -944,23 +945,30 @@ async def after_restore() -> None:
     _LEAVES.clear()
 
 
-async def after_shard_restore(orgs: Mapping[int, str]) -> None:
-    """After a restore of `orgs`' rows (org id to name) on a content shard: the sets of
-    those that hold one go, since their sums may count members the restored rows lack; each
-    org trains again. As in `_drop_left`, their own and complete rows go first and the rest
-    once every writer and search has read the state again, so a writer that read it before
-    still finds the lists it codes into. A run cut short between them, or a check or a
-    masking run that wrote to a set meanwhile, leaves rows of no generation, which the
-    org's next check deletes."""
+async def after_shard_restore(orgs: Mapping[int, str], client: ch.ContentShardClient) -> None:
+    """After a restore of `orgs`' rows (org id to name) on the content shard behind
+    `client`: the sets of those that hold one go, since their sums may count members the
+    restored rows lack; each org trains again. As in `_drop_left`, their own and complete
+    rows go first and the rest once every writer and search has read the state again, so a
+    writer that read it before still finds the lists it codes into. A run cut short between
+    them, or a check or a masking run that wrote to a set meanwhile, leaves rows of no
+    generation, which the org's next check deletes.
+
+    Their rows on the restored shard then go: no set holds them, and a training that
+    numbers its generation as a dropped set did deletes other generations' rows only on the
+    shards that serve (`train`), which the restored namespaces do not until the run ends.
+    They go when no org holds a set too, since a set dropped before the backup also leaves
+    rows of no generation. No writer adds one meanwhile: the run holds the restored
+    namespaces' writer leases, and its replay writes no org list row."""
     held = await store.holders(orgs.keys())
-    if not held:
-        return
-    sets = {org_id: orgs[org_id] for org_id in held}
-    await store.drop_orgs(sets, [GENERATION, COMPLETE])
-    for org_id in held:
-        _STATES.pop(org_id)
-    await asyncio.sleep(_wait_s())
-    await store.drop_orgs(sets)
+    if held:
+        sets = {org_id: orgs[org_id] for org_id in held}
+        await store.drop_orgs(sets, [GENERATION, COMPLETE])
+        for org_id in held:
+            _STATES.pop(org_id)
+        await asyncio.sleep(_wait_s())
+        await store.drop_orgs(sets)
+    await store.drop_restored(client, orgs.keys())
 
 
 async def space_deleted(entry: Entry, model: str) -> None:

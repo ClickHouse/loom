@@ -1257,9 +1257,12 @@ serves again (`org_lists.after_shard_restore`): their sums may count members the
 rows lack, and the restored org list rows lack the chunks the replay brings back. As when a
 check drops a generation, the sets' own and complete rows go first and the rest once every
 writer and search has read the state again, so a writer that read it before still finds
-its lists. A cell move refuses an org whose documents live in content shards, so a set
-never moves. The deletes of sets and org rows run under the housekeeping path
-`knowledge.org_lists` of the governance journal.
+its lists. The restored shard's `vector_codes_org` rows of those orgs then go, whether or
+not they held a set: no set holds them, and a training that reuses a dropped set's
+generation number deletes other generations' rows only where the org's namespaces serve,
+which the restored ones do not until the run ends. A cell move refuses an org whose
+documents live in content shards, so a set never moves. The deletes of sets and org rows
+run under the housekeeping path `knowledge.org_lists` of the governance journal.
 
 ## A content search
 
@@ -2806,9 +2809,9 @@ ClickHouse Cloud backup restores only into a new service, so one org of a shard 
 ClickHouse Cloud is refused: such a shard restores whole.
 
 Either way, once the rows are back and before any namespace serves, the sets of [org
-lists](#org-lists) of this cell's orgs with rows in the backup are dropped, and each org
-trains again. A whole shard's run drops them before any `placement` row changes, while
-each row still names its org.
+lists](#org-lists) of this cell's orgs with rows in the backup are dropped, then those
+orgs' org list rows on the restored shard, and each org trains again. A whole shard's run
+drops them before any `placement` row changes, while each row still names its org.
 
 Each namespace, under its writer leases:
 

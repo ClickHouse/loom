@@ -698,8 +698,8 @@ _PATHS: dict[str, PathRule] = {
     # An org's IVF lists (`server/knowledge/store/org_lists.py`): a generation no writer
     # codes into and no search reads, a re-list's or a move's rows of versions that ended,
     # a namespace's rows and records under a model it no longer serves, every org's sets
-    # after a restore of the cell's ClickHouse, and an org's after a restore of its rows on
-    # a content shard.
+    # after a restore of the cell's ClickHouse, and an org's, with its rows on the restored
+    # shard, after a restore of its rows on a content shard.
     "knowledge.org_lists": PathRule(
         "housekeeping",
         frozenset({"loom.content_org_lists", "content.vector_codes_org"}),
@@ -710,7 +710,8 @@ _PATHS: dict[str, PathRule] = {
             "re-list or a move wrote of versions that ended meanwhile, which the masking pass "
             "deleted already, a moved row's old copy, a namespace's rows and records under a "
             "model it no longer serves once their members left the sums, and every set whose "
-            "sums a restore may have outdated; a set is derived, and the org trains again"
+            "sums a restore may have outdated, with its org's rows on a restored shard; a set "
+            "is derived, and the org trains again"
         ),
     ),
     # A content slice's training deleting every generation of a model's space but the one

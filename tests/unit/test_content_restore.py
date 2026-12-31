@@ -923,9 +923,11 @@ async def test_the_restored_copy_keeps_only_the_namespaces_the_run_restores(
     named: list[set[int]] = []
     sets: list[dict[int, str]] = []
 
-    async def after_shard_restore(orgs: dict[int, str]) -> None:
-        # Before any row of the copy changes, while each names its org.
+    async def after_shard_restore(orgs: dict[int, str], c: str) -> None:
+        # Before any row of the copy changes, while each names its org; their org list
+        # rows go from the copy.
         assert lost_database["deleted"] == [] and lost_database["finished"] == []
+        assert c == "new.shard_5"
         sets.append(orgs)
 
     @contextlib.asynccontextmanager
