@@ -1026,6 +1026,25 @@ imports](#evidence-imports)), and judged by its parent there. The query-spelling
 counts every row of a namespace, so a search reads it only while its scope leaves no row
 of the namespace out (`LabelScope.narrows`); otherwise it counts the rows it may read.
 
+A `memory.search` or `memory.search_trace` that reads the whole namespace is refused 422
+`SCOPE_TOO_LARGE` past `LOOM_SEARCH_SCOPE_CEILING_ROWS` on a count of every vector row of
+the namespace, those a removal hides from the caller included. The refusal is a cost bound
+and stays. Its `vector_rows`, that count, goes only to a caller whose scope leaves no row of
+the namespace itself out (`LabelScope.leaves_out`), decided by the scope alone, before
+anything reads the rows (`scan_ceiling.refuse_search`). A caller who is served fewer rows
+gets the same message and `ceiling` whatever the count holds, and so does a caller whose
+scope cannot be loaded (`BACKEND_UNAVAILABLE`): the refusal stays the 422 no resend changes,
+not a 503. The count is kept in the process and refreshed under no caller's context, so the
+refusal sends no statement of it. It loads the caller's scope, as the search it stops would:
+the load's statements count in the refusal's ledger row and `Server-Timing`, a gate check it
+cannot verify writes that row with status class `server`, and a platform grant that admits
+one of its checks leaves a `namespace.platform_access` row. The load reads label state and
+grants, never the namespace's rows. The rows of the namespace's derived shadow are not in
+the count, so a caller who reads only some of its label sets is still told it. A taken-up
+namespace past the same ceiling is left unread and named with no count, and a write's
+`namespace_over_scan_ceiling` flag names the ceiling alone, whatever the caller reads of the
+namespace.
+
 The change watermark of a `memory.list` answer (`namespace_version`) is the later of the
 namespace's newest version and the newest among the rows of its shadow the request's scope
 reads (`reads.readable_shadow_version`); a `kept_only` list's is the newest among the rows
@@ -1208,12 +1227,16 @@ and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_reco
 a block not yet sent reads the same with and without hidden decisions), a render of
 working-memory blocks (`working_memory._render_rows`), the decision heads and the other
 documents a removal or a restore of documents counts by (`decision_lineage._admitted_heads`,
-`document_state.admitted_head_facts`; **Removal counts** under
-[mined decisions](#mined-decisions)), and the decision rows the cascade's counts and a
-source's live decisions judge their edges by, read over the namespace
-(`decision_lineage._counted_scope`; **Cascade counts** there). A write that passes one of
-them the plain filter of the names it decides on has the figures held back where labels
-may be, as a read does. The namespaces a decision part's bare key is hinted in are found by an org-wide lookup
+`document_state.admitted_head_facts`; **Removal counts** under [mined
+decisions](#mined-decisions)), the decision rows the cascade's counts and a source's live
+decisions judge their edges by, read over the namespace (`decision_lineage._counted_scope`;
+**Cascade counts** there), and the reads that follow the memories search hits name to their
+links in `loom.memory_belief_sources`, under each name the links can be stored in:
+`memory.search`'s evidence support count and source passages
+(`evidence_support._evidence_support_count`, `payload._source_passages`) and `memory.ask`'s
+deep pass (`deep_evidence.fetch_raw_evidence`). A write that passes one of them the plain
+filter of the names it decides on has the figures held back where labels may be, as a read
+does. The namespaces a decision part's bare key is hinted in are found by an org-wide lookup
 (`records.namespaces_holding`) that holds nothing back: its statement counts, and the rows
 and bytes it reads grow with the active decision records at the key that the caller's labels
 admit in namespaces the caller does not read. By the same sort as above, a read under the
@@ -1462,7 +1485,15 @@ its caller does not hold among them, holds the request's store figures back, and
 the plain filter where the org may hold a labelled row. `loom.documents` sorts by namespace
 name, so a granule at the edge of the target's rows can hold rows of a derived shadow
 sorted beside it, which the target's read takes too. The shadow's own read runs uncounted
-([one current version per key](#one-current-version-per-key)).
+([one current version per key](#one-current-version-per-key)). Two more readers judge the
+target's heads by its scope after a counted read, and hold by the same rule before their
+first statement: `speaker_documents.served_heads`, the heads of the added documents an
+`erasure.speaker_preview` reads, lists and leaves out, that a speaker `erasure.request`
+checks and an `erasure.export` serves, where a head the scope leaves out answers as
+missing; and `citations.first_unshared`, whose withheld-copies read and head read come
+before any other hold of a `memory.set` or a correction plan that cites documents for the
+whole namespace: they hold before their first read, since a citation refused for another
+reason answers before any later hold would.
 
 The reads that take a target's documents or their heads by address, counted, and judge
 their labels after the read decide the same way, each by the request's scope of the target
@@ -1546,7 +1577,16 @@ caller reads, since the link names the session and its place in the chain of dig
 before those links are dropped, and the audit row of a chunk it would have held back names
 only the keys it serves. `memory.backlinks` checks the asked key before any other read,
 and when the caller is not served it, answers as for a key nothing names: `found` false,
-and nothing listed or counted.
+and nothing listed or counted. Its `evidence_count` reads a key's memories as the evidence
+support count of `memory.search` reads a hit's (`evidence_support.key_support_count`): of
+each identity of the key, under the namespace and each shadow set the caller reads, the
+memory of its newest version while the label condition admits that version and it is no
+tombstone, with its links under its name and, for a shadow, the target, each link judged
+by its latest row. A row of the key the caller is not served adds nothing, and neither
+does a deleted memory or one whose head a revision under a set the caller does not read
+moved to the shadow, which leaves a tombstone on the namespace's version. The read prunes
+by the names and judges the versions after, so it holds the request's store figures back
+by its scope.
 
 A session digest is served only while its source rows are, as [derived rows](#derived-rows)
 describe: each read that serves one (the export, `memory.digests`, `memory.outline`,
@@ -4924,7 +4964,10 @@ judged by the latest row of its key and turn, the one a merge keeps, or by its t
 where a live row and a tombstone share the whole second of `created_at`: a turn two
 memories of one key link counts for the memory of that row alone, and a link written again
 in a later second than its tombstone counts, merged or not. It reads no turn, so where a
-capture stored a link's turn changes no count. Every other read that serves a session's
+capture stored a link's turn changes no count. The rows and bytes all three read grow with
+those other rows and their links, so each holds the request's store figures back by the
+scope it reads under ([reading labelled rows](#reading-labelled-rows)); hits that name no
+memory send no statement. Every other read that serves a session's
 turns reads the target alone, the session read that tells whether a session holds evidence
 turns among them (`session_lexical.session_source`), so such a turn never shows. Who may
 delete a session counts such a turn only for its writer and an admin of the namespace
@@ -6465,7 +6508,14 @@ and the reviewed confirm's read of the audit log decide what a confirm does, so 
 with the decision settings and sequential consistency. The lists decide nothing and read
 with the default settings, but their reads of the label sets and of what waits for review
 (the `labelled_output` kind, the `namespaces` view's `pending` and the backlog) read with
-sequential consistency, as a read after the caller's own confirm does.
+sequential consistency, as a read after the caller's own confirm does. The selection's
+condition on the label columns prunes nothing by the tables' sort keys, so it reads every
+live row of the target and its shadow, and the rows and bytes it reads grow with rows of
+label sets it neither lists nor counts. A declassification therefore holds the request's
+store figures back before its first statement where the org may hold a labelled row
+(`request_work.withhold_store_parts_in`): its `Server-Timing` carries no `ch` or `pg` part
+and its ledger row no statement figures. In an org with no label set and no removal entry
+it keeps them.
 
 With `reviewed` and a `run` (`''` for the writes made in no run), the call marks the
 target's Declared complete writes of that run reviewed as they are, which rewrites
@@ -6511,8 +6561,13 @@ row for an entry that lapsed in the row's own target: one entry can lapse in one
 where the default label was narrowed, and still hold in another. The audit log is read by
 namespace, from at most 90 days back: one target, a page's targets, or the review targets
 the `namespaces` view lists. The `namespaces` view runs a fixed number of statements
-whatever it lists. Its `pending` counts what each role reviews: a label namespace's runs
-of labelled rows, a target's runs of Declared complete writes. A row's cited items are
+whatever it lists. Each view holds the request's store figures back before its first
+statement where the org may hold a labelled row (`request_work.withhold_store_parts_in`):
+the label sets that name a namespace are read across the org's shadows before those of the
+targets the caller does not read are dropped, and a page or a count of waiting runs reads
+every row of each shadow it names, those of label sets it neither lists nor counts among
+them. The `namespaces` view's `pending` counts what each role reviews: a label namespace's
+runs of labelled rows, a target's runs of Declared complete writes. A row's cited items are
 those its last `memory.set` or `knowledge.upsert` sent and its audit row keeps: a write
 whose label carries per-item items keeps no document, so such a row lists and counts none
 of the documents it cited, only the memory keys. They are read from the page's
@@ -6539,7 +6594,8 @@ revision's ingest. A working namespace lists none. Each read of the waiting runs
 the longest waiting first up to a bound, and the read of the review targets' label sets
 stops at one too, as does the read of the org's label namespaces and shadowed targets,
 where a shadow's person entries take one place however many people they name; past any of
-them the kind answers `capped` and its count is a floor. Each `label_upkeep` pass first
+them the kind answers `capped` and its count is a floor. Those reads hold the request's
+store figures back first, as the `namespaces` view's do. Each `label_upkeep` pass first
 counts the items of every org, whoever reviews them, and the age of the oldest
 (`loom.governance.labelled_awaiting_review`, `..._oldest_s`), in at most half of the
 pass's time, so the recount of the removal summary always has the rest. It leaves out an

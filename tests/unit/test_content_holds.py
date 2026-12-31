@@ -23,7 +23,14 @@ import pytest
 
 from scripts.codegen import content_schema
 from server.code.domain.index.repo_documents import address_prefix
-from server.core import ch_params, content_directory, content_placement, pg, ttl_cache
+from server.core import (
+    ch_params,
+    content_directory,
+    content_placement,
+    org_registry,
+    pg,
+    ttl_cache,
+)
 from server.core.content_directory import Entry, ShardRange, doc_bucket
 from server.core.errors import BackendUnavailableError, HoldsUnreadableError
 from server.knowledge.app import content_erasure, content_holds, content_writer
@@ -597,6 +604,25 @@ async def test_a_hold_let_go_under_unreadable_holds_is_counted_and_not_noted(
     await content_holds.release_holds(result, FOREVER)
     assert (result.unreadable, result.holds, result.failed) == (1, 1, [])
     assert noted == [] and let_go.keys == [("acme", "team", 1)]
+
+
+async def test_an_org_a_move_between_cells_fences_keeps_its_holds_for_the_next_cell(
+    let_go: _LetGo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the release leg lets go of a fenced org's hold: both cells of the move
+    reach the org's shards, and only the cell that serves it after the flip applies the rule
+    and deletes the key."""
+    fenced = True
+    monkeypatch.setattr(org_registry, "fenced", lambda org: fenced and org == "acme")
+    let_go.keys = [("acme", "team", 1), ("zeta", "docs", 1)]
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert (result.holds, result.erased, result.failed) == (1, 1, [])
+    assert let_go.keys == [("acme", "team", 1)]
+    fenced = False
+    again = content_holds.Released()
+    await content_holds.release_holds(again, FOREVER)
+    assert (again.holds, again.erased) == (1, 1) and let_go.keys == []
 
 
 async def test_a_page_of_holds_that_never_finish_leaves_the_later_holds_to_be_let_go(

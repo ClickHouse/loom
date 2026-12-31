@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any, NamedTuple
 
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.ch import CHClient, get_client
 from server.core.escaped_text import escaped_len
 from server.core.hashing import hash_text
@@ -920,7 +920,9 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
     stores and whether probation holds the memory. A memory is read under the name it is
     stored in, under its target's label scope, and its links and turns under that name
     and, for a shadow, its target's (`named_memories.fill_terms`, `link_names`), the turns
-    of every name in one read keyed by name and id."""
+    of every name in one read keyed by name and id. Both reads prune by the names and keys
+    alone and judge the rows after, so before the first the request's store figures are
+    held back by the scope it reads under (`request_work.withhold_store_parts_under`)."""
     ch = get_client()
     namespaces = sorted({memory_name(h, input.namespace)[0] for h in hits})
     # Each name a link is stored in, beside the name of a memory it may join.
@@ -940,6 +942,7 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
     # 20.28 MiB → 2.71 MiB for the evidence read, 161 KiB → 69 KiB for the links. GROUP BY
     # does the collapse; the latest version (created_at) decides the tombstone.
     links_sql = fill_terms(_source_links_sql([*by_key, *by_id], in_scope), labels, params)
+    await request_work.withhold_store_parts_under(input.org, labels)
     links = await ch.query_all(links_sql, params)
     if not links:
         return {}
