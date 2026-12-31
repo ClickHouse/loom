@@ -3629,14 +3629,16 @@ copies live in its namespace under the caller's label scope, its store figures h
 first (`request_work.scope_and_withhold`). A copy that carries a removal entry the caller
 does not hold answers as an address with no copy: the op refuses it with 422
 `VALIDATION_FAILED`, reason `not_a_copy`, as one that holds nothing, lists nothing and
-retires nothing (`sources.copies_named` with `admits`). Of an email thread named by a
+retires nothing (`sources.copies_named` with `scope`). Of an email thread named by a
 part the caller reads, the parts the scope leaves out are neither retired nor named in
 the answer, and a first part it leaves out lends the entry no title and the call no other
 part (`source_retirements.copies_whole` with `scope`, through `documents.label_hidden`);
 the source's next claim retires those parts. The list is shown to every reader of the
 namespace, so a copy that carries a label column, which a reader that does not hold its
 entry is not served, is listed by its address alone, with no title and no upstream id, as
-a mirrored copy is ([document sources](document-sources.md#a-sources-exclusion-list)).
+a mirrored copy is. A claim names no upstream id for such an entry, so an assigned
+source's worker fetches and uploads that document each turn and is answered `unchanged`
+([document sources](document-sources.md#a-sources-exclusion-list)).
 
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and

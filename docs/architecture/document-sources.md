@@ -2364,7 +2364,9 @@ it is never reported `gone`, and a full listing is no evidence that it is `absen
 engine keeps no list: each turn reads the one its claim answered, so a change to the
 list holds from the source's next claim. A worker that does not read `excluded` uploads
 the document and is answered `unchanged`; a claim answered without the field skips
-nothing, and the upload's answer decides.
+nothing, and the upload's answer decides. So does an entry listed by its address alone,
+a labelled copy's, which names no upstream id: the worker fetches and uploads that
+document each turn, and the put answers `unchanged`.
 
 **A list that does not decode.** A row whose `detail` is not the list the encoder
 writes (not JSON, not a list, an entry without exactly the three text fields, a

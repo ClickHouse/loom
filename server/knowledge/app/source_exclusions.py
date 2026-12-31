@@ -26,8 +26,10 @@ stores nothing for a listed document (`refuses`), and `knowledge.source.worker.c
 retires any copy of one before it starts a turn (`retire_held`), which removes a copy
 written through a replica that does not read the list, or by an upload that passed its
 check before the document was listed. The claim answers the turn the upstream ids of the
-list, so the worker reads none of them. A turn of a source the sync worker reads itself
-asks `refuses` before it fetches or writes a document.
+list's entries, so the worker reads none of those documents; an entry kept by its address
+alone names no id, so the worker fetches and uploads that document each turn and the put
+answers `unchanged`. A turn of a source the sync worker reads itself asks `refuses`
+before it fetches or writes a document.
 
 A row that cannot be decoded is never an empty list (`ExclusionsUnreadable`): the turn
 ops start and store nothing for the source, and a call of this op writes the list again.
@@ -35,11 +37,10 @@ ops start and store nothing for the source, and a call of this op writes the lis
 
 from __future__ import annotations
 
-import functools
 import itertools
 from typing import Any
 
-from server.core import label_scope, request_work
+from server.core import request_work
 from server.core.ch import sequential_reads
 from server.core.errors import ValidationError
 from server.core.label_scope import LabelScope
@@ -202,8 +203,7 @@ async def _copies(
     namespace, tag = domain.home(src)
     assigned = domain.is_assigned(src)
     owned: dict[str, Any] = {"prefix": assigned_prefix(src.source_id)} if assigned else {"tag": tag}
-    if scope is not None:
-        owned["admits"] = functools.partial(label_scope.admits, scope=scope)
+    owned["scope"] = scope
     with sequential_reads():  # a replica behind an upload would say not held
         found = await source_store.copies_named(src.org, namespace, uris, **owned)
         if src.access in domain.MIRROR_ACCESS:

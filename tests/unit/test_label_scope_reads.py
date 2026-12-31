@@ -820,10 +820,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "where the item check admits the caller, and of one read collection-wide only where "
         "the label condition keeps its row (`label_hidden`)"
     ),
-    "server.knowledge.store.sources:copies_named": (
-        "a source's live copies at named addresses: a store check's plan keeps or deletes "
-        "them whatever a reader may see, and `knowledge.source.exclude` passes the caller's "
-        "label test (`admits`), so a copy it leaves out answers as no copy"
+    "server.knowledge.store.sources:_named_copy_rows": (
+        "a source's live copies at named addresses: `copies_named` applies the request's label "
+        "test (`label_scope.admits`) to its rows for a namespace source's exclusion, and keeps "
+        "every copy for a retention plan, which acts on each whatever a reader may see"
     ),
     "server.knowledge.store.sources:source_documents": (
         "a source's sync and retirement read every copy the source wrote, which they keep or "

@@ -1086,7 +1086,8 @@ def test_a_part_the_caller_s_labels_hide_is_neither_retired_nor_answered(
     or names in its answer, a part whose copy carries a removal entry the caller does not
     hold, reads the other parts from such a first part, or lists that first part's title:
     the call answers as it does with that part absent. The entry is still at the first
-    part's address, so the list keeps the whole thread out."""
+    part's address, so the list keeps the whole thread out, and the source's next claim
+    retires every part the call left, through the first part's head, live or deleted."""
     src = world.assign()
     _Mail(monkeypatch, HELP)
     _open(world)
@@ -1109,6 +1110,21 @@ def test_a_part_the_caller_s_labels_hide_is_neither_retired_nor_answered(
         }
 
     monkeypatch.setattr(documents_repo, "label_hidden", label_hidden)
+    # A retired copy leaves its head, deleted, with its metadata, as a tombstone does.
+    deleted: dict[str, dict[str, Any]] = {}
+    delete = lane.bulk_delete
+
+    async def tombstoned(input: Any, **kw: Any) -> None:
+        for uri in input.source_uris:
+            if uri in lane.docs:
+                deleted[uri] = {**lane.docs[uri], "superseded_at": world.now}
+        await delete(input, **kw)
+
+    async def head_facts(org: str, namespace: str, keys: Any) -> dict[str, dict[str, Any]]:
+        return {u: lane.docs.get(u) or deleted[u] for u in keys if u in lane.docs or u in deleted}
+
+    monkeypatch.setattr(ops.kh, "handle_knowledge_bulk_delete", tombstoned)
+    monkeypatch.setattr(documents_repo, "head_facts", head_facts)
     named = 2 - hidden  # a part the caller reads
     title = lane.docs[uris[named]]["title"]
     answer = exclusions._exclude(add=[uris[named]])
@@ -1122,6 +1138,11 @@ def test_a_part_the_caller_s_labels_hide_is_neither_retired_nor_answered(
         assert entry == (uris[0], "conv-2", title)
     assert uris[hidden] in lane.docs
     assert lane.copies(src.source_id) == sorted(uri for uri in uris if uri not in answer.retired)
+    # The next claim retires the parts the call left live.
+    ops._done(claim)
+    world.now += timedelta(days=1)
+    ops._claim()
+    assert lane.copies(src.source_id) == []
 
 
 @pytest.mark.parametrize(

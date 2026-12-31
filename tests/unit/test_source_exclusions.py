@@ -59,8 +59,8 @@ _READ, _WRITE = exclusion_store.read, exclusion_store.write
 @pytest.fixture
 def copies(world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPatch) -> None:
     """The one read of the op that the turn ops' fakes lack: the live copies at named
-    addresses that are one source's own and that a label condition passed keeps, each
-    with its title, the upstream's id and whether it carries a label column."""
+    addresses that are one source's own and that the label scope passed keeps, each with
+    its title, the upstream's id and whether it carries a label column."""
 
     async def copies_named(
         org: str,
@@ -69,7 +69,7 @@ def copies(world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyP
         *,
         tag: str = "",
         prefix: str = "",
-        admits: Any = None,
+        scope: LabelScope | None,
     ) -> dict[str, source_store.NamedCopy]:
         found = {}
         for uri in uris:
@@ -78,7 +78,7 @@ def copies(world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyP
                 continue
             if not uri.startswith(prefix) or (tag and tag not in row["tags"]):
                 continue
-            if admits is not None and not admits({**row, "namespace": namespace}):
+            if scope is not None and not label_scope.admits({**row, "namespace": namespace}, scope):
                 continue
             found[uri] = source_store.NamedCopy(
                 row["title"],
@@ -429,7 +429,8 @@ def test_a_copy_a_reader_may_not_be_served_is_listed_by_its_address_alone(
     the namespace who does not hold it is not served, stores the copy's title or upstream
     id in the list every reader of the namespace reads, or when list or inspect shows them
     to a viewer: the entry keeps the address alone, as a mirrored copy's does, and the
-    copy is still retired."""
+    copy is still retired. Also when a claim names that entry's upstream id to the worker,
+    or an upload of its document stores anything: the list keeps it out by address."""
     src = world.assign()
     plain = library.seed(src.source_id, "page-1", title="Tide tables")
     marked = library.seed(src.source_id, "page/2", title="Payroll review", reach_removed=[LAPSED])
@@ -459,6 +460,12 @@ def test_a_copy_a_reader_may_not_be_served_is_listed_by_its_address_alone(
     shown = json.dumps(asyncio.run(inspected()).model_dump(mode="json"))
     assert "Payroll review" not in shown and "page/2" not in shown
     assert "Tide tables" in shown
+    turn = ops._claim()
+    assert turn.status == "claimed" and turn.source.excluded == ["page-1"]
+    writes = library.writes
+    answer = ops._put(turn.claim, ops._upload("page/2"))
+    assert (answer.status, answer.source_uri) == ("unchanged", marked)
+    assert library.writes == writes and library.copies(src.source_id) == []
 
 
 def test_removing_the_entry_requests_a_full_turn(
@@ -1309,7 +1316,7 @@ def test_the_named_copies_are_read_at_their_addresses() -> None:
     """Fails when the read of the copies an exclusion names leaves `(org, namespace)`,
     the sync's actor, the live rows or the source's own range or tag, reads a document's
     text, reads with no `LIMIT`, does not read the label columns that say whether a copy
-    is labelled, or keeps a copy the label condition passed rejects."""
+    is labelled, or keeps a copy the caller's label scope leaves out."""
     prefix = assigned_prefix("00000000-0000-0000-0000-000000000001")
     held = prefix + "a" * 64
     ch = RecordingCH().on(
@@ -1325,7 +1332,9 @@ def test_the_named_copies_are_read_at_their_addresses() -> None:
         ],
     )
     found = asyncio.run(
-        source_store.copies_named(ORG, HOME, [held, prefix + "b" * 64, held], prefix=prefix, ch=ch)
+        source_store.copies_named(
+            ORG, HOME, [held, prefix + "b" * 64, held], prefix=prefix, scope=None, ch=ch
+        )
     )
     assert found == {held: source_store.NamedCopy("Tide tables", "page-1", labelled=False)}
     (statement,) = ch.statements()
@@ -1350,10 +1359,13 @@ def test_the_named_copies_are_read_at_their_addresses() -> None:
         "actor": domain.SYNC_WORKER_ACTOR,
         "limit": 2,
     }
-    assert asyncio.run(source_store.copies_named(ORG, HOME, [], tag="source:decks", ch=ch)) == {}
+    assert (
+        asyncio.run(source_store.copies_named(ORG, HOME, [], tag="source:decks", scope=None, ch=ch))
+        == {}
+    )
     assert len(ch.statements()) == 1
-    # A copy that carries a removal entry: labelled, and left out by a condition that
-    # rejects it, which judges the row in the namespace read.
+    # A copy that carries a removal entry: labelled, kept by a scope that holds the entry
+    # and left out by one that does not, judged as a row of the namespace read.
     marked = RecordingCH().on(
         "FROM loom.documents",
         [
@@ -1366,22 +1378,17 @@ def test_the_named_copies_are_read_at_their_addresses() -> None:
             }
         ],
     )
-    judged: list[Any] = []
 
-    def rejects(row: Any) -> bool:
-        judged.append(row)
-        return False
+    def named(scope: LabelScope) -> dict[str, source_store.NamedCopy]:
+        return asyncio.run(
+            source_store.copies_named(ORG, HOME, [held], prefix=prefix, scope=scope, ch=marked)
+        )
 
-    assert asyncio.run(source_store.copies_named(ORG, HOME, [held], prefix=prefix, ch=marked)) == {
+    assert named(LabelScope(targets=(HOME,))) == {
         held: source_store.NamedCopy("Tide tables", "page-1", labelled=True)
     }
-    assert (
-        asyncio.run(
-            source_store.copies_named(ORG, HOME, [held], prefix=prefix, admits=rejects, ch=marked)
-        )
-        == {}
-    )
-    assert [(row["namespace"], row["reach_removed"]) for row in judged] == [(HOME, [LAPSED])]
+    assert named(LabelScope(targets=(HOME,), unheld={HOME: (LAPSED,)})) == {}
+    assert named(LabelScope(targets=("other",), unheld={"other": (LAPSED,)})) == {}
 
 
 def test_the_decoder_refuses_what_the_encoder_does_not_write() -> None:

@@ -1344,7 +1344,7 @@ async def copies_whole(
     it is not answered, and no parts are read from it. Each read is sent for the addresses
     named or counted, whatever they hold, so what is read follows only what the scope
     keeps."""
-    hidden = await _label_hidden(src, item, uris, scope)
+    hidden = await _label_hidden(item.org, item.home, uris, scope)
     held = set(await copies_at(item, list(uris))) - hidden
     parts: list[str] = []
     for uri, head in (await document_state.head_facts(src.org, item.home, uris)).items():
@@ -1355,20 +1355,20 @@ async def copies_whole(
                 for n in range(1, email_thread.parts_of(head.metadata))
             )
     for chunk in ch_params.chunks(parts):
-        hidden = await _label_hidden(src, item, chunk, scope)
-        held.update(set(await copies_at(item, chunk)) - hidden)
+        parts_hidden = await _label_hidden(item.org, item.home, chunk, scope)
+        held.update(set(await copies_at(item, chunk)) - parts_hidden)
     return sorted(held)
 
 
 async def _label_hidden(
-    src: KnowledgeSource, item: queue.Retirement, uris: Sequence[str], scope: LabelScope | None
+    org: str, home: str, uris: Sequence[str], scope: LabelScope | None
 ) -> set[str]:
-    """Those of `uris` at `item.home` whose newest row `scope` leaves out; none without a
+    """Those of `uris` at `home` whose newest row `scope` leaves out; none without a
     scope."""
     if scope is None:
         return set()
     with sequential_reads():  # a replica behind an upload would judge an older row
-        return await documents.label_hidden(src.org, item.home, list(uris), scope=scope)
+        return await documents.label_hidden(org, home, list(uris), scope=scope)
 
 
 def _aged(item: queue.Retirement) -> bool:

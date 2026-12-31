@@ -3211,7 +3211,7 @@ class NamedCopy(NamedTuple):
 
     title: str
     document_id: str
-    labelled: bool = False
+    labelled: bool
 
 
 async def copies_named(
@@ -3221,18 +3221,36 @@ async def copies_named(
     *,
     tag: str = "",
     prefix: str = "",
-    admits: Callable[[Mapping[str, Any]], bool] | None = None,
+    scope: label_scope.LabelScope | None,
     ch: _CHClient | None = None,
 ) -> dict[str, NamedCopy]:
     """{address: copy} of the live documents the sync wrote at `uris` that are one
-    source's own: under `tag` for a source whose documents carry its tag (`domain.home`),
-    inside the key range `prefix` for an assigned source (`assigned_prefix`). With
-    `admits`, a request's label condition of one stored row (`label_scope.admits`), a copy
-    it rejects is left out, as an address with no copy. Points of the documents' sorting
-    key inside `(org, namespace)`; no document's text is read."""
+    source's own (`_named_copy_rows`). A copy the request's label scope `scope` leaves out
+    (`label_scope.admits`) is left out, as an address with no copy; None keeps every copy,
+    for a caller that acts on each whatever a reader may see."""
+    rows = await _named_copy_rows(org, namespace, uris, tag=tag, prefix=prefix, ch=ch)
+    return {
+        str(r["source_uri"]): NamedCopy(
+            str(r.get("title") or ""),
+            str(r.get("document_id") or ""),
+            labelled=bool(r.get("label_set_id") or r.get("reach_removed")),
+        )
+        for r in rows
+        if scope is None or label_scope.admits({**r, "namespace": namespace}, scope)
+    }
+
+
+async def _named_copy_rows(
+    org: str, namespace: str, uris: list[str], *, tag: str, prefix: str, ch: _CHClient | None
+) -> list[dict[str, Any]]:
+    """The rows of the live documents the sync wrote at `uris` that are one source's own:
+    under `tag` for a source whose documents carry its tag (`domain.home`), inside the key
+    range `prefix` for an assigned source (`assigned_prefix`), each with its title, the
+    host's document id ('' for none) and its label columns. Points of the documents'
+    sorting key inside `(org, namespace)`; no document's text is read."""
     if not uris:
-        return {}
-    rows = await (ch or _default_client()).query_all(
+        return []
+    return await (ch or _default_client()).query_all(
         "SELECT source_uri, title, "
         "JSONExtractString(metadata, 'source_document_id') AS document_id, "
         "label_set_id, reach_removed "
@@ -3252,15 +3270,6 @@ async def copies_named(
             "limit": len(set(uris)),
         },
     )
-    return {
-        str(r["source_uri"]): NamedCopy(
-            str(r.get("title") or ""),
-            str(r.get("document_id") or ""),
-            labelled=bool(r.get("label_set_id") or r.get("reach_removed")),
-        )
-        for r in rows
-        if admits is None or admits({**r, "namespace": namespace})
-    }
 
 
 # A reference definition whose destination is a picture's bytes, as a native

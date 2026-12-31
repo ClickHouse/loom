@@ -30798,7 +30798,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `not_a_copy`, as an address that holds nothing, and of an email thread the parts the
       scope leaves out are neither retired nor named in `retired`, nor read for the other
       parts or the title when the first part is one. N lists a copy that carries a label
-      column by its address alone, with no title and no upstream id. N-1 reads every copy:
+      column by its address alone, with no title and no upstream id, so a claim on either
+      build names no upstream id for it and the worker fetches and uploads that document
+      each turn, answered `unchanged`. N-1 reads every copy:
       it lists and retires such a copy with its title and upstream id, and retires and
       names every part of such a thread. So while both serve, the same call can be refused
       on N and answered on N-1, and the entry it writes, and what `knowledge.source.inspect`
