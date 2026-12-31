@@ -32,11 +32,18 @@ A directory row's `shard` is a list of entries, each a range of writer buckets a
 that holds them. A new namespace has one entry covering its one bucket. A document's bucket
 comes from the first 8 bytes of its 16-byte `doc_key`, read big-endian (`doc_bucket`):
 buckets are equal ranges of that number, so doubling the count splits each range in two.
-`check_ranges` refuses entries that do not cover the buckets once, in order, or a count past
-16 on one shard or 64 spread over shards; `set_state` checks a move's target with it. A
-change of count (`set_writer_buckets`, made while the namespace's [writers are
-stopped](content-writers.md#a-change-of-bucket-count)) rescales each entry over the same
-keys, so no document changes shard, and inserts the new buckets' lease rows released.
+`check_ranges` refuses entries that do not cover the buckets once, in order, with one
+contiguous entry a shard, and a count a namespace's shards cannot take: 1 to 16 on one
+shard; spread over shards, a multiple of their count with at most 64 on any one and no cap
+on the total ([a namespace larger than a
+shard](content-shards.md#a-namespace-larger-than-a-shard)); `set_state` checks a move's
+target with it. A change of count (`set_writer_buckets`, made while the namespace's [writers
+are stopped](content-writers.md#a-change-of-bucket-count), and refused while a move of the
+namespace is unfinished) rescales each entry over the same keys, so no document changes
+shard, and inserts the new buckets' lease rows released. `loom content buckets --namespace
+<org>/<namespace> --count <n>` runs it (`content_writer.change_buckets`); its dry run prints
+the shard entries the new count gives, or the refusal the run would give before it stops a
+writer (`bucket_plan`).
 
 A row's `state` is `active`, `moving` (its `target` holds the move's entries, in `shard`'s
 form), `restoring` or `dropping`; `target` is empty in every state but `moving`. A move's
@@ -156,8 +163,10 @@ dedicated ones, when none of the active ones step 2 draws from is under its targ
 placement then takes one past it, and the set needs another shard. And both name each active
 shard step 2 leaves out because its totals trail the newest in its set by more than an hour,
 with the hour of its totals: a shard that is down or whose metering stopped takes no new
-namespace until the worker records it again. Both read what the worker last metered, so they
-lag a namespace's growth by at most an hour and a pass.
+namespace until the worker records it again. A namespace that holds more chunks on one shard
+than a shard holds is named by both, to
+[spread over shards](content-shards.md#a-namespace-larger-than-a-shard). Both read what the
+worker last metered, so they lag a namespace's growth by at most an hour and a pass.
 
 ## The shards' `placement` rows
 

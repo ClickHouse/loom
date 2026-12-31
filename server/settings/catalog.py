@@ -4046,8 +4046,10 @@ class KnowledgeSettings(BaseModel):
     # Chunks a content shard holds: an org whose chunks pass a tenth of them while it has
     # chunks on pooled shards is reported for dedicated shards by `loom content status`,
     # and by `loom doctor` while it has none
-    # (docs/architecture/content-directory.md#dedicated-shards). The default is an
-    # estimate, not yet measured on a shard.
+    # (docs/architecture/content-directory.md#dedicated-shards), and a namespace that holds
+    # more of them on one shard is reported by both to spread over shards
+    # (docs/architecture/content-shards.md#a-namespace-larger-than-a-shard). The default is
+    # an estimate, not yet measured on a shard.
     content_shard_chunks: Annotated[int, LIVE] = Field(default=1_000_000_000, ge=10)
     # Content namespaces of the cell that change embedding model at once
     # (docs/architecture/content-shards.md#a-change-of-model): each holds both models'
@@ -4192,6 +4194,11 @@ class KnowledgeSettings(BaseModel):
     # copy holds the hash of each target row of its range in memory, about 16 bytes a row.
     # Read at each range; the default is an estimate.
     content_move_postings_rows: Annotated[int, LIVE] = Field(default=20_000_000, ge=1)
+    # The `term_df` rows, one a (term, level), a split reads at once from its target at the
+    # flip and inserts negated on its source, so the source's counts leave out the buckets
+    # it moved (docs/architecture/content-shards.md#a-namespace-larger-than-a-shard). Read
+    # at each page; the default is an estimate.
+    content_move_term_df_rows: Annotated[int, LIVE] = Field(default=100_000, ge=1)
     # The deadline of each statement of a content namespace's move: a range's copy or check,
     # the read of where a postings range ends, a whole table's copy. Read at each statement;
     # the default is an estimate.
