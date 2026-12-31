@@ -1141,15 +1141,17 @@ search hit's annotation, of the hits a session start lists and of `memory.ask`'s
 grounding (`code_links.live_links`, through `code_link_reads._hit_links`) decides the same
 way, by the scope of the hits' targets and the org, before it reads. The link table carries
 no label column, and the read finds the links at the hits' keys through the key's index in
-every namespace and repository, a derived shadow's among them, before the hits' identities
-narrow them: the rows and bytes it reads grow with links of memories the caller is not
-served. The links it keeps that the answer leaves out, those into repositories the caller
-may not read and those of another memory id at the same identity, decide whether
+every namespace and repository before the hits' identities narrow them: the rows and bytes
+it reads grow with the links at those keys of other namespaces' memories, a derived shadow's
+among them. The links it keeps that the answer leaves out, those into repositories the
+caller may not read and those of another memory id at the same identity, decide whether
 `served_heads` runs after it. Reading links only into repositories the caller may read would
-leave the first cause as it is, so the read keeps every repository and holds instead. In an
-org that holds no labelled row nothing is held back, and whether `served_heads` runs still
-tells a served memory's link into a repository the caller may not read from none. The
-namespaces a decision part's bare key is hinted in are found by an org-wide lookup
+leave the shadow's links at the key in the read, so the read keeps every repository and
+holds instead. In an org that holds no labelled row the request holds nothing back: there
+the rows and bytes the read takes still grow with the links at the hits' keys of namespaces
+the caller does not read, and whether `served_heads` runs still tells a served memory's link
+into a repository the caller may not read, or another memory id's link at its identity, from
+none. The namespaces a decision part's bare key is hinted in are found by an org-wide lookup
 (`records.namespaces_holding`) that holds nothing back: its statement counts, and the rows
 and bytes it reads grow with the active decision records at the key that the caller's labels
 admit in namespaces the caller does not read. By the same sort as above, a read under the

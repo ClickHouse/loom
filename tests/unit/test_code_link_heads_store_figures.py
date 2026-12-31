@@ -31,7 +31,7 @@ from __future__ import annotations
 import dataclasses
 import tempfile
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -75,16 +75,28 @@ Read = Callable[[], Awaitable[Any]]
 
 
 @pytest.fixture
-def scope_of(monkeypatch: pytest.MonkeyPatch) -> Callable[[LabelScope], None]:
-    """Install a loader whose scope of NS is the one given, on the targets asked."""
+def scope_of(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[LabelScope], None]]:
+    """Install a loader whose scope of NS is the one given, on the targets asked. Every
+    read here is of rows of NS or its shadow, so once installed each scope a test loads
+    must be of ORG and NS alone: a read that decides its hold by another namespace list
+    (the stored shadow's name, a repository, nothing) fails the test, whichever scope it
+    is given."""
+    asked: list[tuple[str, tuple[str, ...] | None]] = []
+    installed = False
 
     def install(found: LabelScope) -> None:
+        nonlocal installed
+        installed = True
+
         async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+            asked.append((org, targets))
             return dataclasses.replace(found, targets=targets)
 
         monkeypatch.setattr(label_scope, "_loader", load)
 
-    return install
+    yield install
+    if installed:
+        assert asked and set(asked) == {(ORG, (NS,))}, asked
 
 
 @pytest.fixture
@@ -465,8 +477,9 @@ def _search_hits() -> Read:
 def _startup_listing() -> Read:
     """A session start's listed rows, as `context.pack` hands them to the annotation: no
     namespace of their own, the request's."""
-    hit = SimpleNamespace(row=SimpleNamespace(value="retry"), memory_key="k")
-    hit._row_identity = ("a", "-", "-")
+    hit = SimpleNamespace(
+        row=SimpleNamespace(value="retry"), memory_key="k", _row_identity=("a", "-", "-")
+    )
 
     async def read() -> list[dict[str, Any]]:
         await code_link_reads.annotate_hits(_REQUEST, [hit])
@@ -545,7 +558,7 @@ async def test_in_an_org_that_holds_no_labelled_row_the_hit_annotation_keeps_its
     scope_of: Callable[[LabelScope], None],
     org_labels: Callable[[bool], list[str]],
 ) -> None:
-    """No row there is hidden from any reader, so the link read and the reads after it
+    """The request holds nothing back there, so the link read and the reads after it
     count."""
     scope_of(PLAIN)
     asked = org_labels(False)

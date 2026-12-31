@@ -30307,12 +30307,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       column, or under the plain filter in an org that may hold a labelled row:
       `memory.search`, `context.pack` and `memory.ask` among them, whether or not a hit
       holds a code link. Its `Server-Timing` carries no `ch` or `pg` part and its ledger row
-      no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1
+      no `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`,
+      `out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. A
+      held row keeps the share columns (`out_ch_share_wait_ms`, `out_ch_share_peak`), and
+      these requests write neither: none of their statements runs in the pool's share
+      (`ch.bulk_share()`). In an org that holds no labelled row N holds nothing back. N-1
       counts them, so while both builds serve, the figures N-1 reports for such a request,
       and whether it reports any, still follow a shadow memory's link at a hit's key, a link
       of a hit's memory into a repository the caller may not read and the link of another
-      memory at a hit's identity. Both builds answer the same body and write the same rows.
-      A rollback needs no step.
+      memory id at a hit's identity. Both builds answer the same body and write the same
+      rows. A rollback needs no step.
       `tests/unit/test_code_link_heads_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 

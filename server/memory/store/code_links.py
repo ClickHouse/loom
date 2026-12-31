@@ -1265,12 +1265,14 @@ async def live_links(
     """Live links of the memories at these (namespace, agent, user_id, session_id,
     memory_key), read through the memory_key index, a slice of the list at a time. The
     table carries no label column, and the index finds every link at the keys, in every
-    namespace and repository, a derived shadow's among them, before the identities narrow
-    them: the rows and bytes the read takes grow with the links of memories the caller is
-    not served, and the reads after it run on links the answer leaves out (into a
-    repository the caller may not read, or of another memory at the identity). So the
-    request holds its store figures back by the scope of the identities' targets and the
-    org first (`_held_scope`), whatever the read finds."""
+    namespace and repository, before the identities narrow them: the rows and bytes the
+    read takes grow with the links at those keys of other namespaces' memories, a derived
+    shadow's among them, and it returns links the answer leaves out (into a repository the
+    caller may not read, or of another memory id at the identity), on which the reads after
+    it run. So the request holds its store figures back by the scope of the identities'
+    targets and the org first (`_held_scope`), whatever the read finds. In an org that
+    holds no labelled row that holds nothing back, and those figures still follow those
+    links."""
     if not idents:
         return []
     await _held_scope(org, [i[0] for i in idents])
