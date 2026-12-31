@@ -414,7 +414,8 @@ Under any other audience a read also leaves out:
   card, its contract, its mailboxes and a chat source's channels) answer to a
   namespace's administrators or to a platform admin alone, and the email addresses of a
   meeting's or a chat's participants: each answers as to a reader who is no
-  administrator
+  administrator, and a refusal of the update names a chat source's channels and a mail
+  source's mailboxes only by the ids and the addresses the call sent
   ([access follows the source](document-sources.md#access-follows-the-source),
   [reads](discussion-contract.md#reads)).
 
