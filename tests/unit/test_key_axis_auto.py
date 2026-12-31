@@ -207,12 +207,12 @@ async def test_concurrent_cold_misses_wait_on_one_probe() -> None:
 @pytest.mark.asyncio
 async def test_the_probe_runs_outside_the_searchs_context() -> None:
     """Every search of the namespace reads the probe's answer: it carries its own tag, the
-    org's quota key and no search's deadline. It reads rows the search's caller may not be
-    served, so its statement counts in no figure of the search that waits on it: the bound
-    bag the ledger row and the `ch` part of `Server-Timing` sum stays at zero, while the
-    same summary noted by the search itself counts."""
+    org's quota key and tenant key, and no search's deadline. It reads rows the search's
+    caller may not be served, so its statement counts in no figure of the search that waits
+    on it: the bound bag the ledger row and the `ch` part of `Server-Timing` sum stays at
+    zero, while the same summary noted by the search itself counts."""
     from server.core import ch as ch_mod
-    from server.core import ch_request_cost
+    from server.core import ch_request_cost, tenant_pool
     from server.core.request_work import RequestWork, bind, http_owner
     from server.transport.http import server_timing_header
 
@@ -227,6 +227,7 @@ async def test_the_probe_runs_outside_the_searchs_context() -> None:
         ) -> list[dict[str, Any]]:
             seen.update(
                 quota=ch_mod.quota_key_var.get(),
+                tenant=tenant_pool.current_key(),
                 tag=ch_mod.current_query_tag(),
                 timeout=ch_mod.statement_timeout_var.get(),
             )
@@ -243,7 +244,12 @@ async def test_the_probe_runs_outside_the_searchs_context() -> None:
         ch_request_cost.note_result_summary(summary)
         assert bag.ch_statements == 1 and "ch;" in server_timing_header(40, narrowed=False)
     assert ch_mod.current_query_tag() == "memory.search req-1"
-    assert seen == {"quota": "clickhouse:", "tag": "memory.key_axis_probe", "timeout": 0.0}
+    assert seen == {
+        "quota": "clickhouse:",
+        "tenant": "clickhouse",
+        "tag": "memory.key_axis_probe",
+        "timeout": 0.0,
+    }
 
 
 @pytest.mark.asyncio

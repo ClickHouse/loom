@@ -113,6 +113,7 @@ def _ch(
     *,
     rows_per_table: int = 2,
     old: str = json.dumps(_fields("old")),
+    old_stamp: int = 11,
     new: str = json.dumps(_fields("new")),
     old_sha: str = _sha("old"),
     new_sha: str = _sha("new"),
@@ -121,13 +122,13 @@ def _ch(
     schema: str = "decision",
 ) -> RecordingCH:
     """The key's two versions, stored under the name `stored`, and the two records of the
-    `schema` kind written with them, and the records `beside`; every count twin finds
-    `rows_per_table` rows."""
+    `schema` kind written with them, the first stamped at `old_stamp`, and the records
+    `beside`; every count twin finds `rows_per_table` rows."""
     ch = RecordingCH()
     ch.on(
         "argMin(record_json, version)",
         [
-            {"rid": _OLD, "schema": schema, "first_version": 11, "fields": old},
+            {"rid": _OLD, "schema": schema, "first_version": old_stamp, "fields": old},
             *beside,
             {"rid": _NEW, "schema": schema, "first_version": 21, "fields": new},
         ],
@@ -1132,6 +1133,31 @@ async def test_a_person_erasure_keeps_a_record_stamped_in_a_scrubbed_versions_sp
     deletes a record no version of its text ties to the redacted one."""
     beside = {"rid": _BESIDE, "schema": "decision", "first_version": 12}
     _ch(monkeypatch, old=_SCRUBBED, beside=[{**beside, "fields": json.dumps(_fields("other"))}])
+    assert (
+        await curation._purge_kind_records(
+            "acme", _target(), [10], _live(), stated_only=stated_only
+        )
+        == purged
+    )
+
+
+@pytest.mark.parametrize(
+    ("stamp", "stated_only", "purged"),
+    [(15, True, 0), (15, False, 1), (25, True, 0), (25, False, 0)],
+)
+async def test_a_record_an_erasure_scrubbed_goes_with_the_version_live_at_its_rewrite(
+    monkeypatch: pytest.MonkeyPatch, stamp: int, stated_only: bool, purged: int
+) -> None:
+    """A person erasure writes the record of version 10 it scrubs again at a stamp above
+    every version then written (`records.restamp_records`), and deletes its earlier
+    rows, so the record's stamp is the erasure's: 15 when it ran while version 10 was the
+    head, 25 when version 20 was. The record states no text, so it is paired by that
+    stamp. `memory.redact` of version 10 purges it when the erasure ran in version 10's
+    span, and keeps it when version 20 was written first: its stamp then pairs it with
+    version 20, which the call does not redact. The erasure's own redaction purges it at
+    neither stamp. Fails when a scrubbed record is paired by the text it no longer states,
+    or purged with a version written before its stamp's."""
+    _ch(monkeypatch, old=_SCRUBBED, old_stamp=stamp)
     assert (
         await curation._purge_kind_records(
             "acme", _target(), [10], _live(), stated_only=stated_only

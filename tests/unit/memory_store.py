@@ -25,7 +25,7 @@ import pytest
 
 from server.core import label_scope
 from server.core.datetimes import to_naive_utc
-from server.core.naming import is_shadow, named, shadow_of, target_of
+from server.core.naming import is_shadow, key_names, named, shadow_of, target_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as mr
 from server.memory.domain.temporal_sql import SERVED_STATUSES
@@ -497,6 +497,28 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
         monkeypatch.setattr(bl, name, value)
     monkeypatch.setattr(bl, "_pending_hits", {})
     return recorded
+
+
+def read_both_names(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> None:
+    """Route the key read (`get_by_key`, memory.move's source read among its callers) over
+    the target and the shadow rows the request's label scope admits, the live row first and
+    then the newest version, as the server reads both names. `get_by_key_for_write` stays
+    on the one name it is given."""
+    read = store.get_by_key
+
+    async def get_by_key(identity: mr.Identity, memory_key: str, **kw: Any) -> Any:
+        held = await label_scope.scope(identity.org, [target_of(identity.namespace)])
+        found = [
+            row
+            for name in key_names(identity.namespace)
+            if (
+                row := await read(identity.model_copy(update={"namespace": name}), memory_key, **kw)
+            )
+            and label_scope.admits(row, held)
+        ]
+        return max(found, key=lambda r: (r.tombstoned_at is None, r.version), default=None)
+
+    monkeypatch.setattr(mr, "get_by_key", get_by_key)
 
 
 def heads_from(

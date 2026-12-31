@@ -1110,7 +1110,12 @@ revision that drops that frontmatter line ends the link, and a next write that l
 out `replaces` and drops the line names nothing live and publishes unreviewed. The dry
 run's three lists are the marks' parts the publish would clear (`clears`), the marks it
 would leave open (`keeps_open`) and the commits it would anchor at (`anchor_commits`).
-The same insert writes `outdated` on the stale open drafts it read. `knowledge.bulk_add`
+The same insert writes `outdated` on the stale open drafts it read. Over a document its
+writer is not served, the draft is decided as at an address that holds nothing: only the
+author's own drafts there are judged, and the dry run plans over no parse record and no
+open mark. A live such document is removed after the draft is decided and before it is
+written, as a write that stores its row removes it, and only under a draft the write
+answers stored ([labels](labels.md)). `knowledge.bulk_add`
 decides its entries the same way through one `drafts.DraftBatch`: one read of every held
 document's drafts, the limits counted across the batch (an entry past them reads nothing
 more), a dry run only for an entry that stores a draft, and one insert of every version
@@ -2401,17 +2406,19 @@ never the code marks. A source the reader cannot read, or one gone, is served by
 state alone, with no address, title or revision, and its note is worded from the served
 view (`mark_notes.source_clause`). `use_guidance.document_guidance(built_from=...)` sets
 `freshness.source`, the worse of it and a sync state. `knowledge.inspect` serves
-`derived_from` and `derived_into`, the readable live pages naming the document: one
-reverse read takes the first 101 edges of each document, and a document left short of
-101 pages with edges left (a deleted page keeps its edges live) reads twice as many
-again, while a read takes at most 10,000 edges. The pages it reads are rows the reverse
-read found, so their checks and withheld-copies reads count in no part of the request
-(`item_links_read.uncounted`), and a check keeps what it notes only for a namespace with
-a page kept (`link_targets.readable_rows`, as [links](links.md#resolution-and-visibility)
-describes): a page the reader may not read changes none of those checks' figures, no
-audit row and no recorded check of the request. The reverse read and its re-read
-(`document_links.naming`) are counted work over the edges of every page, one the reader
-may not read too, and whether a document reads again follows how many edges it has.
+`derived_from` and `derived_into`, the readable live pages naming the document. A read
+takes the first 101 keys of each document from the reverse table, as many documents a
+read as fit in 10,000 keys, then the live edges at those keys. A document left short of
+101 readable live pages with keys left (a deleted page keeps its edges live) reads on from
+the last key it took, twice as many keys each time up to 10,000 a read, until it holds 101
+or its keys end, so no bound cuts what it lists or `derived_into_more`; a key whose edge
+is gone moves the next read past it. The reverse reads read the keys of pages the reader
+may not read, which take places in those reads and so decide whether a document reads on
+and which pages are checked and titled. So every statement of `derived_into`, the reverse
+reads, the pages' checks and withheld-copies reads and their titles, counts in no part of
+the request (`item_links_read.uncounted`), and a page the reader may not read changes no
+figure of the request. A check keeps what it notes only for a namespace with a page kept
+(`link_targets.readable_rows`, as [links](links.md#resolution-and-visibility) describes).
 
 **Confirm.** `link_confirm.confirm_sources` checks that the caller reads every
 `seen_source` before any part is looked up (a grant it could not read answers 503, not
@@ -2477,6 +2484,29 @@ effects. While a live edge names a document no mark opens on it: `anchoring` pla
 leg writes no raise (`anchor_subject.write_edits`) and a source observation skips it.
 The links leg ends an edge whose declaring document is no longer live or whose target is
 gone (`EndReplaces`), and closes the marks a crash left open on a target.
+
+A write's own planning and effects (`anchoring`, `plan_links`, `write_effects` with
+`judged`) count an edge, inside a request, only when the caller's label scope over its
+declaring document's own namespace admits that document (`link_targets.replacing`). It
+reads the namespaces of the documents that declare the edges, builds the caller's scope
+over each of their targets in one `judged_apart` block (`namespace_labels.each_scope_apart`),
+and reads the edges (S2) with the declaring documents judged under those scopes in the
+same statement, so an edge left out takes no place of the limit. A write whose only
+replacer its writer cannot read opens and answers the marks, raises the source part and
+writes the observations it would with no replacer. A replacer its writer reads counts in
+another namespace's shadow too, so its own write closes its target's marks there. The
+reads count in none of the request's work (`ch.uncounted_in_request`), and what the scope
+builds note stays in the block, a read of a mirror their item checks make included: the
+statement count and store parts of `Server-Timing`, the ledger row, the shadows noted as
+served and the platform grants kept for the call carry none of them. A scope that could
+not be built leaves its namespace's declaring documents out and marks the answer the
+server's, as it fails closed; that mark, and the time a cold build spends, can depend on
+a declaring document the writer cannot read, whose namespace only it brought in. The legs
+that write for no one, the follow leg (`anchor_subject.write_edits`) and the links leg
+(`link_pass`), and any read with no caller (a worker's parse, auth off), count every live
+edge, whatever its declaring document's label; inside a request, as the follow leg of a
+repository refresh runs, their read counts in none of its work. A write that closed no
+mark because its writer cannot read the replacer leaves the close to the links leg.
 
 **Upgrade.** The edges come with `PARSE_VERSION` 5. The reconcile leg re-parses the
 documents parsed before, and its `plan_links` call with frontmatter-only items creates
@@ -2636,8 +2666,10 @@ read records before its position as current. A page of the reconcile reads the g
 for which records are behind and the version its waves write; the decisions item waits
 while the gate reads closed. The item pages those records with
 `document_parses.decisions_behind_page`, which names `org` and `parse_version` in an
-explicit `PREWHERE`, since ClickHouse moves no condition of a `FINAL` read there; a key it
-returns from an older version is read again by `needs`.
+explicit `PREWHERE`. Under `FINAL` the planner moves only sort-key conditions there, and
+only where `optimize_move_to_prewhere_if_final` is on, which is not the default on every
+supported release; `parse_version` is not in the sort key. Since `parse_version` is checked
+ahead of `FINAL`, a key the page returns from an older version is read again by `needs`.
 Once every such record is at least version 7, an item costs one scan of the org's prefix of
 `document_parses` before its short page ends it.
 
@@ -2948,9 +2980,10 @@ not be read.
   `observe_documents`; `server/knowledge/app/links_read.py`: `serve`, `derived_into`;
   `server/knowledge/app/link_confirm.py`: `confirm_sources`.
 - `server/knowledge/domain/document_links.py`: `plan_replaces`, `parse_address`, `end_all`;
-  `server/knowledge/app/link_targets.py`: `frontmatter_targets`;
+  `server/knowledge/app/link_targets.py`: `frontmatter_targets`, `replacing`, `replaced`;
   `server/knowledge/app/links_read.py`: `replacers`; `server/knowledge/store/document_links.py`:
-  `replaced`, `replaced_targets_sql`.
+  `naming`, `declaring_namespaces`, `replaced_targets_sql`; `server/auth/namespace_labels.py`:
+  `each_scope_apart`.
 
 ## Related
 

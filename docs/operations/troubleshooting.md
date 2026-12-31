@@ -740,6 +740,28 @@ lists the checks that prove a call reached the intended provider.
   deadline (a big backlog, a slow provider); `grep '<name>:'` shows what the pass logged
   before it.
 
+### A pass holds the workers' event loop
+
+- **Symptom:** under the Postgres authority a workers pod logs
+  `supervisor lease: no renewal within 15 s; stopping the workers` (T/2 at the default TTL)
+  and starts them again, and `GET /v1/admin/workers.status` shows a worker's last pass
+  `failed` with `LoopHeld`.
+- **Check:** `kubectl logs <workers pod> | grep 'held the event loop'`. Each WARNING names
+  the task that held the loop, and its worker when the task belongs to a pass, how long it
+  held the loop, and the loop thread's stack taken during the hold. The stack starts at the
+  task's outermost coroutine and ends at the step that kept the loop; a deep one keeps both
+  ends around `... N frames`. A line with no stack is a hold the watch found only once it
+  was over, such as a step that kept the GIL. A pass that held the loop and still finished
+  keeps `loop_hold_s` in its row's `detail`.
+- **Fix:** move the step off the loop (`asyncio.to_thread`), or bound it so the pass awaits
+  between batches. A line with no stack points at a step that keeps the GIL, which blocks
+  the loop from a thread too: run it in a process pool, or split it into chunks with an
+  await between them. Until then a holder a lapse cuts waits at least its interval after
+  each cut, while the workers stopped with it run again at once; a holder that never
+  finishes a pass fires [LoomWorkerSuccessOld](alerts.md#loomworkersuccessold). A hold no
+  cut pass is named for makes a rerun the next lapse cuts wait its interval instead
+  ([background workers](../architecture/failure-and-recovery.md#background-workers)).
+
 ### No worker runs at all
 
 - **Check:** `/v1/health?include=workers` → `workers_leader` on each process; one must
