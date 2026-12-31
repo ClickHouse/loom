@@ -2043,7 +2043,10 @@ The other labelled tables follow the same placement:
   `PROJECTION_BEHIND` past the wait. A request whose condition leaves out no row of the
   namespace reads the conflict rows alone and keeps its figures: no conflict row carries
   a label or is stored in a derived shadow, so every viewer of the namespace reads every
-  row that read takes.
+  row that read takes. The conflict read also leaves out the records of a user an
+  unfinished erasure names, under any condition: while the erasure ledger holds such a
+  user, the statement judges both records of every row the same way, those of that user
+  left out ([typed records](../features/memory/writing.md#typed-records)).
 - The session brief listing takes each brief's newest version, then the condition on it;
   a get, a delete and a close read a hidden brief as missing. A save reads the newest
   version whatever the caller may see (`held_current`), so it continues the revision
@@ -7075,19 +7078,42 @@ tombstoned one included.
   refused before anything is decided, whether the address holds a hidden document or
   nothing (`writes._refuse_draft_held`): the removal would be refused only where a hidden
   document stands, and a draft at an address that holds nothing writes no document row
-  for the erasure check to meet. A draft over a head its caller is served reads no hold,
-  as before. Over such a head, removed or deleted before, the draft is decided as at an
-  address that holds nothing (`drafts.DraftBatch.store`'s `hidden`): only the author's own
-  drafts there are judged, so the write stores none of another author's outdated (the
-  removed document's delete outdates them, as private work), and its publish dry run reads
-  that document's parse record and open marks as any address's are read and plans over
-  neither, so it reads no anchor row for them and keeps none of its marks open. The publish
-  of such a draft (`knowledge.draft_decide`) runs with no label scope, so it builds over the
-  hidden document's tombstone as over a row its author is served: the published row takes
-  that document's label and sticky columns, its removal entry among them, and that
-  document's lineage is not ended first (`writes._hidden_lineage_ended`). The write's
-  revision still numbers past the hidden head's, and its answer and every later read of
-  the document (`knowledge.get`, list rows, a guarded write's conflict) show that number:
+  for the erasure check to meet. A draft over a head its caller is served reads no hold.
+  Over a head its caller is not served, removed or deleted before, the draft is decided as
+  at an address that holds nothing (`drafts.DraftBatch.store`'s `unserved`): only the
+  author's own drafts there are judged, so the write stores none of another author's
+  outdated (the removed document's delete outdates them, as private work), and its publish
+  dry run reads that document's parse record and open marks as any address's are read and
+  plans over neither, so it reads no anchor row for them and keeps none of its marks open.
+  The draft records what its author's write decided about the address: the version of the
+  deleted row the write left under the draft's name, the removal's tombstone or the row
+  deleted before (`DraftRow.unserved_version`), and the version of the live document under
+  the other name, one its author is not served, that the write would have removed with its
+  row (`DraftRow.beside_version`); 0 for none in both. A document there that the author is
+  served is not recorded, and the publish leaves it live beside its row: the write's read
+  before its claim refuses a draft over such a document 403, so only one stored there
+  since that read is left so. A retry of the author's open draft stores nothing and keeps
+  the record of the version it repeats, whatever the address holds now, so it sends the
+  same statements as a retry at an address that holds nothing. The publish
+  (`knowledge.draft_decide`) runs with no label scope and decides over the address from
+  that record, not from its publisher's reads, so whoever publishes it does alike
+  (`writes._publish_under_claim`). A deleted row there no newer than the recorded one,
+  that row or an older version an erasure of a later writer left as the newest, is decided
+  over as none: the published row takes none of its label or sticky columns, that
+  document's lineage ends first (`writes._hidden_lineage_ended`), and its held rows go as
+  private work once the row is in. A newer row there, such as a tombstone written since
+  the draft, or since the version a retry kept its record from, is decided over as stored.
+  The recorded version under the other name, which stays while the draft waits, goes
+  before the row, unannounced, while it is still the live one there, and a hold covering
+  it refuses the publish 422 `row_key_held`; a version written there since the draft
+  stays. Every publish reads the target's holds before its claim and again under it,
+  whatever the address holds, as a labelled write does, so holds that cannot be read
+  refuse every publish 503 HOLDS_UNREADABLE alike. The read of the other name's row that a
+  record adds runs as private work, so the publish counts the statements of the same
+  publish at an address that holds nothing. A draft that records neither is published over
+  the address as stored. The published row's revision, like that of any write over such a
+  head, still numbers past the hidden head's, and its answer and every later read of the
+  document (`knowledge.get`, list rows, a guarded write's conflict) show that number:
   the tables beside a document tell its revisions apart by number at its address, so a
   document numbered from 1 again would share numbers with the one it replaced. A turn map
   is stored and read by address and revision (`loom.discussion_turns`), so the new

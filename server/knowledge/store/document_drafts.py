@@ -56,6 +56,8 @@ COLUMNS: tuple[str, ...] = (
     "created_at",
     "updated_at",
     "version",
+    "unserved_version",
+    "beside_version",
 )
 # Every column but the text; `bytes` is its size.
 _LIGHT = ", ".join(c for c in COLUMNS if c != "content") + ", content.size AS bytes"
@@ -198,6 +200,8 @@ def decoded(r: Mapping[str, Any]) -> DraftRow:
         updated_at=r["updated_at"],
         version=int(r["version"]),
         bytes=int(r.get("bytes") or 0),
+        unserved_version=int(r["unserved_version"]),
+        beside_version=int(r["beside_version"]),
     )
 
 
