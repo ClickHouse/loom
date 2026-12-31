@@ -742,32 +742,48 @@ goes on.
 `knowledge.restore` of a document restores, after the document, every decision the
 cascade retired from it alone within 14 days (`decision_lineage.restore_for_document`)
 whose row the caller is served (below), at most 200 in key order: `decisions_restored`
-counts them, and
-`decisions_not_restored` says why the others whose row the caller is served stay
-(`expired`: retired more than 14 days ago; `replaced`: a newer row or another writer's
-holds the key, or a person deleted, blacklisted or redacted its text since). A restore
-that fails counts in neither and notes the degradation `decisions_deferred`; the
-worker's next pass revives the row only within the window and while
-`decision_cascade_enabled` is on
-(R3). An earlier incarnation's edge restores nothing, and a privacy-marked edge is
-never restored. A decision restored on its own (`memory.restore`) while its document is
+counts them, and `decisions_not_restored` says why the others whose row the caller is
+served stay (`expired`: retired more than 14 days ago; `replaced`: a newer row or
+another writer's holds the key, or a person deleted, blacklisted or redacted its text
+since). A restore that fails counts in neither and notes the degradation
+`decisions_deferred`; the worker's next pass revives the row only within the window and
+while `decision_cascade_enabled` is on (R3). An earlier incarnation's edge restores
+nothing, and a privacy-marked edge is never restored. A decision restored on its own (`memory.restore`) while its document is
 gone is kept with `kept_by = restored`.
 
 `knowledge.inspect` `decisions_of` previews what removing up to 50 addresses would do:
 per address, the decisions mined from it alone whose row the caller is served that a
 removal would retire or delete (`decisions_unfrozen`) and those it would keep
-(`decisions_frozen`). The namespace report's `cascade` and `knowledge.source.inspect`'s
-`cascade` and `decisions` count the cascade's edges by state.
+(`decisions_frozen`). The namespace report's `cascade`, `knowledge.source.inspect`'s
+`cascade` and `decisions`, and `knowledge.source.list`'s `cascade` count the cascade's
+edges by state.
+
+`cascade` takes an edge only while the caller is served its decision's row, read by key
+and id under the caller's scope of the namespace: an edge is served only with that row,
+so counting it serves it ([cascade counts](labels.md#mined-decisions)). A caller whose
+scope leaves no row of the namespace out counts every edge. For a caller whose scope
+leaves rows out, an edge whose decision row carries a
+[removal entry](labels.md#reading-labelled-rows) it does not hold counts as no edge, and
+so does an edge whose decision has no row to judge: a purged decision's `deleted` edge,
+an earlier incarnation's at a key a later decision holds, or one whose row the memory
+retention window removed. `deleted` then reads 0. The scope alone decides the form of a
+`cascade` statement. `decisions` has one form for every caller: a live edge counts only
+while its decision's live, decidable row is one the caller's scope admits. A read of the
+decision rows takes a row before the condition leaves it out, so the scope and the org
+decide before each of these counts whether the request holds its store figures back.
 
 A caller is served a decision's row when it may read the decision's namespace and its
 label scope admits the row: a mined decision can carry a removal
 ([mined decisions](labels.md#mined-decisions)), so once the removal's rule lapses, a
 reader who lacks the removed namespace is not served it, whatever its role on the
 decision's namespace. The restore counts, the decisions of a row of `knowledge.list` with
-`deleted_only` (`decision_lineage.restorable_counts`) and the removal previews
-(`decision_lineage.removal_effects`) leave out a decision the caller is not served
-(`decision_lineage._served_heads`): it counts in no outcome, as a decision with no edge
-at the address does. The removal previews are those of `knowledge.inspect` with
+`deleted_only` (`decision_lineage.restorable_counts`: `decisions_retired`,
+`decisions_restorable`, `decisions_restorable_until` and `decisions_restorable_ids`) and
+the removal previews (`decision_lineage.removal_effects`) leave out a decision the caller
+is not served: a row that carries a [removal entry](labels.md#reading-labelled-rows) the
+caller does not hold counts as a key with no row (`decision_lineage._admitted_heads`), so
+no read after the heads asks for it, and it counts in no outcome, as a decision with no
+edge at the address does. The removal previews are those of `knowledge.inspect` with
 `decisions_of`; of `knowledge.source.set_retention` (`would_delete`, in a dry run and in
 its `CONFIRM_REQUIRED` and `preview_stale` refusals); of `knowledge.source.set_rules`
 (`would_delete`, the same and in a write's answer); and of `knowledge.legal_hold.update`
@@ -778,19 +794,34 @@ stays retired and no `decision.cascade` row names it. The cascade's next pass re
 restore in the window's last pass interval, or one made while `decision_cascade_enabled`
 is off, can leave it retired; it is not deleted, and a writer of its namespace whose
 label scope admits its row can restore it with `memory.restore` within 14 days of its
-retirement. A label scope that
-cannot be built fails a count; in a restore it fails before any decision is restored,
-and `knowledge.restore` answers no decision restored with the degradation
-`decisions_deferred`, the document restored. The scope is built only when an edge's key
-has a head in a namespace the caller reads, so whether that failure shows depends on
-such a head, hidden or not; the caller cannot cause the failure. The edges at
-a document's address are of decisions in any namespace and of any label, and the heads
-read and the rows restored follow them, so with a caller each of these holds the
-request's store figures back before its first read: `Server-Timing` carries no `ch` or
-`pg` part. A worker and a call with auth off read the plain filter, count every decision
-and keep the figures. A document deleted in the derived shadow offers no decision: none
-is mined from a document stored there, and the edges at its address are the target's
-row's.
+retirement. A label scope that cannot be built fails a count; in a restore it fails
+before any decision is restored, and `knowledge.restore` answers no decision restored
+with the degradation `decisions_deferred`, the document restored. The scope is built
+only when an edge's key is in a namespace the caller reads, so whether that failure
+shows depends on such an edge, whatever its row; the caller cannot cause the failure. A
+document deleted in the derived shadow offers no decision: none is mined from a document
+stored there, and the edges at its address are the target's row's.
+
+The other documents that keep a decision live are read under the caller's label
+condition too (`document_state.admitted_head_facts`): a document the caller's labels
+hide reads as an address with no row. A withheld copy counts as stored and keeps its
+decision live, as the cascade keeps it. A count therefore says what the removal does as
+far as the documents the caller's labels admit tell: a decision that a document the
+caller's labels hide keeps live counts as one the removal retires or deletes, while the
+cascade keeps it. That happens only while the decision's row lacks a removal entry that
+document carries, as after the document gained it since the decision was last mined
+([mined decisions](labels.md#mined-decisions)): a decision carries the removal entries
+of the documents it is mined from, so the caller's labels otherwise hide the decision
+too.
+
+The edges at a document's address are of decisions in any namespace and of any label,
+and the heads read and the rows restored follow them, so with a caller each of these
+calls holds the request's store figures back before its first read: `Server-Timing`
+carries no `ch` or `pg` part. A worker and a call with auth off read the plain filter
+and count every decision. The heads read and the read of the other documents take a row
+before it is judged, so with no caller the org decides before each whether the request
+holds its store figures back ([reading labelled rows](labels.md#reading-labelled-rows)):
+a call in an org that holds no labelled row keeps them.
 
 ### Metrics
 
@@ -868,15 +899,18 @@ release decides.
 
 ### Removal records
 
-`loom.document_removals` holds one record per address and removal: the address and the
-sha256 of it, the document's `doc_id`, the kind (`privacy` or `restorable`), the cause,
-the state, the source's name, the item's type and time, the numbers of the holds that
-deferred it, the change, rule and pass that wrote it, how the removal was decided
-(below), and on a privacy record written `removed` the version of the head its removal
-read (`removed_version`; 0 when it read none, and on every other record). A record a
-hold's release marks `removed` over a deleted head holds that head's version when the
-head carries the document the record names; with no head, or a head of another document,
-it keeps what it held. No title and no text. After a restore, `loom reconcile` compares a
+`loom.document_removals` holds one record per address and removal, filed under the name
+its document is stored under: a namespace, or for a labelled document its derived shadow,
+where the removal's tombstone, the purge and a Postgres head of the document are, so the
+purge, a delivery's and a reconcile's check and the deleted list read it there. It holds
+the address and the sha256 of it, the document's `doc_id`, the kind (`privacy` or
+`restorable`), the cause, the state, the source's name, the item's type and time, the
+numbers of the holds that deferred it, the change, rule and pass that wrote it, how the
+removal was decided (below), and on a privacy record written `removed` the version of the
+head its removal read (`removed_version`; 0 when it read none, and on every other
+record). A record a hold's release marks `removed` over a deleted head holds that head's
+version when the head carries the document the record names; with no head, or a head of
+another document, it keeps what it held. No title and no text. After a restore, `loom reconcile` compares a
 document head with that version
 ([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)). A record
 moves `candidate` to `removed` to `purged`, `candidate` to `cancelled`, and from an open
@@ -1243,8 +1277,11 @@ restores as any deleted one.
 ## A decision's version and digests
 
 `server/memory/app/decision_targets.py` is the one read of a decision key's state
-(`key_states`). It is the system's view, read over the whole namespace, and is never
-served as it is.
+(`key_states`). It is the system's view, read over the whole namespace unless a caller's
+read scope is given, and is never served as it is. A read scope bounds the rows, and so
+liveness, the departure, the successor, the last user, whether a team row is live and the
+versions the fingerprint covers. The key's records (the ordinal, the digests, the stage,
+`success`, and whether the history holds the key) are read whoever wrote them.
 
 | Field          | Meaning                                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1273,6 +1310,21 @@ A caller is served a decision's text (`reader_view`) only when it holds the view
 the namespace, a decision row at the key lies in its read scope, and the identity that
 wrote the record served lies in that scope too: a key's one active record may be another
 identity's than the row the reader holds, and no older text is served in its place.
+
+How a decision left and which decision superseded it come from the rows the caller reads.
+A document's Rests on list and a write's `decisions` warnings read them with
+`reader_states`: in a namespace where the caller holds the viewer role, the rows of its
+read scope that its label scope admits, under the request's per-item limits. A write
+judges whether a decision it names is live over the whole namespace's rows, its writer's
+among them (`resolve_refs`). When none of the writer's rows is live, it stores and answers
+`not_live` with the departure of those rows alone (`key_states` under the writer's scope)
+when one of them was ever live; otherwise `unknown`. Under a narrowed scope the
+namespace's read looks up no successor, which no answer takes: the writer's state, its
+successor included, is read over its own rows. The Rests on list words that stored
+departure only when the reader's own state names none. Another user's or session's row at
+the key, or a row the caller's labels leave out, changes neither the departure nor the
+successor, nor whether the successor's key is read. A scope that does not resolve, or a
+namespace without the grant, reads no state.
 
 Two reads find what changed in a namespace at the cost of its change rate, whatever number
 of its keys a caller follows:
@@ -1481,21 +1533,27 @@ runs the revision migration (`decision_gates.revision_ready`), it stamps the rec
 (`records.held_decision_record_history`) with sequential consistency before the row
 write, which adds no record, so a read that fails writes nothing. A build before it
 writes a record with no revision, or with the revision of the record it replaces, so no
-key holds a stamp beside such a build. Nothing serializes two writes at one key, since
-`decision.record` takes no lease per key: two that read the same ordinal both stamp it
-plus one, so two records share a revision and the key's revision rises by one for both.
-Its readers stay right: the second write still moves the newest record version, which the
-key's state fingerprint holds, and a document's decision mark is decided by the claims
-and outcome digests (`decision_marks.classify`), not by the revision. A value the write
-keeps from a stored record that its field refuses, such as a `confidence` that is no
-finite number, is left out before the version is written (`decisions.restated`): a value
-of the record an outcome, a correction or an accept replaces, of the one a narrowing
-copies (`copy_version`) and of the current record a version a source states takes its
-scope from, as the current version or as a history one. The version stores that field
-`absent` and the record it supersedes keeps the value, so the write answers no refusal for
-a field its caller did not send; a value the write sets itself is judged as a record
-write's. A history version's record is checked before the version said before it is
-closed, so a refused one closes none.
+key holds a stamp beside such a build. The write holds the key's record lock
+(`records.decision_record_lock`) from that read through the record write, so two writes at
+one key stamp successive ordinals; a review that names a version holds the lock through
+its confirmation, and its write runs inside it. No reader needs a revision to be unique:
+every write moves the newest record version, which the key's state fingerprint holds, and
+a document's decision mark is decided by the claims and outcome digests
+(`decision_marks.classify`), not by the revision. A value the write keeps from a stored
+record that its field refuses, such as a `confidence` that is no finite number, is left
+out where the version's record is composed, before a tag is built from it
+(`decisions.restated`): a value of the record an outcome or a correction replaces, of the
+proposal an accept writes, of the record a narrowing copies (`copy_version`) and of the
+current record a version a source states takes its scope from, as the current version, a
+history one or a proposal. The version stores that field `absent` and the record it
+supersedes keeps the value, so the write answers no refusal for a field its caller did not
+send, and a row whose write builds a success, failure or category tag (`decision.record`,
+`decision.outcome`, a version a source states) carries none of a value its record leaves
+out; a correction, an accept and a narrowing's copy keep those tags of the row they read.
+A value the write sets itself is judged as a record write's, before the row is written
+(`decisions.check_values`), so one a field refuses stores neither row nor record. A
+history version's record is checked before the version said before it is closed, so a
+refused one closes none.
 
 The extractor calls `handle_decision_record` with an internal `people` keyword, never a
 wire field: it stores the people its quotes passed as given, with no evidence check or
@@ -1536,9 +1594,9 @@ emptied required field is written `absent`. A change that would leave the key tw
 records is refused, and a call that sets a status lands whole or leaves every record: its
 insert lands only while every record still stands at the version read, judged in that one
 statement, so a swap of the active record never lands half over a write that landed
-before it. ClickHouse holds no lock of the key, so a writer that takes none, such as
-`decision.record`, can still land inside the statement, as it can between two writes of
-its own; a caller that sets a status serialises its writes of the key. Under the Postgres
+before it. ClickHouse holds no lock of the key and the rewrite takes none, so another
+write of the key can still land inside the statement unless the caller holds that write's
+lock; a caller that sets a status serialises its writes of the key. Under the Postgres
 memory authority the key's held head and the pending `record.publish` rows of the records
 are rewritten first, under the key's record lock, and a record the authority holds at
 another version than the one read, or one made active while the head is a record the call
@@ -1653,7 +1711,8 @@ neither refreshed nor given a change.
    judged since the search defers the candidate, and so does a busy lease. So does a
    stored edge of this document that a fresh edge never replaces (refused, erasure-stamped
    or kept), before anything is written. A history version or a proposal whose record the
-   blacklist refuses is refused as its current version's memory row would be, before
+   blacklist refuses is refused as its current version's memory row would be, and one
+   whose record holds a value a field refuses as that version's record would be, before
    anything is written. A history version lands only once the version said before it is
    closed at its said time, over the version read. The edge is written last, with the
    check flags a mined edge of its origin gets, found in the record it supports, and read
@@ -1845,8 +1904,9 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   on the `search.query` memory section for each decision the fold admits, and on the other
   reads for each decision their check admits (`decision_mirror.admit`), a list's or a
   timeline's before the answer is cut, as a search notes the copies it ranked. A links
-  read resolves the ends of rows its owner check then drops, so its check notes nothing:
-  its answer notes each decision it serves by the item the decision's row carries
+  read resolves the decisions that assert its rows before its owner check drops some of
+  them, and keeps rows its answer need not serve, so its check notes nothing: its answer
+  notes each decision it serves by the item the decision's row carries
   (`item_links_read.ServedRow`). A later write of the reader is then attributed to that
   item (`labels.item_evidence`), so it is kept for its writer or stored for the readers
   every item's list admits, never for a reader of the namespace that list leaves out. The
@@ -1883,14 +1943,11 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   since an admin of the namespace reads the row through `erasure.export`. So a refused or
   orphaned decision leaves the answer exactly as a key nobody holds leaves it. In place
   of those figures the row holds `store_parts_withheld = "true"`, and `cost.summary`
-  counts the CPU of the request's statements only for an org admin, with every call of
-  its operation under its request id (`usage_measures.compute_sql`), since the org's
-  viewers read compute. For other callers it counts no day before the org's ledger
-  retention allows (`cost._compute`): retention can drop the row while the query log
-  keeps the statements. That the org admin still reads it is accepted: they own the
-  org's bill, so their compute totals must add up to what the org spends, and a held
-  call's CPU seconds tell them no more than the response time of their own call, the
-  residual a held request already leaves.
+  counts the CPU of the request's statements, which carry its call tag alone, only for an
+  org admin (`usage_measures.compute_sql`), since the org's viewers read compute. That the
+  org admin still reads it is accepted: they own the org's bill, so their compute totals
+  must add up to what the org spends, and a held call's CPU seconds tell them no more
+  than the response time of their own call, the residual a held request already leaves.
   A request cut to an audience, a request of no per-item scope and a failed read admit
   none, and a list or timeline reads none of the mirror for the first two
   (`decision_mirror.read_leg` prepares the plan before it reads), so their answer is the

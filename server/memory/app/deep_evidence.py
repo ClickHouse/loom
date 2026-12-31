@@ -49,7 +49,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
 from server.code.domain.spread import spread_in_order
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.knowledge.app.source_corpus import LostCorpus
@@ -523,7 +523,10 @@ async def fetch_raw_evidence(
     A hit's memory is read under the name it is stored in, a name the request's labels
     read, and its links under that name and, for a shadow, the target; a link of a shadow
     joins its turn under the shadow or else the target (`named_memories.fill_terms`,
-    `terms_names`, `link_names`, `link_turns`).
+    `terms_names`, `link_names`, `link_turns`). The reads prune by the names and keys alone
+    and judge the rows after, so before the first the request's store figures are held
+    back by the scope they read under (`request_work.withhold_store_parts_under`); hits
+    under no name the labels read send no statement and hold nothing back.
 
     Two keyed reads a name, no FINAL: the links of those rows (a key-prefix read on
     `memory_belief_sources`, latest version per `(namespace, memory_key, evidence_id)` by
@@ -556,8 +559,10 @@ async def fetch_raw_evidence(
     cited: dict[str, list[str]] = {}
     try:
         labels = await label_scope.scope(org, [namespace])
-        readable = terms_names(labels)
-        for name, stored_hits in _by_stored_name(hits, namespace, readable).items():
+        named = _by_stored_name(hits, namespace, terms_names(labels))
+        if named:
+            await request_work.withhold_store_parts_under(org, labels)
+        for name, stored_hits in named.items():
             rows, citing = await _joined_under(
                 client, search_input, name, stored_hits, labels, read_scope, held_out=held_out
             )

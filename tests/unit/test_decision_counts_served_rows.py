@@ -12,10 +12,10 @@ by a document deleted in the derived shadow at the same address. A defect these 
 an answer, a count, an id, a degradation note, a restore or an audit row, or the
 request's `Server-Timing` that differs between the two worlds; a hidden decision that
 takes a place under the restore's cap; a worker or an auth-off call that leaves the
-hidden decision out, or holds its figures back; a label scope that cannot be built and
-is answered as no hidden decision; and a deleted document stored in the derived shadow
-that is offered the target's decisions at its address, which no restore of it brings
-back.
+hidden decision out, or, in an org that holds no labelled row, holds its figures back; a
+label scope that cannot be built and is answered as no hidden decision; and a deleted
+document stored in the derived shadow that is offered the target's decisions at its
+address, which no restore of it brings back.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from server.core.errors import BackendUnavailableError
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.knowledge.app.document_state import RemovalEvent
+from server.knowledge.store import documents
 from server.memory.app import decision_lineage
 from server.memory.app.decision_lineage import RestorableCounts
 from server.memory.store import decision_sources
@@ -107,6 +108,11 @@ def _request(*, caller: bool = True) -> Iterator[request_work.RequestWork]:
             yield request_work.begin()
     finally:
         current_auth_var.reset(token)
+
+
+async def _unlabelled(org: str) -> bool:
+    """An org that holds no removal entry and no label set."""
+    return False
 
 
 def _counting_reads(monkeypatch: pytest.MonkeyPatch, heads_of: Any) -> None:
@@ -265,13 +271,19 @@ async def test_removal_effects_count_no_decision_the_caller_is_not_served(
     decisions count, and the same unfrozen decision with a removal the caller does not
     hold counts in neither."""
     fake = _Removal(monkeypatch)
+
+    async def label_hidden(org: str, ns: str, uris: Any, **kw: Any) -> set[str]:
+        return set()  # no other document of the decisions is hidden from the caller
+
+    monkeypatch.setattr(documents, "label_hidden", label_hidden)
     alone = await decision_lineage.removal_effects("o", "docs", ["a.md", "c.md"])
     _unfrozen(fake).reach_removed = [REMOVED]
     beside = await decision_lineage.removal_effects("o", "docs", ["a.md", "c.md"])
     assert alone == {"a.md": (1, 1), "c.md": (0, 0)}
     assert beside == {"a.md": (0, 1), "c.md": (0, 0)}
-    # The caller's scope over the namespaces it reads, built in the request.
-    assert lapsed and set(lapsed) == {("ns",)}
+    # The caller's scopes of the decisions' namespace and of the other documents', built in
+    # the request.
+    assert lapsed and set(lapsed) == {("ns",), ("docs",)}
 
 
 @pytest.mark.usefixtures("no_caller")
@@ -320,7 +332,10 @@ async def test_the_store_figures_do_not_tell_a_hidden_decision_from_none(
             timings.append(server_timing_header(1, narrowed=False))
     assert timings[0] == timings[1], timings
     assert timings[0] == "app;dur=1"
-    # With no caller no row is hidden, and the request keeps its figures.
+    # With no caller no row is hidden: the platform's loader reads the plain filter, and in
+    # an org that holds no labelled row the request keeps its figures.
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    monkeypatch.setattr(label_scope, "_labels_possible", _unlabelled)
     with _request(caller=False):
         await run()
         assert "ch;" in server_timing_header(1, narrowed=False)

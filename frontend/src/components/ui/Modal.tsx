@@ -3,7 +3,7 @@ import * as RadixDialog from "@radix-ui/react-dialog";
 import { Dialog } from "@clickhouse/click-ui/Dialog";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { lastPressed } from "../../lib/clickUiFixes";
-import { focusViewHeading, giveFocusBack, openerUsable } from "../../lib/place";
+import { focusViewHeading, giveFocusBack, openerUsable, viewHeading } from "../../lib/place";
 
 /**
  * Modal — the one dialog: Click UI's Dialog (title, description, padding, focus trap,
@@ -122,6 +122,7 @@ export function Modal({
   const opener = useRef<HTMLElement | null>(null);
   // The dialog the opener sits in, if any.
   const under = useRef<Element | null>(null);
+  const pageHeading = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (!open) return;
     const active = document.activeElement;
@@ -132,6 +133,7 @@ export function Modal({
     const from = pressed?.isConnected ? pressed : null;
     opener.current = (from && menuButton(from)) ?? from;
     under.current = opener.current?.closest(DIALOG) ?? null;
+    pageHeading.current = viewHeading();
   }, [open]);
   // A dialog waiting on its write stays open: its caller keeps no close guard of its own.
   const openChange = (next: boolean) => {
@@ -149,8 +151,14 @@ export function Modal({
     // The opener is gone. When the dialog that held it has left too, that dialog may be
     // closing with this one: its own close is queued and places the focus, so look again
     // after it.
-    if (under.current && !under.current.isConnected) setTimeout(focusWithoutOpener, 0);
-    else focusWithoutOpener();
+    if (under.current && !under.current.isConnected) {
+      // A conditional dialog can unmount while its page still needs focus.
+      // Navigation owns focus once the page changes.
+      const heading = pageHeading.current;
+      setTimeout(() => {
+        if (typeof document !== "undefined" && viewHeading() === heading) focusWithoutOpener();
+      }, 0);
+    } else focusWithoutOpener();
   };
   return (
     <Dialog open={open} onOpenChange={openChange}>

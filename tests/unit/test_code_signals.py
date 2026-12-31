@@ -43,5 +43,29 @@ def test_coverage_split() -> None:
     assert grade == "partial"
 
 
+def test_coverage_examples_and_unknown_labels_stay_in_the_answer() -> None:
+    for text in (
+        "An example is COVERAGE: full",
+        "Return `COVERAGE: none`.",
+        "The build failed. Coverage: none",
+        "An explanation. COVERAGE: maybe",
+        "COVERAGE: partial\n\nThis is followed by COVERAGE: full in the report.",
+        "An explanation. COVERAGE: none\nMore detail.",
+        "```text\nAn example. COVERAGE: full",
+        "~~~\nAn example. COVERAGE: full",
+    ):
+        assert _split_coverage(text) == (text, "partial")
+    example = "The expected output. COVERAGE: none"
+    assert _split_coverage(example, question="What is the coverage report?") == (
+        example,
+        "partial",
+    )
+
+
+def test_a_valid_final_grade_leaves_the_example_above_it_intact() -> None:
+    example = "COVERAGE: none\n\nThe literal is printed. COVERAGE: partial"
+    assert _split_coverage(example + "\nCOVERAGE: full") == (example, "full")
+
+
 def test_question_id_normalizes() -> None:
     assert question_id("How  Does X? ") == question_id("how does x?")

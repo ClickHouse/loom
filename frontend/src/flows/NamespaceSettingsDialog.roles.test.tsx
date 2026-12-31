@@ -310,8 +310,9 @@ describe("NamespaceSettingsDialog for a repository", () => {
     expect(screen.getByRole("button", { name: "Delete namespace" })).toHaveAccessibleDescription(line);
   });
 
-  // An org or platform admin's token that names no `*`: its reach is its own, which covers
-  // no repository at the gate, and neither its settings nor its Delete administers access.
+  // An org admin's token that names no `*`: its reach is its own, which covers no
+  // repository at the gate, a platform admin's gives no reach, and neither its settings nor
+  // its Delete administers access.
   const reach = (role: string): WhoAmI => ({
     authenticated: true,
     subject: "me@example.com",

@@ -798,13 +798,10 @@ def test_the_install_command_of_the_connect_block_stores_no_other_token(
     # Auth on, and a run given no `--token` resolves the minted one.
     config.write_text(json.dumps({"url": "https://loom.test", "token": "minted"}))
     assert shlex.split(_other_clients("http://localhost:8888", capsys, "minted")) == install
-    # Single-user mode mints no token and `loom install` stores one: the reader supplies it.
+    # Single-user mode mints no token, and `loom install` needs none for it.
     config.unlink()
-    assert shlex.split(_other_clients("http://localhost:7777", capsys)) == [
-        "loom",
-        "install",
-        *placeholder,
-    ]
+    assert _other_clients("http://localhost:7777", capsys) == "loom install"
+    # A token saved for another server would be stored for this one.
     (tmp_path / ".loom" / "token").write_text("another\n")
     assert shlex.split(_other_clients("http://localhost:7777", capsys)) == [
         "loom",
