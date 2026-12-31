@@ -33904,97 +33904,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `source_worker/tests/test_sync_qualify_turn.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1289. **`namespace.rollback` sets a key of the derived shadow back to its version then
-      only over the head its plan read** (no migration, no setting, no wire field; no
-      stored row changes shape). On N the call leaves as it is a key of the shadow whose
-      head was written since the plan read it, whatever that head's label, counts it under
-      `skipped_already_gone` and names it in neither `sample` nor `held`; in the call and
-      in the task that writes the keys whose head the caller does not read alike, no
-      required suite, blacklist pattern or deletion check before the first write judges
-      the key by that head. N's suite hold reads the shadow as private work, so a dry
-      run's `Server-Timing` and ledger figures leave those reads out. A head of the shadow
-      written between N's read of a batch and its write makes N read the batch again and
-      leave that key, on either authority, when the commit refuses the batch over it or
-      its admission, which judged it, refuses the batch; N answers 503
-      `ADMISSION_CONTENDED` once a batch's heads keep changing past
-      `LOOM_PG_ADMISSION_ROUNDS` reads, and at once, as N-1 does, under the Postgres
-      authority, when the organisation's blacklist or grants change while a batch is
-      written. N-1 writes over such a head on ClickHouse and answers 503 under the
-      Postgres authority. On either authority its admission can refuse by that head, and a
-      delete under a live version makes it read the batch again, after which the call
-      writes over the delete and the task leaves the key. N-1's call writes the version
-      then over whichever head it finds as it writes and counts the key under `reinstate`,
-      names the key by that head's label, and N-1's checks judge the key by that head, so
-      a suite can hold the rollback, and a blacklist pattern or a deletion refuse it, for
-      a key whose new head the caller does not read, and N-1's task can count such a key
-      under `left`. While both builds serve, a rollback raced by such a write can answer
-      other counts, names and refusals by the replica that served it and write other rows:
-      N-1 writes the version then over the newer head, which N leaves. The rows of either
-      build are rows of the other's shape. No operator step is needed and a rollback needs
-      none; a rollback refused with that 503 is sent again.
-      `tests/unit/test_rollback_readable_totals.py` checks N's side; the mixed-version
-      gate does not check this rule.
-
-1290. **`namespace.rollback` reads the namespace's own rows a removal hides from its caller
-      as it reads the derived shadow's** (no migration, no setting, no wire field; no stored
-      row changes shape). On N, for a caller whose label scope leaves out rows of the
-      namespace itself (a removal entry it does not hold lapsed there, the removals could
-      not be read, or the org holds more of them than `label_removals_max`), the plan of the
-      namespace holds only the keys the caller sees change, as the shadow's does, and its
-      reads run as private work. A key every row of which carries such a removal is in no
-      count, `sample`, `held`, `held_total` or `as_of` refusal, takes no place in
-      `max_keys`, is judged by no check before the first write and is not written by the
-      call. A key whose version then carries one and whose head does not goes out of the
-      caller's reads: N tombstones it, as a key created since, where N-1 sets it back to its
-      version then. A key whose head carries one is written by the task after the answer,
-      which audits it on a row of its own, and the call leaves a head of the namespace
-      written since its plan, or between a batch's read and its write, whatever it carries:
-      a batch the commit refuses over such a head (`HeadChangedError`), or whose admission
-      refuses it while such a head moved, is read again, and, under the Postgres authority,
-      when the organisation's blacklist or grants change while a batch is written, the call
-      answers 503 `ADMISSION_CONTENDED` at once. N-1 plans every key of the namespace for a
-      caller a removal hides rows from: it counts and names them, refuses the rollback 409
-      `CHECKS_REQUIRED` or 422 for one of them, bounds `as_of` by their versions, and writes
-      them in the caller's batches over whichever head it finds. For any caller whose scope
-      was read short by a failure a read again may clear (`removals_unverified`,
-      `shadows_unread` or `items_unchecked`), whether or not a removal hides rows from it, N
-      answers an applied rollback 503 `label_state_unavailable` and writes nothing, where
-      N-1 applies it. While both builds serve, the same rollback can answer other counts,
-      names, refusals and statuses by the replica that served it and write other rows. A
-      caller who reads the namespace whole, and whose label state was read whole, is
-      answered alike by both. The rows of either build are rows of the other's shape. No
-      operator step is needed and a rollback needs none.
-      `tests/unit/test_rollback_removal_entries.py` checks N's side; the mixed-version gate
-      does not check this rule.
-
-1291. **`namespace.rollback` refuses a caller whose label scope is past a bound no read
-      again clears** (no migration, no setting, no wire field; no stored row changes shape).
-      On N a dry run and an applied rollback alike answer 503 `label_state_unavailable`,
-      naming the bound and what lifts it, before they wait for publication or read a row,
-      when the caller's scope hides rows it may read past a bound: the org holds more
-      removal entries than `label_removals_max`, `items_past_bound` (more sets that carry
-      items, or item rows, than one request checks), or a capped shadow, on either
-      authority. N-1 runs that rollback by the rows the scope admits, and its task after the
-      answer writes each key whose head the scope hides, setting it back to its version then
-      even when the caller does not read that version. While both builds serve, the same
-      rollback can be refused by an N replica and applied by an N-1 one, and what N-1 wrote
-      stays: once the caller's reads are whole again its history lists such a head ending
-      with no delete. A scope within every bound is answered alike by both. N's label loader
-      also builds the whole scope for a capped shadow when no shadow of the scope has a set
+1289. **The label loader keeps a capped shadow's flag with no set of it loaded and keeps a
+      cut shadow only when its own sets filled the read, and a rollback past a bound names
+      the bound** (no migration, no setting, no wire field; no stored row changes shape).
+      N builds the whole scope for a capped shadow when no shadow of the scope has a set
       to read (none loaded, or under the item check none that carries items), where N-1
       returned the scope without `capped` or `admit`; for a scope of one target, that is a
       capped shadow with no set loaded. Such a shadow then serves on N, on ClickHouse, its
       rows past the cut, and on either authority under `admitted`, the versions an open
-      publication request lets the caller read, where N-1 served no row of it. N also keeps
-      a shadow a read stopped in only when that shadow's own sets filled the read, where N-1
-      keeps it after a read of several shadows too. So while both builds serve, a read of
-      such a shadow can serve rows on an N replica and none on an N-1 one, and
-      `namespace.rollback` and the kept count can refuse it on N alone. The rows of
-      either build are rows of the other's shape. No operator step is needed; a platform
-      admin who raises `LOOM_LABEL_REMOVALS_MAX` above the org's entries lifts that bound
-      for N. `tests/unit/test_rollback_removal_entries.py` and
-      `tests/unit/test_label_scope_shadows.py` check N's side; the mixed-version gate does
-      not check this rule.
+      publication request lets the caller read, where N-1 served no row of it. N also
+      keeps a shadow a read stopped in only when that shadow's own sets filled the read,
+      where N-1 keeps it after a read of several shadows too. So while both builds serve,
+      a read of such a shadow can serve rows on an N replica and none on an N-1 one, and
+      `namespace.rollback` and the kept count can refuse it on N alone. N's refusal of a
+      rollback past a bound names the bound and what lifts it, where N-1 answers one
+      message for every bound. The rows of either build are rows of the other's shape. No
+      operator step is needed. `tests/unit/test_label_scope_shadows.py` and
+      `tests/unit/test_rollback_unread_label_state.py` check N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 
