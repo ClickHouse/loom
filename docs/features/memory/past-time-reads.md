@@ -653,7 +653,19 @@ abstains without calling a model. `source` is `synthesized`, `retrieval_only` or
 `abstained`. Its answer reads `recount` and `personalize` of its own request: with
 `recount: false` an answer the server would recount keeps the model's own number, and with
 `personalize: false` a recommendation question gets no instruction to answer from the
-user's recorded preferences first.
+user's recorded preferences first. For a count question (such as `how many books did I
+read` or `the total number of books I read`) the model lists the items it counts before its
+number, the server recounts the number from that list, and the answer starts with the
+number. The model is given the hits newest first for a question about the latest value and
+oldest first for a `how many` count or a question about what came first, and a date the
+question resolves to is named to it, a relative one such as `yesterday` against the
+request's `observation_date`. A synthesized answer reports its one model call in the fields
+an answer from today's memory reports its calls in: `synth_model` is the model that
+answered, `synth_calls` is 1, `route_tier` is `strong` with the reason `single_tier`,
+`depth` is `excerpt`, and `prompt_blocks`, the `synth_*` token and cost fields,
+`pool_facts`, `pool_chunks`, `context_tokens_est`, `grounding` and `count_recomputed`
+describe that call; `retrieval_query` holds the text searched when the question carried an
+answer format that was split off.
 
 **`search.query`** returns the memory section and, at a record time, its knowledge
 section: the addressed namespace's passages as `knowledge.search` with the same
