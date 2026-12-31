@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import logging
 import os
 import random
 import uuid
@@ -22,7 +23,7 @@ import pytest
 
 from scripts.codegen import content_schema
 from server.code.domain.index.repo_documents import address_prefix
-from server.core import ch_params, content_directory, content_placement, pg
+from server.core import ch_params, content_directory, content_placement, pg, ttl_cache
 from server.core.content_directory import Entry, ShardRange, doc_bucket
 from server.core.errors import BackendUnavailableError, HoldsUnreadableError
 from server.knowledge.app import content_erasure, content_holds, content_writer
@@ -47,6 +48,7 @@ from server.settings import settings
 from server.workers import pass_context
 from tests.unit import clickhouse_local
 from tests.unit.ch_fake import server_error
+from tests.unit.clock_fake import ManualClock
 
 TEAM = Entry("acme", "team", 7, 11, (ShardRange(0, 0, 1),), "active", 1, 2)
 MIRROR = Entry("acme", "acl-" + "a" * 24, 7, 12, (ShardRange(0, 0, 1),), "active", 1, 1)
@@ -272,8 +274,9 @@ async def test_a_hold_let_go_on_a_namespace_that_is_not_active_keeps_its_key_and
     monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
     """Fails when a hold whose namespace is being moved, restored or dropped counts as work
-    the pass left, which marks the pass behind for as long as the namespace stays so: the
-    hold keeps its key, its rule runs on nothing, and `left` stays unset."""
+    the pass left, which marks the pass behind for as long as the namespace stays so, or is
+    in no count: the hold keeps its key, its rule runs on nothing, `left` stays unset and
+    the hold is counted `not_active`."""
     waiting = Entry(**{**TEAM.__dict__, "state": state})
 
     async def covered(org: str, owner: str) -> list[Entry]:
@@ -294,16 +297,25 @@ async def test_a_hold_let_go_on_a_namespace_that_is_not_active_keeps_its_key_and
     monkeypatch.setattr(content_writer, "operation_leases", operation_leases)
     result = content_holds.Released()
     await content_holds._let_go("acme", "team", 1, result)
-    assert (result.left, result.holds, result.erased) == (False, 0, 0) and not result.any()
+    assert not result.left and result.counts() == {**_NONE, "not_active": 1}
+
+
+# The counts of a pass that did nothing.
+_NONE = {"holds": 0, "erased": 0, "waits": 0, "unreadable": 0, "not_active": 0, "failed": 0}
 
 
 class _LetGo:
-    """The holds with a key and no active record, and the orgs whose hold rule fails."""
+    """The holds with a key and no active record, and the orgs and namespaces whose hold
+    rule fails."""
 
     def __init__(self) -> None:
         self.keys: list[tuple[str, str, int]] = []
         self.fails: set[str] = set()
         self.limits: list[int] = []
+        # The content namespaces an org's holds cover, where not its owner's alone, active.
+        self.covered: dict[str, list[Entry]] = {}
+        # The namespaces whose writer leases the passes took, in turn.
+        self.leased: list[str] = []
 
 
 @pytest.fixture
@@ -324,19 +336,21 @@ def let_go(monkeypatch: pytest.MonkeyPatch) -> _LetGo:
         return (stored[at:] + stored[:at])[:limit]
 
     async def covered(org: str, owner: str) -> list[Entry]:
-        return [Entry(**{**TEAM.__dict__, "org": org, "namespace": owner})]
+        own = Entry(**{**TEAM.__dict__, "org": org, "namespace": owner})
+        return f.covered.get(org, [own])
 
     @contextlib.asynccontextmanager
     async def operation_leases(
         org: str, namespace: str, buckets: Any, *, entry: Any = None
     ) -> AsyncIterator[list[Any]]:
+        f.leased.append(namespace)
         yield []
 
     async def read(entry: Entry) -> content_holds.Holds:
         return content_holds.Holds(entry.namespace)
 
     async def apply_rule(entry: Entry, holds: content_holds.Holds) -> int:
-        if entry.org in f.fails:
+        if f.fails & {entry.org, entry.namespace}:
             raise BackendUnavailableError("the shard's writer is down", retry_after_s=1)
         return 1
 
@@ -354,8 +368,117 @@ def let_go(monkeypatch: pytest.MonkeyPatch) -> _LetGo:
     return f
 
 
-async def test_a_hold_whose_release_fails_is_noted_and_the_others_are_let_go(
+@pytest.mark.parametrize("mirror_first", [False, True])
+async def test_a_hold_left_for_a_namespace_that_is_not_active_rules_the_active_ones_once(
+    let_go: _LetGo, caplog: pytest.LogCaptureFixture, mirror_first: bool
+) -> None:
+    """Fails when each pass rules again the namespaces of a hold it leaves in place, which
+    takes the owner's writer leases at every pass while its mirror is being moved, or when
+    a namespace listed after the mirror waits for it: the owner is ruled in the first pass
+    and once, the mirror once it is active, and the hold's key goes then. Each pass that
+    leaves the hold counts it `not_active`; the first says so in an info log line that names
+    the hold by org, namespace and number, which no other hold has, and the next at debug,
+    so a hold that waits is not a line at every pass."""
+    moving = Entry(**{**MIRROR.__dict__, "state": "moving"})
+    let_go.keys = [("acme", "team", 1)]
+    let_go.covered["acme"] = [moving, TEAM] if mirror_first else [TEAM, moving]
+    caplog.set_level(logging.DEBUG, logger=content_holds.log.name)
+    left = []
+    for _ in range(2):
+        result = content_holds.Released()
+        await content_holds.release_holds(result, FOREVER)
+        left.append((result.erased, result.holds, result.not_active, result.left))
+    assert left == [(1, 0, 1, False), (0, 0, 1, False)]
+    assert let_go.leased == ["team"] and let_go.keys == [("acme", "team", 1)]
+    line = (
+        "content holds: release of acme/team/H-1 left for a later pass: "
+        "a namespace it covers is moving"
+    )
+    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
+        (logging.INFO, line),
+        (logging.DEBUG, line),
+    ]
+    let_go.covered["acme"] = [MIRROR, TEAM] if mirror_first else [TEAM, MIRROR]
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert let_go.leased == ["team", MIRROR.namespace] and let_go.keys == []
+    assert result.counts() == {**_NONE, "holds": 1, "erased": 1}
+
+
+async def test_a_namespace_restored_since_it_was_ruled_for_a_hold_is_ruled_again(
+    let_go: _LetGo,
+) -> None:
+    """Fails when a namespace ruled for a hold left in place is taken for ruled after a
+    restore, which serves it at a later generation: the hold's next pass rules it again."""
+    let_go.keys = [("acme", "team", 1)]
+    let_go.covered["acme"] = [TEAM, Entry(**{**MIRROR.__dict__, "state": "moving"})]
+    await content_holds.release_holds(content_holds.Released(), FOREVER)
+    restored = Entry(**{**TEAM.__dict__, "generation": TEAM.generation + 1})
+    let_go.covered["acme"] = [restored, MIRROR]
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert let_go.leased == ["team", "team", MIRROR.namespace]
+    assert (result.erased, result.holds) == (2, 1) and let_go.keys == []
+
+
+@pytest.mark.parametrize("flipped", [False, True], ids=["aborted", "flipped"])
+async def test_a_namespace_moved_since_it_was_ruled_for_a_hold_is_ruled_again_once_flipped(
+    let_go: _LetGo, flipped: bool
+) -> None:
+    """Fails when a move of a namespace ruled for a hold left in place is not followed: a
+    flip serves the namespace from another shard a generation later, where it is ruled
+    again, and a move that is aborted leaves it on the copy that took the rule, which is
+    not ruled twice. While it moves, the hold is left for it and counted."""
+    let_go.keys = [("acme", "team", 1)]
+    mirror = Entry(**{**MIRROR.__dict__, "state": "moving"})
+    let_go.covered["acme"] = [mirror, TEAM]
+    await content_holds.release_holds(content_holds.Released(), FOREVER)
+    let_go.covered["acme"] = [mirror, Entry(**{**TEAM.__dict__, "state": "moving"})]
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert let_go.leased == ["team"] and result.counts() == {**_NONE, "not_active": 1}
+    on_target = {"generation": TEAM.generation + 1, "shards": (ShardRange(0, 0, 5),)}
+    let_go.covered["acme"] = [MIRROR, Entry(**{**TEAM.__dict__, **(on_target if flipped else {})})]
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert let_go.leased == ["team", MIRROR.namespace, *(["team"] if flipped else [])]
+    assert result.holds == 1 and let_go.keys == []
+
+
+async def test_a_namespace_whose_writer_bucket_count_changed_since_it_was_ruled_is_ruled_again(
+    let_go: _LetGo,
+) -> None:
+    """Fails when the record takes a namespace for ruled by its id and generation alone: a
+    change of its writer-bucket count gives it other shard entries at the same generation,
+    and the hold's next pass rules it once more, as the page says."""
+    let_go.keys = [("acme", "team", 1)]
+    let_go.covered["acme"] = [TEAM, Entry(**{**MIRROR.__dict__, "state": "moving"})]
+    await content_holds.release_holds(content_holds.Released(), FOREVER)
+    wider = {"writer_buckets": 2 * TEAM.writer_buckets, "shards": (ShardRange(0, 1, 1),)}
+    let_go.covered["acme"] = [Entry(**{**TEAM.__dict__, **wider}), MIRROR]
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert let_go.leased == ["team", "team", MIRROR.namespace]
+    assert (result.erased, result.holds) == (2, 1) and let_go.keys == []
+
+
+async def test_a_short_page_with_a_hold_on_a_namespace_that_is_not_active_leaves_no_work(
     let_go: _LetGo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a hold left for a namespace being moved counts as work the pass left: a
+    page shorter than the limit, with such a hold on it, leaves `left` unset, lets the
+    other hold go and counts the one it left."""
+    monkeypatch.setattr(content_holds.secrets, "randbits", lambda _bits: 0)
+    let_go.keys = [("acme", "team", 1), ("zeta", "docs", 1)]
+    let_go.covered["acme"] = [Entry(**{**TEAM.__dict__, "state": "moving"})]
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert not result.left and let_go.keys == [("acme", "team", 1)]
+    assert result.counts() == {**_NONE, "holds": 1, "erased": 1, "not_active": 1}
+
+
+async def test_a_hold_whose_release_fails_is_noted_and_the_others_are_let_go(
+    let_go: _LetGo, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     noted: list[str] = []
     monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
@@ -367,12 +490,91 @@ async def test_a_hold_whose_release_fails_is_noted_and_the_others_are_let_go(
     await content_holds.release_holds(result, FOREVER)
     assert (result.holds, result.erased, result.failed) == (1, 1, ["acme/team/H-1"])
     assert noted == ["content hold release"] and let_go.keys == [("acme", "team", 1)]
-    # The key of the hold that failed stays, so the next call reads the hold.
+    # The line names the hold by the key of its row: `zeta/docs` has an H-1 too.
+    [warned] = [r.getMessage() for r in caplog.records if r.name == content_holds.log.name]
+    assert warned.startswith("content holds: release of acme/team/H-1 left for a later pass: ")
+    # The key of the hold that failed stays, so the next call reads the hold, and its rule,
+    # which did not return, runs.
     let_go.fails = set()
     again = content_holds.Released()
     await content_holds.release_holds(again, FOREVER)
-    assert (again.holds, again.failed) == (1, []) and let_go.keys == []
+    assert (again.holds, again.erased, again.failed) == (1, 1, []) and let_go.keys == []
     assert noted == ["content hold release"]
+
+
+async def test_a_hold_whose_rule_fails_on_one_namespace_is_ruled_there_alone_by_the_next_pass(
+    let_go: _LetGo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a failure forgets the namespaces ruled before it, which rules them again
+    at each pass for as long as it lasts, or when a namespace is recorded before its rule
+    returned, which deletes the hold's key over a rule that did not run: the next pass
+    takes the leases of the namespace whose rule failed alone, and its rule runs."""
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": None)
+    let_go.keys = [("acme", "team", 1)]
+    let_go.covered["acme"] = [TEAM, MIRROR]
+    let_go.fails = {MIRROR.namespace}
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert (result.erased, result.holds, result.failed) == (1, 0, ["acme/team/H-1"])
+    assert let_go.leased == ["team", MIRROR.namespace]
+    let_go.fails = set()
+    again = content_holds.Released()
+    await content_holds.release_holds(again, FOREVER)
+    assert let_go.leased == ["team", MIRROR.namespace, MIRROR.namespace]
+    assert (again.erased, again.holds, again.failed) == (1, 1, []) and let_go.keys == []
+
+
+async def test_the_record_of_a_hold_goes_once_its_key_is_deleted_and_not_before(
+    let_go: _LetGo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the record of the namespaces ruled for a hold outlasts the hold's key,
+    held until its life or the bound ends it, or goes before the key does: a delete that
+    fails keeps the record, so the next pass deletes the key over the rule that ran and
+    rules nothing again, and from then the record has no entry for the hold."""
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": None)
+    hold, delete = ("acme", "team", 1), hold_keys.delete_hold
+    failed: list[int] = []
+
+    async def delete_hold(conn: Any, org: str, namespace: str, hold_no: int) -> None:
+        if not failed:
+            failed.append(hold_no)
+            raise BackendUnavailableError("the delete did not commit", retry_after_s=1)
+        await delete(conn, org, namespace, hold_no)
+
+    monkeypatch.setattr(hold_keys, "delete_hold", delete_hold)
+    let_go.keys = [hold]
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert (result.erased, result.holds, result.failed) == (1, 0, ["acme/team/H-1"])
+    assert hold in content_holds._ruled
+    again = content_holds.Released()
+    await content_holds.release_holds(again, FOREVER)
+    assert (again.erased, again.holds, again.failed) == (0, 1, [])
+    assert let_go.leased == ["team"] and let_go.keys == []
+    assert hold not in content_holds._ruled
+
+
+async def test_a_hold_left_for_longer_than_its_record_lives_is_ruled_and_named_once_more(
+    let_go: _LetGo, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the record of a hold left in place never ends, so that an entry no pass
+    removes stays for as long as the process runs, or is renewed by each pass that reads
+    it: within the hour after its last write the owner is ruled once and the hold named at
+    info once, and the first pass after that hour rules the owner and names the hold at
+    info again. The hour and the bound are the ones the page states."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(ttl_cache, "time", clock)
+    let_go.keys = [("acme", "team", 1)]
+    let_go.covered["acme"] = [TEAM, Entry(**{**MIRROR.__dict__, "state": "moving"})]
+    caplog.set_level(logging.DEBUG, logger=content_holds.log.name)
+    record = content_holds._ruled
+    assert (record.ttl_s, record.maxsize) == (3600, 10_000)
+    for later in (0.0, 3599.0, 2.0):
+        clock.advance(later)
+        await content_holds.release_holds(content_holds.Released(), FOREVER)
+    assert let_go.leased == ["team", "team"]
+    said = [r.levelno for r in caplog.records if r.name == content_holds.log.name]
+    assert said == [logging.INFO, logging.DEBUG, logging.INFO]
 
 
 async def test_a_hold_let_go_under_unreadable_holds_is_counted_and_not_noted(

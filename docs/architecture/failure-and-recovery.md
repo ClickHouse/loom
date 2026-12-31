@@ -1173,6 +1173,7 @@ keeps that share of itself for orgs that hold little of it (`server/core/tenant_
 | Document bucket listings    | 4 (listings and deletes)                                          | S x reserve |
 | Code index status slots     | 8 (the status slots of a process)                                 | S x reserve |
 | `curator.status` turns      | 2 (`CALLS_AT_ONCE`)                                               | S x reserve |
+| Embedding reply buffers     | `calls_at_once()` from `LOOM_EMBEDDING_ROUTE_REPLY_BUFFER_MB`     | S x reserve |
 | Auth check slots            | `LOOM_AUTH_ATTEMPTS_CONCURRENCY` (8)                              | S x reserve |
 | Postgres pooled connections | `LOOM_PG_POOL_MAX_SIZE` + 2                                       | the 2 added |
 
@@ -1245,7 +1246,8 @@ the deployment at a time.
 
 A code index status counts against the org of its namespace, whichever call started it; a
 `curator.status` call against the org of its tenant slot; and the auth check of a token
-exchange against the org of its trust, once its bot or workload is proved.
+exchange against the org of its trust, once its bot or workload is proved. A reply buffer
+counts against the org of the embedding route, including during verification.
 
 - **The rule.** Any org takes units while the pool, with them, holds at most S - R. Past
   that only an org holding at most f = R / 8 units (rounded up, at least 2 for Postgres

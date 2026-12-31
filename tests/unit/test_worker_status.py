@@ -225,6 +225,8 @@ def test_native_refusal_metadata_reaches_pytest_cli_without_starting_tests(pytes
         from pathlib import Path
         from types import SimpleNamespace
 
+        from tests import _native_worker
+
         original = Path.read_text
         def policy(path, *args, **kwargs):
             if path == Path("/proc/sys/kernel/core_pattern"):
@@ -232,6 +234,7 @@ def test_native_refusal_metadata_reaches_pytest_cli_without_starting_tests(pytes
             return original(path, *args, **kwargs)
 
         def pytest_configure(config):
+            _native_worker.sys = SimpleNamespace(platform="linux")
             Path.read_text = policy
             resource.getrlimit = lambda _: (0, 0)
             os.uname = lambda: SimpleNamespace(release="6.8.0-1022-azure", machine="x86_64")

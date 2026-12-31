@@ -34,7 +34,7 @@ KEY = (("table", TABLE),)
 async def _restamp(ch: Any, days: int) -> None:
     statement = Statement((Entry(ORG, "eng", naive_utc_now(), days),))
     set_clause, where, params = restamp_sql(statement, retention=True, warm=False)
-    await lightweight_update(TABLE, set_clause, where, params, ch=ch)
+    await lightweight_update(TABLE, set_clause, where, params, orgs={ORG}, ch=ch)
 
 
 async def _unfolded_tables(ch: Any) -> set[str]:
