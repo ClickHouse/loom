@@ -2,12 +2,12 @@
 cascade's counts judge its `deleted` edge by once its rows are gone
 (`decision_sources.record_purged_labels`, `set_edge_state(..., recorded_label=True)`).
 
-The purge records the label of the head it reads on each edge of the key, reads the edges
-back and writes again those a rewrite took between its read and its write. Its confirming
-`deleted` write keeps one label per key and document namespace: the labels the key's edges
-record, joined into the one that admits a reader only where each of them does. Every
-other rewrite of an edge keeps the label recorded, and `loom reconcile` reads the removal
-entries a recorded label carries.
+The purge records the label of the head it reads on each edge of the key, before its fence
+and again inside it, reads the edges back and writes again those a rewrite took between its
+read and its write. Its confirming `deleted` write keeps one label per key and document
+namespace: the labels the key's edges record, joined into the one that admits a reader only
+where each of them does. Every other rewrite of an edge keeps the label recorded, and
+`loom reconcile` reads the removal entries a recorded label carries.
 
 Real SQL over clickhouse-local (schema.sql).
 """
@@ -15,7 +15,9 @@ Real SQL over clickhouse-local (schema.sql).
 from __future__ import annotations
 
 import dataclasses
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -24,7 +26,8 @@ from server.core import label_scope
 from server.core.errors import PreconditionFailedError
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
-from server.memory.app import decision_lineage
+from server.memory.app import decision_lineage, decision_purge
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, PurgedLabel
 from server.memory.store import decision_sources as store
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec
@@ -252,6 +255,46 @@ async def test_a_record_that_rewrites_keep_taking_stops_the_purge(tmp_path: Path
         await store.record_purged_labels(ORG, {a.key: (a.memory_id, MOVED)}, ch=ch)
     assert ch.records == store._RECORD_ROUNDS
     assert (await _labels_of(ch))[("decision:a", "a.md")][1] == (NS, ())
+
+
+async def test_overlapping_purges_of_a_key_keep_the_label_of_the_head_inside_the_fence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two purge calls of one key overlap (the cascade's and a move's): call A reads the
+    tombstone a move into the shadow left and records the key's other name, and call B,
+    which read the plain head before the move, records the plain label after it. Fails
+    when A, whose head read inside its fence still finds the tombstone, does not record it
+    again: its confirm would keep the plain label, and a caller who reads every row of the
+    namespace but not the shadow's set would count the decision."""
+    a = _edge("decision:k", 1, "a.md")
+    b = dataclasses.replace(a, source_uri="b.md")
+    ch = await _world(tmp_path, _stored(a), _stored(b))
+    monkeypatch.setattr(store, "_default_client", lambda: ch)
+    ident = (ORG, *a.key)
+    tombstone = SimpleNamespace(
+        namespace=NS,
+        memory_id=a.memory_id,
+        tombstoned_at=datetime(2026, 1, 2, tzinfo=UTC),
+        source_trace=SUPERSEDED_TRACE,
+        reach_removed=[],
+    )
+
+    async def heads(identities: list[tuple[str, ...]], **_: Any) -> dict[tuple, Any]:
+        return {i: tombstone for i in identities if i == ident}
+
+    monkeypatch.setattr(decision_purge, "memory_rows_by_identity_keys", heads)
+    await decision_purge._record_labels(ORG, {ident: tombstone})  # A, before its fence
+    await store.record_purged_labels(ORG, {a.key: (a.memory_id, (NS, ()))})  # B, late
+    assert {label for _, label, _ in (await _labels_of(ch)).values()} == {(NS, ())}
+    await decision_purge._relabel(ORG, [ident])  # A, inside its fence
+    edges = (await store.edges_of_decisions(ORG, [a.key], ch=ch))[a.key]
+    written = await store.set_edge_state(
+        edges, state="deleted", cause="retention", recorded_label=True, ch=ch
+    )
+    assert written == 2
+    assert await _deleted_labels(ch) == {("decision:k", NS): MOVED}
+    _install(monkeypatch, LabelScope(targets=(NS,)), True)
+    assert (await decision_lineage.cascade_counts(ORG, NS)).deleted == 0
 
 
 async def test_the_labels_of_one_decision_keep_the_one_that_admits_the_fewest(

@@ -708,8 +708,9 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "wait_projections",
         "labels",
         "names",
-        # The heads again, for a label that changed before the fence.
+        # The heads again, whose labels are recorded again inside the fence.
         "heads@fence",
+        "labels@fence",
         "names@fence",
         "pg@fence",
         "pg_records@fence",
@@ -748,8 +749,9 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
     (written, kw) = world.edge_writes[0]
     assert kw == {"state": "deleted", "cause": "retention", "pass_id": "p1", "recorded_label": True}
     assert len(written) == 3
-    # The one head read records its label on its key's edges, before any delete.
-    assert world.labels == [{_key("team", "decision:a"): ("m2", ("team", ()))}]
+    # The one head read records its label on its key's edges, before any delete and again
+    # inside the fence.
+    assert world.labels == [{_key("team", "decision:a"): ("m2", ("team", ()))}] * 2
 
 
 async def test_each_head_read_records_its_label_and_a_move_s_tombstone_the_other_name(
@@ -770,28 +772,33 @@ async def test_each_head_read_records_its_label_and_a_move_s_tombstone_the_other
     world.versions_left = {"decision:a", "decision:b"}
     keys = [_key("team", "decision:a"), _key("team", "decision:b")]
     assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 0
-    assert world.labels == [
-        {
-            _key("team", "decision:a"): ("m-a", ("team", ("r#0:default_label",))),
-            _key("team", "decision:b"): ("m-b", (shadow_of("team"), ())),
-        }
-    ]
+    assert (
+        world.labels
+        == [
+            {
+                _key("team", "decision:a"): ("m-a", ("team", ("r#0:default_label",))),
+                _key("team", "decision:b"): ("m-b", (shadow_of("team"), ())),
+            }
+        ]
+        * 2
+    )
     assert world.log.index("labels") < world.log.index("rows@fence")
     # The rows went; the next call reads no head, records nothing, and confirms.
     world.heads, world.versions_left, world.instant = {}, set(), True
     assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 2
-    assert world.labels[1:] == [{}]
+    assert world.labels[2:] == [{}]
     assert world.edge_writes[-1][1]["recorded_label"] is True
 
 
-async def test_a_head_changed_before_the_fence_records_its_label_again_inside_it(
+async def test_each_head_read_inside_the_fence_records_its_label_again(
     world: _World,
 ) -> None:
-    """Fails when a purge keeps the label it recorded before its fence for a key whose head
-    changed before the fence held the key's writes back: a move into the shadow leaves the
-    plain tombstone, which records the other name, so the decision would count for a
-    reader of the plain name. A key whose head did not change, or whose rows are gone, is
-    not recorded again."""
+    """Fails when a purge keeps the label it recorded before its fence: a head that changed
+    before the fence held the key's writes back (a move into the shadow leaves the plain
+    tombstone, which records the other name) would count for a reader of the plain name,
+    and so would one whose edges another purge call of the key wrote from an older head
+    after this call's record, which this call cannot tell from its own read. Every head
+    read inside the fence is recorded again; a key whose rows are gone is not."""
     moved = {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace": SUPERSEDED_TRACE}
     a, b, c = (_key("team", k) for k in ("decision:a", "decision:b", "decision:c"))
     world.heads = {
@@ -808,7 +815,7 @@ async def test_a_head_changed_before_the_fence_records_its_label_again_inside_it
     plain = ("team", ())
     assert world.labels == [
         {a: ("m-a", plain), b: ("m-b", plain), c: ("m-c", plain)},
-        {a: ("m-a", (shadow_of("team"), ()))},
+        {a: ("m-a", (shadow_of("team"), ())), b: ("m-b", plain)},
     ]
     log = world.log
     assert log.index("labels") < log.index("heads@fence") < log.index("labels@fence")

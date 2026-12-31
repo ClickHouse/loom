@@ -763,17 +763,19 @@ namespace report's `cascade`, `knowledge.source.inspect`'s `cascade` and `decisi
 `knowledge.source.list`'s `cascade` count the cascade's edges by state.
 
 `cascade` takes an edge only while the caller is served its decision's row, read by key
-and id under the caller's scope of the namespace: an edge is served only with that row,
-so counting it serves it ([cascade counts](labels.md#mined-decisions)). The tombstone a
-move into the shadow leaves under the namespace's name (`labels.SUPERSEDED_TRACE`) is
-plain whatever label the moved row carries, and the decision's edges stay under that
-name, so the tombstone never stands for the decision: an edge whose decision the caller
-is served only that tombstone of, one a move stored in a set of the shadow the caller
-does not read, counts as no edge. A purged decision has no row: its `deleted` edge counts
-by the label its purge recorded ([the decision purge](#the-decision-purge)), while the
-caller's condition on the namespace's own rows admits it. A label that names another
-namespace (the key's other name, which a move's tombstone records, or the namespace a
-move of decisions copied the edge from) counts for no caller.
+and id under the caller's scope of the namespace: an edge is served only with that row, so
+counting it serves it ([cascade counts](labels.md#mined-decisions)). The tombstone a move
+into the shadow leaves under the namespace's name (`labels.SUPERSEDED_TRACE`) is plain
+whatever label the moved row carries, and the decision's edges stay under that name, so
+the tombstone never stands for the decision: an edge whose decision the caller is served
+only that tombstone of, one a move stored in a set of the shadow the caller does not read,
+counts as no edge. A purged decision has no row: its `deleted` edge counts by the label
+its purge recorded ([the decision purge](#the-decision-purge)), while the caller's
+condition on the namespace's own rows admits it. A label that names another namespace (the
+key's other name, which a move's tombstone records, or the namespace a move of decisions
+copied the edge from) counts for no caller. A decision move's `deleted` edges (cause
+`moved`, `lineage.MOVED_CAUSE`) count for no caller either: the decision lives on in the
+namespace the move took it to.
 
 A caller whose scope leaves no row of the namespace out counts every other edge, those
 whose decision has no row to judge included: an earlier incarnation's at a key a later
@@ -1112,9 +1114,9 @@ answers.
 every `memory_id` the key ever held, and every derived copy (`DECISION_PURGE_TABLES`). Per
 namespace, in groups of at most 500 keys:
 
-1. Every id the key ever held is read from its history and its head, before any delete
-   and on every call, and every record id from the record history; under Postgres also
-   the record ids of the extractor's decision heads in `records` and of its rows in the
+1. Every id the key ever held is read from its history and its head, before any delete and
+   on every call, and every record id from the record history; under Postgres also the
+   record ids of the extractor's decision heads in `records` and of its rows in the
    namespace's pending `record.publish` jobs, since a record whose send is pending is in
    no ClickHouse table yet. Each head read records its label on the key's edges that are
    not `deleted` (`decision_sources.record_purged_labels`). An edge of the head's id
@@ -1124,15 +1126,16 @@ namespace, in groups of at most 500 keys:
    that records another label is written, at its version read plus one, so a later call
    that finds the rows gone keeps what an earlier one recorded. The edges are read back,
    and one a rewrite took between the read and the write is written again at its new
-   version; edges that rewrites keep taking stop the group before any delete, for its
-   caller's next call. An erasure's purge records none: its confirm deletes every edge of
-   its keys. Then the names only the group's rows hold leave the entity alias map
-   (below).
+   version, in at most three writes in all; an edge that still records another label after
+   them stops the group before any delete, for its caller's next call. An erasure's purge
+   records none: its confirm deletes every edge of its keys. Then the names only the
+   group's rows hold leave the entity alias map (below).
 2. Inside the rule-256 fence a forget takes (the namespace's gate and every stripe), the
-   heads read again, and the label recorded again for each key whose head now names
-   another id or label than the one recorded (a move into the shadow that landed before
-   the fence leaves the plain tombstone, which records the other name), since the fence
-   holds the keys' writes back until the deletes; then the
+   heads read again and each one's label recorded again, which writes only the edges that
+   record another label: those of a head that changed since (a move into the shadow that
+   landed before the fence leaves the plain tombstone, which records the other name), and
+   those another purge call of the key wrote from an older head after this call's record.
+   The fence holds the keys' writes back until the deletes; then the
    Postgres authority's heads, revisions, deliveries, unconfirmed markers, followers, usage
    counters and content keys of every id, in one transaction with the commit's lock order
    (heads, generations, deliveries) that marks the org owed a content key retirement last

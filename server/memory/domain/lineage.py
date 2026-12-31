@@ -109,6 +109,10 @@ KEPT_BY: Final = ("pinned", "attested", "edited", "outcome", RESTORED)
 # The cause an erasure step stamps on an edge holding text of an erased document; no
 # extractor write or backfill replaces it.
 ERASURE_CAUSE: Final = "erasure"
+# The cause of the `deleted` edges a decision move writes, at the decision's key in the
+# namespace it left and at a stray copy's key (`decision_moves`): the decision lives on
+# where the move took it, so no cascade count takes such an edge.
+MOVED_CAUSE: Final = "moved"
 # The cause `decision.purge_orphaned` stamps on a retired edge of a per-item decision no one
 # can read: the cascade deletes the whole key (`decide`), whatever its head, under the
 # privacy cause behind it if any.

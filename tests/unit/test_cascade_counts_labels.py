@@ -29,7 +29,7 @@ from server.core.naming import shadow_of
 from server.memory.app import decision_lineage
 from server.memory.app.decision_lineage import CascadeTally
 from server.memory.domain.labels import SUPERSEDED_TRACE
-from server.memory.domain.lineage import EXTRACTOR_AGENT, PurgedLabel
+from server.memory.domain.lineage import EXTRACTOR_AGENT, MOVED_CAUSE, PurgedLabel
 from server.memory.store import decision_sources
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
@@ -79,19 +79,20 @@ def _edge(
     *,
     source: str = "calls",
     label: PurgedLabel | None = None,
+    cause: str = "",
 ) -> str:
     """An edge of the decision `key` with the id `_id(n)` to `uri` in `NS`, of the source
-    `source`, in `state`; a `deleted` edge names no address, as the purge leaves it, and
-    records `label` (none known for None)."""
+    `source`, in `state` with `cause`; a `deleted` edge names no address, as the purge
+    leaves it, and records `label` (none known for None)."""
     address = "" if state == "deleted" else uri
     name, entries = label or ("", ())
     recorded = f"('{name}', [{', '.join(repr(e) for e in entries)}])"
     return (
         "INSERT INTO loom.decision_sources (org, namespace, agent, user_id, session_id, "
         "memory_key, doc_namespace, source_uri, memory_id, source_name, origin, item_type, "
-        f"state, version, purged_label) VALUES ('o', '{NS}', '{EXTRACTOR_AGENT}', '-', '-', "
-        f"'{key}', '{NS}', '{address}', '{_id(n)}', '{source}', 'document', "
-        f"'other_document', '{state}', 7, {recorded})"
+        f"state, cause, version, purged_label) VALUES ('o', '{NS}', '{EXTRACTOR_AGENT}', "
+        f"'-', '-', '{key}', '{NS}', '{address}', '{_id(n)}', '{source}', 'document', "
+        f"'other_document', '{state}', '{cause}', 7, {recorded})"
     )
 
 
@@ -126,14 +127,17 @@ _MOVED = (
 _PURGED_PLAIN = _edge("decision:purged-plain", 9, "", "deleted", label=(NS, ()))
 _PURGED_REMOVED = _edge("decision:purged-removed", 10, "", "deleted", label=(NS, (REMOVED,)))
 _PURGED_MOVED = _edge("decision:purged-moved", 11, "", "deleted", label=(SHADOW, ()))
+# A decision a move took to another namespace: the move's purge wrote its edge here
+# `deleted` with the cause `moved`, recording the plain label of the head it read.
+_LEFT_BY_A_MOVE = _edge("decision:left", 13, "", "deleted", label=(NS, ()), cause=MOVED_CAUSE)
 
 
 class _World:
     """One request's stores: the rows of `setup` on clickhouse-local, a caller who reads
     `NS`, holds `REMOVED` only when `holds` and reads the shadow's label `sets`, and an org
-    that may hold a labelled row unless `labelled_org` is False. `calls` lists each label scope load and each statement
-    with its parameters and whether the request held its store figures back when it was
-    asked."""
+    that may hold a labelled row unless `labelled_org` is False. `calls` lists each label
+    scope load and each statement with its parameters and whether the request held its
+    store figures back when it was asked."""
 
     def __init__(
         self,
@@ -342,6 +346,38 @@ async def test_a_purged_decision_counts_by_the_label_its_purge_recorded(
     world = _World(monkeypatch, *_SERVED, *_ROWLESS, *purged, holds=True, labelled_org=False)
     got = await _seen(world, decision_lineage.cascade_counts("o", NS))
     assert got[0] == CascadeTally(retired=2, deleted=4, kept=2)
+
+
+@pytest.mark.parametrize(
+    ("holds", "labelled_org"),
+    [(False, True), (True, True), (True, False)],
+    ids=["lacks the removal", "reads every row", "org with no labelled row"],
+)
+async def test_a_decision_a_move_took_elsewhere_counts_as_deleted_for_no_caller(
+    monkeypatch: pytest.MonkeyPatch, holds: bool, labelled_org: bool
+) -> None:
+    """A decision move purges the decision's rows in the namespace it left and writes its
+    edges there `deleted` with the cause `moved` (`MOVED_CAUSE`): the decision
+    lives on where the move took it, so it was not deleted for good. Fails when a caller
+    counts that edge, in the namespace's count or a source's: one whose scope leaves rows
+    out, one who reads every row in an org that may hold a labelled row, or one in an org
+    that holds none."""
+
+    async def counts() -> tuple[CascadeTally, dict[str, CascadeTally]]:
+        return (
+            await decision_lineage.cascade_counts("o", NS),
+            await decision_lineage.cascade_by_sources("o", NS, ["calls"]),
+        )
+
+    seen = []
+    for setup in ((*_SERVED, _PURGED_PLAIN, _LEFT_BY_A_MOVE), (*_SERVED, _PURGED_PLAIN)):
+        world = _World(monkeypatch, *setup, holds=holds, labelled_org=labelled_org)
+        seen.append(await _seen(world, counts()))
+    assert seen[0][0] == (
+        CascadeTally(retired=1, deleted=1, kept=2),
+        {"calls": CascadeTally(retired=1, deleted=1, kept=1)},
+    )
+    assert seen[1] == seen[0]
 
 
 async def test_the_kept_edges_hold_the_store_figures_before_their_read(

@@ -2976,20 +2976,21 @@ person. Who reads such a decision is the current list of the item it governs fro
   carries, so it never stands for the decision. A purged decision has no row: its
   `deleted` edge counts while the caller's condition on the namespace's own rows admits
   the label its purge recorded (`purged_label`), and a label that names another namespace
-  (the key's other name, which a move's tombstone records) counts for no caller. A scope
-  that leaves no row of the namespace out (`LabelScope.leaves_out`) counts every other
-  edge, those of a decision with no row and a label not known included. In an org that may
-  hold a labelled row its statement also reads the decision rows of the namespace and of
-  the shadow sets the scope reads, under the condition, after the merge, and leaves out a
-  decision it is served only a move's tombstone of; in any other org it counts from the
-  edges alone. A scope that leaves rows out keeps an edge only while its decision's row, a
-  move's tombstone aside, is one it admits, in a statement that reads the decision rows
-  the same way: an edge whose decision has no row (an earlier incarnation's, one whose row
-  the memory retention window removed) and a label not known (a purge before labels were
-  recorded, or by a build that records none) cannot be judged, so no such caller counts
-  them. The scope and the org alone decide the form, so the statements, and what each
-  asks, are the same with and without a hidden decision. A source's live decisions
-  (`knowledge.source.inspect`'s and a consolidation's `decisions`,
+  (the key's other name, which a move's tombstone records) counts for no caller. Nor does
+  a decision move's `deleted` edge (cause `moved`), whose decision lives on where the move
+  took it. A scope that leaves no row of the namespace out (`LabelScope.leaves_out`)
+  counts every other edge, those of a decision with no row and a label not known included.
+  In an org that may hold a labelled row its statement also reads the decision rows of the
+  namespace and of the shadow sets the scope reads, under the condition, after the merge,
+  and leaves out a decision it is served only a move's tombstone of; in any other org it
+  counts from the edges alone. A scope that leaves rows out keeps an edge only while its
+  decision's row, a move's tombstone aside, is one it admits, in a statement that reads
+  the decision rows the same way: an edge whose decision has no row (an earlier
+  incarnation's, one whose row the memory retention window removed) and a label not known
+  (a purge before labels were recorded, or by a build that records none) cannot be judged,
+  so no such caller counts them. The scope and the org alone decide the form, so the
+  statements, and what each asks, are the same with and without a hidden decision. A
+  source's live decisions (`knowledge.source.inspect`'s and a consolidation's `decisions`,
   `decision_sources.source_decisions`) have one form for every caller: a live edge counts
   only while its decision's live, decidable row is one the scope admits, so no edge
   without such a row counts. A read of the decision rows takes a row before it is judged,

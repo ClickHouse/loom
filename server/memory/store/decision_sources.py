@@ -41,6 +41,7 @@ from server.memory.domain.lineage import (
     ERASURE_CAUSE,
     EXTRACTOR_AGENT,
     EXTRACTOR_ROWS_SQL,
+    MOVED_CAUSE,
     ORPHANED_CAUSE,
     PR_ADDRESS_PATTERN,
     UNKNOWN_LABEL,
@@ -645,8 +646,9 @@ async def _delete_keys(org: str, edges: Sequence[LineageEdge], ch: _CHClient) ->
 # The label each edge in {keys} records, from its stored head while that head is at its
 # version in {vers}.
 _RECORD_LABELS: Final = _rewrite_sql({"purged_label": _LABEL, "version": "version + 1"})
-# not a setting: the writes a purge's label record makes again of the edges a rewrite took
-# between its read and its write; past them the purge stops, and its next call records
+# not a setting: the writes a purge's label record makes in all, its first included, while
+# rewrites take edges from it between its read and its write; past them the purge stops,
+# and its next call records
 _RECORD_ROUNDS: Final = 3
 
 
@@ -670,13 +672,15 @@ async def record_purged_labels(
     that records another label is written from its stored head at the version read + 1,
     so a purge's later call over the same heads writes nothing. The edges are read back:
     a rewrite between the read and the write keeps the label the edge recorded, so such
-    an edge is written again from its new head, up to `_RECORD_ROUNDS` times, after which
-    PreconditionFailedError stops the purge before its deletes. The purge records the
-    labels before any delete, since the call that confirms a key may find its rows gone."""
+    an edge is written again from its new head. After `_RECORD_ROUNDS` writes in all, the
+    first included, an edge that still records another label raises
+    PreconditionFailedError, which stops the purge before its deletes. The purge records
+    the labels before any delete, since the call that confirms a key may find its rows
+    gone."""
     if not heads:
         return
     client = ch or _default_client()
-    for written in range(_RECORD_ROUNDS + 1):
+    for round_ in range(_RECORD_ROUNDS + 1):
         left = []
         for key, (memory_id, version, label) in sorted(
             (await _decision_labels(client, org, sorted(heads))).items()
@@ -687,16 +691,18 @@ async def record_purged_labels(
                 left.append((key, version, wanted))
         if not left:
             return
-        if written == _RECORD_ROUNDS:
+        if round_ == _RECORD_ROUNDS:
             break
-        for part in ch_params.chunks_multi(left, widths=_label_widths):
-            bound = {
-                "org": org,
-                "keys": [key for key, _, _ in part],
-                "vers": [version for _, version, _ in part],
-                "labels": [_bound(label) for _, _, label in part],
-            }
-            await client.execute(_RECORD_LABELS, bound)
+        # the write's own read of the heads sees the version the read above answered
+        with own_write_reads():
+            for part in ch_params.chunks_multi(left, widths=_label_widths):
+                bound = {
+                    "org": org,
+                    "keys": [key for key, _, _ in part],
+                    "vers": [version for _, version, _ in part],
+                    "labels": [_bound(label) for _, _, label in part],
+                }
+                await client.execute(_RECORD_LABELS, bound)
     raise PreconditionFailedError("a purged decision's edges kept changing while recorded")
 
 
@@ -1384,10 +1390,15 @@ async def candidates(
 
 
 _COUNTED_STATES: Final = ("retired", "deleted", "kept")
+# The edges the counts take: those of their states but a decision move's `deleted` edges
+# (`lineage.MOVED_CAUSE`), whose decision lives on where the move took it.
+_COUNTED: Final = (
+    "state IN {states:Array(String)} AND NOT (state = 'deleted' AND cause = {moved:String})"
+)
 # The version a move left under the other name of its key (`labels.SUPERSEDED_TRACE`): plain
 # whatever label the moved row carries, since the key lives on, with its id, under the name
 # the move stored, where that row is judged.
-_MOVE_TOMBSTONE: Final = "tombstoned_at IS NOT NULL AND source_trace = {moved:String}"
+_MOVE_TOMBSTONE: Final = "tombstoned_at IS NOT NULL AND source_trace = {superseded:String}"
 # The decisions the caller is served a row of at its key and id, a move's tombstone aside.
 _SERVED_ROWS: Final = f"""SELECT memory_key, memory_id FROM loom.memory FINAL
                   WHERE {_SERVED_PREFIX} AND NOT ({_MOVE_TOMBSTONE})"""
@@ -1440,7 +1451,7 @@ async def _served_edges(
         served = f"(memory_key, memory_id) NOT IN ({_MOVED_AWAY})"
     else:
         return sql.replace("/*served*/", "")
-    params["moved"] = SUPERSEDED_TRACE
+    params["superseded"] = SUPERSEDED_TRACE
     term = f"\n          AND if(state = 'deleted', {purges}, {served})"
     return label_scope.fill(sql.replace("/*served*/", term), scope, params, table="loom.memory")
 
@@ -1453,9 +1464,9 @@ async def cascade_counts(
     source_name: str | None = None,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
-    """state → edges of the namespace's decisions the cascade retired, deleted or kept, of
-    those served under `scope` (`_served_edges`); with `source_name`, only those citing
-    that source's documents of the namespace."""
+    """state → edges of the namespace's decisions the cascade retired, deleted or kept
+    (`_COUNTED`), of those served under `scope` (`_served_edges`); with `source_name`, only
+    those citing that source's documents of the namespace."""
     by_source = (
         " AND doc_namespace = {ns:String} AND source_name = {name:String}"
         if source_name is not None
@@ -1466,9 +1477,10 @@ async def cascade_counts(
         "ns": namespace,
         "name": source_name,
         "states": list(_COUNTED_STATES),
+        "moved": MOVED_CAUSE,
     }
     sql = f"""SELECT state, count() AS n FROM loom.decision_sources FINAL
-        WHERE {_PREFIX}{by_source} AND state IN {{states:Array(String)}}/*served*/
+        WHERE {_PREFIX}{by_source} AND {_COUNTED}/*served*/
         GROUP BY state
         LIMIT 3"""
     rows = await (ch or _default_client()).query_all(
@@ -1485,9 +1497,10 @@ async def cascade_by_sources(
     scope: label_scope.LabelScope,
     ch: _CHClient | None = None,
 ) -> dict[str, dict[str, int]]:
-    """name → state → edges of the decisions the cascade retired, deleted or kept, of those
-    served under `scope` (`_served_edges`), citing each named source's documents of the
-    namespace: one statement for each list of names one parameter carries."""
+    """name → state → edges of the decisions the cascade retired, deleted or kept
+    (`_COUNTED`), of those served under `scope` (`_served_edges`), citing each named
+    source's documents of the namespace: one statement for each list of names one
+    parameter carries."""
     client = ch or _default_client()
     out: dict[str, dict[str, int]] = {}
     for part in ch_params.chunks(sorted(set(names))):
@@ -1496,12 +1509,12 @@ async def cascade_by_sources(
             "ns": namespace,
             "names": part,
             "states": list(_COUNTED_STATES),
+            "moved": MOVED_CAUSE,
             "limit": len(part) * len(_COUNTED_STATES),
         }
         sql = f"""SELECT source_name, state, count() AS n FROM loom.decision_sources FINAL
             WHERE {_PREFIX} AND doc_namespace = {{ns:String}}
-              AND source_name IN {{names:Array(String)}}
-              AND state IN {{states:Array(String)}}/*served*/
+              AND source_name IN {{names:Array(String)}} AND {_COUNTED}/*served*/
             GROUP BY source_name, state
             LIMIT {{limit:UInt32}}"""
         sql = await _served_edges(sql, scope, org, namespace, params)
