@@ -13000,10 +13000,11 @@ counts as no document when it carries a removal entry you do not hold.
 
 `knowledge.list` with `deleted_only: true` lists the namespace's deleted documents a
 restore can still bring back, newest deletion first, with `uri_prefix` and `cursor`; a
-document removed for privacy is not listed. It combines with no filter, order or
-delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason `filter_combination`). Each row
-carries `deleted_at`; `deleted_by`, the person whose delete, move, exclusion or source
-removal deleted it, answered to the namespace's writers ('' for other callers and for a
+document removed for privacy is not listed, one stored in the namespace's derived shadow
+included, whose privacy record is filed under the shadow's name. It combines with no
+filter, order or delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason
+`filter_combination`). Each row carries `deleted_at`; `deleted_by`, the person whose
+delete, move, exclusion or source removal deleted it, answered to the namespace's writers ('' for other callers and for a
 sync's own delete); `deleted_source`; `moved_to`, for a moved document the namespace it
 went to when the caller reads it; `decisions_retired`, the decisions the cascade
 retired for it; of those and the ones it has not retired yet, `decisions_restorable`,

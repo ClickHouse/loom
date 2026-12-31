@@ -3121,6 +3121,91 @@ async def withheld_writer_keys(
     return {w for w, j in judged.items() if not all(j.admitted)}
 
 
+class ReadChunk(NamedTuple):
+    """A live chunk a request reads, at the (session, index) its id names, with the memory
+    key at its writer it was cut from (`parent`, whose key is '' for a chunk cut from no
+    memory row)."""
+
+    session_id: str
+    chunk_index: int
+    parent: WriterKey
+
+
+async def read_chunks(
+    org: str,
+    namespace: str,
+    chunks: Collection[tuple[str, int]],
+    *,
+    ch: _CHClient | None = None,
+) -> list[ReadChunk]:
+    """Of `chunks`, (session id, chunk index) pairs as chunk ids name them
+    (`search_types.split_chunk_key`), each live chunk of the namespace or of its derived
+    shadow the request's label scope reads, under the condition a search's chunk leg
+    renders for the chunk table (its own-row term finds a chunk's writer on the memory row
+    it was cut from), once for each writer and memory key it was cut from. A pair no such
+    chunk holds is absent. Bound a slice at a time, as a decision read: what it leaves out
+    is not served. The request's read scope is not tested, as in `_judged`."""
+    if not chunks:
+        return []
+    params: dict[str, Any] = {"org": org, "chunks": sorted(set(chunks))}
+    in_label = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory_chunks"
+    )
+    # One row per pair, writer and memory key it was cut from, no user answered as '-'.
+    sql = f"""
+        SELECT session_id, chunk_index, agent, if(user_id = '', '-', user_id) AS uid,
+               parent_memory_key
+        FROM loom.memory_chunks FINAL
+        WHERE org = {{org:String}}
+          AND {in_label}
+          AND (session_id, chunk_index) IN {{chunks:Array(Tuple(String, UInt32))}}
+          AND tombstoned_at IS NULL
+        GROUP BY session_id, chunk_index, agent, uid, parent_memory_key
+        LIMIT {{lim:UInt32}}
+        """
+    with query_step_tag("read_chunks"), decision_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(), sql, params, "chunks", ceiling=_KEY_LABELS_MAX
+        )
+    return [
+        ReadChunk(
+            str(r["session_id"]),
+            int(r["chunk_index"]),
+            WriterKey(str(r["agent"]), str(r["uid"]), str(r["parent_memory_key"] or "")),
+        )
+        for r in rows
+    ]
+
+
+async def read_entity_summaries(
+    org: str, namespace: str, entities: Collection[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Of `entities`, those with a live summary in the namespace or its derived shadow that
+    the request's label scope reads, under the condition a search's entity summary leg
+    renders (`fetch_entity_summaries`: a summary carries the removals of the rows it was
+    built from), under any agent, user or embedding model. Bound a slice at a time, as a
+    decision read: an entity it leaves out is not served. The request's read scope is not
+    tested, as in `_judged`."""
+    if not entities:
+        return set()
+    params: dict[str, Any] = {"org": org, "entities": sorted(set(entities))}
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    sql = f"""
+        SELECT DISTINCT entity
+        FROM loom.entity_summaries FINAL
+        WHERE org = {{org:String}}
+          AND {in_label}
+          AND entity IN {{entities:Array(String)}}
+          AND tombstoned_at IS NULL
+        LIMIT {{lim:UInt32}}
+        """
+    with query_step_tag("read_entity_summaries"), decision_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(), sql, params, "entities", ceiling=_KEY_LABELS_MAX
+        )
+    return {str(r["entity"]) for r in rows}
+
+
 def _key(row: dict[str, Any]) -> str:
     return str(row["memory_key"])
 
@@ -3149,13 +3234,16 @@ async def _judged[K](
     deleted one included, serves none, and reads ClickHouse's copy under the Postgres
     authority, as memory.keys does. It reads only the rows inside the read `scope` its
     caller names: `hidden_keys` and `withheld_writer_keys` name the whole namespace, since
-    memory.export_evidence and memory.backlinks refuse a request bound below it, as the
-    transports do first, and memory.provenance keeps for one only the link ends a live row
-    inside its read scope holds (`keys_held_in_scope`). Each row is judged under the rows
-    the request serves (`per_item_scope.rows_served`), by its writer too, so `own` admits
-    the caller's own rows. Raises past `_KEY_LABELS_MAX` rows in a slice. What it reads
-    follows rows its caller may not be served, so in an org that may hold one the request
-    holds its store figures back (`request_work.withhold_store_parts_in`)."""
+    every op that reads through them (memory.export_evidence, memory.backlinks,
+    memory.search_trace_log, memory.outcome_run and run.get) refuses a request
+    bound below it, as the transports do first, but run.complete, which takes only how many
+    keys the searches under the caller's own run were served, and names none;
+    memory.provenance keeps for one only the link ends a live row inside its read scope
+    holds (`keys_held_in_scope`). Each row is judged under the rows the request serves
+    (`per_item_scope.rows_served`), by its writer too, so `own` admits the caller's own
+    rows. Raises past `_KEY_LABELS_MAX` rows in a slice. What it reads follows rows its
+    caller may not be served, so in an org that may hold one the request holds its store
+    figures back (`request_work.withhold_store_parts_in`)."""
     await request_work.withhold_store_parts_in(org)
     label = await label_scope.scope(org, [namespace])
     # `admits` compares a shadow row's writer with the scope's alone.

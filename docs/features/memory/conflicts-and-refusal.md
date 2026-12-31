@@ -1284,7 +1284,10 @@ already restored shows it restored, and one written or retired since shows "Chan
 since". A row shows as restored only while
 `memory.statuses` reads it no longer retired behind that memory, so the record of an
 Undo whose restore failed still offers Undo, and so does a row whose state could not be
-read: a repeat Undo of a restored row answers restored.
+read: a repeat Undo of a restored row answers restored. `memory.statuses` names a
+successor only to a reader who may read it, so a row retired behind one the reader may
+not read counts as still retired behind that memory and offers Undo, whose restore checks
+the memory it is retired behind (`if_superseded_by`).
 
 A memory the automatic clean-up expired shows its `detail` as the reason and "Nothing
 replaced it" in place of the row it is behind. It offers Undo while `memory.statuses` reads
@@ -1328,8 +1331,8 @@ other memory's value predates it; a new value of either is judged afresh.
 #### Restore from the memory inspector
 
 The memory inspector's **Restore** on a superseded row sends `only_if_superseded`, and
-`if_superseded_by` when it can see the successor: a read narrowed below the namespace
-shows none for a successor outside its scope, and either way a delete since is never
+`if_superseded_by` when it can see the successor: a read shows none for a successor
+outside its scope or one its labels hide, and either way a delete since is never
 undone. When it finds nothing to restore, the inspector re-reads the row and shows it as
 it is now. Either way the list behind the drawer is refreshed, even if the drawer has
 moved to another memory; a failed re-read is reported and leaves the restore's own

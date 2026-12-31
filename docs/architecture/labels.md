@@ -888,7 +888,9 @@ leaves out every shadow's head, since an org-wide read serves no shadow row. It 
 other heads' label columns and judges each by its own namespace's scope only while the
 request's org-wide scope leaves rows out; otherwise that one scope keeps them all, so a
 caller with nothing to leave out in its org sends no label column and loads no other
-scope.
+scope. `id_liveness.live_or_merged` matches each head `live_heads` returns to the id asked
+under the head's target (`naming.target_of`), so an id whose head the derived shadow holds
+reads live while the scope admits that head.
 
 The conflict check, the dedupe reads and the pinned-peer statement take the condition too,
 so a write is judged only against the rows its caller may read, and a hidden row reads as
@@ -918,6 +920,13 @@ though the other key's head is one it reads. With the label sets unread the scop
 no shadow row, so a pair stored there answers as missing. A kind's row tombstoned by id
 there, by this op or a blacklist sweep, retires its key's records under the target, as a
 delete does.
+A superseded hit names its successor's key while the condition admits the successor's
+live row, and its id while it admits the successor's deleted row
+(`dedup.superseded_successors`); otherwise it names none, as for a successor no row holds.
+Of a successor id held under two keys, the live row is read before a deleted one.
+`memory.get`, `memory.bulk_get` and `memory.statuses` name a superseded row's successor by
+id under the same rule (`served_superseded.shown_successors`, `dedup.read_ids_in_scope`),
+on every read, narrowed or not.
 
 Labels decide who reads a row, so `memory.dedup_collapse` judges each duplicate by the
 stored row the caller reads. It takes the duplicates the caller may read, those of the
@@ -1225,14 +1234,15 @@ that `decision.pr_block` and a knowledge read's decision parts read (`records.ke
 and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_records`, and
 `records._run_records`, which `run_decision_keys` and `decision.decisions_for_runs` read, so
 a block not yet sent reads the same with and without hidden decisions), a render of
-working-memory blocks (`working_memory._render_rows`), the decision heads and the other
-documents a removal or a restore of documents counts by (`decision_lineage._admitted_heads`,
-`document_state.admitted_head_facts`; **Removal counts** under [mined
-decisions](#mined-decisions)), the decision rows the cascade's counts and a source's live
-decisions judge their edges by, read over the namespace (`decision_lineage._counted_scope`;
-**Cascade counts** there), and the reads that follow the memories search hits name to their
-links in `loom.memory_belief_sources`, under each name the links can be stored in:
-`memory.search`'s evidence support count and source passages
+working-memory blocks (`working_memory._render_rows`), the rows a `memory.outcome_run`
+credits (`ops._recalled_rows`, the namespace's own rows at the recalled keys), the decision
+heads and the other documents a removal or a restore of documents counts by
+(`decision_lineage._admitted_heads`, `document_state.admitted_head_facts`; **Removal
+counts** under [mined decisions](#mined-decisions)), the decision rows the cascade's counts
+and a source's live decisions judge their edges by, read over the namespace
+(`decision_lineage._counted_scope`; **Cascade counts** there), and the reads that follow the
+memories search hits name to their links in `loom.memory_belief_sources`, under each name
+the links can be stored in: `memory.search`'s evidence support count and source passages
 (`evidence_support._evidence_support_count`, `payload._source_passages`) and `memory.ask`'s
 deep pass (`deep_evidence.fetch_raw_evidence`). A write that passes one of them the plain
 filter of the names it decides on has the figures held back where labels may be, as a read
@@ -1534,6 +1544,18 @@ at a withheld address answers with the figures of an address that holds nothing.
 or a purge of `knowledge.source.held` reads the held row its item id names before that
 check, whatever the caller may read of the row's document, and holds by the same rule
 before that read.
+
+A document read or search at a past time decides by the same rule at its start, before its
+first statement, under the request's scope of the namespace (`past_time.get_past`,
+`search_past`, which the knowledge section of a `search.query` at a past time reaches too).
+Its statements read rows in their ranges that the condition then leaves out: the restore
+records filed under the names it reads, those of a document that carries a removal its
+caller does not hold among them (`restores_after`), that document's chunks, which the legs,
+the ingestion and retirement reads and the start of retained history pass over, and rows of
+a derived shadow sorted beside the namespace in a granule a read takes. A search whose legs
+find no hit, and a read of an address whose copy is withheld, reach no head read, so they
+still hold the figures back where the scope or the org decides. In an org with no labelled
+row, under the plain filter, those reads keep their figures.
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
@@ -2853,7 +2875,12 @@ account of its label:
   (`ingest`), or stores content with no label computed yet, as the op it replays does
   (`unlabelled`). A `skips_shadow` worker also leaves out a row of the namespace that
   carries removals (`reach_removed`), since what it writes carries none
-  ([Derived rows](#derived-rows)).
+  ([Derived rows](#derived-rows)). The curator is `carries` for the rows it rewrites; the
+  review candidates and correction plans it drafts store no label column, so it drafts
+  them from passages that went through `labels.derive_from`, of documents that carry no
+  label set and no removal, and a drafted answer is served to an administrator of its
+  namespace whose label condition keeps the document it cites
+  ([drafted answers](curator.md#drafted-answers)).
 
 A new op, worker or insert fails the census until it is classified.
 
@@ -3995,6 +4022,91 @@ one key merge: counts add, flags join, lists join and mappings merge; for any ot
 the target's value is kept.
 The stored rows keep the shadow, so the read's record and receipts tell a shadow row from a
 target row, and a follow-up call that names the target reads the same row.
+
+A read beside a served row reads under the namespace that row is stored in, or under its
+target for what only the target holds. A search's reinforcement, `include_usage` and the
+instructions' order read the use counts the usage fold wrote under each row's own namespace
+(`reinforcement.fetch_reinforcement`), so a shadow row and a target row of one key and
+writer each keep their own count, and `include_usage` takes a fold only when it was written
+for a memory the rows read serves, so another label set's writer of the key raises no hit.
+`with_entity_types` types a shadow row from the target's vote under the request's scope
+(`handlers._read_entity_types`): the shadow registers no type.
+
+The search trace log records the keys each search served, whoever asked, so each read of
+it judges them, through one rule (`key_holders.keys_read`) that `memory.search_trace_log`,
+`run.get`, `run.complete` and `memory.outcome_run` share. A key is served while
+the request's scope reads what its hit was read from, in the namespace or its shadow:
+
+- a memory key, a row at the key (`reads.hidden_keys`, its `read`: a live row, else the
+  newest deleted one);
+- `observation:<key>`, a row at the key it quotes;
+- `summary:<session>`, the session's latest digest (`link_ends.withheld_digests`), unless a
+  row at the key is hidden;
+- `entity_summary:<entity>`, a live summary of the entity (`reads.read_entity_summaries`,
+  under the condition the entity summary leg renders);
+- a chunk's id (`chunk:<session>:<index>`), a live chunk there (`reads.read_chunks`, under
+  the condition the chunk leg renders for `memory_chunks`) that follows the row it was cut
+  from, as an evidence export judges a chunk (`key_holders.ChunkParents`): that row's key
+  is not hidden, and no row of the chunk's writer at that key is left out
+  (`withheld_writer_keys`). A chunk cut from no memory row, a transcript's, is judged by
+  its own label columns;
+- a computed hit's key (`derived_aggregate`, `temporal_diff`), which names no row, unless
+  the rows a key of that name holds are hidden.
+
+It fails closed: a key no row holds now, such as one whose row retention or an erasure
+removed, is not served, since nothing tells whether that row was labelled, and a read that
+fails serves nothing. Under the Postgres authority the reads start once ClickHouse holds
+every revision committed in the namespace and its shadow (`published_reads`), or the read
+fails. A trace row lists only the served keys, and its `result_count` leaves the others out, so
+neither an admin reading another caller's searches nor a reader whose entry lapsed is served
+a key its labels hide. A key is judged by its name, not by the row its hit came from: a key
+the reader reads some row of is listed with the score a hidden row of it took, and a key
+listed twice in a row is shown and counted twice. A key is judged in the namespace the
+trace row is filed under, so a key of another namespace (one an `all_mine` search logged
+under the namespace it addressed, or a promoted copy's) is held by no row there and drops
+out. The row's `abstain`, `retrieval_risk` and `latency_ms` still reflect every hit the
+search took, those a later reader cannot read included. The label scope is read as the
+request's own work, with or without a key to judge, and the rule's reads then run as
+private work: their statements count in no part of `Server-Timing` or of the request's
+ledger row, so a read costs the same whatever kinds of hidden keys a row lists. They still
+carry the op in their `log_comment` (`ch.op_named`), and their log records are kept. The
+wait for Postgres runs with or without a key too, so a refusal while ClickHouse lags does
+not tell a list of hidden keys from an empty one. The trace log's page read is private
+work as well, since the bytes it reads include those of hidden keys. The page is ordered
+and cut before any key is judged, by its columns other than the keys, their scores and
+their count, then by a hash of the keys and scores, which orders only rows equal in every
+other column.
+
+`run.get` judges the run's trace keys and the recalled keys its row stores in one read, and
+leaves the keys not served out of `recalled_keys`, its `recalled` count and the row's
+metadata; a row whose stored keys are all hidden answers with no `recalled_keys` in its
+metadata, as one that stored none does. `run.list` leaves `recalled_keys` out of each
+row's metadata and judges none: a `memory_key IN` list cannot use `loom.memory`'s primary
+key, so judging a page's stored keys would read up to every row the namespace holds, on
+each page. `run.complete` leaves them out of its `recalled` count, which it counts under a
+narrowed request too, as it names no key. A client's close counts before it writes anything, so a count that fails writes
+nothing and its retry starts clean; a close the server makes (an idle run's sweep, a
+session's end) counts none. A client's close whose wait for Postgres fails is not refused,
+since a session's end sends it once: it is stored as with the trace log off, its `recalled`
+-1, and nothing it writes follows the count. The wait comes before any trace page is read,
+so that answer follows the lag alone, never the keys. The per-item decision check these
+reads add for a decision's key (`keys_held`, the rule's `live_only`) runs in the same
+private work and behind the same wait for Postgres. `run.get`, `run.complete` and
+`memory.outcome_run` read a run's distinct trace keys in key order, 10,000 a page
+(`key_holders.run_keys_served`), judge each page and read the next until the served keys
+fill the cut or the keys run out, so a key left out takes no place in the cut. The label
+scope is read first, on the request, then the wait for Postgres, once for the run before its
+first page, which each page's judgment finds taken: it runs for every run, and its refusal
+does not tell a run of one page from one whose keys left out took more. Each page and its
+judgment are private work: a page past the first is read only because keys left out made the
+cut short, and the first reads the bytes of hidden keys. The log is sorted by namespace and
+time, with no index on the run: `run.get` and `run.complete` read it from a minute before
+the run's start, which skips the rows logged earlier, so a search labelled with the run's id
+more than a minute before its `run.begin` is not counted; `memory.outcome_run` holds no run
+row, so each page it reads scans every row the namespace's log keeps. `memory.outcome_run`
+neither credits nor counts in `keys_matched` a key not served, and credits, and counts in
+`applied`, only the namespace's own rows at the run's keys the scope reads; a labelled row,
+stored in the derived shadow, takes no credit.
 
 ### Audit rows of labelled rows
 
@@ -5467,17 +5579,52 @@ append did not store is repaired from that copy's own text. In the shadow it cou
 live vector rows under a turn's key, in a namespace a retired row too, which a turn a
 compaction removed keeps, and it passes over a turn whose rows carry a removal stamp.
 
+The reads of threads and sessions take the rows under the names of the request's label
+scope, the shadow's among them when the scope reads one, and apply the condition to the
+rows those names prune to, so the rows and bytes they read grow with a turn the caller is
+not served. Each decides the request's store figures by its scope before its statement,
+whatever it finds (`request_work.decided_scope`, `decided_terms`):
+
+- in `conversations`, a thread's turns and their count (`list_thread`,
+  `count_thread_msgs`), the recent threads, the saved messages and their ids, the live
+  threads, turns and messages, and the titles of a namespace's threads;
+- in `session_lexical`, a search's scope (`load_label`), the sessions it finds recorded, a
+  session's turn numbers, holder and window, and the titles of its hits;
+- the meaning leg's nearest turns (`conversation_search.vector_search`).
+
+A scope whose condition reads a label column holds the figures back. Under the plain filter
+they are held back in an org that may hold a labelled row: once a table's parts merge, a
+granule at the edge of a namespace's rows can hold rows of the shadow sorted beside it. The
+read of a thread's row (`conversations.fetch_thread`) and the lookup of a turn's copies by
+its msg_id (`message_home`) take every row at their key whatever the caller is served, and
+hold the figures back in such an org too (`request_work.withhold_store_parts_in`). There,
+`conversation.get`, `conversation.list`, `conversation.threads`, `conversation.search` and
+the saved-message reads carry no `ch` or `pg` part in `Server-Timing`, and their ledger rows
+no statement figures, whether or not they find a turn; so do the writes that look a turn up
+by its msg_id. In an org that holds no labelled row they keep their figures.
+
 A session delete, its census and its Postgres heads cover both names
 (`scopes.SESSION_SHADOW_TABLES`); a namespace erasure reaches the shadow with its target,
 and a user erasure reaches the turn by its user. Who may delete a session counts, of the
 shadow's turns, the writers of those the caller reads (`session_lexical.session_writers`):
 a turn another reader holds there neither refuses a caller who wrote every other turn nor
 clears the session's `deletable`, so the answer tells the caller nothing of it, and it is
-erased with the session. `conversation.undo_import` reads, counts and tombstones a batch
-under both names, a page of whole turns a call, which holds at most
-`UNDO_PAGE_KEYS_PER_CALL` threads under a name and label set, each reconciling its vector
-rows apart. The removed turns a transcript's extraction leaves out are read under both
-names too (`removed_msg_ids`), so a kept turn an undo removed is not extracted again.
+erased with the session. The answer counts what each step deleted only in an org that holds
+no labelled row (`label_scope.may_hold_labelled_rows`, decided before the erasure): elsewhere
+`rows_affected` is `{}` and `total` 0, since the steps delete the shadow's turns of every
+label set, and the evidence turns and chunks a capture stored there, so a count would tell
+the caller how many rows the session held that they cannot read. `memory.clear` tombstones
+every live head of its filter, and leaves the locked and protected ones, whatever its caller
+is served, but reads only rows under the namespace's own name: a head it counts is kept from
+its caller only by a removal they do not hold. It answers its counts only where the caller's
+scope leaves out no row of the namespace (`LabelScope.leaves_out`, decided before the clear,
+which also holds where the removals could not be read, or the org holds more than
+`label_removals_max`), and elsewhere `{}` and 0.
+`conversation.undo_import` reads, counts and tombstones a batch under both names, a page of
+whole turns a call, which holds at most `UNDO_PAGE_KEYS_PER_CALL` threads under a name and
+label set, each reconciling its vector rows apart. The removed turns a transcript's
+extraction leaves out are read under both names too (`removed_msg_ids`), so a kept turn an
+undo removed is not extracted again.
 
 That erasure is an exception to the rule that Loom deletes only what its writer asked to
 delete ([invariants](memory-architecture.md#invariants)): the writer of a shadow turn the

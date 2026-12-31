@@ -526,9 +526,9 @@ class MemoryGetOutput(
     # For a decision row, how to use it: follow, validate as a lead or recheck its source,
     # with the reasons. Left out for a row that is no decision.
     use_guidance: UseGuidance | None = None
-    # For a `status='superseded'` row, the memory_id of the row
-    # that replaced it ('' otherwise) — the bundle turns it into a
-    # `supersedes` edge on the newer row.
+    # For a `status='superseded'` row, the memory_id of the row that replaced it, while
+    # the caller may read that row, live or deleted ('' otherwise) — the bundle turns it
+    # into a `supersedes` edge on the newer row.
     superseded_by: str = ""
     # The row this one duplicates (status='duplicate'), and the
     # verdict the row shows on read, derived from `status` (active → clear,
@@ -1270,7 +1270,8 @@ class MemoryStatus(BaseModel):
     # The row's status now (`active`, `conflicted`, `superseded`, ...); `deleted` when
     # tombstoned.
     status: str
-    # The memory a `superseded` row is retired behind; empty otherwise.
+    # The id of the memory a `superseded` row is retired behind, while the caller may read
+    # that row, live or deleted; empty otherwise.
     superseded_by: str = ""
     # Past its `expires_at` and not swept yet: recall no longer serves it, and
     # `memory.touch` with `clear_expiry` brings it back.
@@ -1374,12 +1375,18 @@ class MemoryClearOutput(BaseModel):
 
     # UTC time the clear ran.
     cleared_at: datetime
-    rows_affected: dict[str, int]  # {table_name: rows_tombstoned}
-    total: int  # sum across all tables
-    # Live rows in scope that carried a lock in force and were left alone.
+    # {table_name: rows_tombstoned}, every table named, 0 rows too; `{}` where the caller's
+    # label scope leaves out a row of the namespace, so a count could tell of a row the
+    # caller is not served.
+    rows_affected: dict[str, int]
+    # Sum across all tables; 0 where `rows_affected` is `{}`.
+    total: int
+    # Live rows in scope that carried a lock in force and were left alone; 0 where
+    # `rows_affected` is `{}`.
     locked_skipped: int = 0
     # Live rows in scope that were left because a person pinned or verified them and the
-    # namespace's `memory_protection` lets only a person's own call delete one.
+    # namespace's `memory_protection` lets only a person's own call delete one; 0 where
+    # `rows_affected` is `{}`.
     skipped_protected: int = 0
 
 
