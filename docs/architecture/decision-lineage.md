@@ -2984,7 +2984,8 @@ sees nothing rather than a refusal.
   request too. A write's owner check reads the item's participants again, since a worker
   pass that indexes items and writes their decisions shares one request context. A
   worklist read of a kind that reads its caller is shared only by calls of one principal
-  under one per-item scope and audience.
+  and token on one org host under one per-item scope and audience, and each call it
+  answers takes its mirror mark.
 - **Limits.** The Marked wrong view folds no per-item decision. A writer whose role comes
   from a token claim alone is not among the people a no-reviewer check names, so a
   decision such a writer could review may be counted as having no reviewer. That writer
