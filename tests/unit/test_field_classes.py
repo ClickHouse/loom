@@ -1105,13 +1105,14 @@ _WRITTEN_WORDS = [
     ("ACME Corp", "ME Corp\u0301x renewal", False, Cut.START, "masked renewal"),
     ("ACME Corp", "ME Corpx\u0301y renewal", True, Cut.START, "masked renewal"),
     # No mark of a written word: a variation selector, a keycap, a joiner, a mark of a
-    # script written without spaces, an ideograph.
+    # script written without spaces, a tone mark written on an ideograph, an ideograph.
     ("ACME-7", "\u26a0\ufe0fACME-7 down", False, Cut.NONE, "\u26a0\ufe0fmasked down"),
     ("ACME-7", "\u26a0\ufe0fACME-7 down", True, Cut.NONE, "\u26a0\ufe0fmasked down"),
     ("ACME-7", "1\ufe0f\u20e3ACME-7 down", True, Cut.NONE, "1\ufe0f\u20e3masked down"),
     ("ACME-7", "x\u200dACME-7 down", False, Cut.NONE, "x\u200dmasked down"),
     ("ACME-7", "x\u200dACME-7 down", True, Cut.NONE, "x\u200dmasked down"),
     ("ACME-7", "\u0e01\u0e34ACME-7", True, Cut.NONE, "\u0e01\u0e34masked"),
+    ("ACME-7", "\u67b6\u302aACME-7", True, Cut.NONE, "\u67b6\u302amasked"),
     ("ACME-7", "\u67b6ACME-7", True, Cut.NONE, "\u67b6masked"),
     # A mark beside an end of a spelling that is a sign.
     ("ACME-", "ACME-\u0301kg now", False, Cut.NONE, "masked\u0301kg now"),
@@ -1200,16 +1201,40 @@ def test_a_word_written_with_marks_that_holds_a_spelling_many_times_is_one_range
     assert 0 < edge.asked < 2 * len(text)
 
 
+def test_a_cut_text_that_holds_no_part_of_a_spelling_asks_for_no_word_as_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a text past ASCII that is cut on both sides and holds neither a spelling
+    nor the part of one on a side asks for the test of a place inside a word as written,
+    which the first text to ask builds."""
+    asked: list[re.Pattern[str]] = []
+
+    def counted() -> re.Pattern[str]:
+        asked.append(word_edges.inside_a_written_word())
+        return asked[-1]
+
+    monkeypatch.setattr(field_classes, "inside_a_written_word", counted)
+    text = "Re\u0301sume\u0301 of the renewal call"
+
+    m = _terms("ACME Corp").mask(text, cut=Cut.BOTH)
+
+    assert (m.text, m.cuts) == (text, ())
+    assert asked == []
+
+
 def test_a_word_as_written_reads_every_combining_mark_of_the_interpreter() -> None:
     """Fails when a place between a letter and a character is inside a word as written
     for a character that is neither a word character nor a combining mark
     (`server.core.word_edges`), or is not for one that is, over every code point."""
     inside, word = word_edges.inside_a_written_word(), re.compile(word_edges.WORD)
+    # The marks written on a Han ideograph: four tone marks and two reading marks.
+    on_an_ideograph = {0x302A, 0x302B, 0x302C, 0x302D, 0x16FF0, 0x16FF1}
 
     def written(char: str) -> bool:
         return bool(word.match(char)) or (
             unicodedata.category(char) in ("Mn", "Mc")
             and not word_edges.UNSPACED.match(char)
+            and ord(char) not in on_an_ideograph
             and not INVISIBLE.match(char)
         )
 

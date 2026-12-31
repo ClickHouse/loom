@@ -419,7 +419,6 @@ class Terms:
         digits, underscores and marks of that word. Each spelling is scanned once a side,
         so a window costs time linear in the item's spellings, and a whole value none."""
         n = len(text)
-        inside = _written(text)
         found = []
         if cut & Cut.START:
             q, c = max(
@@ -430,6 +429,7 @@ class Terms:
                 key=itemgetter(0),
             )
             if q:
+                inside = _written(text)
                 while inside.match(text, q):
                     q += 1
                 found.append((0, q, c))
@@ -442,6 +442,7 @@ class Terms:
                 key=itemgetter(0),
             )
             if p < n:
+                inside = _written(text)
                 while inside.match(text, p):
                     p -= 1
                 found.append((p, n, c))
