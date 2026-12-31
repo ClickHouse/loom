@@ -35,6 +35,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeUpsertInput,
 )
 from server.knowledge.app import document_gate, item_links_write, screening, source_claims
+from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import writes as kh
 from server.knowledge.domain import screen
 from server.knowledge.store import held_items
@@ -205,6 +206,34 @@ def test_a_bulk_batch_reads_its_decisions_and_carries_as_it_decides_over_its_hea
     asyncio.run(kh.handle_knowledge_bulk_add(body))
     assert built == ["n"]
     assert held.decisions == [scope] and held.kept == [scope]
+
+
+def test_a_source_workers_batch_carries_its_kept_rows_under_no_scope(
+    monkeypatch: pytest.MonkeyPatch, held: _Held
+) -> None:
+    """A source worker's batch decides over each head as read, and brings the worker's
+    own screen of each entry: it builds no caller's label scope, and its store carries a
+    kept placeholder's row under none, reading every row at the address."""
+    _Store(monkeypatch)
+    _, built = _caller(monkeypatch)
+
+    @contextlib.asynccontextmanager
+    async def guard() -> AsyncIterator[None]:
+        yield
+
+    text = f"k {_placeholder()}"
+    screened = screening.Screened(text, "", "", screen.NO_EDITS, (), (), (), (), 0, 0, False)
+    batch = kh.SourceBatch(
+        author="worker",
+        review_route=turns.WORKER_PUT_BATCH,
+        commit_guard=guard,
+        screens={"doc-a": screened},
+    )
+    entries = [{"source_uri": "doc-a", "content": text}]
+    body = KnowledgeBulkAddInput.model_validate({"org": "o", "namespace": "n", "entries": entries})
+    asyncio.run(kh.store_source_batch(body, batch))
+    assert built == []
+    assert held.decisions == [] and held.kept == [None]
 
 
 @pytest.fixture
