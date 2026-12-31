@@ -389,9 +389,10 @@ P_KEPT: tuple[Kept, ...] = (
         _CH_ROWS,
     ),
     # The namespace's active legal holds, which ClickHouse holds in both modes: a delete's
-    # check and its funnel's backstop, and an admin's read of a document's hold fields.
+    # check and its funnel's backstop, an add's read before its claim and under it, which
+    # it sends whatever its address holds, and an admin's read of a document's hold fields.
     *_kept(
-        ("knowledge.delete",),
+        ("knowledge.delete", "knowledge.add"),
         _seq("knowledge.app.legal_holds._active_holds", "legal_holds"),
         _CH_ROWS,
     ),

@@ -130,8 +130,14 @@ def as_of_set(
     The keys of a user under an unfinished erasure are left out as a list leaves them
     out. As in the list's reduction, a key whose head version holds rows that differ
     passes the head test untested, and the caller judges it over the versions it reads
-    with `FINAL`. The namespace is read by the names of `label` alone: each leg reads
-    the head version it ranks under the whole condition."""
+    with `FINAL`. The namespace is read by the names of `label` alone, less the kept sets
+    it does not read (`label_scope.unkept_and`), so another person's kept version is no
+    as-of head, delete or `high` version of a key: each leg reads the head version it ranks
+    under the whole condition. Where such a kept version is a key's newest version under
+    its name, that name still serves nothing after ranking: `app.past_time.read_ranked`
+    judges each ranked key under each name against that name's head, read under the
+    whole condition (`bounds_and_heads`), and a name whose head the reader may not read
+    contributes nothing (`app.past_time.judge_names`)."""
     params = _reduction_params(search.query, record_ns, since_s, margin_s)
     params["anonymized"] = ANONYMIZED_REASON
     where = _key_filters(search.query, scope, params)
@@ -141,7 +147,10 @@ def as_of_set(
     if search.exclude_keys:
         where += " AND memory_key NOT IN {exclude_keys:Array(String)}"
         params["exclude_keys"] = list(search.exclude_keys)
-    where += _UNFENCED
+    unkept = label_scope.unkept_and(
+        label, search.query.namespace, params, table="loom.memory_versions"
+    )
+    where += unkept + _UNFENCED
     tested = ["isNotNull(redacted_at)", "toString(memory_type)"]
     passes = ["tombstoned_at IS NULL", "redacted_at IS NULL"]
     if search.served is not None:

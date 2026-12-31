@@ -219,6 +219,8 @@
  "embedding_route_breaker_open_s",
  "embedding_route_connect_timeout_s",
  "embedding_route_job_timeout_s",
+ "embedding_route_recheck_interval_s",
+ "embedding_route_reply_buffer_mb",
  "embedding_route_request_timeout_s",
  "embedding_route_scope_refresh_s",
  "embedding_worker_batch_size",
