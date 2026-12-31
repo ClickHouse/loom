@@ -66,7 +66,7 @@ from server.core.naming import (
 )
 from server.core.numbers import float32_shown
 from server.core.per_item_scope import LIMIT_NAMES
-from server.core.principals import COLLECTION_PREFIX, actor_in, is_public, subject_in
+from server.core.principals import COLLECTION_PREFIX, actor_in, is_public
 from server.core.retention_stamps import EPOCH
 from server.core.ttl_cache import MISS, TtlCache
 from server.identity.api.models import (
@@ -138,16 +138,13 @@ log = logging.getLogger(__name__)
 def resolve_subject(org: str, input_subject: str | None = None) -> str:
     """Return the caller's identity in `org` for a self-service op.
 
-    Reads the request-scoped auth ContextVar, as the token acts in `org`
-    (`principals.subject_in`: an operator in another org is `platform:<subject>`); falls
-    back to an explicit `subject` field in dev mode. Raises `ValidationError` when neither
-    is available.
+    The request's caller as it is in `org` (`context.caller_in`); falls back to an explicit
+    `subject` field in dev mode. Raises `ValidationError` when neither is available.
     """
-    from server.auth.context import current_auth
+    from server.auth.context import caller_in
 
-    auth = current_auth()
-    if auth is not None and auth.subject:
-        return subject_in(auth, org)
+    if caller := caller_in(org):
+        return caller
     if input_subject:
         return input_subject
     # Single-user mode has no authenticated caller; synthesize a stable
@@ -2097,13 +2094,13 @@ async def _caller_completes(org: str, namespace: str, row: dict[str, Any]) -> bo
     """Whether the caller may complete the registration of `row` without admin
     (`owner_completes`). With sign-in off, for a token with no subject, and when the
     grants cannot be read, False: `namespace.register` decides again."""
-    from server.auth.context import current_auth
+    from server.auth.context import caller_in
 
-    auth = current_auth()
-    if auth is None or not auth.subject:
+    caller = caller_in(org)
+    if not caller:
         return False
     try:
-        return await owner_completes(row, org, namespace, subject_in(auth, org))
+        return await owner_completes(row, org, namespace, caller)
     except Exception as e:  # noqa: BLE001 — the settings answer without the owner's flag
         degradations.partial("namespace.get", "owner_unread", e)
         return False

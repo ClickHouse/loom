@@ -122,6 +122,8 @@ _BASES = (
     "deep_evidence",
     "source_bodies",
     "evidence_support",
+    # the namespace's event refs, read beside the heads that hide them
+    "event_refs.reads",
 )
 
 

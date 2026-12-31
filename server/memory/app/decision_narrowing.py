@@ -969,18 +969,17 @@ async def _copy_part(
     ids = {rid: c.record_id for rid, c in zip(part.record_ids, target.copies, strict=False)}
     label = stored_label(row_label(read.head), None)
     pin = await carried_pin(read.head)
+    # The fields the copy sets itself, which the write judges as its own.
+    sent = {"scope": copy_address, "origin_item": copy_address}
     for rid, rec in zip(part.record_ids[done:], wanted[done:], strict=True):
-        record = {
-            **parse_record_json(rec.record_json),
-            "scope": copy_address,
-            "origin_item": copy_address,
-        }
+        record = {**parse_record_json(rec.record_json), **sent}
         try:
             written = await copy_version(
                 org,
                 mirror,
                 target.key,
                 record,
+                sent=sent,
                 tags=list(read.head.tags or ()),
                 said_at=as_aware_utc(rec.valid_at) if rec.valid_at else None,
                 source_class=kept_class(None, read.head, rec),

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
@@ -18,10 +20,11 @@ import pytest
 from server.core.model_work_gate import ModelWorkGate
 from server.observability import events as ev_mod
 from server.observability import genai
-from server.workers import pass_context
+from server.workers import loop_hold, pass_context
 from server.workers import status as wstatus
 from server.workers import status_store as store
 from server.workers import supervisor as sup
+from server.workers.child import ChildLease
 from server.workers.registry import WorkerSpec
 
 
@@ -284,12 +287,55 @@ async def test_a_stop_mid_pass_after_a_success_writes_a_cancelled_row_without_co
     )
 
 
-async def test_a_rerun_a_stop_cuts_writes_its_trigger_on_the_cancelled_row(
-    ch: _FakeCH, monkeypatch: pytest.MonkeyPatch
+def _stop_after(
+    monkeypatch: pytest.MonkeyPatch, *, lapse: bool | None, watch: bool, hold: bool
 ) -> None:
-    """Fails when the row of a rerun a stop cut loses its `rerun` trigger or records no
-    wait: the next boot would then rerun it at once again, and a pass that loses the lease
-    itself would stop every worker every few minutes."""
+    """The cause of the stop that follows: a lapse of the workers lease (its renewals
+    overdue) or a shutdown or hand-over, None to read the lease set; whether a loop-hold
+    watch runs, and whether it saw a hold just before."""
+    if lapse is not None:
+        monkeypatch.setattr(sup.leader, "lease_lapsed", lambda: lapse)
+    monkeypatch.setattr(loop_hold, "_watching", threading.Event() if watch else None)
+    monkeypatch.setattr(loop_hold, "_held_at", time.monotonic() if hold else None)
+
+
+@pytest.mark.parametrize(
+    ("lapse", "watch", "hold", "wait"),
+    [
+        (False, True, True, 0.0),
+        (True, True, False, 0.0),
+        (True, True, True, 3600.0),
+        (True, False, False, 3600.0),
+        (None, False, False, 0.0),
+    ],
+    ids=[
+        "deploy-after-a-hold",
+        "lapse-no-hold",
+        "lapse-after-a-hold",
+        "lapse-unwatched",
+        "child-past-its-deadline",
+    ],
+)
+async def test_a_rerun_a_stop_cuts_reruns_at_once_unless_a_hold_may_have_lapsed_the_lease(
+    ch: _FakeCH,
+    monkeypatch: pytest.MonkeyPatch,
+    lapse: bool | None,
+    watch: bool,
+    hold: bool,
+    wait: float,
+) -> None:
+    """A rerun that a deploy and then a rollback cut is due at once again, as any cut pass,
+    and so is one a lapse cut when the watch saw no hold before it, and one cut in a workers
+    child once its parent's lease lapsed: no pass in the child can hold its parent's loop.
+    Fails when such a rerun waits its interval, a day for a daily pass; or when a rerun a
+    lapse cut after a hold of the event loop, or under ClickHouse-only with no watch to rule
+    one out, reruns at once: the hold may have lapsed the lease, and would then stop every
+    worker again within minutes. Also fails when the row loses its `rerun` trigger."""
+    _stop_after(monkeypatch, lapse=lapse, watch=watch, hold=hold)
+    child = ChildLease()
+    child.deadline = time.monotonic() + 60
+    if lapse is None:
+        monkeypatch.setattr(sup.leader, "_CURRENT", child)
     cut = store.LastPasses(datetime.now(UTC) - timedelta(minutes=5), None, cut=True)
     monkeypatch.setattr(store, "last_passes", AsyncMock(return_value=cut))
     monkeypatch.setattr(sup, "first_pass_is_due", AsyncMock(return_value=False))
@@ -307,12 +353,81 @@ async def test_a_rerun_a_stop_cuts_writes_its_trigger_on_the_cancelled_row(
     s._sleep_or_drain = _sleep  # type: ignore[method-assign]
     task = asyncio.create_task(s._supervise(WorkerSpec("rerunner", 3600.0, _pass)))
     await asyncio.wait_for(running.wait(), timeout=5)
+    child.deadline = time.monotonic() - 1  # in the child case, its parent's lease lapses
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     await store.flush()
     (row,) = _rows(ch)
-    assert (row["status"], row["trigger"], row["next_wait_s"]) == ("cancelled", "rerun", 3600.0)
+    assert (row["status"], row["trigger"], row["next_wait_s"]) == ("cancelled", "rerun", wait)
+
+
+def _hold(seconds_ago: float) -> None:
+    """What the loop-hold watch writes to the current pass: a 3 s hold that ended
+    `seconds_ago`."""
+    ctx = pass_context.current()
+    assert ctx is not None
+    ctx.loop_hold_s, ctx.loop_hold_at = 3.0, time.monotonic() - seconds_ago
+
+
+@pytest.mark.parametrize(
+    ("ended_s_ago", "lapse", "sharded", "held"),
+    [
+        (1.0, True, False, True),
+        (16.0, True, False, False),
+        (1.0, False, False, False),
+        (1.0, True, True, False),
+    ],
+    ids=["in-the-window", "before-it", "a-deploy", "sharded"],
+)
+async def test_a_pass_a_lapse_cuts_after_it_held_the_loop_is_a_loop_held_failure(
+    ch: _FakeCH,
+    monkeypatch: pytest.MonkeyPatch,
+    ended_s_ago: float,
+    lapse: bool,
+    sharded: bool,
+    held: bool,
+) -> None:
+    """A pass whose hold of the event loop ended within the loss window (T/2, 15 s) before
+    a lapse of the workers lease cut it can have lapsed the lease itself: its row is
+    `failed` with `LoopHeld`, counts in its streak and waits its interval, while a worker
+    the same stop cut is due again at once. Fails when the holder reruns at once after the
+    take-back and so lapses the lease a second time; or when a hold before the window, a
+    stop with the renewals current (a deploy, a hand-over), or the cut of a sharded pass,
+    which a lapse never cuts, marks the cut."""
+    monkeypatch.setattr(sup.settings, "supervisor_lease_ttl_s", 30)
+    monkeypatch.setattr(sup, "_begin_loop", AsyncMock(return_value=(0.0, sup.LoopState())))
+    monkeypatch.setattr(sup.leader, "runs_shards", lambda: True)
+    _stop_after(monkeypatch, lapse=lapse, watch=True, hold=True)
+    running = {"holder": asyncio.Event(), "other": asyncio.Event()}
+
+    def _pass(name: str) -> Any:
+        async def run() -> None:
+            with wstatus.record_pass(name):
+                if name == "holder":
+                    _hold(ended_s_ago)
+                running[name].set()
+                await asyncio.sleep(60)
+
+        return run
+
+    s = sup.WorkerSupervisor()
+    for name in running:
+        spec = WorkerSpec(name, 3600.0, _pass(name), sharded=sharded and name == "holder")
+        s._tasks.append(asyncio.create_task(s._supervise(spec), name=f"loom-worker:{name}"))
+    for event in running.values():
+        await asyncio.wait_for(event.wait(), timeout=5)
+    await s.stop_all(drain_timeout_s=1.0)
+    rows = {r["worker"]: r for r in _rows(ch)}
+    want = ("failed", "LoopHeld", 1, 3600.0) if held else ("cancelled", "", 0, 0.0)
+    fields = ("status", "error_class", "consecutive_failures", "next_wait_s")
+    assert tuple(rows["holder"][f] for f in fields) == want
+    assert tuple(rows["other"][f] for f in fields) == ("cancelled", "", 0, 0.0)
+    if held:
+        assert rows["holder"]["error"] == (
+            "the pass held the event loop for at least 3.0s before a lapsed lease cut it"
+        )
+    assert '"loop_hold_s": 3.0' in rows["holder"]["detail"]
 
 
 async def _behind() -> None:
@@ -349,6 +464,17 @@ async def _then_held() -> None:
     _HELD["on"] = True
 
 
+_STOPS = {"n": 0}
+
+
+async def _held_then_stopped() -> None:
+    _STOPS["n"] += 1
+    # Run again without the wait its row records: fail the case instead of looping.
+    assert _STOPS["n"] == 1
+    _hold(1.0)
+    raise pass_context.PassStopped
+
+
 @pytest.mark.parametrize(
     ("spec", "slept", "recorded"),
     [
@@ -364,8 +490,10 @@ async def _then_held() -> None:
         # A worker held for an LLM once its pass ended records the wait before the held one:
         # a held worker reads no last pass at start.
         (WorkerSpec("w", 86400.0, _then_held, needs_llm=True), 60.0, 86400.0),
+        # A pass that saw the lease lapse after it held the event loop waits its interval.
+        (WorkerSpec("w", 3600.0, _held_then_stopped), 3600.0, 3600.0),
     ],
-    ids=["behind", "idle", "failed-leg", "backoff", "deadline", "private", "held"],
+    ids=["behind", "idle", "failed-leg", "backoff", "deadline", "private", "held", "loop-held"],
 )
 async def test_the_row_carries_the_wait_the_loop_then_sleeps(
     ch: _FakeCH,
@@ -377,10 +505,13 @@ async def test_the_row_carries_the_wait_the_loop_then_sleeps(
     """Fails when a pass's row records another wait than the one its loop sleeps, so a
     restart would count another due time than the running process kept."""
     _HELD["on"] = False
+    _STOPS["n"] = 0
     monkeypatch.setattr(sup, "held_for_llm", lambda needs_llm: needs_llm and _HELD["on"])
     monkeypatch.setattr(sup, "_begin_loop", AsyncMock(return_value=(0.0, sup.LoopState())))
     monkeypatch.setattr(sup.settings, "worker_partial_retry_s", 3600.0)
     monkeypatch.setattr(sup.settings, "worker_backoff_base_s", 1.0)
+    # The loop-held case's pass saw the lease lapse.
+    monkeypatch.setattr(sup.leader, "lease_lapsed", lambda: True)
     waits: list[float] = []
     s = sup.WorkerSupervisor()
 

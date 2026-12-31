@@ -7301,22 +7301,37 @@ every scope:
   its transcript: a privacy removal, a rule or retention takes both, and a summary whose
   transcript is gone, such as one a person deleted, is retired by the next full turn of a
   source that holds a summary, or within an hour by another turn of a source with
-  summaries on. A new summary takes room under the source's document bound and the org's
-  documents limit as a new transcript does, and waits unread past either. Judging a
-  meeting's summary costs one document of the sync pass's bound: a stored transcript's
-  summary waits for a later turn once the pass is spent. A meeting whose summary the
-  store does not have or the secret policy refuses, or that is withheld (below), is
-  judged once in each full listing, and again when its transcript or the summaries
-  listing's change time for it moves. The credential needs `meeting:read:summary:admin`,
-  and a source read by scope also `meeting:read:list_summaries:admin` (or the scopes
-  without `:admin`); without them no summary is asked for. With them a scope's walk lists
-  each person's summaries beside their recordings, one more request for each person's
-  window, and a meeting only the summaries name is read from its meeting transcript when
-  `transcripts` is `all` and the credential holds its scope; a person's recordings
-  listing that names the same meeting later in the turn reads it again from its cloud
-  transcript. A summaries listing the store refuses leaves the turn incomplete and keeps
-  the person's recordings. Turning summaries on for a source read by scope needs a new
-  notice. `false` (the default) asks the store for no summary.
+  summaries on. A summary stored without that `derived_from` link, because the link failed
+  after the text was committed, is linked by the same look, up to 100 of them a look and
+  each costing one document of the pass: its text is not written, embedded or asked for
+  again. A summary with no link left is linked this way only while its text was stored in
+  the last six days; one still linked at an earlier transcript revision is linked at any
+  age. A link that fails is tried again at most once an hour; after 24 tries at one
+  transcript revision it is given up and logged, until the summary is built from another
+  revision. The look leaves the sources someone else chose for a summary: a link they
+  confirmed at a later transcript revision, a list they sent in `derived_from`, and a list
+  they ended with `[]`. A link they sent to an earlier transcript revision can be
+  moved to the revision the summary was built from. The sync replaces such a list when
+  it writes the summary again, because the meeting store changed the summary or the
+  transcript has another revision. If the link of that write fails, the look does not
+  repair it while the list someone chose, or the record of the link they ended, is
+  stored. A new summary takes room
+  under the source's document bound and the org's documents limit as a new transcript
+  does, and waits unread past either. Judging a meeting's summary costs one document of
+  the sync pass's bound: a stored transcript's summary waits for a later turn once the
+  pass is spent. A meeting whose summary the store does not have or the secret policy
+  refuses, or that is withheld (below), is judged once in each full listing, and again
+  when its transcript or the summaries listing's change time for it moves. The credential
+  needs `meeting:read:summary:admin`, and a source read by scope also
+  `meeting:read:list_summaries:admin` (or the scopes without `:admin`); without them no
+  summary is asked for. With them a scope's walk lists each person's summaries beside
+  their recordings, one more request for each person's window, and a meeting only the
+  summaries name is read from its meeting transcript when `transcripts` is `all` and the
+  credential holds its scope; a person's recordings listing that names the same meeting
+  later in the turn reads it again from its cloud transcript. A summaries listing the
+  store refuses leaves the turn incomplete and keeps the person's recordings. Turning
+  summaries on for a source read by scope needs a new notice. `false` (the default) asks
+  the store for no summary.
 - `transcribe`: `true` transcribes a meeting that has no transcript two days after it
   from its cloud recording's audio (an `M4A` file, else the `MP4`), by the deployment's
   speech-to-text service, and writes the transcript as the meeting's copy; `false` (the
@@ -12933,15 +12948,34 @@ removed it, so the restored document has none) or `none`. Otherwise `reason` say
 
 With `purged`, `purge_cause` names what removed the document (`retention`,
 `store_deleted`, `rule`, `channel_change`, `optout`, `erasure`, as a speaker erasure
-purges a deleted transcript that held the person, `credential_revoked`, as a Slack
-source whose token stayed revoked purges its copies, or `excluded_author`, as a chat
-source removes a thread only authors it leaves out wrote, or one no person wrote in under
-its bot thread rule), `purged_at` when it
-was purged (when it was removed, while the purge is still to run), and `doc_id` the
-removed document. Restore answers it whether or not the purge has run yet, and before
-`not_found` when no row is left, or none the caller may read. A removal a legal hold
-deferred answers nothing: the document restores as any deleted one
+purges a deleted transcript that held the person, `credential_revoked`, as a Slack source
+whose token stayed revoked purges its copies, or `excluded_author`, as a chat source
+removes a thread only authors it leaves out wrote, or one no person wrote in under its
+bot thread rule), `purged_at` when it was purged (when it was removed, while the purge is
+still to run), and `doc_id` the removed document. Restore answers it whether or not the
+purge has run yet (a document stored in the derived shadow, only until its purge runs,
+below), and before `not_found` when no row is left, or none the caller may read. A
+removal a legal hold deferred answers nothing: the document restores as any deleted one
 ([decision lineage](../architecture/decision-lineage.md#purge)).
+
+A document a labelled write stored is restored with its label, for a caller the label
+admits, and its audit row carries the label, so only the label's readers list it. One
+stored in the namespace's derived shadow and removed for privacy answers `purged` until
+its purge runs: its privacy record is filed with it there, where restore reads only
+beside a row the caller may read, so once the purge has run the address answers
+`not_found`, or as the tombstone a labelled write left under the namespace answers. A
+document whose label leaves the caller out answers as an empty address and takes nothing
+from its row: `not_found`, or `purged` with the cause, time and `doc_id` of the address's
+newest privacy record filed under the namespace; the records filed under the derived
+shadow are not read for it. The address holds one document whatever its label: a deleted
+version is not restored while another version is live there, which answers `live`, or as
+an empty address when its label leaves the caller out, and a version deleted after it,
+whose label leaves the caller out, keeps an earlier deleted one from coming back
+([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). Another
+person's kept version of the document is no such version: the shared document is restored
+beside it and answered as at an address with no kept version, and the person who keeps it
+is answered `live` with it ([kept
+versions](../architecture/labels.md#kept-versions-and-sharing)).
 
 Under the Postgres authority a delete that a restore of ClickHouse older than the restore
 horizon brought back has no text left in either store, so it answers `not_restorable`
@@ -13005,10 +13039,16 @@ counts as no document when it carries a removal entry you do not hold.
 `knowledge.list` with `deleted_only: true` lists the namespace's deleted documents a
 restore can still bring back, newest deletion first, with `uri_prefix` and `cursor`; a
 document removed for privacy is not listed, one stored in the namespace's derived shadow
-included, whose privacy record is filed under the shadow's name. It combines with no
-filter, order or delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason
-`filter_combination`). Each row carries `deleted_at`; `deleted_by`, the person whose
-delete, move, exclusion or source removal deleted it, answered to the namespace's writers ('' for other callers and for a
+included, whose privacy record is filed under the shadow's name. An address is listed
+once, by its newest deleted document, and not at all while a live document stands there,
+labelled or not, or when the newest deleted document there is one whose
+[label](../architecture/labels.md#reading-labelled-rows) leaves the caller out: such an
+address lists as one that holds nothing. Another person's own kept version of a shared
+document, live or deleted, counts only for that person, so the shared document's deletion
+is listed to every other reader. It combines with no filter, order or delimiter but
+`uri_prefix` (`VALIDATION_FAILED`, reason `filter_combination`). Each row carries
+`deleted_at`; `deleted_by`, the person whose delete, move, exclusion or source removal
+deleted it, answered to the namespace's writers ('' for other callers and for a
 sync's own delete); `deleted_source`; `moved_to`, for a moved document the namespace it
 went to when the caller reads it; `decisions_retired`, the decisions the cascade
 retired for it; of those and the ones it has not retired yet, `decisions_restorable`,

@@ -10,7 +10,7 @@ since answers the passages of then with today's title, description, tags and met
 
 What such a read never returns: a chunk an erasure stamped, a document an unfinished
 erasure may cover (the ledger fence), an ingestion of a document a restore's record says
-was deleted at the time asked, stored under the name the record is filed under, a
+was deleted at the time asked, stored under the name the record's label names, a
 mirrored or companion copy, a copy of an assigned source nobody verified within the bound
 or a document of a native source withheld past its deletion bound (`copy_freshness`: it
 is withheld now, whatever it served then), or the original file. It stores, caches and
@@ -228,13 +228,13 @@ async def _fenced(org: str, namespace: str, user_id: str, oldest: datetime) -> b
 
 
 class _Restores:
-    """The restores recorded after a time under the names a read at a past time takes
-    chunks from (`store.restores_after`)."""
+    """The restores recorded after a time of documents stored under the names a read at a
+    past time takes chunks from (`store.restores_after`)."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         # Each document, as (namespace, source_uri), a restore's record says was deleted at
-        # the time asked. A record is filed under the name its document is stored under,
-        # so the ingestions of the address under another name stay live.
+        # the time asked, by the name its label says the document is stored under, so the
+        # ingestions of the address under another name stay live.
         self.absent = frozenset(
             (str(r["namespace"]), str(r["source_uri"])) for r in rows if int(r["absent"])
         )
@@ -391,8 +391,8 @@ async def _get_at(input: KnowledgeGetInput, asked: _Asked) -> KnowledgeGetOutput
     # The head row was written after the time asked: the passages of then answer.
     restores = await _Restores.after(org, ns, asked)
     # Whatever embedding model an ingestion live then is stored under, it is read; none of
-    # a document a restore's record, filed under the name it is stored under, says was
-    # deleted then.
+    # a document stored under the name its record's label names that a restore's record
+    # says was deleted then.
     rows = await store.passages_at(
         org,
         ns,
@@ -673,8 +673,8 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     """`knowledge.search` with `known_as_of`: the legs of the present-time search over
     the chunks live at that time in `namespace` alone, ranked, narrowed and reranked
     with today's model and statistics. Before the page is cut, a hit is dropped when a
-    restore's record filed under the name it is stored under says its document was
-    deleted at the time asked, when its document is deleted now or has no row (a
+    restore's record says its document, stored under the name the record's label names,
+    was deleted at the time asked, when its document is deleted now or has no row (a
     document deleted since is read by address, never found by meaning), and when an
     unfinished erasure may cover it. The legs read the chunks stored under today's
     embedding model: when an ingestion under another model would have passed the same

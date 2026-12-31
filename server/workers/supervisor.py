@@ -34,7 +34,7 @@ from server.core.model_work_gate import get_model_work_gate
 from server.core.retirement import ProcessStopping, get_gate
 from server.observability.traffic_class import bind_background
 from server.settings import settings
-from server.workers import leader, pass_context, status_store
+from server.workers import leader, loop_hold, pass_context, status_store
 from server.workers.pass_waits import pass_waits
 from server.workers.registry import (
     FIRST_PASS_DUE_TIMEOUT_SECONDS,
@@ -126,22 +126,65 @@ async def _bounded_pass(spec: WorkerSpec, ctx: pass_context.PassContext, deadlin
             waits.cancel()
 
 
-def _record_cancelled(spec: WorkerSpec, started: float, ctx: Any, state: Any, streak: int) -> None:
-    """The status row of a pass stopped before it finished. It is due again at once after a
-    restart, wait 0, unless it was a rerun itself: a pass that loses the workers lease by
-    holding the loop past a renewal would otherwise stop every worker again within minutes,
-    at each boot. A rerun records its interval."""
+def _record_cancelled(
+    spec: WorkerSpec,
+    started: float,
+    ctx: pass_context.PassContext,
+    state: LoopState,
+    failures: _FailureStreaks,
+) -> float:
+    """Record a pass a stop cut before it finished, and give the wait its row records.
+
+    A stop that finds the workers lease's renewals current (a shutdown, a hand-over) is not
+    one a hold of the event loop caused, nor is any stop in a workers child, whose passes
+    cannot hold its parent's loop (`leader.lease_lapsed`), and a sharded pass stops only
+    when its pod stands aside: such a cut records no wait and runs again at once after a
+    restart, a rerun included. When a lapse cuts a pass:
+
+    - one whose own hold of the loop (`loop_hold`) ended within the loss window
+      (`lose_after`, T/2) can have lapsed the lease itself. It is recorded as a failed pass,
+      `LoopHeld`, that counts in its streak and waits as a pass cut at its deadline does, at
+      least its interval, so it lapses the lease once a run;
+    - a rerun records its interval when a hold may have come within that window
+      (`loop_hold.may_have_held`), so a holder no cut pass is named for cuts each other
+      pass at most twice a run;
+    - any other records no wait."""
+    window = leader.lease_config(int(settings.supervisor_lease_ttl_s)).lose_after
+    lapsed = not ctx.sharded and leader.lease_lapsed()
+    held = loop_hold.hold_before_cut(ctx, window) if lapsed else None
+    if held is not None:
+        wait = _count_failure(spec, held, ctx, failures)
+    elif lapsed and state.trigger == "rerun" and loop_hold.may_have_held(window):
+        wait = float(spec.interval_seconds)
+    else:
+        wait = 0.0
     _record_status_row(
         spec.name,
         started=started,
         success=False,
+        error=held,
         partial=ctx,
         spec=spec,
         state=state,
-        streak=streak,
-        cancelled=True,
-        next_wait=float(spec.interval_seconds) if state.trigger == "rerun" else 0.0,
+        streak=failures.ordinary,
+        cancelled=held is None,
+        next_wait=wait,
     )
+    if held is not None:
+        _report_failure(spec, held, ctx, started, 0.0, failures.ordinary)
+    return wait
+
+
+def _count_failure(
+    spec: WorkerSpec, exc: Exception, ctx: pass_context.PassContext, failures: _FailureStreaks
+) -> float:
+    """Count a failed pass in its streak, and return the wait after it: the backoff of 1,
+    2, 4 … s, capped, or longer (`failure_hold_seconds`)."""
+    streak = failures.failed(ctx)
+    backoff = min(
+        settings.worker_backoff_cap_s, settings.worker_backoff_base_s * (2 ** (streak - 1))
+    )
+    return failure_hold_seconds(spec, exc, backoff)
 
 
 def _report_failure(
@@ -162,6 +205,15 @@ def _report_failure(
             "(consecutive_failures=%d, duration_ms=%d)",
             spec.name,
             deadline,
+            streak,
+            duration_ms,
+        )
+    elif isinstance(exc, loop_hold.LoopHeld):
+        # Recorded where a stop cut the pass: there is no traceback of its own to log.
+        log.error(
+            "%s: %s (consecutive_failures=%d, duration_ms=%d)",
+            spec.name,
+            exc,
             streak,
             duration_ms,
         )
@@ -393,9 +445,12 @@ class WorkerSupervisor:
                 return
             except pass_context.PassStopped:
                 # The pass saw a stop or a stale lease between batches. Recorded
-                # like a cancel; the loop top waits until the lease is fresh.
+                # like a cancel, and waits what its row records; the loop top then waits
+                # until the lease is fresh.
                 log.warning("%s: pass stopped (lease not fresh); no further writes", spec.name)
-                _record_cancelled(spec, started, ctx, state, failures.ordinary)
+                wait = _record_cancelled(spec, started, ctx, state, failures)
+                if wait > 0:
+                    await self._sleep_or_drain(_wait_after_pass(spec, wait))
             except asyncio.CancelledError:
                 log.info("%s: cancelled, exiting supervised loop", spec.name)
                 # The store says the colour stopped mid-pass.
@@ -403,18 +458,13 @@ class WorkerSupervisor:
                 # write a `cancelled` row that repeats the previous pass's
                 # counts with the sleep as its duration.
                 if in_pass:
-                    _record_cancelled(spec, started, ctx, state, failures.ordinary)
+                    _record_cancelled(spec, started, ctx, state, failures)
                 raise
             except Exception as exc:  # noqa: BLE001 — a failed pass must not end the loop
-                retry_streak = failures.failed(ctx)
-                backoff = min(
-                    settings.worker_backoff_cap_s,
-                    settings.worker_backoff_base_s * (2 ** (retry_streak - 1)),
-                )
                 # A pass cut at its deadline, or any failed pass of a worker whose interval
                 # is longer than its deadline, waits the interval — a 1 s backoff would
                 # re-run a weekly pass from its first namespace every few minutes.
-                wait = failure_hold_seconds(spec, exc, backoff)
+                wait = _count_failure(spec, exc, ctx, failures)
                 _finish_pass(
                     spec.name,
                     acc,
@@ -578,16 +628,16 @@ def next_interval_seconds(
 
 
 def failure_hold_seconds(spec: WorkerSpec, exc: BaseException, backoff: float) -> float:
-    """How long a failed pass holds the loop. A pass cut at
-    its deadline (TimeoutError) has just spent `deadline` seconds of the
-    database and would spend them again at once; a worker whose interval is
-    longer than its deadline (the weekly and daily passes) has nothing a
-    quick retry can fix that the next boot's first-pass check or the
-    next interval would not. Both wait the interval, never less than the
-    backoff. Everything else — a sub-minute worker, a transient error on a
-    frequent pass — keeps the exponential backoff (1, 2, 4 … ≤
-    60 s), which is what "retry soon" was written for."""
-    if isinstance(exc, TimeoutError) or spec.interval_seconds > spec.deadline_seconds():
+    """How long a failed pass holds the loop. A pass cut at its deadline (TimeoutError)
+    has just spent `deadline` seconds of the database and would spend them again at once;
+    one a lapsed lease cut after it held the event loop (`LoopHeld`) would lapse it
+    again; a worker whose interval is longer than its deadline (the weekly and daily
+    passes) has nothing a quick retry can fix that the next boot's first-pass check or the
+    next interval would not. Each waits the interval, never less than the backoff.
+    Everything else — a sub-minute worker, a transient error on a frequent pass — keeps the
+    exponential backoff (1, 2, 4 … ≤ 60 s), which is what "retry soon" was written for."""
+    cut = isinstance(exc, TimeoutError | loop_hold.LoopHeld)
+    if cut or spec.interval_seconds > spec.deadline_seconds():
         return max(float(backoff), float(spec.interval_seconds))
     return float(backoff)
 
@@ -875,10 +925,10 @@ def _record_status_row(
     namespace the pass reached (pass_context.set_namespace) and `next_wait`, the wait the
     loop takes before the next pass, which a restart counts its first pass from
     (`_delay_until_due`): its idle, behind or interval wait, a failed leg's retry or a
-    failure's backoff (`next_interval_seconds`, `failure_hold_seconds`), 0 for a pass a stop
-    cut, or its interval when it was a rerun (`_record_cancelled`). A pass that did private
-    source work records its interval instead: an idle, behind or retry wait would tell how
-    the private work went. Idle passes write a row too. Never raises."""
+    failure's backoff (`next_interval_seconds`, `failure_hold_seconds`), or, for a pass a
+    stop cut, the wait `_record_cancelled` gives. A pass that did private source work
+    records its interval instead: an idle, behind or retry wait would tell how the private
+    work went. Idle passes write a row too. Never raises."""
     ctx = partial if partial is not None else pass_context.current()
     if state is not None and ctx is not None and ctx.cursor:
         state.cursor = ctx.cursor
@@ -917,6 +967,10 @@ def _record_status_row(
         bag = request_work.current()
         acc = cost_accumulator.current()
         pass_started, pass_finished = status_store.wall_from_monotonic(started)
+        extra: dict[str, Any] = {"degraded": True} if degraded else {}
+        if ctx is not None and ctx.loop_hold_at is not None:
+            # A pass that held the event loop long enough to cut a lease renewal says how long.
+            extra["loop_hold_s"] = round(ctx.loop_hold_s, 1)
         # The cursor this pass left (pass_context.set_cursor), whether or not
         # the caller handed the context over — it is still bound here.
         status_store.record_pass(
@@ -943,9 +997,7 @@ def _record_status_row(
             partial_failures=noted,
             # The counts the pass declared (pass_context.public_counts) ride beside its
             # outcome, so one declared by a pass that did no private work is kept too.
-            detail=status_store.detail_text(
-                outcome, {**({"degraded": True} if degraded else {}), **public_counts_of(ctx)}
-            ),
+            detail=status_store.detail_text(outcome, {**extra, **public_counts_of(ctx)}),
             next_wait_s=next_wait,
         )
         if state is not None:

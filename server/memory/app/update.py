@@ -13,7 +13,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from fastapi import HTTPException
 
@@ -21,7 +21,6 @@ from server.code.app.member_writes import assert_own_row
 from server.core import (
     audit_label,
     idempotency,
-    instances,
     label_scope,
     pg,
     pg_lease,
@@ -46,6 +45,8 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.llm.embedding_route import Stored
 from server.memory.api.models_crud import (
     MemoryAmendInput,
+    MemorySetInput,
+    MemorySetOutput,
     MemoryUpdateByIdInput,
     MemoryUpdateByIdOutput,
     MemoryUpdateCandidate,
@@ -85,10 +86,16 @@ from server.memory.app.triple_projections import (
     project_stated_relations,
     project_stated_types,
 )
-from server.memory.app.write import nested_value_refusal
+from server.memory.app.write import (
+    StoredApart,
+    handle_memory_set,
+    nested_value_refusal,
+    revised_label,
+    revision_label,
+)
 from server.memory.domain import fact_scope, memory_stage, protection, review_policy, suite_gate
 from server.memory.domain import lock as _lock
-from server.memory.domain.delete_marks import copied_trace
+from server.memory.domain.delete_marks import carried_trace, copied_trace
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.excerpt import build_excerpt
@@ -121,15 +128,13 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
     from datetime import datetime
 
+    from server.core.ifc import EvidenceClass
     from server.memory.domain.conflicts import WriteConfig
+    from server.memory.domain.labels import LabelSet
+    from server.memory.domain.sensitivity import Sensitivity
     from server.memory.store import MemoryRow
 
 log = logging.getLogger(__name__)
-
-# The build that answers a resend from a committed memory.update or memory.update_by_id
-# key in the update's own shape (`idempotency._committed_hit`); an earlier one answers it
-# in memory.set's.
-KEYED_UPDATE_MIGRATION: Final = 286
 
 
 async def _embed_value_and_key(
@@ -263,6 +268,9 @@ async def handle_memory_update_by_id(
     so memory.search picks up the new content. `in_namespace`: the namespace an
     in-process caller read the row in, written there and in no other holder of the id.
     `at_key` also restricts the read to the selected writer and key within that namespace.
+    Such a caller's revision takes no label from the request's reads, as memory.set's
+    in-process callers compute none. A wire call that sends content takes the label its
+    writer's reads give it, joined with the row's (`_label_revision`).
     Returns updated=False when memory_id doesn't resolve to a live row. A share's dry
     run (`per_item_outcome: labelled` with `dry_run`) answers the share's per-item parts
     after its checks, with updated=False, and stores nothing.
@@ -336,6 +344,7 @@ async def handle_memory_update_by_id(
             op="memory.update_by_id",
             own_actor=own,
             relabel=None if shared is None else shared.columns,
+            labelled=in_namespace is None,
         )
     if not out.updated:
         return _no_live_row()
@@ -359,6 +368,38 @@ def _stated(
     if entities is None:  # the row keeps its entities
         entities = public_entities(existing.entities)
     return write_notes.Stated(input.relations, input.entity_types, entities)
+
+
+def _sends_content(input: MemoryUpdateInput | MemoryUpdateByIdInput) -> bool:
+    """Whether a revision sends any of its row's content: a value, tags, concepts,
+    entities, or the facts it states and their types. One that sends none (a cap, a
+    revival, a confidence) writes the row's content again, labelled as the row is."""
+    sent = (input.value, input.tags, input.concepts, input.entities, input.entity_types)
+    return any(f is not None for f in sent) or bool(input.relations)
+
+
+async def _label_revision(
+    input: MemoryUpdateInput | MemoryUpdateByIdInput, existing: MemoryRow
+) -> None:
+    """The label the writer's reads give a revision of `existing` that sends content
+    (`write.revision_label`), computed once a keyed resend found no revision its key
+    recorded, and refused as memory.set refuses a write's label. `_write_revision` joins
+    it with the label of the head it writes over (`write.revised_label`), and the join
+    holds for the head the version lands over: the insert refuses a head that moved since
+    (`expected_heads`, under Postgres `heads_unchanged`). A revision that sends none keeps
+    the row's label and reads no run record."""
+    if _sends_content(input):
+        input._label = await revision_label(input.org, existing)
+
+
+def _count_labelled(
+    input: MemoryUpdateInput | MemoryUpdateByIdInput, out: MemoryUpdateByIdOutput, op: str
+) -> None:
+    """Count a revision its writer's label computed once it stored its row, as memory.set
+    counts a stored write by what its label rests on (`labels.count_stored`); a replay
+    stored nothing."""
+    if input._label is not None and out.updated and not out.idempotent_replay:
+        labels.count_stored(op, input._label)
 
 
 def _no_live_row() -> MemoryUpdateByIdOutput:
@@ -496,7 +537,7 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
     notes, input._types = noted.notes, noted.types
     with _value_carried(input.value is not None):
         try:
-            out = await _update_live_row(input, existing, ch, op="memory.update")
+            out = await _update_live_row(input, existing, ch, op="memory.update", labelled=True)
         except ContendedBeforeCommitError as e:
             # No version is in and nothing above this point writes (the handler has only
             # read the key's rows), so the same call can be sent again.
@@ -1140,6 +1181,7 @@ async def _update_live_row(
     if_match_version: int | None = None,
     own_actor: str = "",
     relabel: Mapping[str, Any] | None = None,
+    labelled: bool = False,
 ) -> MemoryUpdateByIdOutput:
     """A conditional update re-reads the head under the key's write lock, and a
     pipeline's (always conditional) is refused there over a head it may not revise, or
@@ -1148,11 +1190,57 @@ async def _update_live_row(
     the content hash. `owed_ok`: as `revise_as_pipeline`'s; `relabel`: as
     `_write_revision`'s. A resend of a keyed memory.update or memory.update_by_id answers
     the revision its key recorded (`_replayed_revision`), before any precondition that
-    revision has since moved."""
+    revision has since moved, and before the label of a wire call's revision
+    (`labelled`, `_label_revision`), which its run's reads since may refuse. A caller's
+    revision whose label only a row of the derived shadow carries, over a row of the
+    target, is memory.set's write once the revision's own checks passed over the head
+    (`_revise_apart`), outside the key's lock: memory.set takes it and holds the write to
+    the version the revision read until its commit, refusing 503 over any other or none. A
+    stored revision is counted by what its label rests on (`_count_labelled`), memory.set's
+    by memory.set."""
     if (bound := idempotency.row_key()) and not pipeline:
         replayed = await _replayed_revision(existing, bound, op=op)
         if replayed is not None:
             return replayed
+    if labelled:
+        await _label_revision(input, existing)
+    try:
+        out = await _revise_head(
+            input,
+            existing,
+            ch,
+            op=op,
+            pipeline=pipeline,
+            if_match_files=if_match_files,
+            files=files,
+            owed_ok=owed_ok,
+            if_match_version=if_match_version,
+            own_actor=own_actor,
+            relabel=relabel,
+        )
+    except StoredApart as apart:
+        return await _revise_apart(input, apart.row, op=op)
+    if labelled:  # a revision its handler labelled (`_label_revision`)
+        _count_labelled(input, out, op)
+    return out
+
+
+async def _revise_head(
+    input: Any,
+    existing: MemoryRow,
+    ch: Any,
+    *,
+    op: str,
+    pipeline: bool,
+    if_match_files: Sequence[str],
+    files: Sequence[str] | None,
+    owed_ok: bool,
+    if_match_version: int | None,
+    own_actor: str,
+    relabel: Mapping[str, Any] | None,
+) -> MemoryUpdateByIdOutput:
+    """`_update_live_row`'s write of the revision over `existing`, or for a conditional
+    one over the head it reads again under the key's write lock."""
     if not input.if_match_sha256 and if_match_version is None:
         with review_policy.known():
             return await _write_revision(
@@ -1240,6 +1328,137 @@ async def _replayed_revision(
     )
 
 
+async def _revise_apart(
+    input: MemoryUpdateInput | MemoryUpdateByIdInput, row: MemoryRow, *, op: str
+) -> MemoryUpdateByIdOutput:
+    """A caller's revision of `row`, a row of its target, whose label only a row of the
+    derived shadow carries (`write.StoredApart`), after the revision's own checks passed
+    over `row`: memory.set's write of the revised row (`_apart_input`), as `op`, so it is
+    stored as memory.set stores the same text, in the shadow under the row's memory id,
+    with the row superseded there, its search documents, conflict check, refused-value and
+    review checks, audit row under `op`, and the request's idempotency key, and answered
+    in the revision's shape (`_apart_answer`). memory.set holds the key's write lock from
+    its read, checks `if_match_sha256` again over the version it is served, refuses 503
+    `ContendedBeforeCommitError` when that version is not `row`, and holds its commit to
+    the heads it read (`MemorySetInput._revises`): another request's write or delete since
+    the revision read `row`, which the version's unsent fields come from, stores nothing.
+    Its publication is left to the commit check, as a revision's is: under a review rule
+    new text is refused there, never held as a proposal the answer cannot name."""
+    body = await _apart_input(input, row, op=op)
+    try:
+        with review_policy.require_publication():
+            out = await handle_memory_set(body, op=op)
+    except ChecksRequiredError as e:
+        e.mark_value_carried(input.value is not None)  # a revision may send no value
+        raise
+    return _apart_answer(out)
+
+
+async def _apart_input(
+    input: MemoryUpdateInput | MemoryUpdateByIdInput, row: MemoryRow, *, op: str
+) -> MemorySetInput:
+    """The memory.set that writes `input`'s revision of `row`, its fields as the revision
+    gives them (`_revised_fields`, `_revision_entities`): under the row's key and identity
+    in its target, with the writer's label (`_label`), the row's validity, resource id,
+    pin and trace, the sensitivity a revision gives it, the revision's tags as sent
+    (`_states_scope`), concepts, `char_limit` (None drops the cap), confidence, run and
+    evidence class, `if_match_sha256`, and `revive` as `clear_expiry`; it keeps the row's
+    expiry otherwise and stores a restatement of another row as its duplicate, held to
+    `row`, the version it read (`MemorySetInput._revises`). The columns memory.set would
+    derive for itself are the ones a revision in place stores (`_apart_columns`). Raises
+    the 422 of a revision that keeps a value the row does not hold (`serves_unread_text`)."""
+    value, serialized, sha, tags, concepts = _revised_fields(input, row)
+    held = sha == row_content_sha256(row) and protection_gate.holds(row)
+    sensitivity, _ = await update_sensitivity(row, serialized, [], held=held)
+    entities = _revision_entities(input.entities, row, value, sha, sensitivity == "high")
+    confidence = getattr(input, "confidence", None)
+    body = MemorySetInput(
+        org=row.org,
+        namespace=target_of(row.namespace),
+        agent=row.agent,
+        user_id=row.user_id,
+        session_id=row.session_id,
+        run_id=_revision_run_id(input, row),
+        memory_key=row.memory_key,
+        memory_type=row.memory_type,
+        value=value,
+        tags=tags,
+        entities=list(entities or []),
+        relations=input.relations,
+        entity_types=input.entity_types,
+        confidence=float(row.confidence if confidence is None else confidence),
+        source_trace=_revised_trace(row, value).get(
+            "source_trace", carried_trace(row.source_trace)
+        ),
+        evidence_class=cast(
+            "EvidenceClass", getattr(input, "evidence_class", None) or row.evidence_class
+        ),
+        source_resource_id=row.source_resource_id or "",
+        valid_at=row.valid_at,
+        valid_to=row.valid_to,
+        pinned=bool(row.pinned),
+        char_limit=input.char_limit,
+        clear_expiry=input.revive,
+        if_match_sha256=input.if_match_sha256,
+        sensitivity=cast("Sensitivity", sensitivity),
+        per_item_outcome="labelled",  # a row of the target is kept for no one
+        classify=False,
+        wait_for_verdict=True,
+    )
+    body._label, body._audited_as, body._states_scope = input._label, op, True
+    body._concepts = concepts
+    body._revises = (str(row.memory_id), int(row.version))
+    body._kept_columns = _apart_columns(input, row, entities)
+    if row.pinned:
+        body._carried_pin = await app_provenance.carried_pin(row)
+    return body
+
+
+def _apart_columns(
+    input: MemoryUpdateInput | MemoryUpdateByIdInput, row: MemoryRow, entities: list[str] | None
+) -> dict[str, Any]:
+    """The columns of a revision of `row` that memory.set stores as a revision in place
+    stores them (`build_memory_version_row` over `row`), not as it derives them for a new
+    text: the row's class (`write._stored_source`, which decides none for it), its
+    reinforcement count and times, grade, evidence and files, the entities
+    the revision gives (`entities`, with the "names none" mark of a list it declared
+    empty, else the row's), and what a saved value of a `cited` row resets
+    (`_saved_support`)."""
+    return {
+        "source_class": str(row.source_class or ""),
+        "reinforcement_count": row.reinforcement_count,
+        "last_reinforced_at": row.last_reinforced_at,
+        "mentioned_at": row.mentioned_at,
+        "grounding": row.grounding,
+        "evidence": row.evidence,
+        "files": list(row.files),
+        "entities": list(row.entities)
+        if entities is None
+        else stored_entities(entities, declared=input.entities is not None),
+        **_saved_support(input, row, pipeline=False),
+    }
+
+
+def _apart_answer(out: MemorySetOutput) -> MemoryUpdateByIdOutput:
+    """memory.set's answer for a revision it wrote (`_revise_apart`) in the revision's
+    shape: whether it stored a version, its version and hash, the conflict verdict, the
+    peers it matched and the row the version duplicates, with how the row was stored
+    when per-item reads attributed it (`withheld`) and whether it states its facts."""
+    stored = not out.noop
+    answer = MemoryUpdateByIdOutput(
+        updated=stored,
+        new_version=int(out.version) if stored else 0,
+        content_sha256=out.content_sha256 if stored else "",
+        conflict_verdict=out.conflict_verdict,
+        conflict_peers=len(out.peers),
+        duplicate_of=out.duplicate_of,
+        withheld=out.withheld,
+        withheld_from_readers=out.withheld_from_readers,
+    )
+    answer._states_facts = out._states_facts
+    return answer
+
+
 async def refuse_hidden_text(
     existing: MemoryRow, row: dict[str, Any], *beside: dict[str, Any], ch: Any
 ) -> None:
@@ -1264,10 +1483,17 @@ async def refuse_hidden_text(
 
 # Its own function: _write_revision is at the function-length gate's 50 statements.
 async def _record_revision(
-    memory_row: dict[str, Any], *, op: str, conflict_result: Any, duplicate_of_id: str
+    memory_row: dict[str, Any],
+    *,
+    op: str,
+    conflict_result: Any,
+    duplicate_of_id: str,
+    label: LabelSet | None = None,
 ) -> None:
-    """The version row is in: its one hash-only audit row, then the `memory.revised`
-    event, noted as the "webhook" budget shape when it sent outbox rows."""
+    """The version row is in: its one hash-only audit row, with the fields of the label its
+    writer's reads gave it (`labels.audit_fields`, none for a revision that computed none),
+    then the `memory.revised` event, noted as the "webhook" budget shape when it sent
+    outbox rows."""
     from server.core.logging_config import request_id_var
     from server.observability import audit
 
@@ -1290,6 +1516,7 @@ async def _record_revision(
             "memory_id": str(memory_row["memory_id"]),
             **receipt_hash(memory_row),
             **audit_label.subject_field(memory_row),
+            **labels.audit_fields(label),
             "source_class": memory_row["source_class"],
             "version": memory_row["version"],
             "verdict": verdict,
@@ -1312,19 +1539,28 @@ async def _land_revision(
     record: Callable[[], Awaitable[None]],
     op: str,
     own: bool,
+    label: LabelSet | None = None,
 ) -> pg_lease.PublicationPending | None:
     """Write the revision over `existing`, the head it was built from, record it
-    (`record`: its audit row and announcement) and fence a 'high' one. A head another
+    (`record`: its audit row and announcement) and fence a 'high' one. The set and
+    removal entries of the `label` it stores in place of the head's are stored first
+    (`labels.record_write`, 503 `derivation_pending` with nothing written when that
+    fails), as memory.set stores them right before its row. A head another
     write moved since the read refuses it with nothing written (503
     `ADMISSION_CONTENDED`, raised as `ContendedBeforeCommitError`). Under Postgres a
     committed revision whose publication failed returns its PublicationPending, so the
     caller's follow-ups still run; any other failure raises. `own`: the revision is the
-    caller's, which the request's idempotency key commits with it under Postgres once the
-    fleet reads such a key (`_commits_key`). Once it lands, the open publication requests of
+    caller's, which the request's idempotency key commits with it under Postgres. Once it
+    lands, the open publication requests of
     a kept head are withdrawn (`publish_requests.withdraw_on_revision`): their holders were
     asked about the version this replaced."""
     from server.memory.app import publish_requests
 
+    if label is not None:
+        actor = app_provenance.writer_actor() or ""
+        await labels.record_write(
+            memory_row["org"], target_of(existing.namespace), label, actor=actor
+        )
     pending = None
     if pg.enabled():
         pending = await _land_committed(
@@ -1414,25 +1650,13 @@ async def _land_committed(
     def _fence() -> list[tuple[Any, int]]:
         return [(identity_key(existing), int(memory_row["version"]))] if high else []
 
-    keyed = await _commits_key(own)
     async with fenced_once_committed(_fence, op=op, ch=ch) as answer:
-        committed = await _commit_revision(existing, memory_row, emb_rows, policy, own=keyed)
+        committed = await _commit_revision(existing, memory_row, emb_rows, policy, own=own)
         answer.mark_committed()
         try:
             return await _publish_revision(committed)
         finally:
             await record()  # the revision is in, whatever its publication did
-
-
-async def _commits_key(own: bool) -> bool:
-    """Whether the caller's revision (`own`) commits the request's idempotency key under
-    Postgres. Only once every replica runs KEYED_UPDATE_MIGRATION: an earlier build
-    answers a resent memory.update_by_id from a committed key in memory.set's shape, so
-    until then the key keeps the stored answer every build reads. A fleet that cannot be
-    read keeps it too (`instances.fleet_at_cached`)."""
-    if not own or idempotency.bound_key() is None:
-        return False
-    return await instances.fleet_at_cached(KEYED_UPDATE_MIGRATION)
 
 
 async def _insert_revision(
@@ -1639,6 +1863,20 @@ async def _standing_behind(existing: MemoryRow, new_sha: str, *, pipeline: bool)
     return _Standing(columns, attested, held)
 
 
+async def _stored_label(
+    input: MemoryUpdateInput | MemoryUpdateByIdInput, existing: MemoryRow
+) -> LabelSet | None:
+    """The label a caller's revision of `existing`, the head it is written over, stores in
+    place of the row's: the writer's (`_label`) joined with the head's
+    (`write.revised_label`, which refuses one the row cannot carry where it is, a kind row
+    by the revision's tags too); None for a revision that computed none, or whose writer's
+    label adds nothing to the head's."""
+    label = input._label
+    if label is None:
+        return None
+    return await revised_label(input.org, label, existing, tags=_revised_tags(input, existing))
+
+
 async def _write_revision(
     input: Any,
     existing: MemoryRow,
@@ -1658,10 +1896,13 @@ async def _write_revision(
     (`revise_as_pipeline`), which may give the row's `files`; a caller's keeps them. With
     `owed_ok`, its `clear` revision that owes the resolver a judgement keeps the owed mark.
     `relabel`: the label columns the row stores in place of its own, a share's
-    (`share.prepare`)."""
+    (`share.prepare`). A caller's revision that sends content stores its writer's label
+    joined with the row's in their place (`write.revised_label`), its set stored before
+    the row."""
     import server.memory.store as memory_repo
 
     _refuse_unrevisable(input, existing, op=op)
+    stored = await _stored_label(input, existing)
 
     # Above the head it revises: one written on a replica whose clock is ahead included.
     new_version = version_over(existing)
@@ -1737,7 +1978,7 @@ async def _write_revision(
         **_said_of_old_value(input),
         **status_cols,
         **behind.columns,
-        **(relabel or {}),
+        **(relabel or ({} if stored is None else labels.label_columns(stored))),
     )
     if not pin_asked:
         await pin_guard.refuse_beside_pin(memory_row, ch=ch, head=existing)
@@ -1783,9 +2024,11 @@ async def _write_revision(
             op=op,
             conflict_result=conflict_result,
             duplicate_of_id=duplicate_of_id,
+            label=input._label,
         ),
         op=op,
         own=not pipeline,
+        label=stored,
     )
     follows: list[Follow] = []
 
