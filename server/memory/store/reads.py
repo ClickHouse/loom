@@ -535,9 +535,11 @@ async def statuses_by_ids(
     An id held under more than one key, of the namespace, of its derived shadow or of
     both, answers with the row a read by id that serves no deleted row picks among them:
     an undeleted one, then the newer, at one version the namespace's own. An id whose row
-    a write of the same key replaced under another id (two first writes of a key racing
-    each mint one) drops out once the table's parts merge, as a read by id answers
-    found=false."""
+    a write of the same key replaced under another id (a write over a deleted key, a
+    restore over a key, two first writes of a key racing each mint one) answers with its
+    own last version, where a read by id answers found=false, until a merge replaces that
+    version: the statement reads the rows of the ids alone, and a merge replaces a key's
+    older row only inside one partition, a month of `created_at`."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
     label = await label_scope.scope(org, [namespace])
