@@ -31051,11 +31051,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and the batch entry `failed` `BACKEND_UNAVAILABLE` in the dependency class, retryable
       after 30 seconds, which the worker waits out once before it ends its turn as a rate
       limit; each later turn sends the document again. While both serve, the same upload
-      can end the turn or be counted failed by the replica that answers it. An upload
-      refused 422 `derived_from_mirror` for item reads a run lost carries `next_step`
-      `labels.UPLOAD_RUN_LOST_NEXT_STEP` on N and the reason's own step on N-1. Neither
-      stores a copy, and N reads nothing N-1 does not. No operator step is needed and a
-      rollback needs none. `tests/unit/test_per_item_write.py` and
+      can end the turn or be counted failed by the replica that answers it, and neither
+      stores its copy; this refusal adds no read. An upload whose run lost item reads is
+      refused 422 `derived_from_mirror` on N with `next_step`
+      `labels.UPLOAD_RUN_LOST_NEXT_STEP`, where an N-1 that already refuses such an upload
+      sends the reason's own step; against an N-1 that does not, the rule **A source's
+      upload that per-item reads attribute is refused** governs that upload and the reads it
+      adds. No operator step is needed and a rollback needs none.
+      `tests/unit/test_per_item_write.py` and
       `tests/unit/test_source_worker_put_batch.py` check N's side; the mixed-version gate
       does not check this rule.
 

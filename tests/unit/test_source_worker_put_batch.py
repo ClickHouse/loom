@@ -1536,10 +1536,10 @@ def test_an_entry_under_the_person_rules_whose_cited_run_lost_reads_fails_alone(
 ) -> None:
     """Fails when an entry of a worker whose token follows the person rules, into a
     namespace that labels people's writes, citing a run that lost reads, is stored, or
-    answered 503 not retryable, which ends the worker's turn at it on every resend: no
-    resend passes, so it answers `failed` 422 `derivation_required` in the input class,
-    which the worker counts as that document failed while its turn goes on, and the entry
-    after it is not attempted."""
+    answered 503 retryable in the dependency class, which the worker waits out once and
+    then ends its turn as a rate limit, on every turn: no resend passes, so it answers
+    `failed` 422 `derivation_required` in the input class, which the worker counts as that
+    document failed while its turn goes on, and the entry after it is not attempted."""
     src = world.assign()
     # A service account's own token that names the person kind, as a gateway may sign one.
     auth = ops._worker(credential_kind="person")

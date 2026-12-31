@@ -838,6 +838,8 @@ async def test_an_upload_under_the_person_rules_whose_run_lost_reads_is_refused_
     auth = _gateway_person()
     assert run_reads.principal(auth).rule == "person"
     cites = _person_run_lost(monkeypatch, world, route)
+    missing: list[str] = []
+    monkeypatch.setattr(labels.metrics, "count_write_derivation_missing", missing.append)
     with pytest.raises(DerivationRequiredError) as e:
         await labels.label_for_write(_ctx(auth, op), labels.Declared(derived_from_run=cites))
     detail = classified(e.value.to_detail(), e.value.status_code)
@@ -850,7 +852,7 @@ async def test_an_upload_under_the_person_rules_whose_run_lost_reads_is_refused_
     assert detail["message"] == labels.COPY_RUN_LOST_TEXT and detail["namespaces"] == []
     assert detail["next_step"].startswith("Upload from a new run")
     assert labels.COPY_RUN_LOST_TEXT.endswith(detail["next_step"])
-    assert world.counted == []
+    assert world.counted == [] and missing == []
 
 
 @pytest.mark.parametrize("route", ["cited", "own"])
