@@ -499,7 +499,7 @@ async def test_the_search_row_purge_judges_by_real_hash_version_bound_and_fence(
     in lowercase hex) is judged by its excerpt, also past the redaction's version bound,
     so the live head's text keeps its row. A real hash is judged by itself: a row stamped
     after the bound is a newer write's, unless it carries the redacted text. A fence
-    stays."""
+    stays, but a row with only a recall phrase is not a fence."""
     live_sha, old_sha, redacted_sha = "a" * 64, "b" * 64, "c" * 64
     ch = _StubCH({"embeddings": ["the current value"]})
     scrubs = await mr.key_derivative_scrubs(
@@ -539,9 +539,12 @@ async def test_the_search_row_purge_judges_by_real_hash_version_bound_and_fence(
         "CREATE TABLE loom.memory_embeddings (org String, namespace String, agent String, "
         "user_id String, session_id String, memory_key String, content_sha256 String, "
         "content_excerpt String, version UInt64, embedding_dim UInt16, "
-        "entities Array(LowCardinality(String)), concepts Array(String)) ENGINE = Memory",
+        "entities Array(LowCardinality(String)), concepts Array(String), "
+        "applies_when Array(String)) ENGINE = Memory",
         "INSERT INTO loom.memory_embeddings SELECT 'acme', 'shop', 'a', '-', '-', 'customer', "
-        f"h, t, v, d, [], [] FROM values('h String, t String, v UInt64, d UInt16', {values})",
+        f"h, t, v, d, [], [], [] FROM values('h String, t String, v UInt64, d UInt16', {values})",
+        "INSERT INTO loom.memory_embeddings VALUES "
+        "('acme', 'shop', 'a', '-', '-', 'customer', '', '', 2, 0, [], [], ['checkout'])",
     ]
     where = emb_sql.split("\nWHERE ", 1)[1].split("\nSETTINGS", 1)[0]
     purged = run(
@@ -551,6 +554,7 @@ async def test_the_search_row_purge_judges_by_real_hash_version_bound_and_fence(
         emb_params,
     )
     assert sorted((r["t"], int(r["v"])) for r in purged) == [
+        ("", 2),  # only the recall phrase remains
         ("a padded placeholder", 20),
         ("a pre-hash value", 20),
         ("an older value", 1),

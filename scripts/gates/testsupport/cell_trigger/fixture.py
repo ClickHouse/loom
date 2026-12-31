@@ -57,7 +57,7 @@ BUDGET_BYTES = 512
 HERE = Path(__file__).resolve().parent
 FILES = ("fixture.py", "native.py", "tls_proxy.py", "capture.py", "owned_children.py")
 PROTOCOL = "protocol.json"
-PROTOCOL_SHA = "5331f1eafab4edb235fa1e09ae4898803ba7817f935f3484e6ba7627da5d33e2"
+PROTOCOL_SHA = "94c2666834f2999adbcccc1813216f5691a8e268a4245d9fe9f2c5add57baef5"
 SPEC_FIELDS = {
     "schema",
     "fixture_id",
