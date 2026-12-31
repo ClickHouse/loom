@@ -608,9 +608,10 @@ async def test_the_rule_writes_on_every_bucket_of_a_flipped_moves_source_copy_un
     """Fails when the rule skips the source copy a flipped move keeps until its drop, which
     then keeps the versions the rule ends on the target, plaintext vectors and postings
     among them, until an operator's next move run; when that copy takes only the buckets
-    the directory row places on it, though it holds them all; when a refusal there because
-    its drop began fails the step, or marks the copy for a recount; or when a refusal on a
-    copy whose `draining` row never landed passes."""
+    the directory row places on it, though it holds every bucket the move took, or a
+    split's copy takes the buckets it kept; when a refusal there because its drop began
+    fails the step, or marks the copy for a recount; or when a refusal on a copy whose
+    `draining` row never landed passes."""
     calls: list[tuple[Any, ...]] = []
 
     async def rule(*_a: Any) -> tuple[str, dict[str, Any]]:
@@ -628,9 +629,11 @@ async def test_the_rule_writes_on_every_bucket_of_a_flipped_moves_source_copy_un
     async def mark_recount(c: Any, **_kw: Any) -> None:
         calls.append(("recount", c))
 
-    async def draining(_org: str, _ns: str, ns_id: int) -> list[int]:
+    moved = [ShardRange(0, 1, 5)]
+
+    async def draining(_org: str, _ns: str, ns_id: int) -> list[ShardRange]:
         assert ns_id == TEAM.ns_id
-        return [5]
+        return moved
 
     async def rows(c: Any, org_id: int, ns_ids: Any) -> dict[int, content_placement.Placed]:
         assert (c, org_id, list(ns_ids)) == ("shard5", 7, [11])
@@ -663,6 +666,11 @@ async def test_the_rule_writes_on_every_bucket_of_a_flipped_moves_source_copy_un
         ("rule", "shard5", second),
         ("recount", "shard5"),
     ]
+    # A split's source copy takes the rule on the buckets it moved alone.
+    calls.clear()
+    moved[:] = [ShardRange(1, 1, 5)]
+    assert await content_holds.apply_rule(TEAM, holds) == 2
+    assert calls == [*on_target, ("rule", "shard5", second), ("recount", "shard5")]
 
 
 # -- more targets than one field carries ---------------------------------------------------

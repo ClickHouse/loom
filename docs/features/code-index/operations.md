@@ -153,6 +153,12 @@ A test can import the module or match a file or symbol name. For example,
 `request-queue.test.ts` can match `RequestQueue`. Neither link proves coverage.
 The map uses the indexed revision. Check local changes before editing.
 
+A root map with file counts and no summary text can also show a short example.
+Loom looks for a ranked JavaScript or TypeScript entry and a test linked by
+an indexed import. When both excerpts fit by shortening the count labels, the map keeps the
+file order and counts and shows numbered lines from each file. Check the
+arguments and assertions in the test before relying on its title.
+
 A coding client bound to a repository with `X-Loom-Code-Scope` can request
 `/mcp?toolset=coding&schema_profile=graph`. This profile lists one tool,
 `loom_op`. Use `{"op":"code.context_pack","arguments":{}}` for a tour.
@@ -819,9 +825,20 @@ benchmarks, lockfiles, CI workflows and documentation trees. A question that
 names a file or asks about one of those categories keeps its usual ranking.
 For a repository tour, search can lead with the source entry declared in the
 root `package.json` or a published workspace package. It favors a package whose
-directory matches the repository name. Path filters, exact symbol lookups and
+directory matches the repository name. A tour also ranks licenses, locale
+tables and scripts below implementation files. When a word of a prose question
+is the name of a source file that defines that word, search can lead with
+that file. The match ignores case, a class counts as a definition, and a generated
+file does not lead. Path filters, exact symbol lookups and
 a reranker's picks keep their order. If search finds no matches, it skips the
 package lookup.
+
+For a question about a named constructor, the default search can show its
+implementation where the class outline would appear. Both search methods
+must find the outline and the method in the same file. The index must place
+the method inside the class. This applies to Python `__init__` and JavaScript
+or TypeScript `constructor`. The file order stays the same. An ambiguous match,
+a question about the class itself or a file preview keeps the usual order.
 
 A client that still sees inline source can pass `delivered_ranges` to
 `code.search` through HTTP or the SDK. Send at most 16 ranges. Each has a
@@ -2017,6 +2034,25 @@ most 12,000 effective over MCP.
 
 `code.ask` uses `code_ask_token_budget` when the request omits a budget; the setting
 defaults to `0`. An explicit request value of `0` overrides a finite deployment cap.
+The budget covers the estimated tokens in the code excerpts and their source labels,
+repository history and related memory. A prompt that fits and already contains
+source or history stays unchanged.
+
+If all the model would see is a list of pointers, the first result can supply
+its function body instead. The body must fit alongside its source label. A body
+larger than the pointer list must also contain the requested function name
+and another identifier from the question.
+
+When extra functions or records would take the prompt over budget, the answer
+model sees only the evidence that fits. If most search results are pointers,
+a function named in the question can replace the pointers. A short excerpt
+can start at a named identifier when a whole function would be too large.
+Its citation covers the lines shown. If no code or history fits, Loom abstains.
+
+`context_tokens` reports that estimate for a fresh synthesis. It is zero for a cache
+hit, an abstention or a call without synthesis. The question, fixed instructions and
+output are separate. A provider's tokenizer can count the same text differently.
+
 Attached file lessons use `code_result_lessons_tokens`, also unlimited by default. A
 `code.search` call's `token_budget` caps its lessons too: they take at most what its page
 leaves of it, or over MCP, for a call that lists places (no `bodies: "auto"`), what its

@@ -32,6 +32,7 @@ import pytest
 
 from server.knowledge.domain import decision_strata as ds
 from tests.integration import _lineage as lineage
+from tests.integration._resources import past_rate_limit
 from tests.integration.test_decision_strata_draw import RULE, _namespace, _person
 from tests.integration.test_decision_strata_draw import client as client  # the fixture
 from tests.integration.test_decision_strata_draw import org as org  # the fixture
@@ -76,10 +77,12 @@ ADMIN_SUITE_OPS: dict[str, dict[str, Any]] = {
 async def _post(
     client: httpx.AsyncClient, op: str, token: str, org: str, namespace: str, **body: Any
 ) -> httpx.Response:
-    return await client.post(
-        op,
-        json={"org": org, "namespace": namespace, **body},
-        headers={"Authorization": f"Bearer {token}"},
+    return await past_rate_limit(
+        lambda: client.post(
+            op,
+            json={"org": org, "namespace": namespace, **body},
+            headers={"Authorization": f"Bearer {token}"},
+        )
     )
 
 
@@ -154,6 +157,8 @@ def _writer(mint: Callable[..., str], org: str, namespace: str, subject: str) ->
         roles=["writer"],
         subject=subject,
         is_service_account=False,
+        first_party=True,
+        session_id=f"s-{uuid.uuid4().hex}",
     )
 
 
