@@ -45,7 +45,8 @@ row or a parse record; an answer whose store part tells the statements or bytes 
 hidden document cost; private work over a hidden head that fills a memo of the request,
 notes a `degraded` note or logs a line with the request id; and a batch that removes a
 hidden head, reads it whole, places its held values again or retires its held rows as
-counted work."""
+counted work, or retires them in one delete per entry, or retires a served head's held
+rows as private work."""
 
 from __future__ import annotations
 
@@ -2228,6 +2229,7 @@ async def test_a_mixed_bulk_batch_retires_a_served_heads_rows_counted_and_a_hidd
     hidden = _unheld_head(names, MIXED[1], removed=True, content=content)
     seam.tables["knowledge_held_items"].append(_held_row(hidden))
     out, over_hidden = await _sent(seam, batch)
+    stored = names[NS][MIXED[0]]
     left = list(seam.tables["knowledge_held_items"])
     over_hidden_retired = list(retired)
     _emptied(docs, seam, names)
@@ -2248,7 +2250,7 @@ async def test_a_mixed_bulk_batch_retires_a_served_heads_rows_counted_and_a_hidd
         [("execute knowledge_held_items", False)],
     ]
     assert left == []  # neither head's row stays
-    assert names[NS][MIXED[0]].version > theirs.version
+    assert stored.version > theirs.version
 
 
 @pytest.mark.asyncio
