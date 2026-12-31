@@ -90,10 +90,11 @@ class DraftRow:
     author_kind: str = ""
     evidence_class: str = ""
     # What the author's write decided about the address, which the publish decides over in
-    # its place (`writes._publish_under_claim`): the row there under the draft's name, live
-    # or deleted, is one the author is not served, and the version of the live document
-    # under the other name that the write would have removed with its row (0 for none).
-    over_unserved: bool = False
+    # its place (`writes._publish_under_claim`): the version of the deleted row the write
+    # left under the draft's name when the row there was one the author is not served, and
+    # the version of the live document under the other name, one the author is not served,
+    # that the write would have removed with its row (0 for none in both).
+    unserved_version: int = 0
     beside_version: int = 0
 
 

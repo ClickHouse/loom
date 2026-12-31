@@ -251,7 +251,7 @@ class DraftBatch:
         prior: DocumentRow | None,
         proposal: Proposal,
         *,
-        hidden: bool = False,
+        unserved: DocumentRow | None = None,
         beside: int = 0,
     ) -> DraftStored | write_outcome.Settled:
         """Hold `proposal`, written over `prior` (the head read under the claim), as the
@@ -262,14 +262,16 @@ class DraftBatch:
         open draft its hash names, from any session, else on its session's own
         (`drafts.builds_on`); one that does not is a conflict (`_conflict`); a new draft
         past the limits raises DraftLimitError 409. Drafts a newer revision overtook are
-        stored `outdated` on the way. `hidden`: the address holds a document the author is
-        not served (`prior` None), and the other authors' drafts there are that document's,
-        which its delete outdates: only the author's own drafts are judged, and the dry run
-        plans as at an address that holds nothing (`_dry_run`). `hidden` and `beside`, the
-        version of the live document under the other name of the address that the write
-        would remove with its row (0 for none), are stored on the draft for its publish
-        (`DraftRow.over_unserved`, `DraftRow.beside_version`), and a retry whose address
-        reads otherwise stores a new version of the draft."""
+        stored `outdated` on the way. `unserved`: the row at the address, live or deleted,
+        when the author is not served it (`prior` None). The other authors' drafts there
+        are that document's, which its delete outdates: only the author's own drafts are
+        judged, and the dry run plans as at an address that holds nothing (`_dry_run`).
+        Its version and `beside`, the version of the live document under the other name
+        of the address that the write would remove with its row (0 for none), are stored
+        on the new draft version for its publish (`DraftRow.unserved_version`,
+        `DraftRow.beside_version`), and `over_removed` records the deleted row a removal
+        leaves in its place. A retry keeps the version its author stored, with what it
+        recorded, whatever the address holds now."""
         head = write_outcome.live_of(prior)
         if not proposal.sends_links() and holds(prior, proposal):
             return write_outcome.Settled("unchanged", head, None)
@@ -280,17 +282,14 @@ class DraftBatch:
         last = drafts.last_decision(rows, actor=actor, live=live, now=self.at)
         sha = sha256_document_text(f"{proposal.title}\n{proposal.content}")
         replaces = await _stored_replaces(proposal, live)
-        if (
-            own is not None
-            and _same(own, sha, proposal, replaces)
-            and _over(own) == (hidden, beside)
-        ):
+        if own is not None and _same(own, sha, proposal, replaces):
             source = _source_name(prior, source_uri)
             return DraftStored("draft", own, head, last, source_name=source)
         if not write_outcome.draft_guard(expected, own.content_sha256 if own is not None else None):
             return _conflict(rows, mine, head, last, actor=actor, expected=expected)
         if own is None:
             await self._count_new()
+        hidden = unserved is not None
         dry = await _dry_run(
             self.org, self.namespace, source_uri, prior, self.stamp, proposal, self.at, hidden
         )
@@ -310,7 +309,7 @@ class DraftBatch:
         row = replace(
             row,
             token_creator=await self._token_creator(),
-            over_unserved=hidden,
+            unserved_version=documents_repo.version_of(unserved),
             beside_version=beside,
         )
         self._new.append(row)
@@ -332,6 +331,18 @@ class DraftBatch:
             for f in stale
         ]
         await store.insert([*outdated, *self._new])
+
+    def over_removed(self, rows: Mapping[str, DocumentRow | None]) -> None:
+        """Record on the new draft versions at `rows`' addresses, stored over a live row
+        their author is not served (`store`'s `unserved`), the row each address holds once
+        the write removed that row, by source_uri: the deleted row there, whose version the
+        publish decides over as over none, or None for one an erasure took since."""
+        self._new = [
+            replace(r, unserved_version=documents_repo.version_of(rows[r.source_uri]))
+            if r.source_uri in rows
+            else r
+            for r in self._new
+        ]
 
     def withdraw(self, source_uris: Collection[str]) -> None:
         """Drop what `store` decided for `source_uris`, so `flush` writes none of it: the
@@ -487,11 +498,6 @@ async def _stored_replaces(p: Proposal, live: Live) -> tuple[str, ...]:
         return drafts.stored_replaces(p.replaces, (), live)
     declared = [raw for _, raw in (await frontmatter_reads.read(p.content)).links]
     return drafts.stored_replaces(p.replaces, declared, live)
-
-
-def _over(row: DraftRow) -> tuple[bool, int]:
-    """What the author's write of `row` decided about its address (`DraftBatch.store`)."""
-    return row.over_unserved, row.beside_version
 
 
 def _same(own: DraftRow, sha: str, p: Proposal, replaces: Sequence[str]) -> bool:
@@ -1617,7 +1623,7 @@ def _publish_of(draft: DraftRow, publisher: str, channel: str) -> DraftPublish:
         channel,
         anchor_at,
         draft_clears,
-        over_unserved=draft.over_unserved,
+        unserved_version=draft.unserved_version,
         beside_version=draft.beside_version,
     )
 

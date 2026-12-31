@@ -2,13 +2,15 @@
 author was not served (a target document under a removal the author does not hold, or
 another label's document in the derived shadow) lands as the publish of the same draft at
 an address that holds nothing. The publish reads no label scope: it decides over the
-address from what the author's write recorded on the draft (`over_unserved`,
-`beside_version`), so whoever publishes it does alike. The row at the address that the
-author was not served is decided over as none, so the published row takes none of its
-label or sticky columns and anchors over none of its parse record; the document under
-the other name that the author's write would have removed with its row goes before the
-row lands, as private work. The answer and the statements the publish counts are those of
-the same publish at an empty address.
+address from what the author's write recorded on the draft (`unserved_version`,
+`beside_version`), so whoever publishes it does alike. The deleted row the author's write
+left over the row its author was not served is decided over as none, so the published row
+takes none of its label or sticky columns and anchors over none of its parse record, and
+any other row there as stored; the document under the other name that the author's write
+would have removed with its row goes before the row lands, as private work. The answer
+and the statements the publish counts are those of the same publish at an empty address,
+the target's holds read alike whatever the address holds, and a retry of the draft keeps
+what its first write recorded.
 
 The seam, the documents in memory and the counting are `test_hidden_head_write_work`'s,
 and the draft writes `test_hidden_head_draft_work`'s.
@@ -16,26 +18,31 @@ and the draft writes `test_hidden_head_draft_work`'s.
 A defect these fail on: a published row that carries the hidden document's removal
 entries, so its own author is not served it, or builds on that document's parse record;
 a publish that leaves the hidden document under the other name live beside its row, or
-removes a version stored there since the draft was written; and a publish whose counted
-statements tell that the address held a hidden document."""
+removes a version stored there since the draft was written, or one its author was
+served; a retry whose counted statements or stored draft tell that a hidden row changed;
+and a publish whose counted statements, or whose refusal when the holds cannot be read,
+tell that the address held a hidden document."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.core import label_scope
 from server.core.datetimes import naive_utc_now_ms
-from server.core.errors import ValidationError
+from server.core.errors import HoldsUnreadableError, ValidationError
 from server.knowledge.api.models_drafts import KnowledgeDraftDecideInput
-from server.knowledge.app import document_rules, field_masking, legal_holds
+from server.knowledge.app import document_rules, field_masking, legal_holds, writes
 from server.knowledge.app import drafts as drafts_app
+from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import provenance
 from server.observability import audit
 from tests.unit.test_hidden_head_draft_work import (
     URI,
+    _answer,
     _mine,
     _their_state,
     _upsert,
@@ -123,8 +130,9 @@ def _row(doc: DocumentRow) -> dict[str, Any]:
 @pytest.mark.document_drafts  # the drafts store runs, on the seam
 @pytest.mark.parametrize("removed", [True, False], ids=["removed", "deleted-before"])
 @pytest.mark.parametrize("served", [False, True], ids=["decider-not-served", "decider-served"])
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
 async def test_a_draft_held_over_a_hidden_head_publishes_as_at_an_empty_address(
-    monkeypatch: pytest.MonkeyPatch, removed: bool, served: bool
+    monkeypatch: pytest.MonkeyPatch, removed: bool, served: bool, postgres: bool
 ) -> None:
     """Fails when the publish of a draft held over a document its author was not served,
     removed by the draft's write or deleted before, builds on that document's tombstone:
@@ -133,13 +141,14 @@ async def test_a_draft_held_over_a_hidden_head_publishes_as_at_an_empty_address(
     of the same publish at an empty address, whether or not the person who publishes is
     served the hidden document, its revision numbered past the hidden one's, and the
     publish counts the same statements."""
-    docs, seam, names, switch = await _world(monkeypatch, _upsert)
+    docs, seam, names, switch = await _world(monkeypatch, _upsert, postgres=postgres)
     live = await _their_state(seam, names, switch)
     gone = {} if removed else {"version": live.version + 1, "superseded_at": naive_utc_now_ms()}
     names[NS][URI] = live.model_copy(update={"reach_removed": [REMOVAL], **gone})
     _deciding(monkeypatch, seam)
     await _upsert()
     tombstone = names[NS][URI]
+    assert _mine(seam)["unserved_version"] == tombstone.version
     said, over_hidden = await _published(seam, monkeypatch, served=served)
     mine = names[NS][URI]
     (record,) = seam.newest("document_parses", lambda r: r["source_uri"] == URI)
@@ -229,7 +238,7 @@ async def test_a_draft_held_beside_a_hidden_document_publishes_over_its_removal(
     else:
         assert after.superseded_at is not None and after.version > theirs.version
         assert ("store documents.insert_one", True) in beside  # its tombstone
-    assert (draft["over_unserved"], draft["beside_version"]) == recorded
+    assert (draft["unserved_version"], draft["beside_version"]) == recorded
 
 
 @pytest.mark.asyncio
@@ -245,4 +254,204 @@ async def test_a_draft_held_over_a_served_address_records_nothing(
     if over == "served":
         names[NS][URI] = _hidden(removed=True, reach_removed=[])
     await _upsert()
-    assert (_mine(seam)["over_unserved"], _mine(seam)["beside_version"]) == (0, 0)
+    assert (_mine(seam)["unserved_version"], _mine(seam)["beside_version"]) == (0, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the removal's delete effects and the publish's effects run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("removed", [True, False], ids=["removed", "deleted-before"])
+async def test_a_draft_held_over_a_hidden_head_publishes_over_a_row_deleted_since_as_stored(
+    monkeypatch: pytest.MonkeyPatch, removed: bool
+) -> None:
+    """Fails when the publish of a draft held over a document its author was not served
+    decides over any deleted row at the address as over none: a document written and
+    deleted there since the draft, whose tombstone an outdating missed, would lose its
+    label and sticky columns to the published row, which could widen who reads it. Only
+    the deleted row the author's write left is decided over as none; the publish builds on
+    a later one as stored, taking its removal entries and numbering past it."""
+    _, seam, names, _ = await _world(monkeypatch, _upsert)
+    names[NS][URI] = _hidden(removed=removed)
+    _deciding(monkeypatch, seam)
+    await _upsert()
+    left = names[NS][URI]
+    since = {"version": left.version + 1, "revision": left.revision + 1, "doc_id": "d-since"}
+    later = names[NS][URI] = left.model_copy(update=since)
+    await _published(seam, monkeypatch)
+    mine = names[NS][URI]
+    assert _mine(seam)["unserved_version"] == left.version
+    assert (mine.reach_removed, mine.revision) == ([REMOVAL], later.revision + 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the removal's delete effects run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+async def test_a_retry_of_a_draft_keeps_its_record_whatever_the_hidden_rows_did_since(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the author's retry of their open draft stores a new version of it because
+    a row the author is not served changed since the draft's write: a new version of the
+    document under the other name, or an erasure that took the deleted row the write left.
+    The retry would send the dry run's reads and an insert, and move the draft's version
+    and served `updated_at`, which the same retry at an address that holds nothing leaves
+    as they are. Each retry stores nothing and answers and counts as at an empty address,
+    and the draft keeps what its first write recorded."""
+    docs, seam, names, _ = await _world(monkeypatch, _upsert)
+    names[NS][URI] = _hidden(removed=True)
+    theirs = names[SHADOW][URI] = _beside()
+    await _upsert()
+    draft, left = _mine(seam), names[NS][URI]
+    names[SHADOW][URI] = theirs.model_copy(update={"version": theirs.version + 1})
+    edited, after_edit = await _sent(seam, _upsert)
+    del names[NS][URI]  # an erasure took the deleted row
+    erased, after_erasure = await _sent(seam, _upsert)
+    kept = _mine(seam)
+    _emptied(docs, seam, names)
+    await _upsert()
+    fresh = _mine(seam)
+    again, empty_again = await _sent(seam, _upsert)
+    last, empty_last = await _sent(seam, _upsert)
+    assert (draft["unserved_version"], draft["beside_version"]) == (left.version, theirs.version)
+    assert kept == draft
+    assert _mine(seam) == fresh
+    assert [_answer(o, draft) for o in (edited, erased)] == [
+        _answer(o, fresh) for o in (again, last)
+    ]
+    assert _counted(after_edit) == _counted(empty_again)
+    assert _counted(after_erasure) == _counted(empty_last)
+
+
+async def _theirs_served(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+    """The author's label scope, which also reads the shadow's documents of label set 7
+    (`_beside`'s)."""
+    return label_scope.LabelScope(targets=targets, shadows={SHADOW: (7,)}, unheld={NS: (REMOVAL,)})
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the publish's effects run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+async def test_a_draft_beside_a_document_its_author_is_served_leaves_it_to_be_judged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a draft held at an address whose other name holds a live document its
+    author is served records that document for its publish to remove: the publish would
+    remove it unjudged, as private work, where a published write judges it first and
+    leaves it when refused (`writes._supersede_other_name`). The document reaches the
+    write's read under its claim alone (the read before it, which refuses a draft over
+    such a document 403, ran first); the draft records none, and its publish leaves it."""
+    _, seam, names, _ = await _world(monkeypatch, _upsert)
+    monkeypatch.setattr(label_scope, "_loader", _theirs_served)
+    theirs, prepare_text = _beside(), writes.prepare_text
+
+    async def arrived(*a: Any, **k: Any) -> Any:
+        names[SHADOW].setdefault(URI, theirs)
+        return await prepare_text(*a, **k)
+
+    _deciding(monkeypatch, seam)
+    with monkeypatch.context() as racing:
+        racing.setattr(writes, "prepare_text", arrived)
+        out = await _upsert()
+    assert out.outcome == "draft"
+    assert (_mine(seam)["unserved_version"], _mine(seam)["beside_version"]) == (0, 0)
+    await _published(seam, monkeypatch)
+    assert names[SHADOW][URI] == theirs
+    assert names[NS][URI].superseded_at is None
+
+
+_HELD_NOTHING = SimpleNamespace(covers=lambda names, uri: False)
+_HELD_ALL = SimpleNamespace(covers=lambda names, uri: True)
+
+
+def _holds(monkeypatch: pytest.MonkeyPatch, seam: _Seam, *answers: Any) -> None:
+    """Each read of the target's holds answers the next of `answers`, the last one every
+    read after: a held set, or an error it raises. Each counts at the seam."""
+    left = list(answers)
+
+    async def held_set(org: str, namespace: str) -> Any:
+        answer = left.pop(0) if len(left) > 1 else left[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    counted = _counted_as(seam, "legal_holds.held_set", lambda _a, _k: True, held_set)
+    monkeypatch.setattr(legal_holds, "held_set", counted)
+
+
+async def _refused(seam: _Seam, monkeypatch: pytest.MonkeyPatch) -> tuple[Exception, Sent]:
+    """The person's publish of the author's draft, which is refused: the refusal and the
+    statements it sent."""
+    start = len(seam.sent)
+    with pytest.raises((ValidationError, HoldsUnreadableError)) as refused:
+        await _published(seam, monkeypatch)
+    return refused.value, seam.sent[start:]
+
+
+# What a read of the target's holds answers at each read of a publish: the one before
+# its claim (`writes.prepare_text`), then the one under it (`writes._holds_under_claim`).
+_READS = {
+    "before the claim": (_HELD_ALL,),
+    "under the claim": (_HELD_NOTHING, _HELD_ALL),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the removal's delete effects run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("removed", [True, False], ids=["removed", "deleted-before"])
+@pytest.mark.parametrize("when", list(_READS))
+async def test_a_hold_on_the_hidden_row_refuses_the_publish_with_no_row_stored(
+    monkeypatch: pytest.MonkeyPatch, removed: bool, when: str
+) -> None:
+    """Fails when a hold placed on a source tag of the deleted row the author's write left
+    over a document its author was not served, which the published row drops, lets the
+    publish land: the hold covers the document as stored, whoever reads it. The publish is
+    refused 422 `row_key_held`, which names no hold, before its claim or under it, with
+    no row stored and the draft left open."""
+    _, seam, names, _ = await _world(monkeypatch, _upsert)
+    names[NS][URI] = _hidden(removed=removed, tags=["source:audit"])
+    _deciding(monkeypatch, seam)
+    await _upsert()
+    left = names[NS][URI]
+    _holds(monkeypatch, seam, *_READS[when])
+    refused, _ = await _refused(seam, monkeypatch)
+    assert isinstance(refused, ValidationError)
+    assert refused.extra == {"reason": "row_key_held"}
+    assert (left.tags, names[NS][URI]) == (["source:audit"], left)
+    assert _mine(seam)["state"] == "open"
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the removal's delete effects and the publish's effects run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("removed", [True, False], ids=["removed", "deleted-before"])
+@pytest.mark.parametrize("when", list(_READS))
+async def test_holds_that_cannot_be_read_refuse_every_publish_alike(
+    monkeypatch: pytest.MonkeyPatch, removed: bool, when: str
+) -> None:
+    """Fails when only the publish of a draft held over a document its author was not
+    served reads the target's holds, before its claim or under it: holds that cannot be
+    read would refuse that publish 503 HOLDS_UNREADABLE while the same publish at an
+    address that holds nothing lands, telling the hidden document apart. Every publish
+    reads them, as a labelled write does, and is refused alike, with the same counted
+    statements and no row stored."""
+    docs, seam, names, _ = await _world(monkeypatch, _upsert)
+    names[NS][URI] = _hidden(removed=removed)
+    _deciding(monkeypatch, seam)
+    await _upsert()
+    left = names[NS][URI]
+    unreadable = [
+        HoldsUnreadable("the holds did not answer") if h is _HELD_ALL else h for h in _READS[when]
+    ]
+    _holds(monkeypatch, seam, *unreadable)
+    over_hidden, sent = await _refused(seam, monkeypatch)
+    after = names[NS][URI]
+    _emptied(docs, seam, names)
+    _holds(monkeypatch, seam, _HELD_NOTHING)
+    await _upsert()
+    _holds(monkeypatch, seam, *unreadable)
+    at_empty, empty = await _refused(seam, monkeypatch)
+    assert isinstance(over_hidden, HoldsUnreadableError)
+    assert isinstance(at_empty, HoldsUnreadableError)
+    assert (str(over_hidden), over_hidden.extra) == (str(at_empty), at_empty.extra)
+    assert _counted(sent) == _counted(empty)
+    assert (after, names[NS].get(URI)) == (left, None)

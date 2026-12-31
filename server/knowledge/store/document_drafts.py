@@ -56,7 +56,7 @@ COLUMNS: tuple[str, ...] = (
     "created_at",
     "updated_at",
     "version",
-    "over_unserved",
+    "unserved_version",
     "beside_version",
 )
 # Every column but the text; `bytes` is its size.
@@ -200,7 +200,7 @@ def decoded(r: Mapping[str, Any]) -> DraftRow:
         updated_at=r["updated_at"],
         version=int(r["version"]),
         bytes=int(r.get("bytes") or 0),
-        over_unserved=bool(r["over_unserved"]),
+        unserved_version=int(r["unserved_version"]),
         beside_version=int(r["beside_version"]),
     )
 
@@ -214,7 +214,6 @@ def encoded(row: DraftRow) -> dict[str, Any]:
     out["clears"] = [tuple(p) for p in row.clears]
     out["keeps_open"] = list(row.keeps_open)
     out["anchor_commits"] = [tuple(p) for p in row.anchor_commits]
-    out["over_unserved"] = int(row.over_unserved)
     return out
 
 
