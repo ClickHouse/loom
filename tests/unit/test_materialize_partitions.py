@@ -57,10 +57,12 @@ class Mutation:
 
 class FakeCH:
     """A table whose partitions each hold one part; `built` maps a partition to
-    the names its part stores. `lucky` counts the probes of a part with the
-    bloom filter index that keep it whole by chance, and `unseen` the probes
-    after each mutation that find no part, as on a replica that has not loaded
-    the mutated part yet; `unseen_first` counts such probes from the start.
+    the names its part stores, and `older` a partition that also holds an older
+    part, `<partition>_0_0_0`, to the names that one stores. `lucky` counts the
+    probes of a part with the bloom filter index that keep it whole by chance,
+    and `unseen` the probes after each mutation that find no part, as on a
+    replica that has not loaded the mutated part yet, once `unseen_from` probes
+    after it have found theirs; `unseen_first` counts such probes from the start.
     `replaced` maps a partition whose part a merge or another mutation replaces
     right after the first listing of the parts to the names the replacement
     stores; a probe of the replaced part's name finds no part. `reads` spells what
@@ -80,12 +82,15 @@ class FakeCH:
         lucky: int = 0,
         unseen: int = 0,
         unseen_first: int = 0,
+        unseen_from: int = 0,
         replaced: dict[str, set[str]] | None = None,
+        older: dict[str, set[str]] | None = None,
     ) -> None:
         self.built, self.deaf, self.reads, self.stale = built, deaf or set(), reads, stale
         self.lucky, self.unseen, self.unseen_left = lucky, unseen, unseen_first
+        self.unseen_from, self.answered_left = unseen_from, 0
         self.names = {p: f"{p}_1_1_0" for p in built}
-        self.replaced = replaced or {}
+        self.replaced, self.older = replaced or {}, older or {}
         self.index_names = ["content_excerpt_cased_text", BLOOM, "memory_key_ngram"]
         self.bloom_probes: list[tuple[str, str]] = []
         self.alters: list[str] = []
@@ -113,13 +118,13 @@ class FakeCH:
         if "system.data_skipping_indices" in sql:
             return self._Result([(n,) for n in self.index_names])
         if "SELECT partition_id, name\n" in sql:
-            listed = [(p, self.names[p]) for p in sorted(self.view)]
+            listed = [(p, n) for p in sorted(self.view) for n in self._parts(p)]
             for p, names in self.replaced.items():
                 self.names[p], self.built[p] = f"{p}_1_1_0_2", set(names)
             self.replaced = {}
             return self._Result(listed)
         if "SELECT name\n    FROM system.parts\n" in sql:
-            return self._Result([(self.names[parameters["partition"]],)])
+            return self._Result([(n,) for n in self._parts(parameters["partition"])])
         if "FROM system.parts\n" in sql:
             # Every check of the parts starts with this read.
             self.view = self.old_parts if self.old_checks else self.built
@@ -138,10 +143,15 @@ class FakeCH:
             part = parameters["part"]
             p = part.split("_")[0]
             self.bloom_probes.append((part, sql))
-            if self.unseen_left or part != self.names[p]:
-                self.unseen_left -= bool(self.unseen_left)
-                return self._Result([(json.dumps([{"Plan": {"Node Type": "ReadNothing"}}]),)])
-            if BLOOM not in self.view[p]:
+            nothing = self._Result([(json.dumps([{"Plan": {"Node Type": "ReadNothing"}}]),)])
+            if part not in self._parts(p):
+                return nothing
+            if self.answered_left:
+                self.answered_left -= 1
+            elif self.unseen_left:
+                self.unseen_left -= 1
+                return nothing
+            if BLOOM not in (self.older[p] if part == f"{p}_0_0_0" else self.view[p]):
                 return self._Result([(_granules(BLOOM, 8, 8),)])
             whole = self.lucky > 0
             self.lucky -= whole
@@ -182,12 +192,17 @@ class FakeCH:
             return
         self.old_parts = {p: set(names) for p, names in self.built.items()}
         self.old_checks = self.stale
-        self.unseen_left = self.unseen
+        self.unseen_left, self.answered_left = self.unseen, self.unseen_from
         partition = command.split("IN PARTITION ID '")[1].split("'")[0]
         if partition in self.built and partition not in self.deaf:
             for name in ("content_excerpt_cased_text", "content_excerpt_cased", BLOOM):
                 if f" {name} IN PARTITION" in command:
                     self.built[partition].add(name)
+                    self.older.get(partition, set()).add(name)
+
+    def _parts(self, partition: str) -> list[str]:
+        older = [f"{partition}_0_0_0"] if partition in self.older else []
+        return [*older, self.names[partition]]
 
 
 def _partitions(alters: list[str]) -> list[str]:
@@ -427,6 +442,28 @@ def test_a_part_the_plan_never_finds_counts_as_unbuilt(clock: ManualClock) -> No
     ch = FakeCH({"202401": {BLOOM}}, unseen_first=99)
     assert mp.main(BLOOM_ARGS, ch=ch) == 4
     assert clock.t == 60.0
+
+
+def test_a_part_found_with_the_index_is_probed_once() -> None:
+    # The partition holds an older part with the index and a part without it, which a
+    # mutation renames right after the plan lists it. The plan lists the parts again, the
+    # partition is built, and its check lists them once more: the older part is probed on
+    # the first of those polls only.
+    ch = FakeCH({"202401": set()}, older={"202401": {BLOOM}}, replaced={"202401": set()})
+    assert mp.main([*BLOOM_ARGS, "--yes"], ch=ch) == 0
+    assert len(ch.alters) == 1
+    assert [part for part, _ in ch.bloom_probes].count("202401_0_0_0") == 1
+
+
+def test_the_check_after_a_build_waits_out_one_window(clock: ManualClock) -> None:
+    # After each build, the check's first poll finds the part without the index (the build
+    # wrote nothing) and every later probe finds no part. Looking again for that part
+    # stays inside the check's --settle-s: the partition is built once more and the run
+    # fails after two windows.
+    ch = FakeCH({"202401": set()}, deaf={"202401"}, unseen=99, unseen_from=bc.BLOOM_PROBES)
+    assert mp.main([*BLOOM_ARGS, "--yes"], ch=ch) == 7
+    assert len(ch.alters) == 2
+    assert clock.t == 120.0
 
 
 def test_a_name_the_probe_cannot_carry_is_refused(capsys: pytest.CaptureFixture[str]) -> None:

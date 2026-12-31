@@ -121,6 +121,9 @@ class Build:
             for name in (column, *self.others[i]):
                 if not bc.NAME.fullmatch(name):
                     raise Refused(f"loom.{self.table}: {name!r} cannot go into the probe of {i}")
+        # (part, index) pairs a probe found the part to have. A part's name is never
+        # reused for other contents, so a later poll or pass skips them.
+        self.has_index: set[tuple[str, str]] = set()
 
     def q(self, sql: str, **params: Any) -> list[Any]:
         return list(self.ch.query(sql, parameters=params, settings=CONSISTENT).result_rows)
@@ -149,12 +152,12 @@ class Build:
             listed: dict[str, list[str]] = {}
             for partition, part in self.q(bc.PART_NAMES_SQL, table=self.table):
                 listed.setdefault(str(partition), []).append(str(part))
-            for partition, names in listed.items():
+            for partition, part_names in listed.items():
                 if partition not in parts:
                     continue
                 for name in self.blooms:
                     if name not in out.get(partition, []) and self.lacks(
-                        partition, names, name, until
+                        partition, part_names, name, until
                     ):
                         out.setdefault(partition, []).append(name)
         return out
@@ -165,13 +168,13 @@ class Build:
         mutation (an erasure step's) replaced or the answering replica has not
         loaded, sends the check back to the partition's parts, listed again every
         --poll-s until `until`, or for --settle-s from the first such part; a
-        part still not found then counts as lacking the index."""
+        part still not found then counts as lacking the index. A part found to
+        have it is not probed again (`has_index`)."""
         deadline = until
-        found: set[str] = set()
         while True:
             unseen = False
             for part in parts:
-                if part in found:
+                if (part, name) in self.has_index:
                     continue
                 whole = self.kept_whole(part, name)
                 if whole:
@@ -179,7 +182,7 @@ class Build:
                 if whole is None:
                     unseen = True
                 else:
-                    found.add(part)
+                    self.has_index.add((part, name))
             if not unseen:
                 return False
             if deadline is None:
