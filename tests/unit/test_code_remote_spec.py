@@ -564,6 +564,8 @@ def test_keys_tell_repositories_and_hosts_apart() -> None:
         ("[2001:db8::0.0.0.1]/../acme/team", "[2001:db8::0.0.0.1]/acme/team"),
         ("[2001:db8::0.0.0.1]/acme/../team/api", "[2001:db8::0.0.0.1]/team/api"),
         ("[2001:db8::0.0.0.1]:8443/../acme/team", "[2001:db8::0.0.0.1]:8443/acme/team"),
+        # a path that folds to nothing leaves the first part alone
+        ("[2001:db8::1]/..", "[2001:db8::1]"),
         # a zone, and what a zone holds, written or percent-encoded
         ("[2001:db8::1%eth0]/acme/api", "[2001:db8::1%eth0]/acme/api"),
         ("[2001:db8::0.0.0.1%eth0@team]/team/api", "[2001:db8::0.0.0.1%eth0@team]/team/api"),
@@ -1171,10 +1173,10 @@ def test_an_entry_over_a_path_has_an_id_only_where_its_brackets_hold_an_address(
     with a port after the brackets, which is no part of the id. Fails when such an entry
     has an id though the first part of its name holds a square bracket and names no
     host: a zone that holds any other character than letters, digits, `_`, `.` and `-`,
-    brackets around anything but an IPv6 address, text after the brackets that is no
-    port, text before them, or a percent-encoded `/`. Fails too when a name that is
-    itself `login@host:path` does not keep the id of its own host and path, a square
-    bracket in the first part of its path included."""
+    a `%` with no zone after it, brackets around anything but an IPv6 address, text
+    after the brackets that is no port, text before them, or a percent-encoded `/`.
+    Fails too when a name that is itself `login@host:path` does not keep the id of its
+    own host and path, a square bracket in the first part of its path included."""
     remote = "/srv/git/acme/api.git"
     with_an_id = {
         "[2001:db8::1]/../acme/api": "https://[2001:db8::1]/acme/api.git",
@@ -1188,6 +1190,7 @@ def test_an_entry_over_a_path_has_an_id_only_where_its_brackets_hold_an_address(
         "[2001:db8::1%eth0?team]/acme/api",
         "[2001:db8::1%eth0#team]/acme/api",
         "[2001:db8::1%eth\u200b0]/acme/api",
+        "[2001:db8::1%]/acme/api",
         "[git.example]/acme/api",
         "[2001:db8::0.0.0.999]/acme/api",
         "[2001:db8::1]x/acme/api",
