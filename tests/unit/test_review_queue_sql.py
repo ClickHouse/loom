@@ -263,35 +263,43 @@ WITHOUT_HIDDEN = [
 
 
 async def _record_kinds(
-    monkeypatch: pytest.MonkeyPatch, kind: str, unheld: tuple[str, ...], setup: list[str]
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    unheld: tuple[str, ...],
+    setup: list[str],
+    *,
+    key: str = "",
 ) -> tuple[list[tuple[str, list[str]]], int]:
-    """The rows and `total` of `kind`'s key page for a request that reads set 7 of the
-    shadow and does not hold `unheld` (`store.queue_keys`)."""
+    """The rows and `total` of `kind`'s key page, at the one key `key` when it names one,
+    for a request that reads set 7 of the shadow and does not hold `unheld`
+    (`store.queue_keys`)."""
 
     async def scope_of(org: str, targets: Any) -> label_scope.LabelScope:
         unread = {NS: unheld} if unheld else {}
         return label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (READ_SET,)}, unheld=unread)
 
     monkeypatch.setattr(label_scope, "scope", scope_of)
-    f = store.QueueFilters(origins=("recorded",), since=None, kinds=(kind,))
+    f = store.QueueFilters(origins=("recorded",), since=None, kinds=(kind,), memory_key=key)
     page = await store.queue_keys(ORG, NS, f, aliases=(), after=None, limit=10, ch=LocalCH(*setup))
     return sorted((k.memory_id, list(k.kinds)) for k in page.rows), page.total
 
 
+@pytest.mark.parametrize("key", ["", "decision:9"], ids=["any key", "at its key"])
 @pytest.mark.parametrize("kind", ["people_lead", "returned"])
 async def test_a_record_whose_writer_row_the_request_does_not_read_lists_no_kind(
-    monkeypatch: pytest.MonkeyPatch, kind: str
+    monkeypatch: pytest.MonkeyPatch, kind: str, key: str
 ) -> None:
     """Fails while the page judges the active record a kind is read from by its own label
     alone: the record pairs with the shadow's row of its writer's identity, which the
     request reads, so the page lists and counts that row as waiting by a record whose
     writer's row the request does not read, which the handler's read of the active records
     leaves out (`records.active_decision_records`). It answers as a world without that row
-    and its record answers; a request that holds the removal lists both rows."""
-    hidden = await _record_kinds(monkeypatch, kind, (ENTRY,), REMOVED_SINCE)
+    and its record answers; a request that holds the removal lists both rows. A page at
+    one key reads the writers' rows at that key alone, and answers the same."""
+    hidden = await _record_kinds(monkeypatch, kind, (ENTRY,), REMOVED_SINCE, key=key)
     assert hidden == ([], 0)
-    assert await _record_kinds(monkeypatch, kind, (ENTRY,), WITHOUT_HIDDEN) == hidden
-    assert await _record_kinds(monkeypatch, kind, (), REMOVED_SINCE) == (
+    assert await _record_kinds(monkeypatch, kind, (ENTRY,), WITHOUT_HIDDEN, key=key) == hidden
+    assert await _record_kinds(monkeypatch, kind, (), REMOVED_SINCE, key=key) == (
         [(_id(31), [kind]), (_id(32), [kind])],
         2,
     )

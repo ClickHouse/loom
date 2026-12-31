@@ -1,14 +1,15 @@
 """A read that scans a namespace, with no key or id to locate (`memory.list`'s page and its
 counts, a search's candidate legs, a count of a namespace's rows, the worklist's citing
-read, ranking and served sum, the review queue's key pages), prunes by the namespace names alone and applies the label
-condition after it reads, so the rows and bytes it reads grow with a row the caller is not
-served: another label set's row in the derived shadow, or a row of the namespace carrying a
-removal the caller does not hold. Those figures reach the caller in the `ch` and `pg` parts
-of `Server-Timing` and the request's ledger row. So a request whose label scope can leave
-such a row out holds its store figures back (`request_work.withhold_store_parts_under`),
-decided by the scope and the org before the read. The plain filter holds them back too where
-the org may hold a labelled row: a namespace's merged granule holds its shadow's first rows
-beside its own last. In an org that holds none, a scan under the plain filter keeps them.
+read, ranking and served sum, the review queue's key pages), prunes by the namespace names
+alone and applies the label condition after it reads, so the rows and bytes it reads grow
+with a row the caller is not served: another label set's row in the derived shadow, or a row
+of the namespace carrying a removal the caller does not hold. Those figures reach the caller
+in the `ch` and `pg` parts of `Server-Timing` and the request's ledger row. So a request
+whose label scope can leave such a row out holds its store figures back
+(`request_work.withhold_store_parts_under`), decided by the scope and the org before the
+read. The plain filter holds them back too where the org may hold a labelled row: a
+namespace's merged granule holds its shadow's first rows beside its own last. In an org that
+holds none, a scan under the plain filter keeps them.
 
 A defect these fail on: a scan under a scope that reads a label set of the shadow, or that
 leaves rows of the namespace out by their removals, whose figures differ between a world
@@ -336,7 +337,7 @@ READERS: dict[str, Read] = {
     "audience user rows, a namespace the legs never reached": lambda ch: _audience_user_rows(
         _ctx(), [NS]
     ),
-    # decision.review_queue's key pages, which the worklist's decision kind reads too
+    # decision.review_queue's key pages; the worklist's decision kind reads the waiting one
     "review queue waiting page": lambda ch: review_queue_store.queue_keys(
         ORG, NS, default_view(since=None), aliases=(), after=None, limit=10, ch=ch
     ),

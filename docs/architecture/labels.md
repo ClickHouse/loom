@@ -396,13 +396,13 @@ a request whose scope leaves out rows of the namespace, where it reads the names
 memory rows at the keys once more; the records leg, which names no key, reads every memory
 row under the names it reads within the search's agent, user and session bounds, which the
 writer's row of each record it serves passes, and the review queue's page and the mentor's
-count read every memory row under the names they read, the page at its one key when it
-names one. A record pairs with each row of its writer's identity, under the namespace's
-name or its derived shadow's, in the review queue's page, so without the term the shadow's
-row would wait by a record whose writer's row in the namespace the request does not read. A decision's view in a knowledge read
-(`decision_targets.reader_view`) falls back to the key's record history only when the
-history's newest record is not active: an active one is a record the read of the active
-records left out. The record a decision key is judged by whoever reads
+count read every memory row under the names they read, the page at its one key when it names
+one. A record pairs with each row of its writer's identity, under the namespace's name or
+its derived shadow's, in the review queue's page, so without the term the shadow's row would
+wait by a record whose writer's row in the namespace the request does not read. A decision's
+view in a knowledge read (`decision_targets.reader_view`) falls back to the key's record
+history only when the history's newest record is not active: an active one is a record the
+read of the active records left out. The record a decision key is judged by whoever reads
 (`records.judged_record_labels`), which a decision strata report's stored figures leave
 out when it carries a label, carries its own label columns joined with that row's, read in
 the same statement, since the reads judge it by both: a declassification rewrites the row
@@ -1435,8 +1435,8 @@ read (`curator_citing.stale_citing`) on a call that counts the changed-evidence 
 call cancelled during that read or failing after it holds back what it counted; its ranking
 (`worklist.ranked`), which a `count_only` call reads too, and its served sum
 (`served.read_sum`, under the condition it sums by, with no requested version) decide on
-their own as well. The review queue's key pages (`review_queue.queue_keys` and
-`marked_keys`), which the worklist's decision kind reads too, decide before their
+their own as well. The review queue's key pages (`review_queue.queue_keys`, which the
+worklist's decision kind also reads, and `review_queue.marked_keys`) decide before their
 statement. Every vector leg of a search, the main one of each namespace, a
 sub-query's, a set phrase's and the reads of other namespaces, loads its scope through
 `retrieval.label.labelled`, which decides for each statement of the leg: the fact, chunk,

@@ -1180,7 +1180,7 @@ recorded decision is listed for its people, an owner or decision maker sent with
 who left, with `origin` `recorded` and no item or quote; proposed revisions belong to mined decisions. A decision waits
 for `people_lead` or `returned` only by an active record the caller reads, judged by its own label and by its writer's
 memory row, as decision trust serves it: a record whose writer's row took a removal the caller does not hold after the
-record was written names neither kind, in the list, in `total` or in the worklist's count of decisions that wait. A mined row holds
+record was written names neither kind, in the list, `total` or the worklist's count. A mined row holds
 the quote the decision was mined from, the turns before and after it, its check flags, its confirmation and the review
 actions the caller may take. A viewer reads it. `total` counts the namespace's own decisions over every page, an upper
 bound since a page drops the rows its reviews settle, and on a collection the per-item decisions the mirror rows that

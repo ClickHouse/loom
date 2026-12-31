@@ -464,7 +464,7 @@ def queue_keys_sql(
     after: bool,
     params: dict[str, Any] | None = None,
     owner_tags: Sequence[str] = (),
-    writers: str = "",
+    writer_term: str = "",
 ) -> str:
     """S-Q1 for `f`, over the decision rows and records the namespace condition `names`
     keeps and the review records of the names `key_names` holds (`label_scope.key_sql`), each
@@ -473,7 +473,7 @@ def queue_keys_sql(
     open decisions whose tags hold one of `owner_tags`, the departed owners' (none matches
     no decision), bound in `params`. The `owner_unadmitted` kind lists the decisions whose
     ids `params` binds as `unadmitted`. The decisions the caller confirmed are theirs when
-    `params` names a caller. `writers`, the request's `writer_hidden` term ('' for none),
+    `params` names a caller. `writer_term`, the request's `writer_hidden` term ('' for none),
     leaves out of the `returned` and `people_lead` kinds an active record whose writer's
     memory row the request does not read."""
     params = {} if params is None else params
@@ -518,7 +518,7 @@ QUALIFY 1{_AFTER if after else ""}
 ORDER BY item_time DESC, memory_key ASC, mid ASC
 LIMIT {{limit_plus_one:UInt32}}
 {_SETTINGS}"""
-    hidden = f" AND {writers}" if writers else ""
+    hidden = f" AND {writer_term}" if writer_term else ""
     return (
         sql.replace(_WRITER_HIDDEN, hidden)
         .replace("/*names*/", names)
@@ -617,7 +617,7 @@ async def queue_keys(
         after=after is not None,
         params=params,
         owner_tags=owner_tags,
-        writers=writer_hidden(scope, params, keyed=False, row_terms=at_key),
+        writer_term=writer_hidden(scope, params, keyed=False, row_terms=at_key),
     )
     rows = await (ch or _default_client()).query_all(sql, params)
     keys = [
@@ -696,9 +696,7 @@ async def marked_keys(
         params["memory_key"] = memory_key
     if after is not None:
         params["ct"], params["ck"] = after
-    scope = await request_work.scope_and_withhold(org, [namespace])
-    names = label_scope.namespaces_sql(scope, params)
-    key_names = label_scope.key_sql(scope, params)
+    names, key_names = await request_work.decided_terms(params, org=org, targets=[namespace])
     sql = marked_keys_sql(names, key_names, memory_key=bool(memory_key), after=after is not None)
     rows = await (ch or _default_client()).query_all(sql, params)
     marked = [MarkedKey(str(r["mid"]), r["marked_at"]) for r in rows]
