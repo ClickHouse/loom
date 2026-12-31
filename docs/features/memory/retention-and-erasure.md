@@ -681,6 +681,18 @@ was derived from them: their version history, their verbatim chunks and entity v
 the graph rows extracted from them and the namespace-wide copies promoted from them. It
 deletes the cached `memory.ask` answers and precedents that quoted them too.
 
+A `user_id` erasure deletes the typed records filed under the user, with their field rows,
+their versions and the conflicts that quote them. A record write keeps values of the record
+it supersedes only when that record is filed under the same user, so a record another user
+writes over one of theirs holds none of their values
+([typed records](writing.md#typed-records)). A record that an earlier build wrote over
+another user's record, or that the previous build writes during a rolling upgrade, can hold
+that user's values, and so can each later version of the key its own user writes, which
+keeps them. So can the conflict rows that quote such a value: they name that record, not
+the erased user's. Nothing in a record tells which of its values came from another user,
+so a `user_id` erasure leaves them; a `namespace` erasure deletes them
+([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
+
 A `user_id` erasure deletes the cached `memory.ask` answers and precedents that list one
 of the user's memory keys, the key of a summary built from them, or a current-state
 observation of either (`observation:<key>`). Each step that deletes a row an answer lists
@@ -850,6 +862,17 @@ namespace, and to the namespace's admins. `erasure.list` shows it to its request
 org admins, less the restricted namespaces they cannot see. It shows for 6 days, and its
 ledger rows expire after 7: its `erasure.completed` audit row is the lasting record.
 
+A session erasure's receipt carries its state, steps, times and reason codes, and no count:
+its census counts the org's instance-transfer rows, which only a platform admin reads, and
+its steps delete the derived shadow's turns of every label set, which its requester and the
+namespace's admins may not be served. `erasure.status`, `erasure.list` and
+`erasure.request` answer `residue_count` 0, `residue` `{}`, `census` and `copies_reached`
+null, each step's `rows_affected` 0, and a residue failure as
+`verify.residue: ErasureResidueError` without its counts; its audit rows keep no count
+either. The dashboard's erasure details say what it left behind only once it completed, and
+"Counts withheld" for one that failed after its census. The ledger row keeps the counts for
+the recovery worker.
+
 `erasure.request` refuses the scope with `503 OVERLOADED` (`retry_after_s` 30) until every
 live replica runs a build that knows it ([rolling upgrades](../../architecture/rolling-upgrades.md)).
 
@@ -881,8 +904,9 @@ flowchart TD
   `steps_completed`. The `erasure_recovery` worker resumes a saga stranded `in_progress`
   or `failed` from its checkpoint. A step waits up to `LOOM_ERASURE_MUTATION_WAIT_S` for
   its mutation, then fails naming it, and the server log names the last failure reason
-  ([a mutation that keeps failing](#a-mutation-that-keeps-failing)). A saga still running
-  a minute before its call's [write
+  ([a mutation that keeps failing](#a-mutation-that-keeps-failing)). A statement a step
+  sends again starts a mutation of its own, and the step waits for that one before it is
+  recorded. A saga still running a minute before its call's [write
   deadline](../../architecture/failure-and-recovery.md#the-write-deadline) stops there:
   the call answers `in_progress` and the worker resumes it. So does a saga whose steps
   all ran when the governance outbox refuses its receipt
@@ -1433,7 +1457,8 @@ content.
 `erasure.status` (and `erasure.request`'s answer) carries the receipt of the latest run's
 census. `census` is null when the latest ledger row holds no census that counted every
 store: a run in progress, a census that could not run or left a store uncounted, or a row
-written by a build that keeps no census. The receipt's fields:
+written by a build that keeps no census. A session erasure's receipt holds no count
+([one session](#one-session)). The receipt's fields:
 
 - `census`: every substrate the census counted and its count, zeros included. Keys are table
   names, `pg:<table>` for the Postgres authority, `copy:<table>` for a
@@ -2724,7 +2749,8 @@ rule to run it keeps waiting
 set to the hold id and `preview_sha256` set to that hash. Without them it answers
 `CONFIRM_REQUIRED`; when what would run changed since the preview, it answers 409
 `PRECONDITION_FAILED`, `detail.reason` `preview_stale`, and the caller previews again. When
-nothing waits, the change applies at once.
+nothing waits, the change applies at once. A change whose counts are withheld always
+waits for `confirm`.
 
 **Listing every namespace.** `list` with `namespaces: ["*"]` leaves out restricted
 namespaces and collections the caller is not a member of, and answers `partial: true`
@@ -2734,6 +2760,11 @@ when it did.
 `knowledge.source.inspect` answer `on_hold` and `hold_ids` (and a source's
 `documents_on_hold`) to a namespace admin only, and on no read narrowed to an audience. A
 writer's refused delete says a namespace admin preserves the document, and nothing more.
+A hold's counts cover every document it preserves, those an admin's labels hide from them
+included, so an admin whose labels may hide a document of the namespace reads the hold
+with every count null and `counts_withheld: true`, and its document list holds only the
+documents they read. A source's `documents_on_hold` counts the documents its caller reads
+([counts and labels](../../architecture/legal-holds.md#counts-and-labels)).
 
 ```bash
 loom holds list --namespace legal

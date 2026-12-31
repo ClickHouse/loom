@@ -157,7 +157,7 @@ Accepted facts, `status = 'active'`. A conflicted fact is not listed: `conflicts
 
 1. The memory ids whose harm reports in `loom.memory_usage_totals` sum to more than zero, most reports first. A report is a `negative` outcome recorded with `memory.outcome`, `memory.outcome_run` or `run.complete`, or a key that `run.complete` names in `memories_misled`, whatever the run's outcome; a retraction (`run.retract_credit`) subtracts it.
 2. The keys named in `memories_used` by the runs of `loom.agent_runs` graded `fail`, the key of the most runs first. A run counts once for a key, and a run regraded to `pass` no longer counts.
-3. The current status of each of those ids, by the read `memory.statuses` makes, and the live accepted rows under those keys.
+3. The current status of each of those ids, by the read `memory.statuses` makes, and the live accepted rows under those keys, one for each identity that holds a key: a person's kept version in the namespace's shadow holds the shared row's identity and is the same fact.
 4. The namespace's open [knowledge reports](knowledge-reports.md#storage): how many are open of each kind and when the oldest was filed (`open_report_counts`), and the memory rows and documents with an open `incorrect` or `outdated` report, most open reports first (`reported_targets`).
 5. The live accepted rows at the agent, user, session and key each reported memory row names.
 6. Once the list is cut at `limit`, the newest [correction](corrections.md) on the report of each reported fact it holds: one statement over the namespace's range of `loom.corrections` for all of them (`newest_by_reports`), beside the read of the facts' revisions. Under the Postgres authority the statement reads, through the index of report ids, only the corrections that name one of those reports.
@@ -253,7 +253,7 @@ Served facts, `status` `active` or `conflicted`, that are not pinned and that ei
 1. Side by side:
    - The day rule: the memory ids of `loom.memory_served_daily` with a row on at least 3 of the last 7 days, today among them. The table holds one row for a memory, an agent label and a day. A caller chooses its agent label, so the days are counted and the labels are not: a fact that many agents read on one day was served on one day.
    - The breadth read: one statement over the namespace's memory receipts of the same seven UTC dates ([read receipts](read-receipts.md)). For each key it counts the distinct readers, the distinct pairs of reader and session among the receipts that name a session, and the UTC dates, and returns the keys with at least 3 readers or at least 3 dates, so it also returns the readers of the day rule's facts.
-2. The live rows with a served status under the keys the breadth read returned. A receipt names a key, not a row, and a key is held once by each agent, user and session that wrote it: a key one row holds counts for that row, and a key several rows hold counts for none of them.
+2. The live rows with a served status under the keys the breadth read returned. A receipt names a key, not a row, and a key is held once by each agent, user and session that wrote it: a key one fact holds counts for that fact, and a key several facts hold counts for none of them. A person's kept version in the namespace's shadow holds the shared row's identity and id, so the two rows are one fact.
 3. Those of the ids of both rules that are live rows of the namespace, not pinned, with a served status. A proposal that was not accepted, a rejected fact and a deleted fact are not candidates, however often they were read.
 4. The days of the facts listed for their readers alone, read by id from `loom.memory_served_daily`.
 
@@ -265,7 +265,7 @@ Each candidate carries three counts and names no reader and no session:
 
 - `count`: the days of the window the served-read log holds for the fact. It is below 3 for a fact listed for its readers alone, and 0 when every read of it was one the log leaves out.
 - `readers` and `sessions`: the counts of the fact's key from the breadth read. `sessions` is 0 when no receipt named a session.
-- Both are null, together, when they were not counted: several live rows hold the fact's key, the breadth read did not return the key (the record holds receipts of it on fewer than 3 days from fewer than 3 readers, which happens for a fact of the day rule where receipts were off or lost for part of the window), or the breadth read was not used. Null never means 0.
+- Both are null, together, when they were not counted: several facts hold the fact's key, the breadth read did not return the key (the record holds receipts of it on fewer than 3 days from fewer than 3 readers, which happens for a fact of the day rule where receipts were off or lost for part of the window), or the breadth read was not used. Null never means 0.
 
 The list is ordered by days, most first, then by readers, most first with null as 0, then by memory id, and is cut at `limit`.
 
@@ -389,7 +389,7 @@ The hash is the `content_sha256` that `memory.get` serves for the fact, which is
 
 That read cites no hash for a high-sensitivity fact, for a value larger than `LOOM_NAMESPACE_REPORT_HASH_MAX_BYTES` (0 cites none), or for a fact revised while it ran. Such a fact is listed with `apply: null` under a `flagged`, `stale` or `pin` finding: an empty `if_match_sha256` is no precondition, so the write it would name could overwrite a change made since the report. An `unpin` finding compares no hash and always names its write.
 
-A fact that is no longer live when its revision is read is left out, so a list can hold fewer than `limit` findings while a fact is being deleted. Under the [Postgres memory authority](storage-authority.md) a fact is listed only while the ClickHouse row the report read is the live head of its key there. The report's reads start once ClickHouse holds every revision the namespace committed, at the barrier: past that wait the call answers 503 `PROJECTION_BEHIND`, and 503 `POSTGRES_UNAVAILABLE` when Postgres does not answer.
+A fact that is no longer live when its revision is read is left out, so a list can hold fewer than `limit` findings while a fact is being deleted. So is a fact whose revision is at another key, version or namespace than the one its section found it at, as after a [restore](storage-authority.md) that kept its id at another key. A `harm_reported` or `served_often` finding counts by the fact's id: where the report reads that id at several keys, the count cannot be told apart between them and the fact is left out. A person's kept version holds the shared row's key, so the two are one key. The revision read, over the rows the report reads, decides what a list leaves out, and [the scheduled pass](#the-scheduled-pass) leaves out the same facts. The count of an id's write targets decides only the write: where a write by the id could reach another row, one the caller wrote under a label it is not served or one an open publication request lets in, the fact is listed with `apply: null`. Under the [Postgres memory authority](storage-authority.md) a fact is listed only while the ClickHouse row the report read is the live head of its key there. The report's reads start once ClickHouse holds every revision the namespace committed, at the barrier: past that wait the call answers 503 `PROJECTION_BEHIND`, and 503 `POSTGRES_UNAVAILABLE` when Postgres does not answer.
 
 ## The dashboard tab
 
@@ -673,7 +673,7 @@ For each due namespace the tick:
 3. Reads the mode again and the namespace's newest pass, of any age, under the lease, as of every write that landed. A namespace whose mode changed, or whose newest pass is no longer the one the tick selected it by, is skipped: another replica ran its pass, or an admin turned it off.
 4. Writes one `namespace.restricted_access` audit row when the namespace is restricted, under the actor `worker:curator`, before it counts a section. A row that cannot be written stops the pass.
 5. Writes the pass row as `active`.
-6. Counts the sections in five steps: `proposals`, `flagged`, `stale`, `pin`, then `primer` and `unpin` together, which share one read of the pinned facts. Each calls the function `curator.status` computes that section with, at 20 findings a section.
+6. Counts the sections in five steps: `proposals`, `flagged`, `stale`, `pin`, then `primer` and `unpin` together, which share one read of the pinned facts. Each calls the function `curator.status` computes that section with, at 20 findings a section. Then one read fetches the live revision of every fact the step's sections list, as the answer's read does but with no hash and no other row of an id a write could reach, and a section counts the findings the answer shows: a fact the answer [leaves out](#the-write-a-finding-names) is not counted. A step whose sections list no fact sends no such read.
 7. When every section was counted, the fleet has the table of [the finding counts](#the-finding-counts) and the pass is less than 30 s old, reads the mode again, runs the namespace's four reports and reads the mode once more: a mode set to `off` before the reports or while they ran ends the pass as `mode_changed`.
 8. In `assist` mode, and when every section was counted, runs [the model step](#the-model-step).
 9. In `assist` mode, and when the model step left the outcome `ok`, runs [the question walk](#the-question-walk).
@@ -1148,7 +1148,7 @@ On the dashboard, the Proposals tab's selection bar offers "Get opinions…", a 
 ### Limits of the pass
 
 - A count is cut at 20 for a list section: a pass says that a section has findings, and `curator.status` lists them.
-- The counts include a fact that changed between the section's read and the report's citation read, which `curator.status` leaves out of its list.
+- A pass takes no read barrier. Under the [Postgres memory authority](storage-authority.md) it leaves out of its counts a fact revised within the projection's lag, whose ClickHouse row is not yet the authority's head, while `curator.status` waits for ClickHouse at the barrier and lists the fact.
 - A pass reads with no caller, so its `stale` count includes a link into any repository of the org, where `curator.status` lists only those its caller may read.
 - Cadence is one setting for the deployment. No namespace has a schedule of its own, and no operation starts a pass on demand. Opinions on chosen proposals can be asked for with `curator.opinions_request` ([filing a request](#filing-a-request)).
 - Pass rows follow the run ledger's retention.

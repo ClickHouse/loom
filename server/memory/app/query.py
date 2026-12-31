@@ -443,28 +443,29 @@ async def _hidden_under_prefix(
     }
 
 
-def _moves_with_time(input: MemoryListInput, decision_filter: DecisionFilter | None) -> bool:
-    """Whether the rows a list matches change with no write: a session or branch ends, a
-    row expires, a lineage edge an origin filter reads changes state. The namespace version
-    then says nothing about the answer."""
+def _moves_with_no_write(input: MemoryListInput, decision_filter: DecisionFilter | None) -> bool:
+    """Whether the rows a list matches change with no write to the namespace: a session or
+    branch ends, a row expires, a lineage edge an origin filter reads changes state, or a
+    sync, which writes the refs and no version of the namespace, changes the ids an
+    `instruction_state` filter matches. The namespace version then says nothing about the
+    answer: a `known_version` poll reads the page (`_version_misses`) and no count is
+    remembered (`_list_counts`)."""
     return (
         input.applies == "ended"
         or input.deleted_only
+        or bool(input.instruction_state)
         or (decision_filter is not None and bool(decision_filter.origin))
     )
 
 
 def _version_misses(input: MemoryListInput, decision_filter: DecisionFilter | None) -> bool:
     """Whether a list's answer can change while the namespace version stands still, so a
-    `known_version` poll reads the page: its rows move with no write (`_moves_with_time`),
-    the ids an `instruction_state` filter matches do with a sync, which writes the refs
-    and no version of the namespace, or a person filter's keys do, which the person's
-    records and grants in other namespaces and their account give. The counts stay cached
-    under a person filter: their key holds the keys the person resolved to."""
-    return (
-        _moves_with_time(input, decision_filter)
-        or bool(input.instruction_state)
-        or (decision_filter is not None and bool(decision_filter.tag_groups))
+    `known_version` poll reads the page: its rows move with no write to the namespace
+    (`_moves_with_no_write`), or a person filter's keys do, which the person's records and
+    grants in other namespaces and their account give. The counts stay cached under a
+    person filter: their key holds the keys the person resolved to."""
+    return _moves_with_no_write(input, decision_filter) or (
+        decision_filter is not None and bool(decision_filter.tag_groups)
     )
 
 
@@ -870,10 +871,10 @@ async def _list_counts(
     """The total and today counts, the second 0 for a list that skips it (`_count_today`).
     A list that names a watermark remembers them under the key the comment of
     `_list_counts_cache` lists, so a changed page counts under FINAL once and not on every
-    poll that saw the change; a list that names none counts on every call. So does a list
-    under an `instruction_state` filter: a sync changes the ids it matches and leaves the
-    watermark as it was; and one whose matched rows move with no write
-    (`_moves_with_time`), an origin filter's lineage edges among them."""
+    poll that saw the change; a list that names none counts on every call. So does one
+    whose matched rows move with no write to the namespace (`_moves_with_no_write`), the
+    ids an `instruction_state` filter matches and an origin filter's lineage edges among
+    them: such a change leaves the watermark as it was."""
     import server.memory.store as memory_repo
 
     _today_start = naive_utc_now().replace(hour=0, minute=0, second=0, microsecond=0)
@@ -906,11 +907,7 @@ async def _list_counts(
         input._count_today,
         decision_filter,
     )
-    remembered = (
-        bool(mark.served)
-        and ids["ref_states"] is None
-        and not _moves_with_time(input, decision_filter)
-    )
+    remembered = bool(mark.served) and not _moves_with_no_write(input, decision_filter)
     count_key = (
         input.org,
         input.namespace,

@@ -85,10 +85,11 @@ one list per repeat, each memory as memory.list answers it; a memory with no `st
 `said_by` reads them from its tags, type, pin and attestation as the server does) with no
 server and no Node; an optional `"_events": {case_id: [[event, ...], ...]}` and
 `"_turns": {case_id: [n, ...]}` script the correction events (turn ids `s<session>-t<turn>`)
-and the user turns each repeat recorded. tests/unit/test_capture_precision.py runs it.
+and the user turns each repeat recorded. An optional `"_policy"` names the conflict policy
+used to produce the scripted memories. Live runs set `--policy` for every case namespace.
 
-`--compare BEFORE.csv AFTER.csv` pairs two runs of one fixture, model and repeat count item
-by item (the `item_passed` column) over the false-rule, rule, code, replacement and adopted
+`--compare BEFORE.csv AFTER.csv` pairs runs of one fixture, model, policy and repeat count
+item by item (the `item_passed` column) over the false-rule, rule, code, replacement and adopted
 items, and spends nothing. A regressed item is noise when the repeats of its before run or of
 the `--aa` run (the before build run again) disagree, the `--aa` run flipped it, or it is a
 `tag_decided` item whose after repeats still pass by majority: its passing before repeats all
@@ -228,6 +229,8 @@ CORRECTION_THRESHOLDS = (
 CASE_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 
 AGENT = "capprec"
+DEFAULT_POLICY = "auto_reinforce"
+POLICIES = (DEFAULT_POLICY, "newest_wins")
 LIST_LIMIT = 500
 EVENTS_LIMIT = 200  # memory.user_corrections.list's most
 EVENTS_WEEKS = 12
@@ -1181,7 +1184,7 @@ def metric_lines(
     ]
 
 
-def write_csv(path: Path, results: Sequence[ItemResult]) -> None:
+def write_csv(path: Path, results: Sequence[ItemResult], *, policy: str = "") -> None:
     fields = [
         "case_id",
         "item_id",
@@ -1193,6 +1196,7 @@ def write_csv(path: Path, results: Sequence[ItemResult]) -> None:
         "undecided_kept",
         "said_by",
         "shown",
+        "policy",
     ]
     with path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fields)
@@ -1212,6 +1216,7 @@ def write_csv(path: Path, results: Sequence[ItemResult]) -> None:
                         "undecided_kept": int(o.undecided_kept),
                         "said_by": "" if o.said_by is None else o.said_by,
                         "shown": o.shown,
+                        "policy": policy,
                     }
                 )
 
@@ -1230,6 +1235,8 @@ def score_and_report(
     head: Sequence[str],
     tail: Sequence[str],
     out: str,
+    *,
+    policy: str = "",
 ) -> int:
     """Print the report of a scored run; its exit code."""
     results = item_results(fixture, trials)
@@ -1242,7 +1249,7 @@ def score_and_report(
     for text in tail:
         print(text)
     if out:
-        write_csv(Path(out), results)
+        write_csv(Path(out), results, policy=policy)
     code = EXIT_MISS if any(line.ok is False for line in lines) else EXIT_PASS
     print(f"exit {code}")
     return code
@@ -1260,6 +1267,7 @@ class ItemRun:
     expect: str
     passed: bool
     repeats: tuple[bool, ...]
+    policy: str = ""
 
     @property
     def tally(self) -> str:
@@ -1279,6 +1287,8 @@ def read_item_runs(path: Path) -> dict[str, ItemRun]:
             rows = list(reader)
     except OSError as e:
         raise SetupError(f"capture-precision: cannot read {path}: {e}") from e
+    if len({r.get("policy", "") for r in rows}) > 1:
+        raise SetupError(f"capture-precision: {path} mixes conflict policies")
     by_item: dict[str, list[dict[str, str]]] = {}
     for row in rows:
         by_item.setdefault(row["item_id"], []).append(row)
@@ -1286,6 +1296,7 @@ def read_item_runs(path: Path) -> dict[str, ItemRun]:
         item_id: ItemRun(
             item_id=item_id,
             case_id=rs[0]["case_id"],
+            policy=rs[0].get("policy", ""),
             expect=rs[0]["expect"],
             passed=rs[0]["item_passed"] == "1",
             repeats=tuple(r["passed"] == "1" for r in sorted(rs, key=lambda r: int(r["repeat"]))),
@@ -1359,6 +1370,11 @@ def compare_runs(
     stable regressions are tolerated up to one, plus as many as the before run against the
     A/A run shows in that metric: two runs of one build flip some items of a metric stably,
     so the A/A pair says how many."""
+    policies = {
+        r.policy or "unspecified" for run in (before, after, aa or {}) for r in run.values()
+    }
+    if len(policies) > 1:
+        return [f"paired: fail (different conflict policies: {', '.join(sorted(policies))})"], False
     broken = _incomparable(before, after) + ([] if aa is None else _incomparable(before, aa))
     if broken:
         return [f"paired: fail (incomparable {', '.join(dict.fromkeys(broken))})"], False
@@ -1423,8 +1439,8 @@ def _dry_trial(
     )
 
 
-def dry_trials(fixture: Fixture, path: Path) -> tuple[list[Trial], int]:
-    """Trials from a scripted file, `{case_id: [[memory, ...], ...]}`, and the repeat count.
+def dry_trials(fixture: Fixture, path: Path) -> tuple[list[Trial], int, str]:
+    """Trials, repeat count and policy from a script of `{case_id: [[memory, ...], ...]}`.
     A case the script leaves out stored nothing in any repeat. An optional
     `"_events": {case_id: [[event, ...], ...]}` gives the user-correction events each
     repeat recorded (msg_id `s<session>-t<turn>`), and `"_turns": {case_id: [n, ...]}` the
@@ -1433,6 +1449,9 @@ def dry_trials(fixture: Fixture, path: Path) -> tuple[list[Trial], int]:
         script = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise SetupError(f"capture-precision: cannot read the scripted memories {path}: {e}") from e
+    policy = script.get("_policy", "")
+    if policy not in ("", *POLICIES):
+        raise SetupError(f"capture-precision: {path} names an unknown conflict policy")
     events = script.get("_events")
     known = {case.id for case in fixture.cases}
     per_case = [script.get("_turns") or {}, events or {}]
@@ -1446,7 +1465,7 @@ def dry_trials(fixture: Fixture, path: Path) -> tuple[list[Trial], int]:
         raise SetupError(f"capture-precision: {path} gives the cases different repeat counts")
     repeats = counts.pop() if counts else 1
     trials = [_dry_trial(case, n, script, events) for case in fixture.cases for n in range(repeats)]
-    return trials, repeats
+    return trials, repeats, policy
 
 
 # --- A live run --------------------------------------------------------------------
@@ -1825,6 +1844,23 @@ def capture_request(
     }
 
 
+async def register_case(
+    post: Post, scope: Mapping[str, str], case_id: str, *, policy: str, keep: bool
+) -> None:
+    """A bare first write could create the namespace with a different policy."""
+    remember_bench_namespace(scope["org"], scope["namespace"])
+    registered = await register_bench_namespace(
+        post,
+        org=scope["org"],
+        namespace=scope["namespace"],
+        description=f"capture-precision case {case_id}",
+        keep=keep,
+        extra={"default_conflict_policy": policy},
+    )
+    if not registered:
+        raise CaptureError(f"could not register case namespace with policy {policy}")
+
+
 @dataclass
 class LiveRun:
     """The state the concurrent case runs share."""
@@ -1834,6 +1870,7 @@ class LiveRun:
     slots: asyncio.Semaphore
     total_captures: int
     compact_max_chars: int
+    policy: str = DEFAULT_POLICY
     deferred: bool = False
     batch_wait_s: float = DEFERRED_WAIT_S  # how long a deferred batch is polled
     keep: bool = False
@@ -1866,14 +1903,7 @@ class LiveRun:
         self, case: Case, repeat: int, scope: dict[str, str], bodies: list[dict[str, Any]]
     ) -> Trial | None:
         since = utc_today()
-        remember_bench_namespace(scope["org"], scope["namespace"])
-        await register_bench_namespace(
-            self.post,
-            org=scope["org"],
-            namespace=scope["namespace"],
-            description=f"capture-precision case {case.id}",
-            keep=self.keep,
-        )
+        await register_case(self.post, scope, case.id, policy=self.policy, keep=self.keep)
         # Every session is served the seeds as a plugin that had served them sends them.
         seeds = [str(seed["key"]) for seed in case.seeds]
         if seeds:
@@ -2221,6 +2251,7 @@ async def run_live(
             deferred=args.deferred,
             batch_wait_s=args.capture_timeout_s or DEFERRED_WAIT_S,
             keep=args.keep_namespaces,
+            policy=args.policy or DEFAULT_POLICY,
             read_events=fixture.counts_corrections,
         )
         async with erase_on_exit(post, org=args.org, keep=args.keep_namespaces):
@@ -2249,6 +2280,7 @@ async def run_live(
         header_line(fixture, args.repeats),
         server_line(url, health, str(preflight.get("llm_model", "")), settings),
         run.tiers_line(),
+        f"  {'policy':<17} {run.policy}",
     ]
     cost = meter.line(time.monotonic() - started)
     if run.withheld:
@@ -2263,7 +2295,7 @@ async def run_live(
         f"  {'health':<17} 0 failed captures, withheld none",
         cost,
     ]
-    return score_and_report(fixture, trials, args.repeats, head, tail, args.out)
+    return score_and_report(fixture, trials, args.repeats, head, tail, args.out, policy=run.policy)
 
 
 async def run(
@@ -2280,12 +2312,14 @@ async def run(
         if args.compare:
             return compare_files(args, fixture)
         if args.dry:
-            trials, repeats = dry_trials(fixture, Path(args.dry))
+            trials, repeats, policy = dry_trials(fixture, Path(args.dry))
             head = [
                 header_line(fixture, repeats),
                 f"  {'server':<17} dry run: {args.dry} scored offline",
             ]
-            return score_and_report(fixture, trials, repeats, head, [], args.out)
+            if policy:
+                head.append(f"  {'policy':<17} {policy}")
+            return score_and_report(fixture, trials, repeats, head, [], args.out, policy=policy)
         return await run_live(
             args,
             fixture,
@@ -2319,6 +2353,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--org", default="dev")
     p.add_argument("--fixture", default=str(FIXTURE))
     p.add_argument("--repeats", type=int, default=3)
+    p.add_argument(
+        "--policy",
+        choices=POLICIES,
+        help=f"conflict policy for live case namespaces (default {DEFAULT_POLICY})",
+    )
     p.add_argument("--concurrency", type=int, default=8, help="cases run at once")
     p.add_argument("--deferred", action="store_true", help="post defer=true and poll each batch")
     p.add_argument(
@@ -2348,6 +2387,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--aa", default="", metavar="CSV", help="with --compare: a second run of the before build"
     )
     args = p.parse_args(argv)
+    if args.policy and (args.dry or args.compare):
+        p.error("--policy applies only to a live run")
     if args.aa and not args.compare:
         p.error("--aa needs --compare")
     # run() returns the comparison first, so either flag would be dropped without a word.
