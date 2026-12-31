@@ -30664,7 +30664,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1133. **A read of memory at keys or ids that can take a row its caller is not served holds
+1170. **A read of memory at keys or ids that can take a row its caller is not served holds
       the request's store figures back** (no migration, no setting, no stored form, no wire
       field; `request_work.withhold_store_parts_under`,
       `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
@@ -30715,7 +30715,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_keyed_read_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1134. **The other reads at keys, ids or a block's identity that can take a row their caller
+1171. **The other reads at keys, ids or a block's identity that can take a row their caller
       is not served hold the request's store figures back too** (no migration, no setting,
       no stored form, no wire field; `request_work.withhold_store_parts_under`,
       `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
@@ -30753,7 +30753,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1136. **A namespace snapshot holds the request's store figures back where its caller may
+1172. **A namespace snapshot holds the request's store figures back where its caller may
       not be served a row, and pages its Postgres heads by key** (no migration, no setting,
       no stored form, no wire field; `request_work.withhold_store_parts_under`,
       `pg_memory.served_heads_page`, `ch.uncounted_in_request`). N holds back the statement
