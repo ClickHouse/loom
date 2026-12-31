@@ -43,6 +43,7 @@ from server.core.datetimes import (
 from server.core.errors import caller_text
 from server.core.hashing import hash_text
 from server.core.key_range import after_key_params, after_key_sql
+from server.core.naming import target_of
 from server.identity.domain.read_scope import (
     READ_SCOPE_KEY,
     WHOLE_NAMESPACE,
@@ -549,6 +550,32 @@ async def list_projection_failures(
         params=params,
     )
     return [_row_from_ch(dict(row)) for row in rows]
+
+
+# Not a setting: the active failures of one projection in one namespace that
+# `held_link_turns` reads; it answers None for as many.
+HELD_LINKS_READ = 1_000
+
+
+async def held_link_turns(org: str, shadow: str) -> frozenset[str] | None:
+    """The turns the evidence links held for retry name in the derived shadow `shadow` and
+    its target: the active failures of the links of rows a capture stored apart
+    (`BELIEF_SOURCES_APART`, recorded under the shadow) and of the capture's own and adopted
+    rows (`memory_belief_sources`, under the target), whose retry writes once no erasure
+    runs in the org (`_retry`). None when a read finds `HELD_LINKS_READ` failures, more than
+    it reads whole."""
+    turns: set[str] = set()
+    for namespace, projection in (
+        (shadow, BELIEF_SOURCES_APART),
+        (target_of(shadow), "memory_belief_sources"),
+    ):
+        failures = await list_projection_failures(
+            org=org, namespace=namespace, projection=projection, limit=HELD_LINKS_READ
+        )
+        if len(failures) >= HELD_LINKS_READ:
+            return None
+        turns.update(str(e) for f in failures for e in f.payload.get("evidence_ids") or ())
+    return frozenset(turns)
 
 
 async def mark_projection_failures_resolved(

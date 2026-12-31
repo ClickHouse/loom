@@ -10,21 +10,20 @@ stored in the request row's `detail`, which every checkpoint carries and Postgre
 row keeps for a replay after a restore (`replay.PG_STEPS`). The step erases the rows the
 plan admits with every version, a thread losing its title alone, the Postgres heads first,
 then in a derived shadow the turns those rows name (`_turns`), then the ClickHouse rows,
-then the documents: one whose latest version it admits through
-the document steps, which take every version, and one whose latest version stays, or that
-its page finds written again, by the versions read alone, with their vector copies, the
-rows of the revisions only they hold and the originals only they name. In a derived shadow
-then go the reached episodes whose label no version left carries, each with its open row
-and every version. A document a hold covers stays, with a `WAIT_SCOPE` wait row naming the
-versions the step would take, which the release leg takes once no hold keeps it
-(`release_reached`); a derived shadow's documents are held by its target's holds, and so
-are the episodes at a held address, which the step neither takes nor counts. It counts the
-rows its plan leaves into `detail` as `label_outside`, less what the release takes, which
-the receipt answers as `derived_outside_scope`. A rerun recomputes the same rows, so it
-erases nothing twice. A row an earlier erasure left outside its requester's plan is
-reached again by a later erasure of the name, since every earlier incarnation is. The
-reads that decide what the step erases and counts are decision statements
-(`ch.decision_reads`).
+then the documents: one whose latest version it admits through the document steps, which
+take every version, and one whose latest version stays, or that its page finds written
+again, by the versions read alone, with their vector copies, the rows of the revisions
+only they hold and the originals only they name. In a derived shadow then go the reached
+episodes whose label no version left carries, each with its open row and every version. A
+document a hold covers stays, with a `WAIT_SCOPE` wait row naming the versions the step
+would take, which the release leg takes once no hold keeps it (`release_reached`); a
+derived shadow's documents are held by its target's holds, and so are the episodes at a
+held address, which the step neither takes nor counts. It counts the rows its plan leaves
+into `detail` as `label_outside`, less what the release takes, which the receipt answers
+as `derived_outside_scope`. A rerun recomputes the same rows, so it erases nothing twice.
+A row an earlier erasure left outside its requester's plan is reached again by a later
+erasure of the name, since every earlier incarnation is. The reads that decide what the
+step erases and counts are decision statements (`ch.decision_reads`).
 """
 
 from __future__ import annotations
@@ -168,7 +167,9 @@ async def residue(org: str, namespace: str | Sequence[str], row: RequestRow) -> 
     incarnations right before the bump and inserted after the read, or that stores a label
     as rows carry it (`labels.record_write`), or by a derivation that read a reached row
     before the step: the census fails the saga with it, and the step runs again. A row
-    stored after the census stays (`loom erasure-re-verify --completed-since`). Not
+    stored after the census stays (`loom erasure-re-verify --completed-since`). In a
+    derived shadow it also counts the turns a capture stored apart that the reached rows
+    still stored there name, as the step reads them (`_turns`), and only those. Not
     counted: an episode, which a version that stays may still carry, and a row the plan
     leaves, which the step records for `outside`. Nothing without a plan. Decision
     statements."""
@@ -206,16 +207,11 @@ async def _by_plan(
     """Each namespace the erased `names` reach (`labels.label_reached_rows`, at every
     incarnation below the one the erasure gave them) with what it holds of them and the
     label set ids `plan` (the decoded `PLAN_KEY` of the request's `detail`) admits there:
-    None for every one under an org-wide plan, empty for none. Sorted by name, so a target
-    comes before its derived shadow: a memory of the target the step takes then keeps no
-    turn of the shadow it links (`_turns`)."""
+    None for every one under an org-wide plan, empty for none."""
     reached = await labels.label_reached_rows(
         org, names, before=incarnation_at(recorded().timestamp())
     )
-    return [
-        (n, r, None if plan == "org" else list(plan.get(n) or []))
-        for n, r in sorted(reached.items())
-    ]
+    return [(n, r, None if plan == "org" else list(plan.get(n) or [])) for n, r in reached.items()]
 
 
 async def _erase(
@@ -261,16 +257,19 @@ async def _turns(
 ) -> dict[str, int]:
     """table -> the rows of the turns a capture stored apart in the derived shadow `n` that
     the step takes (`steps_labels.reached_turns`): those the links of a memory key it takes
-    whole, or a raw-turn chunk it reaches, name, and no memory it leaves links, with the
-    chunks that copy them; deleted with `apply`, chunks first
-    (`derived_erasure.shadow_turns`). Read and taken before the rows that name them go, so a
-    rerun finds them again, and a person erasure that runs in between still finds each
+    whole, or a raw-turn chunk it reaches, name, and no link of another memory names, with
+    the chunks that copy them but the reached ones; deleted with `apply`, chunks first
+    (`derived_erasure.shadow_turns`). Taken before the rows that name them go, and the
+    reached chunks with those rows, so a rerun and the census find each turn left through
+    the row that names it, and a person erasure that runs in between still finds each
     chunk's user through its turn."""
     # The memory writes it loads import the saga's steps, which import this module.
     from server.memory.app import derived_erasure
 
-    named = await steps_labels.reached_turns(org, n, r.label_set_ids, r.entries, admitted)
-    return await derived_erasure.shadow_turns(org, n, named, apply=apply)
+    sets, entries = r.label_set_ids, r.entries
+    named = await steps_labels.reached_turns(org, n, sets, entries, admitted)
+    left = steps_labels.reached_where(n, sets, entries, admitted)
+    return await derived_erasure.shadow_turns(org, n, named, left=left, apply=apply)
 
 
 async def _erase_episodes(

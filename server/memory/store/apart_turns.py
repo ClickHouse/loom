@@ -145,15 +145,20 @@ async def copied(
     return Turns(at, evidence_ids, sorted(copying))
 
 
-def scrubs(org: str, found: Mapping[str, Turns]) -> list[Scrub]:
+def scrubs(
+    org: str, found: Mapping[str, Turns], *, left: tuple[str, Mapping[str, Any]] | None = None
+) -> list[Scrub]:
     """The deletes of the turns `found` in each shadow, chunks first, a slice of them as a
     parameter carries to each, each with its count; none for no turn. A chunk delete asks
-    for the purge of its shadow's chunk index copies (`redaction.run_scrubs`)."""
+    for the purge of its shadow's chunk index copies (`redaction.run_scrubs`). `left`, a
+    condition on a chunk with its parameters, keeps the chunks that meet it."""
     out: list[Scrub] = []
+    chunks_at = _CHUNKS_AT if left is None else f"{_CHUNKS_AT} AND NOT ({left[0]})"
     for ns, turns in sorted(found.items()):
         at: dict[str, Any] = {"org": org, "ns": ns}
+        kept = dict(left[1]) if left is not None else {}
         out += [
-            Scrub("loom.memory_chunks", CHUNKS_PURGE, _CHUNKS_AT, at | {"chunks": part})
+            Scrub("loom.memory_chunks", CHUNKS_PURGE, chunks_at, kept | at | {"chunks": part})
             for part in slices(turns.chunks)
         ]
         at |= {"sessions": turns.sessions}

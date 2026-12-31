@@ -1542,18 +1542,22 @@ async def test_a_shadows_turns_are_taken_and_counted_with_its_rows(
     erased: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The turns the shadow's reached rows name go through the person erasure's delete of
-    turns stored apart, chunks first, and count among the rows erased; a target holds no
-    such turn and is not read for one."""
+    turns stored apart, chunks first, but the reached chunks, which the step takes after
+    them, and count among the rows erased; a target holds no such turn and is not read for
+    one."""
     erased["turns"] = {"e1": {("s1", "p1")}}
-    taken: list[tuple[str, Any, bool]] = []
+    taken: list[tuple[str, Any, Any, bool]] = []
 
-    async def shadow_turns(org: str, ns: str, named: Any, *, apply: bool) -> dict[str, int]:
-        taken.append((ns, named, apply))
+    async def shadow_turns(
+        org: str, ns: str, named: Any, *, left: Any, apply: bool
+    ) -> dict[str, int]:
+        taken.append((ns, named, left, apply))
         return {"loom.memory_chunks": 1, "loom.memory_evidence": 1}
 
     monkeypatch.setattr(derived_erasure, "shadow_turns", shadow_turns)
     n, _detail = await _step("org")
-    assert taken == [("c~derived", {"e1": {("s1", "p1")}}, True)]
+    left = steps_labels.reached_where("c~derived", (7, 8), (), None)
+    assert taken == [("c~derived", {"e1": {("s1", "p1")}}, left, True)]
     assert "turns:d" not in erased["order"]
     assert n == 2 * len(steps_labels.REACH_TABLES) + 2 + 2
 
@@ -2314,11 +2318,14 @@ def census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["turns_read"].append((ns, admitted))
         return dict(seen["turns"])
 
-    async def shadow_turns(org: str, ns: str, named: Any, *, apply: bool) -> dict[str, int]:
+    async def shadow_turns(
+        org: str, ns: str, named: Any, *, left: Any, apply: bool
+    ) -> dict[str, int]:
         assert not apply
+        seen["left"].append(left)
         return {"loom.memory_evidence": len(named)} if named else {}
 
-    seen |= {"turns": {}, "turns_read": []}
+    seen |= {"turns": {}, "turns_read": [], "left": []}
     monkeypatch.setattr(steps_labels, "reached_turns", reached_turns)
     monkeypatch.setattr(derived_erasure, "shadow_turns", shadow_turns)
     return seen
@@ -2386,6 +2393,8 @@ async def test_the_census_counts_the_turns_a_shadows_reached_rows_still_name(
     prefix = label_reach.REACHED_RESIDUE
     assert (counts[f"{prefix}loom.memory"], counts[f"{prefix}loom.memory_evidence"]) == (1, 2)
     assert census["turns_read"] == [("c~derived", [7])]
+    # The reached chunks are counted with their table, not again with the turns.
+    assert census["left"] == [steps_labels.reached_where("c~derived", (7, 8), (), [7])]
 
 
 def test_a_reached_residue_runs_the_step_again() -> None:

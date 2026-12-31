@@ -2797,8 +2797,8 @@ _CAPTURE_TURNS = (
     "the links of a memory it serves; a read that serves a session's turns reads the "
     "namespace alone, the check of who may delete a session counts one only for its writer "
     "and an admin, and an erasure or the chunk repair finds them by session or id, and an "
-    "erasure of a name the label of those facts names through the links of the facts and "
-    "raw-turn chunks it takes"
+    "erasure of a name the label of those facts names through the links of the facts it "
+    "takes and the raw-turn chunks it reaches"
 )
 _DOCUMENT_PART = (
     "part of a document's stored form (bytes, parses, anchors, links, marks, drafts, held "
