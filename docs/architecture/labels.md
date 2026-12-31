@@ -1127,11 +1127,12 @@ the org's removals bound (`summary_unread`) is not. A stored `memory.ask` answer
 precedent) keys on what the ask's search may read of each namespace it reads, that
 namespace's scope read alone as the search legs read it: the namespaces it reads beside the
 addressed one while every reader of each reads the same rows (`LabelScope.plain`), else
-each scope whole. An answer whose window holds a row of a namespace the key does not read,
-or a labelled row those scopes leave out, is not stored. Its evidence names a labelled row
-by the shadow it is stored in, read again under its target's scope, so it never shares an
-identity with the target's row of the same key. That read names `loom.memory`, as the legs
-read the row: under per-item `own`, and for a set read on its own rows alone
+each scope whole. An answer is not stored when a row of its window, or a ranked row its
+window leaves out, which the synthesis prompt stands for with one line, is of a namespace
+the key does not read or is a labelled row those scopes leave out. Its evidence names a
+labelled row by the shadow it is stored in, read again under its target's scope, so it never
+shares an identity with the target's row of the same key. That read names `loom.memory`,
+as the legs read the row: under per-item `own`, and for a set read on its own rows alone
 (`LabelScope.own_only`), it reads the caller's own rows, and it reads no version an open
 publication request lets in, which no search serves. A search document carries its memory
 row's label set and removals, which the search legs test on the document. Each leg also
@@ -4081,7 +4082,15 @@ principal (`context.uncounted_apart`): the read returns the marks the caller is 
 too, which decide what the plans read, and a close of one writes its rows with the labels
 it reads, so none of it may add to the request's statements, bytes or `Server-Timing`, nor
 leave a fact a later read of the request would skip a statement for. A check it could not
-verify still marks the answer the server's. A move carries to where the document goes only
+verify still marks the answer the server's. The effects of every wave on other documents,
+a namespace's wave's too, run uncounted in the request the same way, over the same copies
+(`document_effects._write_effects`): the reverse read returns the edges of every page
+built from the wave's documents, in any namespace and in any derived shadow, and each page
+it finds is claimed, read and written in an effect wave or left to the reconcile, so a
+page the caller may not read would otherwise add statements, rows and bytes to the
+request's `Server-Timing` and ledger row. The request's spans and metrics leave the
+effects out too: the mark counters do not count the parts they raise and close. The
+write's answer takes nothing from them. A move carries to where the document goes only
 the open marks whose episode's newest version is not withheld and carries the document's
 label (`anchoring.carry_code_state`), since each copy is a new episode there, which takes
 the destination's label, served, as in a declassification's move to the target; the others
@@ -4199,45 +4208,69 @@ those of the version it is served alone, and a record an older build stored name
 and folds for no such row. A review's own answer folds the same records
 (`decision_review._reread` with `served`), and `decision.review`, `memory.verify` and
 `stewardship.review` decide a repeat on them (`decision_review._answered`), so a record no
-answer folds leaves the caller's action to store its own. Nor is a confirmation folded from
-the row's attestation columns alone a repeat: where only a record the answer does not fold
-explains those columns (an older build's, or one on a kept version a share or relabel
-carried them from), the answer adopts a confirmation its read holds no record of, and its
-actor's confirm records anew (`decision_review._Answered.held`, the folded records the read
-holds, over which a confirm is both offered and judged a repeat), while their withdraw takes
-back the record behind it. The review queue folds the same records: where the request reads
-a shadow, it reads them once its heads name the version of each row it serves
+answer folds leaves the caller's action to store its own. The attestation columns are served
+to every reader of the row, so they are projected from the records every reader of it reads,
+whoever asks: those made on the version written over or on a version of its row key under
+that version's label set that carries no removal entry that version does not, since a reader
+holds each entry of the version they read (`decision_reviews.records_of` with `head_set`,
+`decision_review._head_set_records`). That holds for `decision_review.sync_projection`,
+which a review's convergence and the review leg run, for `memory.verify`, which writes the
+projection of `decision_review.on_verify`'s plan through `verify.write_attestation`, and for
+the leg's check of them. A confirm on a person's kept version before a share or relabel of
+the same text, one on a version carrying a removal entry the row does not, one on another
+row key of the id and one that names no version write no name into the `verified_by` of the
+shared revision. The check that refuses records ending a person's own verification of a
+protected decision (423) folds the same records. A confirm is both offered and judged a
+repeat over the records the answer folds that the projection folds too
+(`decision_review._Answered.head_set`), so a person whose own confirm stands only on their
+kept version, which they read, records one on the version they confirm. Nor is a
+confirmation folded from the row's attestation columns alone a repeat: where only a record
+the answer does not fold explains those columns (an older build's, or one on a kept version
+a share or relabel carried them from), the answer adopts a confirmation its read holds no
+record of, and its actor's confirm records anew, while their withdraw takes back the record
+behind it. The review queue folds the same records: where the request reads a shadow, it
+reads them once its heads name the version of each row it serves
 (`review_queue._stored_records`), and otherwise beside its heads
-(`review_queue._heads_and_records`); its page
-statements count a record of a row stored in a shadow toward a filter, the marked view or a
-count only where made at that row's key on a version the request reads
-(`store.review_queue._counted`). The projection a review writes into the row's attestation
-columns, and the reads behind a review's own writes other than its repeats, read every
-record of the id: the upgrade record a review stores for an attestation no record explains,
-the record a withdraw takes back (`own_standing`), which can be the caller's own on a
-version they no longer read, or else, where a withdraw no answer folds already took that
-record back, the record of theirs the answer folds (`decision_review._own_to_withdraw`). On
-a rejected decision anyone's withdraw takes back their own mark, and only a namespace
-admin's takes another person's, the standing mark among the records the answer folds: a
-mark the admin cannot read is never its target. A withdraw reopens the decision only where
-no other mark stands among every record (`decision_review._reopens_now`), so a newer mark
-the caller cannot read stays and keeps it `rejected`. A withdraw sent again answers whether
-it reopened the decision from the version its record was made on, read under the caller's
-label scope, in the history or, under the Postgres memory authority, in the journal while
-its publication is owed (`decision_review._reopened_by`). Those reads also take the next
-record's `at`, whether a confirmation stands to clear (`review_state.stands_at`, which
-decides the `cleared` record and `memory.verify`'s answer to a revoke), and the count of the
-decision's records a review is refused `review_history_full` past. The trust read answers by
-id, so `conflicts.list` reads a page that lists a person's kept version beside the shared
-row, which keeps that row's id, in one call per name, side by side within the page's one
-budget. A row read without the head's columns, as a `conflicts.list` row is, has its records
-read beside its head, with its own version, and again with its head's only when the head is
-another version. `conflicts.list` fetches each row's value by its name, id and version: each
-takes its own value, review records, attestation and confirmation. Search reads its
-guidance, review and taken-up checks and its date window this way too, and a fresh search
-drops a hit whose head it cannot read, as it drops one whose head is gone. The other readers
-of those heads read them under the condition as well: the marker check of
-`memory.instructions_sync` and the decisions a links read resolves as ends.
+(`review_queue._heads_and_records`); its page statements count a record of a row stored in a
+shadow toward a filter, the marked view or a count only where made at that row's key on a
+version the request reads (`store.review_queue._counted`). The reads behind a review's own
+writes other than its repeats and its projection read every record of the id: the upgrade
+record a review stores for an attestation no record explains, the record a withdraw takes
+back (`own_standing`), which can be the caller's own on a version they no longer read, or
+else, where a withdraw no answer folds already took that record back, the record of theirs
+the answer folds (`decision_review._own_to_withdraw`). On a rejected decision anyone's
+withdraw takes back their own mark, and only a namespace admin's takes another person's, the
+standing mark among the records the answer folds: a mark the admin cannot read is never its
+target. A withdraw reopens the decision only where no other mark stands among every record
+(`decision_review._reopens_now`), so a newer mark the caller cannot read stays and keeps it
+`rejected`. A withdraw sent again answers whether it reopened the decision from the version
+its record was made on, read under the caller's label scope, in the history or, under the
+Postgres memory authority, in the journal while its publication is owed
+(`decision_review._reopened_by`). Those reads also take the next record's `at`, the status
+and the edges a review converges, but not whether a confirmation stands to clear
+(`review_state.stands_at`, which decides the `cleared` record of a revoke or of a steward's
+correction request or request for evidence, and `memory.verify`'s answer to a revoke): that
+is decided on the records the answer folds. Past the record limit among every record of the
+id, a review of a row stored in a shadow folds the records every reader of the row reads in
+place of every record, for those writes too, and the review leg checks and converges it over
+the same records (`decision_review._stored`, `decision_review._repair_pairs`); neither
+reopens the decision or moves an edge of it back to live there, since a mark only every
+record shows may hold it rejected. The review is refused `review_history_full` past the
+limit among the records its caller reads, which hold those, and past it among every record
+only where it is a withdraw that would reopen the decision (`decision_review._dispatch`),
+which fails closed. Its status there moves only towards `rejected`. Those two reads are sent
+beside the read of every record whatever it holds, so the record reads a review sends depend
+on no record its caller does not read. The trust read answers by id, so `conflicts.list`
+reads a page that lists a person's kept version beside the shared row, which keeps that
+row's id, in one call per name, side by side within the page's one budget. A row read
+without the head's columns, as a `conflicts.list` row is, has its records read beside its
+head, with its own version, and again with its head's only when the head is another version.
+`conflicts.list` fetches each row's value by its name, id and version: each takes its own
+value, review records, attestation and confirmation. Search reads its guidance, review and
+taken-up checks and its date window this way too, and a fresh search drops a hit whose head
+it cannot read, as it drops one whose head is gone. The other readers of those heads read
+them under the condition as well: the marker check of `memory.instructions_sync` and the
+decisions a links read resolves as ends.
 
 `memory.for_file` and `memory.stack` serve the holder of an open publication request the
 version it lets in, so the head check of their rows under the Postgres authority
@@ -6330,15 +6363,31 @@ tombstoned one included.
   read of a mirror or `degraded` entry and takes no count off the `include_per_item`
   entry, while a check that could not be verified still marks the answer as the
   server's, as a label check or a search prior's read that fails does, taking the
-  replacers it was to judge as hidden. A write counts a live replaces edge naming a
+  replacers it was to judge as hidden. A list of deleted documents (`knowledge.list`
+  `deleted_only`, `documents.list_deleted`) judges each address as `documents.label_split`
+  does: of the newest row under each name, whatever label it carries, the live rows, else
+  the newest deleted one by version. Unlike `label_split`, it leaves out a newest row of
+  the shadow that is another person's own kept version, of a set the request does not read
+  (`label_scope.unkept_and`), as a document read at a past time does, so every other
+  reader judges the address by the shared document. It lists the address once, by the
+  judged row, only when the row is deleted and the request's label scope admits it. So an
+  address deleted under both names is listed once, a deleted row beside a live document
+  under the other name, such as the tombstone a labelled write leaves under the target, is
+  not listed, and a newer deletion the caller cannot read keeps an older one it reads out:
+  such an address takes no place on the page and moves no cursor, as one that holds
+  nothing. The statement judges across the names only the addresses the shadow holds a row
+  at, and reads their rows and the target's whatever the scope hides, so the request holds
+  its store figures back by the scope and the org
+  (`request_work.withhold_store_parts_under`). A write counts a live replaces edge naming a
   document it writes or affects only when its writer's scope over the declaring document's
   own namespace admits that document, and the follow leg, the links leg and a worker's
   parse, which write for no one, count every live edge (`link_targets.replacing`,
   [living documents](living-documents.md#replaces)). Mark
   state is shared by every reader of a document: a mark closed because a live document
   replaces it (`how: replaced`, with `by`) is served to each reader of the target, one who
-  cannot read the replacer included. `knowledge.outline`, `knowledge.citations.check`
-  and a proposal's document source read the address as `knowledge.get` serves it: the
+  cannot read the replacer included. `knowledge.outline`,
+  `knowledge.citations.check` and a proposal's document source read the address as
+  `knowledge.get` serves it: the
   outline through `source_claims.served_document`, the other two through
   `source_claims.served_document_heads`, which reads every address at once and judges each
   head on the label columns it selects, as `served_document` does, with no read of a label

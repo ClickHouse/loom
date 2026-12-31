@@ -1,0 +1,247 @@
+"""Confirm that a public Python spelling names a function on the returned page."""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import re
+import time
+from contextlib import aclosing
+from dataclasses import dataclass
+
+from starlette.exceptions import HTTPException
+
+from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
+from server.code.app.index import gitrepo
+from server.code.app.index.denylist import under_prefixes
+from server.code.app.index.mirrors import present_dir
+from server.code.app.read import _verified_blob
+from server.code.app.search_legs import resolve_deadline_ms
+from server.code.app.stable_head import at_stable_head
+from server.code.domain.extract.lang_python import (
+    first_present_candidate,
+    join_spec,
+    module_scope,
+)
+from server.code.domain.extract.py_member_reads import call_bindings
+from server.code.domain.index.repos import externally_indexed, repo_for_namespace
+from server.code.domain.units import CodeUnit
+from server.code.store.index import CodeRepo
+from server.core import ch, request_work
+from server.core.errors import BackendUnavailableError, LoomServerError, OverloadedError
+from server.observability import degradations
+from server.observability.budgets import effective_budget_ms
+from server.settings.catalog import OP_BUDGETS_P99_MS
+
+_MODULE = re.compile(r"(src/)?([A-Za-z_]\w*)/[A-Za-z_]\w*\.py", re.ASCII)
+_MAX_SECONDS = 0.15  # not a setting: limit the share an optional check takes of the search budget
+
+
+def _explicit_module(path: str, source: str, name: str) -> str | None:
+    spec, member = call_bindings(path, source).imports.get(name, ("", ""))
+    if member != name or spec.startswith(".."):
+        return None
+    # The binding table includes conditional imports. Require a direct one.
+    direct = [
+        item
+        for item in ast.parse(source).body
+        if isinstance(item, ast.ImportFrom)
+        for alias in item.names
+        if (alias.asname or alias.name) == name
+    ]
+    return spec if len(direct) == 1 else None
+
+
+def _definition(row: CodeUnit, text: str, name: str) -> bool:
+    # A later assignment, import or delete can hide a matching definition.
+    if name not in call_bindings(row.path, text).definitions:
+        return False
+    return any(
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and not node.decorator_list
+        and node.name == name
+        and (node.lineno, node.end_lineno) == (row.start_line, row.end_line)
+        for node in ast.parse(text).body
+    )
+
+
+def imported_function(
+    entry: str, name: str, texts: dict[str, str], modules: set[str]
+) -> str | None:
+    """Follow at most two package initializers to a module on this page."""
+    present = set(texts) | modules
+    for _ in range(2):
+        if entry not in texts or not (spec := _explicit_module(entry, texts[entry], name)):
+            return None
+        if first_present_candidate(entry, join_spec(spec, name), present):
+            return None
+        entry = first_present_candidate(entry, spec, present)
+        if entry in modules:
+            return entry
+    return None
+
+
+@dataclass(frozen=True)
+class _Plan:
+    entry: str
+    name: str
+    packages: set[str]
+    shadows: set[str]
+    modules: dict[str, CodeUnit]
+
+
+def _plan(spelling: tuple[str, str], rows: list[CodeUnit]) -> _Plan | None:
+    package, name = spelling
+    modules: dict[str, CodeUnit] = {}
+    layouts = set()
+    for row in rows:
+        if not row.symbol.endswith("::" + name):
+            continue
+        match = _MODULE.fullmatch(row.path)
+        if (
+            not match
+            or row.path.endswith("/__init__.py")
+            or row.kind != "function"
+            or not row.body
+            or row.elided
+            or row.path in modules
+            or row.namespace
+            or row.symbol != module_scope(row.path) + "::" + name
+        ):
+            return None
+        modules[row.path] = row
+        layouts.add((match[1] or "", match[2]))
+    if len(layouts) != 1 or len(modules) > 3:
+        return None
+    root, owner = layouts.pop()
+    packages = {f"{root}{p}/__init__.py" for p in (package, owner)}
+    # A second source root, module or package of the same name makes this ambiguous.
+    shadows = {
+        f"{base}{p}{ext}"
+        for p in (package, owner)
+        for base in ("", "src/")
+        for ext in (".py", "/__init__.py")
+    } - packages
+    shadows |= {p[:-3] + "/__init__.py" for p in modules}
+    # Importing a submodule can replace a package attribute without an assignment.
+    shadows |= {
+        f"{root}{p}/{name}{ext}" for p in (package, owner) for ext in (".py", "/__init__.py")
+    }
+    return _Plan(f"{root}{package}/__init__.py", name, packages, shadows, modules)
+
+
+async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> str | None:
+    cfg = repo_for_namespace(org, ns)
+    if (
+        not cfg
+        or not under_prefixes(cfg.path_prefixes, "")
+        or externally_indexed(cfg)
+        or not (directory := await present_dir(cfg))
+    ):
+        return None
+    paths = plan.packages | plan.modules.keys()
+    files = await repo.file_rows_for_paths(org, ns, sorted(paths | plan.shadows))
+    if files.keys() != paths or any(
+        not row.get("indexed_commit") or row.get("index_error") != "" or not row.get("blob_sha")
+        for row in files.values()
+    ):
+        return None
+    async with aclosing(gitrepo.LocalBlobBatch(directory)) as batch:
+        texts = {}
+        for path in sorted(plan.packages):
+            data, _ = await _verified_blob(
+                directory, path, head, files[path]["blob_sha"], max_bytes=16384, batch=batch
+            )
+            if not data:
+                return None
+            texts[path] = data.decode()
+        target = await asyncio.to_thread(
+            imported_function, plan.entry, plan.name, texts, set(plan.modules)
+        )
+        if not target or (paths & plan.shadows) - {target}:
+            return None
+        body, _ = await _verified_blob(
+            directory, target, head, files[target]["blob_sha"], max_bytes=131072, batch=batch
+        )
+    row = plan.modules[target]
+    if not body or not 1 <= row.start_line <= row.end_line <= files[target]["loc"]:
+        return None
+    text = body.decode()
+    actual = "\n".join(text.split("\n")[row.start_line - 1 : row.end_line])
+    if actual != row.body.removesuffix("\n") or not await asyncio.to_thread(
+        _definition, row, text, plan.name
+    ):
+        return None
+    return row.symbol
+
+
+async def check_public_import(
+    org: str, ns: str, request: CodeSearchInput, out: CodeSearchOutput, started: float
+) -> tuple[str, str] | None:
+    """Decline an uncertain owner without changing the ranked page."""
+    spelling = request._public_spelling
+    commit = out.as_of.get("commit", "")
+    if (
+        not spelling
+        or not re.fullmatch("[0-9a-f]{40}", commit or "")
+        or out.as_of.get("lag_commits")
+        or out.as_of.get("stale_reason") not in (None, "", "mirror_not_fetched")
+        or out.partial
+        or out.abstain
+        or out.epistemic
+        or out.history
+        or len(out.results) < 2
+        or request.report
+        or request.path_prefix
+        or request.track_path
+        or request.focus_paths
+        or request.min_fan_in
+        or request.exclude_unit_ids
+        or request.pattern
+        or request.langs
+        or request.path_globs
+        or request.exclude_globs
+        or request.cursor
+        or request.splits_audience()
+    ):
+        return None
+    if not (plan := _plan(spelling, out.results)):
+        return None
+    wall = effective_budget_ms("code.search", OP_BUDGETS_P99_MS["code.search"]) / 1000
+    seconds = min(_MAX_SECONDS, (wall - request_work.age_s()) / 2)
+    if deadline := resolve_deadline_ms(request.deadline_ms):
+        seconds = min(seconds, started + (deadline - 50) / 1000 - time.monotonic())
+    if seconds <= 0:
+        return None
+    repo = CodeRepo()
+
+    async def build(head: str) -> str | None:
+        if head != commit:
+            return None
+        return await _verify(repo, org, ns, head, plan)
+
+    try:
+        with (
+            ch.stops_when_cut(),
+            ch.statement_timeout(seconds),
+            ch.statement_ceilings(
+                max_rows_to_read=250_000,
+                max_bytes_to_read=32_000_000,
+                max_result_rows=128,
+                max_result_bytes=256_000,
+            ),
+        ):
+            async with asyncio.timeout(seconds):
+                symbol, head, kept = await at_stable_head(
+                    repo, org, ns, build, what="checking a public import"
+                )
+        if symbol and head == commit and kept:
+            return symbol, ".".join(spelling)
+    except Exception as exc:
+        # An optional import must not fail a search. Refusals still reach the caller.
+        if isinstance(exc, (PermissionError, HTTPException, LoomServerError)) and not isinstance(
+            exc, (BackendUnavailableError, OverloadedError)
+        ):
+            raise
+        degradations.partial("code_index", "public_import_unavailable", exc)
+    return None
