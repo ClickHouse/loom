@@ -2161,6 +2161,8 @@ def test_a_check_keeps_the_stored_words_each_passage_was_cut_from(
     placed = found(folded, passages=True, stored_words=False, place=True)
     assert all(a._passage_source is None and a._quote_doc_span is not None for a in placed)
     assert built == [len(folded)]
+    own = found(spaced, passages=True, stored_words=False, place=True)
+    assert all(a._passage and a._passage_source is None for a in own)
 
 
 # --- the stored words a check asked for passages keeps, by the org's declarations ---
