@@ -31278,7 +31278,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_scope_bounds.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1189. **`memory.backlinks` counts the links of the live memories at the key the caller is
+1190. **`memory.backlinks` counts the links of the live memories at the key the caller is
       served** (no migration, no setting, no wire field; no stored row changes shape;
       `evidence_support.key_support_count`). N's `evidence_count` counts the live links of
       the memory of each identity of the key, under the namespace and each shadow set the
