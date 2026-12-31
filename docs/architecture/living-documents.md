@@ -482,11 +482,23 @@ does. Each close records who wrote the change, the commit that last changed a re
 document's file and its author, and the client channel
 ([clearing and history](#clearing-and-history)).
 
-A move carries the open marks and the anchors to where the document went. A restore less
-than six days after its delete brings back what the delete closed and tombstoned; a later
-one parses the text again, since the tombstone purge, which pages each table on its own,
-may have taken part of it. A page's source mark opens again after any restore, since the
-purge takes no episode (`anchoring.revive`).
+A move carries the open marks, the anchors, the parse record and the edges to where the
+document went. From a derived shadow it carries only the open marks its readers are
+served, whose episode's newest version is not withheld and carries the document's label:
+each copy is a new episode there, served under the destination's label, so the others
+close `moved` with no copy and their anchors go with the document naming no mark
+(`anchoring.carry_code_state`). A write whose effects failed before its parse leaves the
+parse record, the anchors, the decisions and the code and decision marks of the text
+before it, which no parse where the document goes compares with. Unless the parse in force
+was taken from the document's text, the move carries only what does not come from the
+text, the derived_from edges and the source mark (with the same check from a shadow); it
+ends the rests_on edges where the document was, closes the code and decision marks
+`moved`, in a namespace as in a shadow, and tombstones the record and the anchors there,
+and the destination's parse starts afresh. A restore less than six days after its delete
+brings back what the delete closed and tombstoned; a later one parses the text again,
+since the tombstone purge, which pages each table on its own, may have taken part of it. A
+page's source mark opens again after any restore, since the purge takes no episode
+(`anchoring.revive`).
 
 Marks are user state, not derived state: a re-parse of unchanged text closes no part and
 opens none, so a rebuild cannot recreate them. A backup and a cell move carry the three
@@ -1397,15 +1409,17 @@ pass is cut, which no later pass repairs: the anchor no longer moves.
 reads only: an agent without a note is refused (`note_required`), each address resolves
 to one section of the live revision's keyed sections (the current parse record's, else
 the text keyed from the record), each `seen_commit` must be 7 to 40 hex characters, then
-the document's open code marks are read. The caller must read every code namespace of
-the open parts of the marks named (`authz.row_reach`, viewer): a section anchored in two
-repositories needs both. A refusal is 403 `cannot_read_change` naming no repository, and
-a part whose repository is unknown answers the same; a grant that could not be read is 503.
-An entry whose mark's latest commit does not start with its `seen_commit` makes the plan a
-conflict: nothing of the call is written, its metadata edit included, the entries that
-would have cleared answer `skipped`, and the answer's `note` names the newer commit
-(`confirm_moved_on`). Otherwise each named mark's open parts close `confirmed` with the
-note, and each anchor row of those parts gets a new version
+the document's open code marks are read, those its page serves
+(`document_marks.open_reads`): at a derived shadow address one whose episode the caller's
+label condition does not admit answers `not_open` and stays open. The caller must read
+every code namespace of the open parts of the marks named (`authz.row_reach`, viewer): a
+section anchored in two repositories needs both. A refusal is 403 `cannot_read_change`
+naming no repository, and a part whose repository is unknown answers the same; a grant
+that could not be read is 503. An entry whose mark's latest commit does not start with its
+`seen_commit` makes the plan a conflict: nothing of the call is written, its metadata edit
+included, the entries that would have cleared answer `skipped`, and the answer's `note`
+names the newer commit (`confirm_moved_on`). Otherwise each named mark's open parts close
+`confirmed` with the note, and each anchor row of those parts gets a new version
 (`marks_confirm.settled_anchor`): one whose code moved, changed or returned is anchored
 where the code is now (`anchored_*` and the baseline hashes from the checked columns, the
 baseline commit cleared, state `fresh`), one whose code is `missing` or `unresolved` is
@@ -1436,19 +1450,31 @@ document's episodes (`document_marks.history_reads`, newest `opened_at` first, a
 erasure of the open key) is served closed `interrupted` at its last change, naming no
 one (`marks.interrupted`, served only, never stored). `knowledge.inspect` single-document
 mode serves them as `stale_history` through the same redaction (`marks_read.served`), each
-closed episode with `closed` taken from the last part its close closed, and no note. The
-report reads no episode and no ended edge of a document stored in a derived shadow, whose
-mark rows carry no label, and serves its open marks alone (`marks_for`'s `open_only`); it
-also reads the target's episodes and ended edges when a write moved the document from
-there (`serving.in_history_of`, [labels](labels.md#reading-a-shadow)).
-`knowledge.outline` reads the open marks beside its chunks and anchors and serves each
-section's code mark on its entry, the rest in `document_marks`.
+closed episode with `closed` taken from the last part its close closed, and no note. A
+document stored in a derived shadow has its episodes read under the caller's label
+condition: each episode version carries the label columns of the document version it
+describes, so a reader is served those of the versions it reads. An episode of a version
+of another label that a later wave closes or carries there, one carried while another
+text's parse is in force, and one a pass raises from the replaced version before the
+head's parse lands keep the label of the version they describe and are withheld from every
+reader (`withheld`), so a reach erasure of that label still finds them. Its open marks, on
+every page, in the report, in a stale list and in a write's answer, are those whose
+episode the caller's condition admits on its newest version and that is not withheld
+(`document_marks.served_open_rows`, `document_marks.held_marks`): an open row carries no
+label. No ended edge of such a document is read, since an edge row carries no label. The
+report also reads the episodes the other name holds when a write moved the document
+between the target and its shadow, and the target's ended edges when it moved from there
+(`serving.in_history_of`, [labels](labels.md#reading-a-shadow)), and no open mark, parse
+record or live edge under the other name, whose document is deleted. `knowledge.outline`
+reads the open marks beside its chunks and anchors and serves each section's code mark on
+its entry, the rest in `document_marks`.
 
 ## The stale list and check state
 
 Every open-mark read below reads `loom.document_open_marks`, whose size is the open set
-whatever the history, and only the trend reads `loom.document_mark_events`. No statement
-reads document text.
+whatever the history; one over a derived shadow also reads the episodes of the shadow's
+open rows, by point ranges of their key (`document_marks.served_open_rows`). Only the
+trend reads `loom.document_mark_events`. No statement reads document text.
 
 **The list.** `list_living.select` decides a stale or `mine` list's selection before
 its rows are read. With `stale` in the `ingested` or `recent` order, the ordinary list
@@ -1475,7 +1501,11 @@ the derivation `stewardship.list` uses, and fails the list when a namespace's it
 cannot be derived, never serving a cut list as whole. A stale list derives the same items
 after its rows are read, for the namespaces on the page alone, to fill `steward` and
 `responsible`, which degrade (`stewards_unread`) when a namespace's items cannot be
-derived or it holds more than one read derives.
+derived or it holds more than one read derives. The stale page and the `stale` filter
+run under the caller-shaped ceilings (`list_living.stale_shaped`): each reads the
+namespaces' open set and, over a derived shadow, the episodes of its open rows, those the
+caller is not served included, so an open set past the ceilings fails the list with a 422
+that says how to narrow it, rather than answering otherwise.
 
 **`repo`.** `code_readers.readable_repo` resolves it, and an unknown repository and one
 the caller cannot read are both `None`: the list reads nothing and answers one check
@@ -1638,7 +1668,9 @@ the page's folder or at the path as written, and a page whose address has a host
 points at its origin and is not followed. A relative link points into the namespace the
 document is in (`target_namespace` `''`). A `knowledge:<namespace>/<source_uri>` link
 names its namespace, the document's own too: `knowledge.move` carries the parse record to
-the new namespace unchanged, and the link still points where it was written to. A link to
+the new namespace unchanged while it was taken from the moved text, and the link still
+points where it was written to; after a failed parse the move tombstones the record and
+the destination parses the text afresh, which reads the link as written. A link to
 a file of the repository whose trunk is the namespace, which the index holds at the head,
 is not broken even when the mirror left the file out (`memory_links.present_paths`); an
 address naming another repository holds no document the mirror writes there, and is
@@ -2538,11 +2570,12 @@ live when its effects did not land, and closes their parts the same way
 (`link_effects._decision_closes`), and a restore that revives the parse record revives
 the edges the delete ended (`anchoring.revive`), since every build reads that record as
 current and none links them again. An identity move carries them to the new identity
-(`_item_diff`), and a `knowledge.move` copies them to the destination with its
-derived_from edges (`link_effects.carry_on_move`). The links leg observes no `rests_on`
-edge against a document head: it only writes one again whose reverse row is missing
-(`link_pass._page_effects`). The tombstone purge and the erasure bind the three-value
-enums (`document_purge._KIND`, `steps_living_documents._EDGE_KEY`).
+(`_item_diff`). A `knowledge.move` copies them to the destination with its derived_from
+edges while the parse in force was taken from the moved text, and otherwise ends them
+where the document was (`link_effects.carry_on_move`). The links leg observes no
+`rests_on` edge against a document head: it only writes one again whose reverse row is
+missing (`link_pass._page_effects`). The tombstone purge and the erasure bind the
+three-value enums (`document_purge._KIND`, `steps_living_documents._EDGE_KEY`).
 
 **Writing links.** Parse version 7 reads the `decisions:` list
 (`frontmatter.Frontmatter.decisions`: a list, or one key as a single value), and the

@@ -21,6 +21,8 @@ class _CH:
         self.fail = fail
         self.inserts: list[tuple[str, list[dict[str, Any]]]] = []
         self.tags: list[str] = []
+        # (tenant key, quota key) of each insert
+        self.keys: list[tuple[str, str]] = []
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         if self.fail:
@@ -32,10 +34,12 @@ class _CH:
     async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
         if self.fail:
             raise RuntimeError("ch down")
-        from server.core.ch import current_query_tag
+        from server.core import tenant_pool
+        from server.core.ch import current_query_tag, quota_key_var
 
         self.inserts.append((table, rows))
         self.tags.append(current_query_tag())
+        self.keys.append((tenant_pool.current_key(), quota_key_var.get()))
 
 
 @pytest.fixture
@@ -98,6 +102,30 @@ async def test_shared_miss_calls_the_provider_and_writes_the_row_without_text(en
     assert row["key"] == ec._key("m", "a brand new question", "acme")
     assert "text" not in row and "query" not in row
     assert env.tags == [ec.PUT_QUERY_TAG]  # the detached put names itself in the query log
+
+
+@pytest.mark.asyncio
+async def test_the_put_counts_under_the_requests_tenant_key_and_sends_no_quota_key(
+    env: _CH,
+) -> None:
+    """The put runs in a task with none of the request's context but its keys: it counts
+    in the pools' tenant reserve under the request's org. Fails when it counts under `-`:
+    the puts of every org would then share the slots the tenant reserve leaves one key. It
+    sends no quota key, so every caller's puts share one async-insert buffer."""
+    from server.core import tenant_pool
+    from server.core.ch import set_quota_key
+
+    async def fetch(text: str) -> list[float]:
+        return [0.5, 0.25]
+
+    async def request() -> None:
+        tenant_pool.set_key("acme")
+        set_quota_key("acme:alice")
+        await ec.cached_embed("m", "a question of its own", fetch, dim=2)
+        await _settle()
+
+    await asyncio.create_task(request())
+    assert env.keys == [("acme", "")]
 
 
 @pytest.mark.asyncio
