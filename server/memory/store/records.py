@@ -612,9 +612,9 @@ class ScopedRow(NamedTuple):
 
 
 def _label_columns(row: Mapping[str, Any]) -> tuple[int | None, tuple[str, ...] | None]:
-    """`label_set_id` and `reach_removed` of a read row, each None when its statement did
-    not select it: the run's record then takes what any row of its namespace could
-    carry."""
+    """`label_set_id` and `reach_removed` of a read row. Every read that calls it selects
+    both (the active records, the Postgres heads and the record history): the None branch
+    serves only a row built by hand, as a test's fake."""
     set_id, removed = row.get("label_set_id"), row.get("reach_removed")
     return (
         None if set_id is None else int(set_id),

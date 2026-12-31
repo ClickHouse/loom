@@ -1246,11 +1246,13 @@ label columns are those of its writer's memory row at the key, which the head is
 (`pg_records.kind_heads`). So a `knowledge.get` whose Rests on list or decision marks name
 a decision of another namespace records that namespace, and a decision stored in a derived
 shadow records its label set, whatever rows of its own the get notes. A decision the
-caller cannot read notes nothing of its own, and the successor of a departed Rests on key
-is read only once that key reads readable, the one case its entry serves it. A decision
-part's successor is read in the same round as the part, so a readable successor is noted
-even where the part's own decision is unreadable and the reply serves neither, which
-over-records the run's record and never under-records it.
+caller cannot read notes nothing of its own, and the successor of a get's departed Rests
+on key is read only once that key reads readable, the one case its entry serves it; a
+write's `not_live` key, which the write found a row of its writer's at, reads its
+successor whatever its view. A decision part's successor is read in the same round as the
+part, so a readable successor is noted even where the part's own decision is unreadable
+and the reply serves neither, which over-records the run's record and never under-records
+it.
 
 Two reads find what changed in a namespace at the cost of its change rate, whatever number
 of its keys a caller follows:
