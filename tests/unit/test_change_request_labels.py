@@ -766,3 +766,23 @@ async def test_an_ask_filed_on_a_moved_decisions_copy_keeps_the_label_its_write_
         {"namespace": COLLECTION, "requester": "r1"},
         {"namespace": COLLECTION, "requester": "r2"},
     ]
+
+
+async def test_a_move_of_an_ask_whose_set_no_shadow_holds_fails_and_records_nothing(
+    moved: Moved,
+) -> None:
+    """Fails when a move copies an ask whose label set neither the source's shadow nor the
+    target's holds: no label can be recorded for the copy, so a label erasure would miss it
+    and every later move of the decision would fail on it. The move raises
+    LabelStateUnavailable before the copy, which ends it `failed`, records no label and
+    copies no ask."""
+    ch = moved.ch
+    row = _ask(COLLECTION, "r1", input_namespaces=["r#5"], label_set_id=R_SET)
+    await ch.insert(domain.TABLE, [row])
+    with pytest.raises(namespace_labels.LabelStateUnavailable):
+        await decision_moves._copy_keyed(
+            ORG, OLD, [row["memory_id"]], from_store=COLLECTION, to_store=MIRROR, scope=""
+        )
+    assert moved.carried == []
+    assert moved.read == [(naming.shadow_of(COLLECTION), R_SET), (naming.shadow_of(MIRROR), R_SET)]
+    assert await ch.query_all(_COPIES) == [{"namespace": COLLECTION, "requester": "r1"}]

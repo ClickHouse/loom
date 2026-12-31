@@ -32,9 +32,9 @@ records (`records.copy_records`), every memory version as stored through the aut
 own insert, its search documents and chunks through their writers, its proposals, then
 the rows no other writer owns, each counted against the source's, and, last, its edges
 (`server/memory/store/decision_moves.py`); the label of a change request's labelled ask is
-recorded at the target before the ask is copied, or right after for one filed while the
-copy ran, so an erasure that reaches the label there finds the copy. The lineage link set
-is then sent under the
+recorded at the target before the ask is copied, or, for one filed while the copy ran,
+right after the copy wrote it, so an erasure that reaches the label there finds the copy
+as it finds the ask. The lineage link set is then sent under the
 decision's new owner, with the scope links it held, and the decision purge removes every
 row of the key in the source namespace; its deletes run only while the source's head
 stands at the newest version the copy read, checked inside the fence that holds the key's
@@ -934,20 +934,19 @@ async def _copy_keyed(
     """The keyed copies of the key, the edges last and only once every other one wrote
     whole (`store.copy_rows`): RuntimeError naming what wrote short, so no edge marks the
     copy done. The label of each labelled ask of a change request is recorded under the
-    target before the copy (`_carry_ask_labels`), and the label of one the copy carried
-    that was filed since that read, which takes no lease, right after it."""
+    target before the copy (`_carry_ask_labels`). Filing an ask (`memory.suggest_change`)
+    takes no lease, so the asks the copy wrote are read again after it, and the label of
+    one filed since the first read is recorded then."""
     with decision_reads(), own_write_reads():
-        carried = await _carry_ask_labels(
-            org, ids, from_store, from_store=from_store, to_store=to_store
-        )
+        first = frozenset(await change_requests.labelled_asks(org, from_store, ids))
+        await _carry_ask_labels(org, first, from_store=from_store, to_store=to_store)
         short = await store.copy_rows(
             org, memory_key, ids, from_namespace=from_store, to_namespace=to_store
         )
         if short:
             raise RuntimeError(f"copies written short: {', '.join(short)}")
-        await _carry_ask_labels(
-            org, ids, to_store, from_store=from_store, to_store=to_store, carried=carried
-        )
+        copied = frozenset(await change_requests.labelled_asks(org, to_store, ids))
+        await _carry_ask_labels(org, copied - first, from_store=from_store, to_store=to_store)
         if not await store.copy_edges(
             org, memory_key, from_namespace=from_store, to_namespace=to_store, scope=scope
         ):
@@ -955,26 +954,17 @@ async def _copy_keyed(
 
 
 async def _carry_ask_labels(
-    org: str,
-    ids: Collection[str],
-    asked_in: str,
-    *,
-    from_store: str,
-    to_store: str,
-    carried: frozenset[AskLabel] = frozenset(),
-) -> frozenset[AskLabel]:
-    """Record under `to_store` the label of each labelled ask of `ids` that `asked_in` holds
-    and `carried` does not name (`labels.record_carried`): its label set under the target's
-    shadow and its removal entries in the target's summary, as the ask's own write recorded
-    them under `from_store`. An erasure of a namespace the label names, or of the person it
-    holds, then finds the copy as it finds the source's ask. The labels of `asked_in`'s
-    asks, with `carried`; raises what a label read or write raises."""
-    asks = frozenset(await change_requests.labelled_asks(org, asked_in, ids)) - carried
+    org: str, asks: Iterable[AskLabel], *, from_store: str, to_store: str
+) -> None:
+    """Record under `to_store` the label of each of `asks` (`labels.record_carried`): its
+    label set under the target's shadow and its removal entries in the target's summary,
+    as the ask's own write recorded them under `from_store`. An erasure of a namespace the
+    label names, or of the person it holds, then finds the copy as it finds the source's
+    ask. Raises what a label read or write raises."""
     for ask in sorted(asks):
         label = await _ask_label_set(org, ask, from_store=from_store, to_store=to_store)
         if label is not None:
             await labels.record_carried(org, to_store, label, actor=writer_actor("-"))
-    return carried | asks
 
 
 async def _ask_label_set(
