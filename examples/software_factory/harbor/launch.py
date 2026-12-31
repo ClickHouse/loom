@@ -597,16 +597,22 @@ def execute(
         raise LaunchError(
             "--repeats, --repeats-from and --qualified-from apply to --study corrections"
         )
-    if action == "run" and max_spend_usd is None:
-        raise LaunchError("A run needs --max-spend-usd, the controller's stop between attempts")
+    if action == "run":
+        # Imported here: the launcher's host-side imports stay light.
+        from .spending import PER_ATTEMPT_HIGH_USD
+
+        if max_spend_usd is None:
+            raise LaunchError("A run needs --max-spend-usd, the controller's stop between attempts")
+        if float(max_spend_usd) < PER_ATTEMPT_HIGH_USD:
+            raise LaunchError(
+                f"--max-spend-usd {max_spend_usd} admits no attempt: the controller stops "
+                f"before one that could pass it, counting each at ${PER_ATTEMPT_HIGH_USD:.2f}"
+            )
     docker = docker or Docker()
     if study == "corrections" and action == "run":
         conventions_path(Path(root), evaluation)
         corrections = corrections_options(
-            {**(corrections or {}), "max_spend_usd": max_spend_usd},
-            pilot_task,
-            docker,
-            disable_prompt_caching,
+            corrections or {}, pilot_task, docker, disable_prompt_caching
         )
     requested = Path(output).absolute()
     if requested.is_symlink():
@@ -844,7 +850,6 @@ def corrections_options(options, pilot_task, docker, disable_prompt_caching=Fals
         except Refused as error:
             raise LaunchError(str(error)) from None
     return {
-        "max_spend_usd": options["max_spend_usd"],
         "repeats": repeats,
         "repeats_from": repeats_from,
         "qualified_from": earlier,

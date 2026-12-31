@@ -85,7 +85,6 @@ def command_options(command):
         return words[words.index(flag) + 1] if flag in words else None
 
     return {
-        "max_spend_usd": value("--max-spend-usd"),
         "repeats": int(value("--repeats")),
         "repeats_from": int(value("--repeats-from") or 0),
         "qualified_from": value("--qualified-from"),
@@ -1192,18 +1191,13 @@ class Stops(TestCase):
             corrections.relaunch_command(done, {"repeats": 5, "evaluation": "flask"}, Path("/o"))
         )
 
-    def test_corrections_launch_records_max_spend(self):
-        options = launch.corrections_options({"max_spend_usd": "300", "repeats": 1}, None, None)
-        self.assertEqual(
-            options,
-            {"max_spend_usd": "300", "repeats": 1, "repeats_from": 0, "qualified_from": None},
-        )
+    def test_corrections_launch_options_and_resume_after_a_stop(self):
+        options = launch.corrections_options({"repeats": 1}, None, None)
+        self.assertEqual(options, {"repeats": 1, "repeats_from": 0, "qualified_from": None})
         with self.assertRaisesRegex(launch.LaunchError, "names --qualified-from"):
-            launch.corrections_options(
-                {"max_spend_usd": "1", "repeats": 3, "repeats_from": 1}, None, None
-            )
+            launch.corrections_options({"repeats": 3, "repeats_from": 1}, None, None)
         with self.assertRaisesRegex(launch.LaunchError, "isolates the prompt cache"):
-            launch.corrections_options({"max_spend_usd": "1"}, None, None, True)
+            launch.corrections_options({}, None, None, True)
         output = self.root / "out"
         output.mkdir()
         (output / "launch.json").write_text(
@@ -1307,7 +1301,7 @@ class Stops(TestCase):
             earlier.go()
         with redirect_stdout(io.StringIO()):
             corrections.preserve(earlier.root, earlier.meter, loader=earlier.loader)
-        options = {"max_spend_usd": "200", "repeats": 2, "qualified_from": str(earlier.root)}
+        options = {"repeats": 2, "qualified_from": str(earlier.root)}
         for wrong in (0, 2):
             with self.assertRaisesRegex(launch.LaunchError, "--repeats-from must be 1"):
                 launch.corrections_options(

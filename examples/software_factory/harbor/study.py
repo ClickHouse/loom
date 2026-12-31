@@ -888,6 +888,9 @@ async def run(
             if publish:
                 publish()
         if wait_for_cache:
+            if spend_check:
+                # Stop before waiting out the cache for an attempt the cap refuses.
+                spend_check()
             elapsed = time.monotonic() - cache_quiet_since if cache_quiet_since is not None else 0
             await wait_for_expiry(DEFAULT_CACHE_TTL_S - elapsed, next_orders[0])
         await job.run()

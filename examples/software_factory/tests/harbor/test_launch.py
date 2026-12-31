@@ -277,6 +277,16 @@ class PublicLauncher(unittest.TestCase):
         for study in ("primary", "corrections"):
             with self.assertRaisesRegex(launch.LaunchError, "A run needs --max-spend-usd"):
                 launch.execute("run", self.output, root=self.root, docker=docker, study=study)
+            # Below one attempt at the $3.60 planning figure, no attempt could start.
+            with self.assertRaisesRegex(launch.LaunchError, "3.5 admits no attempt"):
+                launch.execute(
+                    "run",
+                    self.output,
+                    root=self.root,
+                    docker=docker,
+                    study=study,
+                    max_spend_usd="3.5",
+                )
         self.assertEqual(docker.calls, [])
         self.assertFalse(self.output.exists())
         with patch.object(launch, "execute", return_value=0) as execute:

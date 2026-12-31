@@ -74,11 +74,20 @@ class SpendCap(TestCase):
 
     def test_summary_is_readable_by_the_launching_user_under_a_private_umask(self):
         path = self.output / "spending-summary.json"
+        renames, rename = [], Path.replace
+
+        def replace(source, target):
+            renames.append((Path(target).name, stat.S_IMODE(source.stat().st_mode)))
+            return rename(source, target)
+
         previous = os.umask(0o077)
         try:
-            one_shot.publish_spending(path, {"total_provider_cost_usd": 1.09})
+            with mock.patch.object(Path, "replace", replace):
+                one_shot.publish_spending(path, {"total_provider_cost_usd": 1.09})
         finally:
             os.umask(previous)
+        # Already readable when it takes the summary's name.
+        self.assertEqual(renames[-1], ("spending-summary.json", 0o644))
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
         self.assertEqual(json.loads(path.read_text()), {"total_provider_cost_usd": 1.09})
         files = [item.name for item in self.output.iterdir() if item.is_file()]
@@ -91,7 +100,7 @@ class SpendCap(TestCase):
             "evaluation": "flask",
             "budget_usd": None,
             "attempt_budget_usd": None,
-            "max_spend_usd": "2",
+            "max_spend_usd": "4",
             "containers": [{"id": "c" * 64}],
             "pilot_task": None,
             "loom_schema_profile": "standard",
@@ -116,7 +125,7 @@ class SpendCap(TestCase):
             summary.unlink()
             publish()
             seen["published"] = summary.exists()
-            # No spend yet, but one attempt at the high figure passes the $2 cap.
+            # Setup spent $0.50, so one attempt at the high figure passes the $4 cap.
             spend_check()
 
         args = SimpleNamespace(
@@ -131,7 +140,7 @@ class SpendCap(TestCase):
         with (
             mock.patch.dict(os.environ, environment),
             mock.patch.object(one_shot, "Gateway") as gateway,
-            mock.patch.object(one_shot, "Spending", return_value=meter()),
+            mock.patch.object(one_shot, "Spending", return_value=meter(spent=0.5)),
             mock.patch.object(one_shot, "Provisioner") as provisioner,
             mock.patch.object(one_shot, "profile_for"),
             mock.patch.object(one_shot, "preserve_ledger"),
@@ -141,7 +150,7 @@ class SpendCap(TestCase):
             os.environ.pop("HTTPS_PROXY", None)
             gateway.return_value.start.return_value = 9001
             provisioner.return_value.cleanup.return_value = {}
-            with self.assertRaisesRegex(one_shot.SpendCapReached, "could pass --max-spend-usd 2"):
+            with self.assertRaisesRegex(one_shot.SpendCapReached, "could pass --max-spend-usd 4"):
                 one_shot.execute(args)
         self.assertEqual(seen, {"early": True, "published": True})
         self.assertEqual(stat.S_IMODE(summary.stat().st_mode), 0o644)
@@ -180,7 +189,7 @@ class SpendCap(TestCase):
         frozen = {"schedule": [{}, {}, {}], "output_root": str(self.study), "model_id": "m"}
         protocol.write_text(json.dumps(frozen))
         (self.output / "spending.jsonl").write_text("")
-        launch = {"budget_usd": None, "source_root": str(ROOT), "max_spend_usd": "2"}
+        launch = {"budget_usd": None, "source_root": str(ROOT), "max_spend_usd": "4"}
         (self.output / "launch.json").write_text(json.dumps(launch))
         self.attempts()
         summary = self.output / "spending-summary.json"
@@ -195,11 +204,11 @@ class SpendCap(TestCase):
             mock.patch.object(sys, "argv", ["study", "judge", "--protocol", str(protocol)]),
             mock.patch.object(study, "verify"),
             mock.patch.object(study, "fairness_status", return_value=True),
-            mock.patch.object(study, "Spending", return_value=meter()),
+            mock.patch.object(study, "Spending", return_value=meter(spent=0.5)),
             mock.patch.object(study, "native_model"),
             mock.patch.object(study, "export", return_value={}),
             mock.patch.object(study, "run_judging", side_effect=judging),
-            self.assertRaisesRegex(one_shot.SpendCapReached, "could pass --max-spend-usd 2"),
+            self.assertRaisesRegex(one_shot.SpendCapReached, "could pass --max-spend-usd 4"),
         ):
             study.main()
         self.assertEqual(seen, {"published": True})
@@ -222,7 +231,7 @@ class FakeJob:
     async def run(self):
         for task in self.config.tasks:
             name = "trial-" + task.path.name
-            (self.trials / name).mkdir(parents=True)
+            (self.trials / name).mkdir(parents=True, exist_ok=True)
             now = datetime.now(UTC)
             event = SimpleNamespace(
                 trial_name=name,
@@ -327,12 +336,17 @@ class LiveJobSpendHooks(TestCase):
         self.assertEqual(self.events, ["publish", "check", "publish", "check"])
         self.assertEqual(self.intents(), ["live-intent-00.json"])
 
-    def test_a_cap_stop_comes_before_the_cache_expiry_wait(self):
-        with self.assertRaisesRegex(one_shot.SpendCapReached, "cap"):
-            self.run_job("live", stop_at=2, cache=True)
-        # Only the wait before the first attempt ran.
-        self.assertEqual(self.wait.await_count, 1)
-        self.assertEqual(self.intents(), ["live-intent-00.json"])
+    def test_a_cap_stop_comes_before_each_cache_expiry_wait(self):
+        # Checks: before the first wait, at the first start, before the second wait.
+        for stop_at, waits, intents in ((1, 0, []), (3, 1, ["live-intent-00.json"])):
+            self.events.clear()
+            self.wait.reset_mock()
+            for path in self.output.glob("live-intent-*.json"):
+                path.unlink()
+            with self.assertRaisesRegex(one_shot.SpendCapReached, "cap"):
+                self.run_job("live", stop_at=stop_at, cache=True)
+            self.assertEqual(self.wait.await_count, waits)
+            self.assertEqual(self.intents(), intents)
 
     def test_oracle_jobs_never_check_or_publish(self):
         for kind in ("base", "reference"):
