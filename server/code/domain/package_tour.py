@@ -9,7 +9,7 @@ from collections import Counter
 from typing import NamedTuple
 
 from server.code.domain.draft_doc import code
-from server.code.domain.extract import lang_python, py_layouts
+from server.code.domain.extract import lang_go, lang_python, py_layouts
 from server.code.domain.index.package_entries import is_ci_or_docs_path
 from server.code.domain.index.test_conventions import is_test_unit_path
 from server.code.domain.index.test_gate import is_test_named, is_test_path
@@ -28,7 +28,9 @@ _SUPPORT = re.compile(
 
 def production(path: str) -> bool:
     return (
-        path.endswith(".py")
+        path.endswith((".py", ".go"))
+        and not path.endswith((".pb.go", "_test.go"))
+        and "testdata" not in path.split("/")
         and path.isprintable()
         and not is_test_path(path)
         and not is_ci_or_docs_path(path)
@@ -36,6 +38,68 @@ def production(path: str) -> bool:
         and not _SUPPORT.search(path)
         and path.rsplit("/", 1)[-1] != "setup.py"
     )
+
+
+def manifest_texts(names: list[str], sources: Excerpts) -> dict[str, str]:
+    """A gap in the numbered source could move an entry into a different section."""
+    return {
+        p: "\n".join(lines[i] for i in sorted(lines))
+        for p, lines in sources.items()
+        if p in names and lines and min(lines) == 1 and max(lines) == len(lines)
+    }
+
+
+def go_paths(manifests: dict[str, str], paths: list[str]) -> list[str]:
+    """Start with commands and module roots, including modules in a workspace."""
+    index = lang_go.go_module_index(manifests)
+    roots = {directory for _, directory in index}
+    files = [
+        p
+        for p in paths
+        if p.endswith(".go")
+        and production(p)
+        and "internal" not in p.split("/")
+        and any(not root or p.startswith(root + "/") for root in roots)
+    ]
+    leads, unresolved = lang_go.go_resolve_imports_indexed(
+        [module for module, _ in index], index, set(files)
+    )
+    preferred = set(leads)
+    preferred.update(lang_go.go_package_file(files, directory) for _, directory in unresolved)
+    return sorted(
+        files,
+        key=lambda p: (
+            p.rsplit("/", 1)[-1] != "main.go",
+            p not in preferred,
+            p.rpartition("/")[0] not in roots,
+            p.count("/"),
+            p,
+        ),
+    )[:48]
+
+
+def _go_command(row: Row) -> bool:
+    return bool(row["qualified_name"] == f"{lang_go.go_scope(row['path'], 'main')}::main")
+
+
+def _go_entry(row: Row) -> bool:
+    if _go_command(row):
+        return True
+    scope, *parts = row["qualified_name"].split("::")
+    return (
+        scope != lang_go.go_scope(row["path"], "main")
+        and bool(parts)
+        and all(part[:1].isupper() for part in parts)
+    )
+
+
+def _test_function(row: Row) -> bool:
+    if row["path"].endswith("_test.go"):
+        return bool(
+            re.fullmatch(r"Test(?:[^a-z].*)?", row["name"])
+            and row["qualified_name"].count("::") == 1
+        )
+    return bool(row["path"].endswith(".py") and row["name"].startswith("test"))
 
 
 class Command(NamedTuple):
@@ -136,6 +200,10 @@ def entry_symbols(
         for row in outlines.get(path, []):
             if row["tier"] != "treesitter" or row["path"] != path:
                 continue
+            if path.endswith(".go"):
+                if _go_entry(row):
+                    entries.append({**row, "manifest": None})
+                continue
             name = row["name"]
             declared = scripts.get(path, {}).get(row["qualified_name"])
             if declared or (not name.startswith("_") and row["qualified_name"].count("::") <= 2):
@@ -187,8 +255,7 @@ def routes(
             and is_test_named(test["path"])
             and is_test_unit_path(test["path"])
             and test["path"].isprintable()
-            and test["path"].endswith(".py")
-            and test["name"].startswith("test")
+            and _test_function(test)
         ):
             tested.setdefault(use["to_symbol_id"], (test, use))
     by_id = unique_spans(entries)
@@ -203,6 +270,8 @@ def routes(
             and src != dst
             and example
             and target["kind"] in ("function", "method")
+            and caller["path"].endswith(".go") == target["path"].endswith(".go")
+            and caller["path"].endswith(".go") == example[0]["path"].endswith(".go")
             and production(target["path"])
             and _inside(site, caller)
         ):
@@ -219,11 +288,22 @@ def routes(
             r.site["line"],
         )
     )
+    # A long list of matches in one language must not hide the other
+    # language in a mixed repository.
+    if found:
+        first_go = found[0].entry["path"].endswith(".go")
+        for i, route in enumerate(found):
+            if route.entry["path"].endswith(".go") != first_go:
+                found.insert(1, found.pop(i))
+                break
     return found
 
 
 def _loc(row: Row) -> str:
-    return f"{row['path']}:{row['start_line']} {row['name']}"
+    name = row["name"]
+    if row["path"].endswith(".go"):
+        name = row["qualified_name"].partition("::")[2].replace("::", ".")
+    return f"{row['path']}:{row['start_line']} {name}"
 
 
 def _quote(source: Excerpts, path: str, number: int) -> str:
@@ -243,7 +323,10 @@ def _lines(
     # The symbol store also holds overload declarations. A missing or
     # ellipsis-only ending cannot establish an implementation.
     end = source.get(target["path"], {}).get(target["end_line"], "").strip()
-    if not end or end.startswith("#") or re.search(r"\.\.\.[ \t;]*(?:#.*)?$", end):
+    if target["path"].endswith(".go"):
+        if "}" not in end:
+            return None
+    elif not end or end.startswith("#") or re.search(r"\.\.\.[ \t;]*(?:#.*)?$", end):
         return None
     definition = _quote(source, target["path"], target["start_line"])
     if (
@@ -276,6 +359,8 @@ def _lines(
     nearby = []
     for row, key in ((entry, site["line"]), (target, target["start_line"])):
         label = "implementation" if row is target else "entry candidate"
+        if row is entry and row["path"].endswith(".go") and _go_command(row):
+            label = "Go command"
         if row is entry and entry["manifest"]:
             label = f"command declared at {code(entry['manifest'])}"
         nearby.append(f"- {code(_loc(row))} ({label})")

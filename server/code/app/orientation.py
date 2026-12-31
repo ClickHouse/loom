@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from itertools import zip_longest
+
 from server.code.app.index import gitrepo
 from server.code.app.index.mirrors import present_dir
 from server.code.app.search.entries import declared_entries, repository_name
@@ -266,7 +268,9 @@ async def _python_entries(
 ) -> list[tour.Row]:
     if ranked is None:
         files, _ = await repo.list_files(org, ns, glob_re=r"\.py$", limit=400)
-        paths = [r["path"] for r in files if package.production(r["path"])]
+        paths = [
+            r["path"] for r in files if r["path"].endswith(".py") and package.production(r["path"])
+        ]
         paths.sort(
             key=lambda p: (
                 not p.endswith(("__main__.py", "/__init__.py", "/cli.py")),
@@ -285,13 +289,7 @@ async def _python_entries(
     scripts: dict[str, dict[str, str]] = {}
     if names:
         sources = await _source(repo, org, ns, model, names)
-        commands = package.python_scripts(
-            {
-                p: "\n".join(lines[i] for i in sorted(lines))
-                for p, lines in sources.items()
-                if p in names and lines and min(lines) == 1 and max(lines) == len(lines)
-            }
-        )
+        commands = package.python_scripts(package.manifest_texts(names, sources))
         if commands:
             probes = list(dict.fromkeys(p for command in commands for p in command.paths))[:500]
             live = await repo.live_paths_present(org, ns, probes)
@@ -304,6 +302,29 @@ async def _python_entries(
         org, ns, paths, kinds=("function", "method"), max_rows=2500
     )
     return package.entry_symbols(paths, outlines, scripts)
+
+
+async def _go_entries(
+    repo: CodeRepo, org: str, ns: str, model: str, ranked: list[str] | None
+) -> list[tour.Row]:
+    names = await repo.live_paths_named(org, ns, "go.mod", limit=12)
+    if not names:
+        return []
+    sources = await _source(repo, org, ns, model, names)
+    manifests = package.manifest_texts(names, sources)
+    if ranked is None:
+        files, _ = await repo.list_files(org, ns, glob_re=r"\.go$", limit=400)
+        paths = [r["path"] for r in files]
+    else:
+        live = await repo.live_paths_present(org, ns, ranked)
+        paths = [p for p in ranked if p in live]
+    paths = package.go_paths(manifests, paths)
+    if not paths:
+        return []
+    outlines, _ = await repo.outline_rows_for_paths(
+        org, ns, paths, kinds=("function", "method"), max_rows=2500
+    )
+    return package.entry_symbols(paths, outlines, {})
 
 
 async def _package_routes(
@@ -356,8 +377,15 @@ async def _package_routes(
 async def _package_tour(
     repo: CodeRepo, org: str, ns: str, model: str, token_budget: int, ranked: list[str] | None
 ) -> list[str]:
-    entries = await _python_entries(repo, org, ns, model, ranked)
-    routes = await _package_routes(repo, org, ns, entries)
+    groups = []
+    for suffix, read in ((".py", _python_entries), (".go", _go_entries)):
+        paths = None if ranked is None else [p for p in ranked if p.endswith(suffix)]
+        if paths == []:
+            continue
+        groups.append(await read(repo, org, ns, model, paths))
+    # Share one graph budget across the languages in a mixed repository.
+    entries = [entry for pair in zip_longest(*groups) for entry in pair if entry is not None]
+    routes = await _package_routes(repo, org, ns, entries[:300])
     selected: dict[str, package.Route] = {}
     for route in routes:
         selected.setdefault(route.entry["symbol_id"], route)
