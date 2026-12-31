@@ -84,6 +84,12 @@ MAIL_CARD_FIELDS: Final = (
     *rules.SENDER_FIELDS,
 )
 FIELDS: Final = ("shape", *MAIL_CARD_FIELDS)
+# The message of a mail change narrowed to an audience that is refused for mailboxes its
+# call did not send: it names no mailbox and no rule.
+UNSENT_REFUSED: Final = (
+    "The mail source's mailboxes are not all admitted, and this call names none of the "
+    "refused ones. Nothing was written."
+)
 
 
 async def require_fleet(sent: Mapping[str, Any] | None = None) -> None:
@@ -260,13 +266,30 @@ def shown(
     return out
 
 
-def require_none_refused(config: MailConfig, verdicts: Mapping[str, Verdict]) -> None:
+def sent_addresses(sent: Mapping[str, Any]) -> frozenset[str]:
+    """The mailbox addresses a call's mail fields name, as the guard keys them: those of
+    `mailboxes` and of each entry of `mailbox_attestations`, a withdrawal included."""
+    named = [*(sent.get("mailboxes") or ())]
+    named += [a.address for a in sent.get("mailbox_attestations") or ()]
+    return frozenset(a.strip().lower() for a in named)
+
+
+def require_none_refused(
+    config: MailConfig, verdicts: Mapping[str, Verdict], *, sent: frozenset[str] | None = None
+) -> None:
     """422 VALIDATION_FAILED when the guard refuses any mailbox: `reason` the first refused
     mailbox's, the message its text, and `mailboxes` each refused one's address, rule and
-    text, never whose address matched. A pending mailbox is accepted."""
+    text, never whose address matched. A pending mailbox is accepted. Given the addresses a
+    call sent (`sent`, of a change narrowed to an audience), it names the refused mailboxes
+    among them, with the `reason` and the message of the first of them, and with none of
+    them refused answers `reason` `mailboxes` and a message that names no mailbox."""
     refused = [(a, verdicts[a]) for a in config.mailboxes if verdicts[a].state == "refused"]
     if not refused:
         return
+    if sent is not None:
+        refused = [(a, v) for a, v in refused if a in sent]
+        if not refused:
+            raise ValidationError(UNSENT_REFUSED, reason="mailboxes")
     first, verdict = refused[0]
     raise ValidationError(
         rules.refusal_text(verdict, first),
