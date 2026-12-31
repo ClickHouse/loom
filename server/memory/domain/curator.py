@@ -274,9 +274,10 @@ def pass_figures_served(scope: LabelScope, namespace: str) -> bool:
     it ended, how long it ran, what it counted, the model calls it made and their cost,
     its opinions and its questions count rows the caller may not be served. They go to a
     caller whose scope keeps every row of the namespace and of its shadow
-    (`label_scope.keeps_every_row`): the pass reads no row of the shadow, and the rows of
-    the namespace it reads are hidden only by removals, which the same scope decides.
-    `curator.status` and the run ledger's reads of a pass row both decide by it."""
+    (`label_scope.keeps_every_row`), the rule a legal hold's audit row applies to its
+    documents count: the pass reads no row of the shadow, yet a caller who misses only a
+    set of the shadow is withheld them too, so both answer by one rule. `curator.status`
+    and the run ledger's reads of a pass row both decide by it."""
     return label_scope.keeps_every_row(scope, namespace)
 
 

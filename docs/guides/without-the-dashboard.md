@@ -1244,9 +1244,11 @@ request curq-1799999940: done, 2 of 2 answered, $0.0026
 ```
 
 The curator's worker reads every row of the namespace. When the server withholds the
-figures of the request or the last run from you, their line gives the id, the state or
-status and `its figures are withheld: your labels may hide a row of the namespace` in
-place of the counts and the cost
+figures of the last run from you, its line gives the id, the start, the status and
+`its figures are withheld: your labels may hide a row of the namespace` in place of the
+counts and the cost. When it withholds the request's figures, the line gives the id, the
+state and
+`its figures are withheld: labels in this org may hide a proposal the request counted`
 ([withheld figures](../architecture/curator.md#withheld-figures)).
 
 `loom curator mode` sets whether the curator's scheduled pass reads a namespace you

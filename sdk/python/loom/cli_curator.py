@@ -725,10 +725,14 @@ def _budget(answer: Mapping[str, Any]) -> list[str]:
     ]
 
 
-# What the state lines say in place of the figures of the newest pass and request, which
-# the server withholds from a caller whose labels may hide a row of the namespace.
+# What the state lines say in place of the figures of the newest pass, which the server
+# withholds from a caller whose labels may hide a row of the namespace, and of the newest
+# request, which it also withholds wherever the org may hold a labelled row.
 _LABELS_MAY_HIDE = "your labels may hide a row of the namespace"
 _WITHHELD = f"its figures are withheld: {_LABELS_MAY_HIDE}"
+_REQUEST_WITHHELD = (
+    "its figures are withheld: labels in this org may hide a proposal the request counted"
+)
 
 
 def _state(answer: Mapping[str, Any]) -> list[str]:
@@ -948,7 +952,7 @@ def _request(section: Mapping[str, Any]) -> list[str]:
         return []
     state = request.get("state")
     if request.get("counts_withheld"):
-        return [f"request {_line(request.get('request_id'))}: {_line(state)}; {_WITHHELD}"]
+        return [f"request {_line(request.get('request_id'))}: {_line(state)}; {_REQUEST_WITHHELD}"]
     asked, answered = _count(request.get("asked")), _count(request.get("answered"))
     said = f"request {_line(request.get('request_id'))}: {_line(state)}, "
     said += f"{answered} of {asked} answered"

@@ -4876,8 +4876,8 @@ request was not started within 20 minutes and was dropped,
 or stopped before it finished, with what to do; or that the namespace left `assist` mode
 before it finished, with the calls the request made and their cost. When the server
 withholds the request's figures, the line says that the model is reading the proposals,
-finished the request or the namespace left `assist` mode, and "Figures withheld: your
-labels may hide a fact or document of this namespace.", with no count and no cost
+finished the request or the namespace left `assist` mode, and "Figures withheld: labels
+in this org may hide a proposal the request counted.", with no count and no cost
 ([withheld figures](../architecture/curator.md#withheld-figures)). The line comes with
 the tab's read of the opinions on the first 100
 rows listed. While the request is queued or running and the page is visible, the tab

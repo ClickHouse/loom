@@ -1,4 +1,4 @@
-"""Per-(namespace, op-class) token bucket rate limiter.
+"""Per-(org, namespace, op-class) token bucket rate limiter.
 
 A draw that names no namespace (a session end, a handshake, a lookup, a poll, an
 observation) draws a `Slot` in the namespace's place: a bucket of one kind of call and
@@ -37,6 +37,7 @@ from server.core import bot_quota, limiter_errors
 from server.core.bot_quota import BOT_TIERS, DAY_S, BotQuota, BotTier
 from server.core.errors import RateLimitedError, error_kind
 from server.core.limiter_errors import PersonRead
+from server.core.principals import subject_in
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -271,19 +272,17 @@ DEFAULT_ORG_LIMITS["source.worker.write"] = Limit(capacity=200, rate=20)
 # replica's copy of its buckets divides the capacity as well as the rate.
 _DIVIDED_CAPACITY = frozenset({"skill.delete"})
 
-# Per-actor tier: one verified token subject cannot spend a
-# namespace's whole budget on its own. Keyed per (namespace, actor, op-class)
-# — a service token that legitimately spans many namespaces keeps a budget in
-# each — and sized as a FRACTION of that namespace's limit
-# (LOOM_RATELIMIT_ACTOR_FRACTION). The default fraction is 1.0, which means
-# the tier is neutral: no actor bucket is created, headers and 429s are
-# byte-identical to the two-tier limiter. An operator who wants a guarantee
-# that a second credential always has budget sets it to 0.6 (or lower). A
-# memory-extraction attack needs only a few dozen prompts, so a rate limit is
-# not the control — the exposure ledger
-# and the read scope are — but the tier is what makes one credential's sweep
-# legible next to its peers' traffic. Explicit set_actor_limit overrides
-# always create a bucket, whatever the fraction.
+# Per-actor tier: one actor (`bucket_actor`: a delegation token's bot, else the token's
+# subject as it is in the call's org) cannot spend a namespace's whole budget on its own.
+# Keyed per (org, namespace, actor, op-class) — a service token that legitimately spans many
+# namespaces keeps a budget in each — and sized as a FRACTION of that namespace's limit
+# (LOOM_RATELIMIT_ACTOR_FRACTION). The default fraction is 1.0, which means the tier is
+# neutral: no actor bucket is created, headers and 429s are byte-identical to the two-tier
+# limiter. An operator who wants a guarantee that a second credential always has budget sets
+# it to 0.6 (or lower). A memory-extraction attack needs only a few dozen prompts, so a rate
+# limit is not the control — the exposure ledger and the read scope are — but the tier is
+# what makes one credential's sweep legible next to its peers' traffic. Explicit
+# set_actor_limit overrides always create a bucket, whatever the fraction.
 
 
 def actor_fraction() -> float:
@@ -320,6 +319,17 @@ def caller_credential(auth: Any) -> str | None:
     if not credential or credential in settings.trusted_callers_set:
         return None
     return credential
+
+
+def bucket_actor(auth: Any, org: str) -> str | None:
+    """The actor whose bucket a call draws in the namespace tier: a delegation token's bot
+    (`act`), whoever it reads as, else the token's subject as it is in `org`
+    (`subject_in`), so an operator in another org never draws a member's. None with no
+    token. A bucket key alone, not the audit actor (`principals.actor_in`): no `human:`
+    or `process:` prefix."""
+    if auth is None:
+        return None
+    return auth.act or subject_in(auth, org)
 
 
 @dataclass(frozen=True, slots=True)
@@ -904,8 +914,8 @@ class Limiter:
     def _ns_bucket(
         self, org: str, namespace: str, op_class: str, traffic_class: str = ""
     ) -> TokenBucket:
-        # Keyed on (org, namespace): two orgs' same-named namespaces are two
-        # tenants and never share a budget. Overrides stay keyed on the name.
+        # Keyed on (org, namespace); the caller passes the org (`gates._rate_limit_org`).
+        # Overrides stay keyed on the name.
         return self._bucket(
             self._ns_buckets,
             self._key(org, namespace, op_class, traffic_class=traffic_class),
@@ -1066,8 +1076,8 @@ class Limiter:
         consumed (success), they reflect whichever has the smallest remaining
         fraction (the next request will likely hit that one first).
 
-        `actor` is the verified token subject: a third tier,
-        per (namespace, actor), so one credential cannot consume a namespace's
+        `actor` is the caller's actor (`bucket_actor`): a third tier, per (org,
+        namespace, actor), so one credential cannot consume a namespace's
         whole budget. Sized by LOOM_RATELIMIT_ACTOR_FRACTION of the namespace
         limit; at the default 1.0 no actor bucket exists and behaviour is
         identical to the two-tier limiter. Anonymous requests (auth off) carry

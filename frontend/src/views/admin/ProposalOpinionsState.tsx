@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import type { CuratorRequest } from "../../api/curator";
-import { FIGURES_WITHHELD, requestCost, requestMade } from "../../lib/curatorWords";
+import { REQUEST_FIGURES_WITHHELD, requestCost, requestMade } from "../../lib/curatorWords";
 import { errorLine } from "../../lib/errorWords";
 import { timeOfDay } from "../../lib/format";
 import { parseChTime } from "../../lib/chTime";
@@ -32,10 +32,10 @@ function lineOf(request: CuratorRequest): string | null {
     }
     case "running":
       return request.counts_withheld
-        ? `The model is reading the proposals. ${FIGURES_WITHHELD}`
+        ? `The model is reading the proposals. ${REQUEST_FIGURES_WITHHELD}`
         : `The model is reading ${counted(request.asked)}.`;
     case "done": {
-      if (request.counts_withheld) return `The model finished the request. ${FIGURES_WITHHELD}`;
+      if (request.counts_withheld) return `The model finished the request. ${REQUEST_FIGURES_WITHHELD}`;
       const said = `${request.answered.toLocaleString()} of ${counted(request.asked)} got an opinion${requestCost(request)}.`;
       // Why the model work stopped early, in the server's words.
       return request.answered < request.asked && request.model_title ? `${said} ${request.model_title}.` : said;
@@ -46,7 +46,7 @@ function lineOf(request: CuratorRequest): string | null {
       return `The request stopped before it finished. ${ASK_AGAIN}`;
     case "mode_changed": {
       const left = "The namespace left assist mode before the request finished. Opinions are asked for in assist mode.";
-      return request.counts_withheld ? `${left} ${FIGURES_WITHHELD}` : `${left}${requestMade(request)}`;
+      return request.counts_withheld ? `${left} ${REQUEST_FIGURES_WITHHELD}` : `${left}${requestMade(request)}`;
     }
     default:
       return null;

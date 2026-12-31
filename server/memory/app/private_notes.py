@@ -258,6 +258,8 @@ async def _asker(org: str, team: str, *, if_room: bool = False) -> tuple[str, st
         # A token that does not reach the home reads the same before and after there is one.
         reached = _reaches_new_home(auth, Role.VIEWER, org, person)
     else:
+        # Not kept through private work: whether the person has a home is not the token's
+        # to learn, and an unverified check reads as a home the token does not reach.
         reached = home != team and await allowed(auth, Role.VIEWER, org, home)
     return (person, home) if reached else None
 
