@@ -303,22 +303,25 @@ async def test_other_principals_rows_count_no_work_on_the_request(
     tmp_path: Path,
     gone: Callable[[str, str], Awaitable[None]],
 ) -> None:
-    """Fails when the reads of who still holds an address count on the request that took
-    it off: under ClickHouse-only each takes in every account or every grant row of the
-    org, so its rows and bytes, and the `ch` part of `Server-Timing`, would tell the caller
-    how many other principals the org holds."""
+    """Fails when the reads of who still holds an address count on the request that took it
+    off: under ClickHouse-only each takes in every account or every grant row of the org, so
+    its rows and bytes, and the `ch` part of `Server-Timing`, would tell the caller how many
+    other principals the org holds."""
 
-    async def counted(world: str, *others: str) -> tuple[int, ...]:
+    async def counted(world: str, *others: str) -> tuple[tuple[int, int, int], int]:
+        """The request's statements, rows and bytes, and the statements the client ran."""
         path = tmp_path / world
         run([ddl("namespaces"), ddl("namespace_grants"), _REVOKED, *others], "SELECT 1", path=path)
         client = _Counting(path)
         monkeypatch.setattr("server.core.ch.get_client", lambda: client)
         bag = await _in_request(gone)
-        return bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes, client.statements
+        return (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes), client.statements
 
-    alone = await counted("alone")
-    # Both reads ran, and the request counted the same work in each world.
-    assert await counted("crowded", *_OTHERS) == alone and alone[3] == 2
+    alone, alone_statements = await counted("alone")
+    crowded, crowded_statements = await counted("crowded", *_OTHERS)
+    assert crowded == alone
+    # Both reads ran in each world.
+    assert alone_statements == crowded_statements == 2
     assert router == [("remove", {"email": "inv@x.com", "org": "o"})] * 2
 
 

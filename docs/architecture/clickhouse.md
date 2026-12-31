@@ -4899,9 +4899,9 @@ person stores (`mail_guard.facts_for`), three other reads that check a verified 
 (`namespaces.login_emails`, `admin_users._contacts` and the whole-org statement of
 `aliases.held_by_loom_principal`), `person.remove`'s read of the links of the account it
 releases (`sso_links.forget_account`), the reads before a link write (`sso_links._write`),
-the router index's reads of who still holds an address an account or grant write took off
-(`identity_index.named`, `identity_index.granted`) and, under ClickHouse-only, the read of
-the namespaces a caller's grants name ([sharing](sharing.md#read-cost)).
+the router index's reads of who still holds an address once an account or grant write took
+it off (`identity_index.named`, `identity_index.granted`) and, under ClickHouse-only, the
+read of the namespaces a caller's grants name ([sharing](sharing.md#read-cost)).
 
 A readiness check is the exception: its answer is cached for every probe and op, so its
 statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
