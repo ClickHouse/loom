@@ -1539,8 +1539,11 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   reference](../reference/configuration.md).
 - **Scope ceiling.** Past `LOOM_SEARCH_SCOPE_CEILING_ROWS` vector rows (default 1,000,000;
   0 = off), a `memory.search` or `memory.search_trace` that reads the whole namespace
-  answers 422 `SCOPE_TOO_LARGE` with `field: read_scope`, before its slot or any model
-  call. A search reads the whole namespace when it has scope `private`, no agent (or `*`,
+  answers 422 `SCOPE_TOO_LARGE` with `field: read_scope` and `ceiling`, before its slot
+  or any model call. The count takes every vector row of the namespace, those a removal
+  hides from the caller included, so the refusal stays a cost bound, and its `vector_rows`
+  goes only to a caller whose labels hide no row of the namespace
+  ([labels](labels.md#reading-labelled-rows)). A search reads the whole namespace when it has scope `private`, no agent (or `*`,
   `-`), and no `user_id`, `session_id` or `session_ids`; a read scope narrower than the
   namespace sets them. The bound judges the request's shape, not the rows it reads: a
   narrowed search serves whatever it matches, so naming an agent that is the namespace's

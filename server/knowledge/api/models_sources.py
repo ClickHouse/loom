@@ -5040,16 +5040,18 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     # The source updated.
     name: str
     # The source's items as now stored; a Slack source's channel items as its channels are
-    # shown.
+    # shown; on a request narrowed to an audience no team item of a mirrored tracker source.
     items: list[dict[str, Any]] = Field(default_factory=list)
     # The file kinds a gdrive source reads; [] for another kind.
     include: list[str] = Field(default_factory=list)
     # The config in the form that names ids per kind, or {} when an item has no place in it.
     config: dict[str, Any] = Field(default_factory=dict)
-    # The items this call added, a Slack source's channel items as its channels are shown.
+    # The items this call added, a Slack source's channel items as its channels are shown;
+    # on a request narrowed to an audience no team item of a mirrored tracker source.
     added: list[dict[str, Any]] = Field(default_factory=list)
     # The items this call removed, as the source held them, a Slack source's channel items
-    # as its channels are shown.
+    # as its channels are shown; on a request narrowed to an audience no team item of a
+    # mirrored tracker source.
     removed: list[dict[str, Any]] = Field(default_factory=list)
     # Slack only, [] otherwise: the channels confirm_channels confirmed, on a request
     # narrowed to an audience those of them its view shows. Each waiting for its notice is

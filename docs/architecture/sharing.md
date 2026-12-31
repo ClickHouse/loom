@@ -411,11 +411,12 @@ Under any other audience a read also leaves out:
   names, and the holds the refusal of a write would name (`LEGAL_HOLD`), which a
   namespace's administrators read ([who sees a hold](legal-holds.md#who-sees-a-hold));
 - what the source list, a source's inspect, the catalogue and a source's update (its
-  card, its contract, its mailboxes and a chat source's channels) answer to a
-  namespace's administrators or to a platform admin alone, and the email addresses of a
-  meeting's or a chat's participants: each answers as to a reader who is no
-  administrator, and a refusal of the update names a chat source's channels and a mail
-  source's mailboxes only by the ids and the addresses the call sent
+  card, its contract, its mailboxes, a chat source's channels and the team items of a
+  tracker source in the mirror) answer to a namespace's administrators or to a platform
+  admin alone, and the email addresses of a meeting's or a chat's participants: each
+  answers as to a reader who is no administrator, and a refusal of the update names a
+  chat source's channels and a mail source's mailboxes only by the ids and the addresses
+  the call sent
   ([access follows the source](document-sources.md#access-follows-the-source),
   [reads](discussion-contract.md#reads)).
 
@@ -1020,8 +1021,11 @@ The same request again, or one made with no token, tells no one. At most four ma
 are asked, the first in address order (one past its limit is not replaced by the next),
 one per mail thread, so no send queues behind another of the request and one request
 spends a bounded share of the org's hourly mail; any other admin sees the request in the
-dashboard. A request that reads the mail limits answers once its emails are sent or past
-`smtp_timeout_seconds`, held to a `mail` budget of 3,000 ms.
+dashboard. A request that reads its admins' addresses answers once its emails are sent or
+past `smtp_timeout_seconds`, held to a `mail` budget of 3,000 ms whether or not any admin
+holds one. It counts none of what finding whom to mail reads or writes, the attempts it
+records under the limits included, so its figures are the same whatever the other admins
+hold ([read cost](#read-cost)).
 
 A namespace with no live admin grant (registered by a first write, which writes no grant,
 or left by an erased account's revoked grants) has no admin to decide a request. Its
@@ -1331,6 +1335,35 @@ path, and of whose an address is, do too:
   the written links' stored rows, read by key, each of which takes in the rest of the
   email's granule, other orgs' links. The writes stay counted, and so does the release
   under the Postgres authority;
+- the mail limits' counts (`Attempts.counts_apart` in `server.auth.attempts`) before an
+  invitation, a notice, a join request, a source removal's notice or an org deletion's
+  receipt is emailed: the attempts of the org, of the sender and of the mailbox, and under
+  the Postgres authority a take of new-key admissions. They read the attempts of every
+  request that mailed the org or the mailbox, other orgs' included. The attempts an
+  invitation, a notice or a receipt records are the caller's own and stay counted. A join
+  request and a source's removal mail other admins, so all of their search for whom to
+  mail is private, the addresses, the limits and the attempts recorded under them
+  (`invites.tell_admins`, `admin_mail.tell_source_admins`);
+- under ClickHouse-only, every read of a bot's row or a subject's revocations by key, and
+  the read of the bots that name a namespace, whatever request makes them: a release, an
+  audience admission's or a cell admin bot's check of a bot, a run's reads, a bot's save,
+  a consent, a token's minting, among others. The gate's own bot check already reads
+  through the grant cache, whose loads are private work. `loom.revoked_tokens` sorts by
+  `jti` alone and `loom.machine_identities` by `name` alone, so a read of a subject's
+  revocation or its newest version (`revocation.stored`, `revocation._next_version`), of
+  whether it is revoked for good (`revocation.revoked_outright`), of a subject's
+  revocations (`revocation._read_revocations`, behind `cutoffs`, `subjects_revoked` and
+  `scim_revocations`), or of a bot's row or newest version (`machines._stored`, behind
+  `machines.get`, and `machines._save`) takes in the rest of its granule, other orgs'
+  rows, and the read of the bots that name a namespace (`machines.naming`) takes in every
+  org's bots. Ending a bot's tokens, recording a subject's cutoff and dropping a released
+  namespace from its bots count their writes alone. Under the Postgres authority each
+  stays counted: it is one statement whatever other orgs hold;
+- the router index's reads of who still holds an address once an account or grant write took
+  it off (`identity_index.named` and `identity_index.granted`), for a claim release, a
+  namespace delete, a deactivation, a relink, an unlink and an email grant's revoke. Under
+  ClickHouse-only they read every account, or every grant row, of the org; under the
+  Postgres authority the account read takes in other active accounts of the org too;
 - the org's namespace kinds (`namespace_kinds`), which under ClickHouse-only read every
   namespace of the org, and the registry snapshots the Postgres authority keeps of an
   org's kinds and classification (`registry_snapshots.OrgSnapshots`), filled as the

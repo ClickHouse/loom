@@ -311,8 +311,11 @@ What the measures leave out:
   a grant resolution's spellings onto their people, a reader's contact rows, the mail
   guard's person stores, the addresses an admin mail goes to, the contact rows of
   `admin.users`, the principal check of an org-wide `person.export` and the account check
-  of a namespace admin's, `person.remove`'s read of the links of the account it releases
-  and the reads before a link write ([sharing](../../architecture/sharing.md#read-cost));
+  of a namespace admin's, `person.remove`'s read of the links of the account it releases,
+  the reads before a link write, the mail limits' counts, a join request's or a source
+  removal's search for the admins to mail, every read of a bot's row or a subject's
+  revocations by key, the read of the bots that name a namespace and the router index's
+  reads of who still holds an address ([sharing](../../architecture/sharing.md#read-cost));
   the op, or the fill's own tag such
   as `vector.replicas`, for the reads that fill a process cache; `labels.sets_by_id` for a
   label set read by id); the

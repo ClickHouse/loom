@@ -28021,8 +28021,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       249), over a baseline column the retrieval of `memory.ask` filters on both builds,
       and N-1 resuming a saga N started deletes a stamped row with the others. One of the
       four row steps or an answer step that either build recorded as completed is run
-      again only when the saga's last census counted a row of a table it owns in the user
-      scope; a copy the census counted runs `memory.retire` again, which owns
+      again by a saga only when its last census counted a row of a table the step owns in
+      the user scope; a copy the census counted runs `memory.retire` again, which owns
       `loom.shared` there. No operator step: a `user_id` erasure requested once every
       replica runs N deletes by every key. A rollback restores N-1's statements, and
       nothing is left behind. `tests/unit/test_erasure_cache_key_axis.py`,
@@ -29932,11 +29932,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       erasure was recorded in (`predicates.NO_WINDOW_KEYS_UP_TO`). A row either build
       stored with no list holds an empty `window_keys`, which N's statement matches.
       `llm_response_cache.delete`, once either build recorded it as completed, is run
-      again only when the saga's last census counted a row of the table in the user scope,
-      so an erasure whose step ran on N-1 and whose census runs on N completes once a
-      replica on N runs the step, and one whose census runs on N-1 completes as on N-1. No
-      operator step is needed. A rollback restores N-1's statements, and nothing is left
-      behind. `tests/unit/test_erasure_cache_key_axis.py`,
+      again by a saga only when its last census counted a row of the table in the user
+      scope, so an erasure whose step ran on N-1 and whose census runs on N completes once
+      a replica on N runs the step, and one whose census runs on N-1 completes as on N-1.
+      No operator step is needed. A rollback restores N-1's statements, and nothing is
+      left behind. `tests/unit/test_erasure_cache_key_axis.py`,
       `tests/unit/test_erasure_repo.py` and `tests/unit/test_erasure_step_order.py` check
       N's side; the mixed-version gate does not check this rule.
 
@@ -31188,6 +31188,145 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       its cursor is walked by each build's rule for the pages it serves. A rollback needs no
       step. `tests/unit/test_label_blind_scan_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
+
+1186. **The reads that follow the memories search hits name to their links hold the
+      request's store figures back under a scope whose condition reads a label column, and
+      under the plain filter where the org may hold a labelled row** (no migration, no
+      setting, no stored form, no wire field; `evidence_support._evidence_support_count`,
+      `payload._source_passages` and `deep_evidence.fetch_raw_evidence` call
+      `request_work.withhold_store_parts_under` before their first statement). N holds back
+      the statement count, rows and bytes read of a request that reads such links under
+      such a scope: `memory.search`'s evidence support count and its source passages
+      (`bodies: "source"`), in `memory.search` and the ops that run its handler, and
+      `memory.ask`'s deep pass. Its `Server-Timing` carries no `ch` or `pg` part and its
+      ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms`; the row says it held them back (`store_parts_withheld` in its
+      `args`), and its compute counts in `cost.summary` for an org admin alone. Hits that
+      name no memory send no statement and hold nothing back, and an org that holds no
+      labelled row keeps its figures on both builds. N-1 counts them and counts that
+      compute for every reader of `cost.summary`, so while both builds serve, the figures
+      N-1 reports for such a request still grow with a row at a hit's key the caller is not
+      served and with its links: a version of another label set in the shadow, one that
+      carries a removal the caller does not hold, or rows of a derived shadow that sorts
+      beside the target in a granule the read takes. Both builds answer the same body and
+      write the same memory rows. A rollback needs no step.
+      `tests/unit/test_hit_link_reads_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1187. **An erasure preview's document heads, a namespace-wide citation's heads, a
+      declassification and the labelled lists hold the request's store figures back
+      before they read** (no migration, no setting, no stored form, no wire field;
+      `speaker_documents.served_heads` and `citations.first_unshared` call
+      `request_work.withhold_store_parts_under`, `governance.declassify`,
+      `governance.labelled_list` and `labelled_list.labelled_outputs_waiting` call
+      `request_work.withhold_store_parts_in`). N holds back
+      the statement count, rows and bytes read of a request whose `served_heads` or
+      `first_unshared` reads under a scope whose condition reads a label column, or under
+      the plain filter in an org that may hold a labelled row: `erasure.speaker_preview`
+      that adds rows or lists them, a speaker `erasure.request`'s check of the record's
+      added rows, `erasure.export`, a `memory.set` whose proposal for the whole namespace
+      cites documents, and a `knowledge.corrections.close` whose plan cites documents in
+      an item for the whole namespace. It holds them back on every `governance.declassify`
+      and `governance.labelled_list`, and on a `namespace.worklist` that reads the
+      `labelled_output` items, in an org that may hold a labelled row. Its
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
+      while both builds serve, the figures N-1 reports for such a request still grow with
+      a head at the address that carries a removal the caller does not hold, and for a
+      declassification or a labelled list with the shadow rows of label sets it neither
+      lists nor counts. A citation refused for another citation answers before any later
+      read holds, so on N-1 its ledger row carries those figures. Both builds write the
+      same rows and answer the same body but in one case: while building the caller's
+      label scope raises `LabelStateUnavailable`, a `served_heads` page of document keys
+      that holds no head gets a retryable 503 from N, which builds the scope before the
+      head read, and from N-1, which returns before it builds the scope, the answer for
+      documents that are gone (`missing` for each key an `erasure.speaker_preview` adds).
+      A rollback needs no step.
+      `tests/unit/test_label_checked_reads_held.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1188. **A replay of a `user_id` erasure after a ClickHouse restore runs
+      `llm_response_cache.delete` whatever the restored checkpoint names** (no migration,
+      no wire field, no stored form; `server.erasure.app.replay`): a replay on N
+      (`loom reconcile`) runs the step whatever the restored checkpoint names, whichever
+      build wrote it, and a replay on N-1 runs it where the restored checkpoint does not
+      name it. Both builds run the step with the same statements. The pending row a replay
+      writes first lists the steps it leaves out, and N's never lists the step, so a
+      replay one build left pending and the other runs again runs the step. No operator
+      step is needed. A rollback restores N-1's replay, and nothing is left behind.
+      `tests/unit/test_restore_reconcile.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
+1189. **A whole-namespace search refused past the scope ceiling names its count only to a
+      caller whose labels hide no row of the namespace** (no migration, no setting, no
+      stored form; one field of an error left out). Both builds refuse the same requests on
+      the same kept count with 422 `SCOPE_TOO_LARGE`, the same message and `ceiling`. N-1
+      sends `vector_rows` to every caller and reads nothing to refuse. For the refusal of a
+      `memory.search` or `memory.search_trace`, N loads the caller's label scope
+      (`scan_ceiling.refuse_search`) and leaves `vector_rows` out when that scope leaves out
+      rows of the namespace itself, or when it cannot be loaded (`BACKEND_UNAVAILABLE`, the
+      label state or a grant unread): N then still answers the same 422 rather than a
+      retryable 503. The load is the only other difference on a refusal. Its statements,
+      those its caches do not answer, count in the refusal's ledger row and `Server-Timing`.
+      A gate check it makes that cannot verify (`namespace_labels._scope`, `_admission`)
+      marks the request unverified (`fail_closed.note_answered_unverified`), so the
+      transports write the ledger row with status class `server`. A platform grant that
+      admits one of the checks of a scope that loads leaves a `namespace.platform_access`
+      audit row for that namespace once the handler fails (`gates._platform_admitted`). No Loom client or the
+      dashboard reads `vector_rows`. While both serve, the same refusal carries it or not by
+      the replica it reaches. A rollback needs no step.
+      `tests/unit/test_search_scope_bounds.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
+1190. **`memory.backlinks` counts the links of the live memories at the key the caller is
+      served** (no migration, no setting, no wire field; no stored row changes shape;
+      `evidence_support.key_support_count`). N's `evidence_count` counts the live links of
+      the memory of each identity of the key, under the namespace and each shadow set the
+      caller reads, while the caller's label condition admits that memory's newest version
+      and it is no tombstone; a shadow memory's links are read under the shadow and the
+      target, and a link is judged by the latest row of its key and turn, as rule 1143
+      judges it. N-1 counts every live link stored at the namespace and key: those of a
+      row that carries a removal the caller does not hold, of a deleted memory, of a memory
+      whose head a revision under a set the caller does not read moved to the shadow, and
+      of the memory an identity held before its key was set again after a delete; it
+      counts none stored in the shadow; and it reads a link written again in a later
+      second than its tombstone as deleted until a merge drops the tombstone, since its
+      `argMax(tombstoned_at, created_at)` skips the later row's NULL. While both serve, one
+      `memory.backlinks` can answer a larger `evidence_count` from N-1 where the key holds
+      such a row, and a larger one from N where the caller reads a labelled row or a kept
+      version of the key or a link of it was written again after its tombstone. N also
+      holds the request's store figures back for this read by its scope, as rule 1142
+      holds them for the key check. The count writes nothing, so a rollback needs no step,
+      and no operator step is needed. `tests/unit/test_backlinks_evidence_count.py` and
+      `tests/unit/test_reads_at_keys_store_figures.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1191. **The mail limits' counts, a join's and a source removal's search for the admins to
+      mail, every read of a bot's row or a subject's revocations by key and the router
+      index's reads of who still holds an address count in no request's work** (no
+      migration, no setting, no wire field; no stored row changes shape). Inside an HTTP
+      request, N runs as private work (`ch.uncounted_in_request`) the mail limits' counts
+      (`Attempts.counts_apart`) and, under the Postgres authority, their takes of new-key
+      admissions; all of what `namespace.join` and a source's removal do to find the
+      admins to mail (`invites.tell_admins`, `admin_mail.tell_source_admins`), the
+      attempts they record included; under ClickHouse-only every read of a bot's row or a
+      subject's revocations by key, whatever request makes it (`revocation.stored`,
+      `revocation._next_version`, `revocation.revoked_outright`,
+      `revocation._read_revocations` behind `cutoffs`, `subjects_revoked` and
+      `scim_revocations`, `machines._stored` behind `machines.get`, `machines._save`), and
+      the read of the bots that name a namespace (`machines.naming`); and the router
+      index's reads of who still holds an address once an account or grant write took it
+      off (`identity_index.named`, `identity_index.granted`). N also holds a join whose
+      admins it reads to the `mail` budget whether or not any of them holds an address.
+      N-1 counts every one of those reads and writes in the request, and holds such a join
+      to `mail` only once an address passed. While both serve, a request's figures, its
+      compute CPU and a join's `budget_ms` follow the build that served it, among them an
+      audience admission's, a cell admin bot's, a run's and a consent's reads of a bot's
+      row; the gate's own bot check reads through the grant cache, private on both. The
+      answers, the statements and the mail sent are the same on both. A rollback needs no
+      step. `tests/unit/test_join_mail_reads_apart.py` and
+      `tests/unit/test_release_reads_apart.py` check N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 
