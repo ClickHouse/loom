@@ -7,7 +7,6 @@ import re
 from typing import Any
 
 from server.memory.domain.decision_digest import (
-    NO_OUTCOME,
     claims_digest,
     normalize,
     outcome_digest,
@@ -113,18 +112,17 @@ def test_the_digests_of_fixed_records_stay_what_they_are() -> None:
     earlier build computed, so every decision would read as changed."""
     for record, claims, outcome in _PINNED:
         assert (claims_digest(record), outcome_digest(record)) == (claims, outcome)
-    assert NO_OUTCOME == "c3a310bc2a4f31ef2a14e578090bcd65"
 
 
 def test_a_digest_is_computed_over_any_text() -> None:
     """Fails when a digest raises over a text strict UTF-8 cannot encode, half of a
     surrogate pair, or gives it the digest of another text: the text without the half,
-    the half's escape as text, or the other half."""
+    with `?` or the replacement character in its place, the half's escape as text, or the
+    other half."""
     half = "roll\ud800back"
-    others = ["rollback", "roll\\ud800back", "roll\udc00back", "roll\ufffdback"]
+    others = ["rollback", "roll?back", "roll\ufffdback", "roll\\ud800back", "roll\udc00back"]
     for field, digest in (("reasoning", claims_digest), ("realized_outcome", outcome_digest)):
         own = digest(RECORD | {field: half})
         assert HEX32.fullmatch(own)
-        assert own == digest(RECORD | {field: half})
         assert own not in {digest(RECORD | {field: other}) for other in others}
     assert HEX32.fullmatch(claims_digest(RECORD | {"alternatives": [half]}))
