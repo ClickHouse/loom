@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -15,6 +14,7 @@ import pytest
 import yaml
 
 from tests import _shards
+from tests._inner_run import run_inner
 
 
 @pytest.mark.parametrize(("spec", "want"), [("1/1", (1, 1)), ("2/4", (2, 4)), ("4/4", (4, 4))])
@@ -256,7 +256,7 @@ def _collect(*args: str, shard: str | None, deselect_free: bool = False) -> list
     env = {k: v for k, v in os.environ.items() if k != "LOOM_TEST_SHARD"}
     if shard:
         env["LOOM_TEST_SHARD"] = shard
-    done = subprocess.run(
+    done = run_inner(
         [
             sys.executable,
             "-m",
@@ -271,9 +271,6 @@ def _collect(*args: str, shard: str | None, deselect_free: bool = False) -> list
         ],
         cwd=_shards.ROOT,
         env=env,
-        capture_output=True,
-        text=True,
-        timeout=120,
     )
     # 5: the part holds no test of these paths.
     assert done.returncode in (0, 5), done.stdout[-2000:] + done.stderr[-2000:]

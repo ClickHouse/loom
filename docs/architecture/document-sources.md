@@ -2295,7 +2295,10 @@ back (503 `OVERLOADED`, reason `rollout_incomplete`;
 keyed `knowledge_source_exclusions:<source name>`. `state_value` is the id of the source
 the list was written for and `detail` a JSON list of `{source_uri, document_id, title}`:
 the address of the source's copy, the upstream's id from the copy's metadata (the
-address where the copy names none) and the copy's title. It holds at most 1,000 entries
+address where the copy names none) and the copy's title. A copy that carries a label
+column (a label set or a removal entry) is listed by its address alone, both other fields
+empty, as a mirrored copy is: the list is shown to every reader of the namespace, and
+such a copy only to the readers its label admits. It holds at most 1,000 entries
 and 256 KiB; a call that would pass either bound is refused with 422 and writes
 nothing. A read is one statement on the table's sort key. A list stored under another
 source's id is read as no list, so a source assigned again under a removed one's name
@@ -2308,29 +2311,35 @@ same source id and detail, read by that key and deleted by the namespace's erasu
 `pg_knowledge_sources.retire`; the first boot copies each list there
 (`heads_copied:knowledge_source_exclusions`).
 
-**The op.** The caller names documents by the address of the copy, never an upstream
-id. Under the namespace's sources lease the op reads the source, applies the gate of
+**The op.** The caller names documents by the address of the copy, never an upstream id.
+Under the namespace's sources lease the op reads the source, applies the gate of
 `knowledge.source.remove`, reads the live copies at the addresses in `add` by one
 statement (`source_uri IN` the addresses, inside the source's key range for an assigned
 source, by its `source-id:<id>` tag in the mirror for a mirrored one and by its
-`source:<name>` tag otherwise, under the sync worker's actor), and
-refuses with 422 an address that is neither such a copy nor on the list. It then writes
-the list and retires the copies it found through the retirement path, one
+`source:<name>` tag otherwise, under the sync worker's actor), and refuses with 422 an
+address that is neither such a copy nor on the list. Of a source whose copies live in
+the namespace, the copies are read under the caller's label scope, with the store
+figures of the request held back: a copy that carries a removal entry the caller does
+not hold answers as an address that holds nothing, refused with reason `not_a_copy`,
+neither listed nor retired, and of an email thread the parts the scope leaves out are
+neither retired nor named in the answer, nor read for its other parts or title when the
+first part is one; the source's next claim retires them ([labels](labels.md)). It then
+writes the list and retires the copies it found through the retirement path, one
 `knowledge.bulk_delete` where the copies live (the namespace, or a mirrored source's
 mirror) and one `knowledge.delete` audit row with the reason `excluded`, none for a
-mirror, whose counts are withheld. The list is written before the copies are retired, so an upload that reads
-the list from then on stores nothing. An entry taken off the list with `remove` records
-a full sync request, which stores the document again. The request is recorded before
-the list is written: a call that fails between the two writes still finds the entry
-when it is sent again, and so asks for the turn. An assigned source's request is
-stamped when it is made, so a turn already running does not take it as its own. When
-that turn started with a request that still waits, the stamp it claimed with is kept,
-since its commits read from it whether the turn is full, and the state records
+mirror, whose counts are withheld. The list is written before the copies are retired, so
+an upload that reads the list from then on stores nothing. An entry taken off the list
+with `remove` records a full sync request, which stores the document again. The request
+is recorded before the list is written: a call that fails between the two writes still
+finds the entry when it is sent again, and so asks for the turn. An assigned source's
+request is stamped when it is made, so a turn already running does not take it as its
+own. When that turn started with a request that still waits, the stamp it claimed with
+is kept, since its commits read from it whether the turn is full, and the state records
 `full_again` beside it: the turn's last commit clears its own request and writes the
 other as a full request stamped then, which the next turn answers. The op's own audit
 row carries the source and the counts, never an address, an upstream id or a title. A
-caller without the writer role on the namespace is refused by the namespace gate
-(403), whether or not the source exists.
+caller without the writer role on the namespace is refused by the namespace gate (403),
+whether or not the source exists.
 
 **The turn ops.** `knowledge.source.worker.put` reads the list after it has proved the
 turn and checked the upload: for a listed address it writes nothing and answers
@@ -2346,16 +2355,18 @@ retires a copy written through a replica that does not read the list.
 
 **What the worker skips.** A claimed turn's `excluded` holds the `document_id` of each
 entry whose address is the one the source stores that id at, from the read of the list
-that retired the copies: an entry at any other address is left out, so the worker skips
-only a document whose upload would store nothing. The worker's engine drops those ids
-from every page of the listing before anything else. A dropped document is not asked
-for among the source's copies, not fetched, not uploaded and in none of the turn's
-counts, so it takes none of the turn's `documents_per_turn`; it is never reported
-`gone`, and a full listing is no evidence that it is `absent`. The engine keeps no list:
-each turn reads the one its claim answered, so a change to the list holds from the
-source's next claim. A worker that does not read `excluded` uploads the document and is
-answered `unchanged`; a claim answered without the field skips nothing, and the upload's
-answer decides.
+that retired the copies: an entry at any other address, or listed by its address alone,
+is left out, so the worker skips only a document whose upload would store nothing. The
+worker's engine drops those ids from every page of the listing before anything else. A
+dropped document is not asked for among the source's copies, not fetched, not uploaded
+and in none of the turn's counts, so it takes none of the turn's `documents_per_turn`;
+it is never reported `gone`, and a full listing is no evidence that it is `absent`. The
+engine keeps no list: each turn reads the one its claim answered, so a change to the
+list holds from the source's next claim. A worker that does not read `excluded` uploads
+the document and is answered `unchanged`; a claim answered without the field skips
+nothing, and the upload's answer decides. So does an entry listed by its address alone,
+a labelled copy's, which names no upstream id: the worker fetches and uploads that
+document each turn, and the put answers `unchanged`.
 
 **A list that does not decode.** A row whose `detail` is not the list the encoder
 writes (not JSON, not a list, an entry without exactly the three text fields, a
