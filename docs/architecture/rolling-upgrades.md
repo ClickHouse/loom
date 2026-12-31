@@ -33572,6 +33572,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_record_reads_for_audience.py` check N's side; the mixed-version
       gate does not check this rule.
 
+1277. **`memory.record.query` at a past time leaves the records an erasure's fence holds
+      out before its `LIMIT`** (no migration, setting, stored form or wire field;
+      `past_time.unfenced_read`, `record_query._build_record_query_at`). While a user
+      erasure, or an erasure of a person's words whose decision reach covers the
+      namespace, is unfinished, N's statement with `known_as_of` or `as_of` leaves out the
+      records of that user or of the decision extractor before it takes `limit` + 1 rows,
+      so those records take no place in the answer and `truncated` counts none of them.
+      N reads the ledger after the statement, and when
+      it holds such an erasure sends the statement again with those records left out and
+      reads the ledger again: two statements and two ledger reads where N-1 sends one of
+      each. A ledger that holds a new erasure at each of three readings answers 503
+      `BACKEND_UNAVAILABLE`, as the conflict read does. N-1 takes `limit` + 1 records
+      whatever the fence holds and drops the fenced ones from that page, so it answers a
+      short or empty page with `truncated: true`, and serves no record the fence keeps
+      past that window. While both serve, the rows and `truncated` of such a query can
+      differ by the replica that serves it while such an erasure is unfinished; neither
+      serves a record the fence holds. Both builds read and write the same rows, so a
+      rollback needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_past_time_records_fence.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

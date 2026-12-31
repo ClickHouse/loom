@@ -979,11 +979,16 @@ record is never before the retained history, so by default the read asks where t
 history starts only for an empty answer. With `LOOM_PAST_TIME_RETAINED_FROM=true` every
 read asks and reports it as `retained_from` ([coverage](#coverage)). A record an erasure
 removed is not returned at any time: the erasure deletes its version history, a read that
-runs during the erasure drops the records it may reach (a user erasure's user's, and under
-an erasure of a person's words whose decisions reach the namespace the decision
+runs during the erasure leaves out the records it may reach (a user erasure's user's, and
+under an erasure of a person's words whose decisions reach the namespace the decision
 extractor's), and a record whose current row is gone or was tombstoned in place is
-dropped. `memory.record.history` drops the versions of those records too. A redaction of
-a decision deletes its record, and no other record stands in for it.
+dropped. The read leaves the erasure's records out before it takes `limit` rows, so they
+take no place in the answer and `truncated` counts none of them: while such an erasure
+runs, a decision query still returns the decisions other writers recorded. The ledger is read after the records; when it names an
+erasure the read did not leave out, the read runs again without that erasure's records,
+and a ledger that changes at each of three readings answers 503 `BACKEND_UNAVAILABLE`.
+`memory.record.history` drops the versions of those records too. A redaction of a decision
+deletes its record, and no other record stands in for it.
 
 `memory.definitions.list` takes `known_as_of`. It lists the definitions the namespace
 shared at that record time, from the history of shared copies, and grades each against

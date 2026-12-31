@@ -14,7 +14,10 @@ the read started, is found by the erasure fence, read after the content statemen
 failed read of the ledger fails the request. The fence drops a record by its writer:
 every record under an erasure of the namespace, a user erasure's user's, and under an
 erasure of a person's words whose decisions reach the namespace the decision extractor's,
-which that erasure purges where its decision quotes the person. The head check then reads
+which that erasure purges where its decision quotes the person. The statement leaves
+those writers' records out before its `LIMIT`, and runs again while the ledger read after
+it holds one it did not leave out (`past_time.unfenced_read`), so the page and `truncated`
+are those of a namespace that never held them. The head check then reads
 the current row of each record of the page: a record with no current row, or with one
 tombstoned where the history's newest row is not (an erasure stamped it in place), is
 dropped and counted nowhere. So is the key's active record when the request may not read
@@ -70,7 +73,9 @@ from server.settings import settings
 
 def _withheld(row: dict[str, Any], fence: Fence, heads: dict[str, bool]) -> bool:
     """Whether the fence or the head check drops the record `row` was read for: the fence
-    by the record's writer (`Fence.drops_writer`), as it drops a memory key."""
+    by the record's writer (`Fence.drops_writer`), as it drops a memory key. The statement
+    left those records out already, but for a user id whose capital Python lowers and
+    `lowerUTF8` keeps (`sql.unfenced_user_sql`)."""
     writer = (str(row["identity_agent"]), str(row["user_id"]), str(row["session_id"]))
     if fence.drops_writer(*writer):
         return True
@@ -177,17 +182,26 @@ async def _history_start(
 
 async def query_at(input: MemoryRecordQueryInput, instants: Instants) -> MemoryRecordQueryOutput:
     """The schema's records at `instants`, with what the answer covers. A store or a
-    ledger that fails fails the request: there is no partial answer."""
+    ledger that fails fails the request: there is no partial answer. While an erasure is
+    unfinished, the statement is sent again without its records (`past_time.unfenced_read`)."""
     started_s = int(time.time())
     org, namespace, schema = input.org, input.namespace, input.schema_name
     label = await label_scope.scope(org, [namespace])
-    sql, params = _build_record_query_at(input, instants.record_ns, instants.world, label)
-    # the caller's filters shape the statement: the caller-shaped ceilings apply
-    with sequential_reads(), caller_shaped():
-        rows = await get_client().query_all(sql, params=params)
-    page = [dict(r) for r in rows[: input.limit]]
-    # After the content statement: an erasure that started during it is seen.
-    fence = await past_time._fence(org, namespace, started_s)
+
+    async def read(users: list[str], extractor: bool) -> list[dict[str, Any]]:
+        sql, params = _build_record_query_at(
+            input, instants.record_ns, instants.world, label, users, fenced_extractor=extractor
+        )
+        # the caller's filters shape the statement: the caller-shaped ceilings apply
+        with sequential_reads(), caller_shaped():
+            return [dict(r) for r in await get_client().query_all(sql, params=params)]
+
+    # A fence over the whole namespace drops every record, counted nowhere.
+    read_rows, fence = await past_time.unfenced_read(
+        org, namespace, started_s, read, what="the records"
+    )
+    rows = read_rows or []
+    page = rows[: input.limit]
     pairs = [(str(r["memory_key"]), str(r["rid"])) for r in page]
     with sequential_reads():
         heads = await record_heads(org, namespace, schema, pairs) if pairs else {}
@@ -207,7 +221,6 @@ async def query_at(input: MemoryRecordQueryInput, instants: Instants) -> MemoryR
     items = [_item(r, states, schema) for r in served]
     return MemoryRecordQueryOutput(
         rows=items,
-        # A fence over the whole namespace drops every record, counted nowhere.
-        truncated=not fence.whole and len(rows) > input.limit,
+        truncated=len(rows) > input.limit,
         coverage=_coverage(instants, namespace, history, items),
     )
