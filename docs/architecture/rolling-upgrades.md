@@ -29740,9 +29740,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the other names, for the revisions whose journal row its scope admits or is not
       found, read after a probe in one statement of at most 1,000 owed deliveries and
       1,000 delivery markers a name, read again while a name holds more (503
-      `PROJECTION_BEHIND` past the wait), and on self-managed replicas
-      confirms only the delivery markers of those revisions, in a confirm of its own; both
-      waits share one `LOOM_PG_PROJECTION_WAIT_MS`, which the statement's own time does
+      `PROJECTION_BEHIND` past the wait), and on self-managed replicas confirms only the
+      delivery markers of those revisions, in a confirm of its own; both waits share one
+      `LOOM_PG_PROJECTION_WAIT_MS`, which the time of the probe and of the statement does
       not count toward. A direct write's marker in a name whose rows the caller may not
       read whole holds no rollback; in a name the caller reads whole it is confirmed at
       the barrier, as on N-1, so a captured chunk there can still hold the call or make it
@@ -29777,22 +29777,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       at a past time, `memory.definitions.disputes`, `memory.proposals`,
       `memory.dedup.list`, the namespace reports and the other callers that pass `scope`)
       waits at the barrier for a name its scope reads whole, and, in a name whose rows the
-      scope may leave out (the derived shadow, and the namespace where a removal entry
-      the caller does not hold lapsed), for the revisions whose journal row the scope
-      admits or is not found. A probe that stops at the first row of each name runs first,
-      and only when it finds one a statement that reads at most 1,000 owed deliveries,
-      1,000 markers and 1,000 parked deliveries of each name, both as private work; a name
-      holding more is read again until the wait ends (503 `PROJECTION_BEHIND` past it).
-      Below that bound a write the caller does not read then holds no N read, answers no
-      503, names no `writes_parked`, refuses no review queue, withholds no `bulk_revision`
-      and leaves no `projection` line in a report's `skipped`. N-1 waits for every
-      revision of the names it reads, so any of those can follow a write to a row the
-      caller does not read. While both builds serve, the same read can wait, answer 503
-      or note a parked write by the replica that served it. Both builds' blacklist sweeps
-      wait for every revision. The statements read the tables N-1 reads and write
-      nothing. No operator step is needed and a rollback needs none.
-      `tests/unit/test_reads_wait_for_readable_revisions.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      scope may leave out (the derived shadow, and the namespace where a removal entry the
+      caller does not hold lapsed), for the revisions whose journal row the scope admits
+      or is not found. A probe that stops at the first row of each name runs first, and
+      only when it finds one a statement that reads at most 1,000 owed deliveries, 1,000
+      markers and 1,000 parked deliveries of each name, both as private work. A name
+      holding more owed deliveries or markers is read again until the wait ends (503
+      `PROJECTION_BEHIND` past it); one holding more parked deliveries, those parked with
+      their payload cleared not counted, holds a parked write for the read, which names
+      `writes_parked` or refuses a review queue. Below that bound a write the caller does
+      not read holds no N read, answers no 503, names no `writes_parked`, refuses no
+      review queue, withholds no `bulk_revision` and leaves no `projection` line in a
+      report's `skipped`. N-1 waits for every revision of the names it reads, so any of
+      those can follow a write to a row the caller does not read. While both builds serve,
+      the same read can wait, answer 503 or note a parked write by the replica that served
+      it. Both builds' blacklist sweeps wait for every revision. The statements read the
+      tables N-1 reads and write nothing. No operator step is needed and a rollback needs
+      none. `tests/unit/test_reads_wait_for_readable_revisions.py` checks N's side, and
+      the `integration-postgres` job runs N's statements
+      (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 

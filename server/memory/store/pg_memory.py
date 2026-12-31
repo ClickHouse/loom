@@ -971,17 +971,9 @@ class Pending(NamedTuple):
 
 # not a setting: the most deliveries of one kind, or markers, of each name, and the most
 # rows in all, that one wait over chosen revisions reads (`unpublished`); a wait that finds
-# more reads again until its deadline, then refuses, as one past its deadline does
+# more owed deliveries or markers reads again until its deadline, then refuses, as one past
+# its deadline does, and one that finds more parked deliveries counts one as its caller's
 UNPUBLISHED_MAX: Final = 1000
-
-
-def _names(listed: str) -> str:
-    """The namespaces a statement over chosen revisions reads one by one, as `n(namespace)`:
-    those of the array `listed` (a placeholder), or with `listed` '' each namespace of the
-    org $1 in scope_generations, as `barrier` reads them."""
-    if listed:
-        return f"unnest({listed}::text[]) AS n(namespace)"
-    return "(SELECT g.scope AS namespace FROM loom.scope_generations g WHERE g.org = $1) n"
 
 
 async def unpublished_any(
@@ -1041,24 +1033,32 @@ async def unpublished(
     a direct write's names no revision). A revision whose journal row is not found is read
     too. With `parked`, also whether such a revision holds a parked delivery owing one of
     `owed`, of the kind `Parked` names; a "heads" revision is judged by its journal row, so
-    one whose row is not found is not. One statement, for a wait over the revisions its
-    caller reads (`pg_validation.admit_readable`), sent once `unpublished_any` found
-    something. It reads the deliveries and markers name by name (with None, each namespace
-    of `org` in scope_generations, as `barrier` does): each name is one range of
+    one whose row is not found is not, and a delivery parked with PAYLOAD_CLEARED, which
+    never sends, does not count. One statement, for a wait over the revisions its caller
+    reads (`pg_validation.admit_readable`), sent once `unpublished_any` found something. It
+    reads the deliveries and markers name by name (with None, each namespace of `org` in
+    scope_generations, as `barrier` does): each name is one range of
     memory_deliveries_owed, of memory_deliveries_parked and of the markers' primary key,
-    each read no further than `UNPUBLISHED_MAX` rows whoever reads them, and each row read
-    one probe of the journal's. So no plan scans the deployment's unsettled deliveries
-    through memory_deliveries_due, and a backlog the caller does not read costs at most
-    that many probes a name. None when a name holds more rows of one kind than that, or
-    there are more than `UNPUBLISHED_MAX` rows in all. Its condition passes over rows the
-    caller does not read, so that caller runs it as private work."""
+    each read no further than `UNPUBLISHED_MAX` rows whoever reads them (the parked ones
+    in no order, as their index holds them, so none is sorted, and past those parked with
+    PAYLOAD_CLEARED, which that index does not tell apart), and each row read one probe of
+    the journal's. So no plan scans the deployment's unsettled deliveries through
+    memory_deliveries_due, and a backlog the caller does not read costs at most that many
+    probes a name. None when a name holds more owed deliveries or markers than that, or
+    there are more than `UNPUBLISHED_MAX` rows in all; a name holding more parked
+    deliveries than that holds a parked one of either kind, whoever reads them. Its
+    condition passes over rows the caller does not read, so that caller runs it as private
+    work."""
     # Each name once: the statement reads the deliveries once for each name listed.
     held = None if namespaces is None else sorted({n for n in namespaces if not pg.unstorable(n)})
     if pg.unstorable(org) or held == []:
         return Pending([], False)  # Postgres holds no such scope, so nothing of it is owed
     args: list[Any] = [org, owed]
     bind = label_scope.binder(args)
-    names = _names("" if held is None else bind(held))
+    if held is None:
+        names = "(SELECT g.scope AS namespace FROM loom.scope_generations g WHERE g.org = $1) n"
+    else:
+        names = f"unnest({bind(held)}::text[]) AS n(namespace)"
     most = bind(UNPUBLISHED_MAX)
     scanned = bind(UNPUBLISHED_MAX + 1)
     admitted = label_scope.pg_namespaces(
@@ -1066,14 +1066,15 @@ async def unpublished(
     )
     read = f"(j.seq IS NULL OR {admitted})"
 
-    def first(table: str, alias: str, where: str, order: str, columns: str) -> str:
+    def first(table: str, alias: str, where: str, columns: str, order: str = "") -> str:
         # The first rows of the name whoever reads them, numbered, so a row past the bound
         # says the name holds more; the limit inside keeps the planner from merging the
-        # names back into one scan.
+        # names back into one scan. In `order`, or with '' in the index's own order.
+        ordered = f"ORDER BY {alias}.{order}" if order else ""
         return (
-            f"(SELECT {columns}, row_number() OVER (ORDER BY {alias}.{order}) AS nth "
+            f"(SELECT {columns}, row_number() OVER ({ordered}) AS nth "
             f"FROM {table} {alias} WHERE {alias}.org = $1 AND {alias}.namespace = n.namespace "
-            f"AND {where} ORDER BY {alias}.{order} LIMIT {scanned}) {alias}"
+            f"AND {where} {ordered} LIMIT {scanned}) {alias}"
         )
 
     def kept(rows: str, columns: str = "o.namespace, o.seq, o.marker, o.kind") -> str:
@@ -1086,8 +1087,8 @@ async def unpublished(
         "loom.memory_deliveries",
         "d",
         f"{_OWED_SEARCHABLE} AND d.targets & $2 <> 0",
-        "seq",
         "d.org, d.namespace, d.seq, d.committed_at",
+        "seq",
     )
     sql = kept(
         "SELECT d.namespace, d.seq, 0::bigint AS marker, CASE WHEN d.nth > "
@@ -1099,8 +1100,8 @@ async def unpublished(
             unconfirmed.TABLE,
             "u",
             f"u.tbl = ANY({bind(list(unconfirmed.DELIVERED))}::text[]) AND u.seq IS NOT NULL",
-            "id",
             "u.org, u.namespace, u.seq, u.id, u.committed_at",
+            "id",
         )
         sql += " UNION ALL " + kept(
             f"SELECT u.namespace, u.seq, u.id AS marker, CASE WHEN u.nth > {most} THEN 'past' "
@@ -1109,7 +1110,6 @@ async def unpublished(
             "(u.org, u.namespace, u.seq, u.committed_at)"
         )
     if parked is not None:
-        where = f"{_PARKED_DELIVERY} AND d.targets & $2 <> 0"
         joins = f"LEFT JOIN loom.memory_journal j ON {_POINTED}"
         which = read
         if parked == "heads":
@@ -1118,16 +1118,22 @@ async def unpublished(
                 " AND c.namespace = j.namespace AND c.seq = j.seq"
             )
             which = f"(c.seq IS NOT NULL AND c.row->>'tombstoned_at' IS NULL AND {admitted})"
-        else:
-            where += f" AND d.last_error <> '{PAYLOAD_CLEARED}'"
         held_parked = first(
-            "loom.memory_deliveries", "d", where, "seq", "d.org, d.namespace, d.seq, d.committed_at"
+            "loom.memory_deliveries",
+            "d",
+            f"{_PARKED_DELIVERY} AND d.targets & $2 <> 0 AND d.last_error <> '{PAYLOAD_CLEARED}'",
+            "d.org, d.namespace, d.seq, d.committed_at",
         )
-        # One row for a parked revision it follows and one for a name past the bound.
-        sql += " UNION ALL " + kept(
-            f"SELECT CASE WHEN d.nth > {most} THEN 'past' WHEN {which} THEN 'parked' END "
-            f"AS kind FROM {held_parked} {joins}",
-            "DISTINCT NULL::text, NULL::bigint, NULL::bigint, o.kind",
+        # One row, for the first name holding a parked revision it follows or more parked
+        # deliveries than it reads, which nothing drains: a parked one of either kind.
+        sql += (
+            " UNION ALL ("
+            + kept(
+                f"SELECT CASE WHEN d.nth > {most} OR {which} THEN 'parked' END AS kind "
+                f"FROM {held_parked} {joins}",
+                "NULL::text, NULL::bigint, NULL::bigint, o.kind",
+            )
+            + " LIMIT 1)"
         )
     rows = await pg.fetch(f"{sql} LIMIT {scanned}", *args)
     if len(rows) > UNPUBLISHED_MAX or any(r["kind"] == "past" for r in rows):

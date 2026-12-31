@@ -53,7 +53,8 @@ class _Publication:
     and parked deliveries, each with its revision's journal row (None: not found). What the
     lanes do with an owed delivery a read waits for is `lands`: nothing (the wait runs
     out), "publish" or "park". `past` is how many reads of the revisions find a name holding
-    more than they read before one reads them all."""
+    more than they read before one reads them all; `parked_past` the names holding more
+    parked deliveries than a read takes, none of a revision the caller reads."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope) -> None:
         from server.memory.app import pg_delivery
@@ -66,6 +67,7 @@ class _Publication:
         self.noted: list[str] = []
         self.lands = ""
         self.past = 0
+        self.parked_past: list[str] = []
         self.judged = 0
 
         def listed(name: str, namespaces: Any) -> bool:
@@ -74,6 +76,10 @@ class _Publication:
         def kept(row: dict[str, Any] | None, judged: label_scope.LabelScope) -> bool:
             return row is None or label_scope.admits(row, judged, table="loom.memory")
 
+        def parked_in(namespaces: Any) -> bool:
+            names = [n for n, _, _ in self.parked] + self.parked_past
+            return any(listed(n, namespaces) for n in names)
+
         async def _barrier(
             org: str, namespaces: Any, owed: int, *, parked: Any = None, marked: bool = False
         ) -> pg_memory.Barrier:
@@ -81,7 +87,7 @@ class _Publication:
             for name, seq, _ in self.owed:
                 if listed(name, namespaces):
                     behind[name] = max(behind.get(name, 0), seq)
-            held = parked is not None and any(listed(n, namespaces) for n, _, _ in self.parked)
+            held = parked is not None and parked_in(namespaces)
             newest = max((m for m, n, *_ in self.markers if listed(n, namespaces)), default=0)
             return pg_memory.Barrier(behind, parked=held, marked=newest if marked else 0)
 
@@ -95,14 +101,17 @@ class _Publication:
             include_parked_history: bool = False,
         ) -> bool:
             rows = self.owed + (self.parked if include_parked_history else [])
-            return any(
+            past = include_parked_history and seqs is None and name in self.parked_past
+            return past or any(
                 n == name and s <= through and (seqs is None or s in seqs) for n, s, _ in rows
             )
 
         async def _any(org: str, namespaces: Any, owed: int, *, marked: bool, parked: bool) -> bool:
-            rows = self.owed + (self.parked if parked else [])
-            return any(listed(n, namespaces) for n, _, _ in rows) or (
-                marked and any(listed(n, namespaces) for _, n, _, _ in self.markers)
+            owing = any(listed(n, namespaces) for n, _, _ in self.owed)
+            return (
+                owing
+                or (parked and parked_in(namespaces))
+                or (marked and any(listed(n, namespaces) for _, n, _, _ in self.markers))
             )
 
         async def _unpublished(
@@ -134,10 +143,12 @@ class _Publication:
                 listed(n, namespaces) and kept(row, scope) and (row or parked != "heads")
                 for n, _, row in self.parked
             )
+            # A name past the bound holds a parked one, whoever reads it.
+            held |= parked is not None and any(listed(n, namespaces) for n in self.parked_past)
             return pg_memory.Pending(found, held)
 
         async def _parked_in(org: str, namespaces: Any, owed: int, kind: Any) -> bool:
-            return any(listed(n, namespaces) for n, _, _ in self.parked)
+            return parked_in(namespaces)
 
         async def _parked_among(org: str, name: str, seqs: Any, owed: int, kind: Any) -> bool:
             return any(
@@ -660,6 +671,49 @@ async def test_a_name_holding_more_than_a_read_takes_is_read_again_until_the_dea
     owed = _owed(_SHADOW, None)
     answer = await _outcome(monkeypatch, _upstream_notes, _HOLDS, owed, _lands("publish"), backlog)
     assert answer == (not held, [], [])
+
+
+def _parked_past(name: str) -> Write:
+    """More parked deliveries in `name` than one read takes (`UNPUBLISHED_MAX`), none of a
+    revision the caller reads: nothing drains them."""
+
+    def write(world: _Publication) -> None:
+        world.parked_past.append(name)
+
+    return write
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [pytest.param("heads", id="search-trace"), pytest.param("history", id="past-time-search")],
+)
+async def test_a_name_holding_more_parked_deliveries_than_a_read_takes_names_one(
+    monkeypatch: pytest.MonkeyPatch, kind: pg_memory.Parked
+) -> None:
+    """A read that names a parked write, over a namespace a removal narrows that holds
+    more parked deliveries than one read takes. Fails when the read answers 503, which no
+    retry ends, or names no parked write, where a caller who reads the namespace whole is
+    answered and told of one."""
+
+    async def named(monkeypatch: pytest.MonkeyPatch) -> Any:
+        scope = await pg_validation.caller_scope(_ORG, [_NS])
+        return await pg_validation.admit(_ORG, [_NS], parked=kind, scope=scope)
+
+    whole = await _outcome(monkeypatch, named, _HOLDS, _parked_past(_NS))
+    assert whole == (False, [], ["parked"])
+    assert await _outcome(monkeypatch, named, _HIDES, _parked_past(_NS)) == whole
+
+
+@pytest.mark.parametrize("read", _REVIEW_QUEUES)
+async def test_a_shadow_holding_more_parked_deliveries_than_a_read_takes_refuses_the_queue(
+    monkeypatch: pytest.MonkeyPatch, read: Read
+) -> None:
+    """The caller's readable shadow holds more parked deliveries than one read takes.
+    Fails when the queue answers, where a missing proposal or duplicate would read as an
+    empty queue, or refuses as for a write still owed, which a retry ends."""
+    _parked_past(_SHADOW)(_Publication(monkeypatch, _HOLDS))
+    with pytest.raises(ProjectionBehindError, match="is parked"):
+        await read(monkeypatch)
 
 
 @pytest.mark.parametrize(

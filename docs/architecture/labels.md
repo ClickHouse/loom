@@ -1486,15 +1486,22 @@ parked delivery. It reads name by name, each name one range of the index of the 
 still owed, of the parked ones and of the markers' key (an org-wide read takes the org's
 names from `loom.scope_generations`, as the barrier does), so a backlog in other namespaces
 does not slow it. It reads at most 1,000 rows of each kind in each name, whoever reads
-them, each one probe of its journal row. A name that holds more, or more than 1,000 rows
-in all, is read again until the deadline, and past it the read answers 503
-`PROJECTION_BEHIND`. That is the bound's trade-off: past 1,000 owed deliveries in a name,
-the 503 says the backlog is that large, whether or not the caller reads them, as the wait
-for every revision refused under such a backlog. The names share one deadline,
-`LOOM_PG_PROJECTION_WAIT_MS`, which the time of the probe and of the statement does not
-count toward. On self-managed replicas the read confirms only the markers of the revisions
-it keeps; on SharedMergeTree one of them makes the read sequential. Both statements pass
-over every revision of those names, so the wait runs as private work.
+them, each one probe of its journal row, the parked ones in the order their index holds
+them, so none is sorted, and past those parked with their payload cleared, which that index
+does not tell apart. A name that holds more owed deliveries or markers, or more than 1,000
+rows in all, is read again until the deadline, and past it the read answers 503
+`PROJECTION_BEHIND`. That is the bound's trade-off: past 1,000 owed deliveries or markers
+in a name, the 503 says the backlog is that large, whether or not the caller reads them, as
+the wait for every revision refused under such a backlog, and a retry is answered once it
+drains. A parked delivery does not drain, so a name holding more than 1,000 parked ones,
+those parked with their payload cleared (which never send) not counted, holds a parked
+write for the read, whoever reads them and, for `memory.search_trace`, whether or not they
+are of a live head: the read names `writes_parked` and a review queue refuses. The names
+share one deadline, `LOOM_PG_PROJECTION_WAIT_MS`, which the time of the probe and of the
+statement does not count toward. On self-managed replicas the read confirms only the
+markers of the revisions it keeps; on SharedMergeTree one of them makes the read
+sequential. Both statements pass over every revision of those names, so the wait runs as
+private work.
 
 Below that bound, a revision the caller does not read that ClickHouse lacks, has not shown
 on every replica, or whose delivery parked, holds no wait, answers no 503, names no
@@ -2682,36 +2689,36 @@ read takes the labels of every named key that comes into the caller's reads
 bound. These reads run on an applied call alone, as private work, and its store parts are
 withheld. The call logs one line, with the counts it answers. Under the Postgres authority
 the call waits until ClickHouse holds what it reads (`namespace_rollback.wait_published`),
-as a read made for a caller waits ([waiting for publication](#waiting-for-publication)):
-a name the caller reads whole at its barrier, and of a name whose rows it may not read
-only the revisions its label scope admits. A probe and one statement find those
+as a read made for a caller waits ([waiting for publication](#waiting-for-publication)): a
+name the caller reads whole at its barrier, and of a name whose rows it may not read only
+the revisions its label scope admits. A probe and one statement find those
 (`pg_memory.unpublished_any`, `pg_memory.unpublished`): the owed deliveries of those names
 and, on self-managed replicas, their delivery markers, each judged in SQL by the label of
 its journal row (`label_scope.pg_namespaces`, the twin of `admits`), a revision whose
-journal row is not found kept. In those names a direct write's marker names no revision and marks no table a
-rollback reads, so it is not read; a name the caller reads whole is confirmed at its
-barrier, every marker included, so on self-managed replicas a captured chunk's marker
-there can still hold the call or make it answer 503. The statement reads at most 1,000 owed
-deliveries and 1,000 markers of each name; while a name holds more it is read again, and
-past the wait the call answers 503 `PROJECTION_BEHIND`. The call waits once: one deadline,
-`LOOM_PG_PROJECTION_WAIT_MS` from before its waits, bounds the barrier of the names it
-reads whole and the wait for those revisions, and the deadline moves on by the time the
-probe and the statement take, so they are not taken from the wait. On self-managed
-replicas the call confirms only the markers of the revisions it keeps, those their
-publication leaves included (`pg_admission.wait_kept`), in a confirm of its own that no
-search's shares. Both conditions pass over every revision of those names, so they run as
-private work. Below that bound its 503 `PROJECTION_BEHIND` and its wait therefore follow
-no write to a row the caller does not read, though each such write still owed costs that
-statement a probe of its journal row, and the plan of what it reads misses none of the caller's committed
-writes. A revision the caller does not read that ClickHouse lacks is published before the
-pass reads it (below), so the counts of a key of which the caller reads one row follow
-what ClickHouse held when the plan read it, as they would had that write come after the
-call. Such a revision is not in the plan either, but the apply reads each head from the
-authority: at a key the call reinstates or removes in a name whose rows the caller may not
-read whole, that head is not the one the plan read, so the call leaves the key and counts
-it under `skipped_already_gone`, as it does a head written between the plan and the apply
-(`namespace_rollback.apply_rollback`). The checks before any write and the suite hold
-leave such a key out too (`namespace_rollback.refuse_before_writes`,
+journal row is not found kept. In those names a direct write's marker names no revision and
+marks no table a rollback reads, so it is not read; a name the caller reads whole is
+confirmed at its barrier, every marker included, so on self-managed replicas a captured
+chunk's marker there can still hold the call or make it answer 503. The statement reads at
+most 1,000 owed deliveries and 1,000 markers of each name; while a name holds more it is
+read again, and past the wait the call answers 503 `PROJECTION_BEHIND`. The call waits
+once: one deadline, `LOOM_PG_PROJECTION_WAIT_MS` from before its waits, bounds the barrier
+of the names it reads whole and the wait for those revisions, and the deadline moves on by
+the time the probe and the statement take, so they are not taken from the wait. On
+self-managed replicas the call confirms only the markers of the revisions it keeps, those
+their publication leaves included (`pg_admission.wait_kept`), in a confirm of its own that
+no search's shares. Both conditions pass over every revision of those names, so they run as
+private work. Below that bound its 503 `PROJECTION_BEHIND` and its wait therefore follow no
+write to a row the caller does not read, though each such write still owed costs that
+statement a probe of its journal row, and the plan of what it reads misses none of the
+caller's committed writes. A revision the caller does not read that ClickHouse lacks is
+published before the pass reads it (below), so the counts of a key of which the caller
+reads one row follow what ClickHouse held when the plan read it, as they would had that
+write come after the call. Such a revision is not in the plan either, but the apply reads
+each head from the authority: at a key the call reinstates or removes in a name whose rows
+the caller may not read whole, that head is not the one the plan read, so the call leaves
+the key and counts it under `skipped_already_gone`, as it does a head written between the
+plan and the apply (`namespace_rollback.apply_rollback`). The checks before any write and
+the suite hold leave such a key out too (`namespace_rollback.refuse_before_writes`,
 `namespace_rollback.held_by_suite`), so neither a refusal, `held_total` nor what they name
 follows that head. The commit compares a row of the shadow with the namespace's head of its
 key too, and takes a row whose text that head serves. The call's suite hold makes that

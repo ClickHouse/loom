@@ -2029,13 +2029,13 @@ ClickHouse retrieves and ranks; Postgres says what is current
   wait and answers no 503 ([waiting for publication](labels.md#waiting-for-publication)).
   A delivery the barrier waits for can park during the wait, when a claim finds it out of
   attempts, and the wait then ends without it: the namespaces waited for are probed again
-  once it ends, a statement only a wait sends. A statement Postgres does not answer fails the search with 503
-  `POSTGRES_UNAVAILABLE`, with no plain read in its place. A marker read in a statement of
-  its own could miss a delivery cleared, and marked, between the two, and a search over
-  several namespaces that read only the addressed one's markers would miss a write to
-  another (`tests/unit/test_search_barrier.py`). Writes committed after the capture do not
-  move the barrier: it promises coverage through it, not a snapshot across the two stores. A
-  `memory.delete_version` check waits the same way for its own key's rows alone
+  once it ends, a statement only a wait sends. A statement Postgres does not answer fails
+  the search with 503 `POSTGRES_UNAVAILABLE`, with no plain read in its place. A marker read
+  in a statement of its own could miss a delivery cleared, and marked, between the two, and
+  a search over several namespaces that read only the addressed one's markers would miss a
+  write to another (`tests/unit/test_search_barrier.py`). Writes committed after the capture
+  do not move the barrier: it promises coverage through it, not a snapshot across the two
+  stores. A `memory.delete_version` check waits the same way for its own key's rows alone
   ([lifecycle](memory-architecture.md#lifecycle)): one pass over the namespace's owed
   deliveries through the same index, each matched to its revision by primary key, lists the
   key's owed revisions; the wait then reads and claims only those, by primary key.
