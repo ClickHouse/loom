@@ -41,8 +41,9 @@ if TYPE_CHECKING:
     from server.knowledge.app.threads_boot import Copied
 
 
-# The leases this module takes (the fault gate's census reads it): none. A schema change holds
-# the provider configuration lock, which `server.insights.store.provider_lock` takes.
+# The leases this module takes (the fault gate's census reads it): none.
+# ClickHouse's migration files run under the provider configuration lock, which
+# `server.insights.store.provider_lock` takes.
 LEASE_KINDS: tuple[str, ...] = ()
 
 

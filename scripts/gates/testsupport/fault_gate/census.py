@@ -10,8 +10,7 @@ longer exists, a row with no case and no reason, a profile the gate does not run
 its profile's timeline does not run, and a mechanism the tree has and the census lacks (an
 UNLOGGED table or a `loom.*_deliveries` table in schemas/pg_migrations, a value of the
 erasure ScopeType). A mechanism that is added later adds its row and its case in its own
-change. Org move has no row: it has no design yet (docs/architecture/cells.md, "An org stays
-in its cell").
+change. An org's move between cells (`loom cell move`) has no row: the gate runs one cell.
 
 Content shards add three triggers: every table the content-shard schema's migrations create
 and no later one drops, every worker of server/workers/registry.py whose module is a content
@@ -527,16 +526,20 @@ MECHANISMS: tuple[Mechanism, ...] = (
             " and a failed read stamps none of the receipts it was read for"
         ),
     ),
-    # A content module by the connection helper it shares with `loom content` alone.
+    # A content module only through the `server.cli` package, whose entry point imports
+    # `loom content`.
     Mechanism(
         name="instance transfers",
-        protects="one process runs an admin's export, import or absorb at a time",
+        protects="one process runs a given transfer at a time (under Postgres by its job's claim)",
         code=(),
         tests=(),
         cases={},
         leases=("instance-transfer",),
         workers=("instance_transfers",),
-        reason="it copies the cell's own rows and reads and writes no content shard",
+        reason=(
+            "it reads and writes the deployment's own tables, a bundle and an absorb's source,"
+            " and no content shard while no creation hook places a namespace on one"
+        ),
     ),
     # The release leg's part on content shards, whose cases (cases.PLAN) land with the
     # content profile.
