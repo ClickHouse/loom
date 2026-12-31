@@ -8156,7 +8156,9 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   were read, to its members, by its name and state to a namespace admin. The audit row
   of an add or an update names each team item of a source with members access only by
   its type, as it does the team items an update removes from a source it leaves with
-  projects alone.
+  projects alone. An update narrowed to an audience answers no team item of a source
+  with members access, and its audit row names none
+  ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)).
 
 - **Archived and trashed issues.** A trashed issue is removed at the next sync, and comes
   back if it is restored. An archived issue stays by default; `"archived": "retire"`
@@ -10958,10 +10960,14 @@ decision, whichever writer stores it: a sync, a push or an upload.
 A repeated release or purge stores no new decision and finishes what an interrupted one
 left: the rewrite, and for a purge the deletion of older versions. A release of a purged
 value, or a purge of a released one, is refused (422, `reason` `held_item_purged` or
-`held_item_released`). An unknown id, and on
-a mirrored source a value of a document the admin may not read, answer 404 alike; a
-mirrored source's list leaves out such values with no count, and `held_now` is null for
-it. A value that cannot be opened, because the secret it was sealed under is not set,
+`held_item_released`). An unknown id, a value of a document whose
+[labels](../architecture/labels.md#reading-labelled-rows) hide it from the admin, a
+deleted one included, and on a mirrored source a value of a document the admin may not
+read, answer 404 alike, before the confirm and the legal holds are checked. The list leaves
+out such values with no count. `held_now` is null for a mirrored source, and on a namespace
+source it still counts every held value, those of documents the admin's labels hide
+included. Where labels can hide a document of the namespace, the call's `Server-Timing`
+carries no `ch` or `pg` part. A value that cannot be opened, because the secret it was sealed under is not set,
 answers 503 `BACKEND_UNAVAILABLE` with `reason: "sealing_unavailable"`, `retryable:
 false` and no retry hint; nothing is written. Until every replica screens, the op answers
 503 `OVERLOADED` (`reason: "rollout_incomplete"`). A release or a purge waits longer, until
@@ -12585,7 +12591,13 @@ op is idempotent, so sending it again is safe. A write whose claim cannot be rea
 answers 503 `BACKEND_UNAVAILABLE` and stores nothing.
 
 A text write whose store fails retires the chunks it inserted and takes back the held
-rows it put in when its document row is known not to have landed. That is so when no
+rows it put in when its document row is known not to have landed. These writes, which put
+rows in before their document row too, clean up the same way (`writes.cleanup_unlanded`):
+a `knowledge.update_metadata` edit retires the chunks it re-flagged for `hidden_visible`
+and forgets the tables of an ingested document it carried to its new version, a
+declassification that keeps a label retires the chunks it relabelled, a source card's
+retag retires the chunks it copied with the new tags, and `knowledge.move` takes back
+its copy where it goes ([moving documents](#moving-documents)). That is so when no
 commit may have and no attempt of its insert may have written (`ch.write_attempts`): one
 its own checks stopped before the send, one ClickHouse refused before the statement ran
 or was too busy to admit, one the insert's guard refused, or one with no connection
@@ -12615,19 +12627,26 @@ are sent under the claim, and their guard refuses one that starts later. That la
 start is the claim's end plus the 15 s start allowance, less 5 s for the error of the
 server clock's reading. With the source claim's 24 s block and 9 s statement bound, the
 verdict is due 1 s after the block's end, so a write whose send got no answer is settled
-only when its store fails at least 14 s before the block ends. A row whose verdict cannot
-come by then keeps both, logged as soon as that is known. The cleanup and the settle run
-to their end, the claim held, however often the request is cancelled, and a cancelled
-or timed-out request answers only once they end.
+only when its store fails at least 14 s before the block ends. A move's verdict is due
+one bound earlier still, 8 s before the block's end, for its read of the erasure ledger
+(below) before the take-back: a copy whose send got no answer is settled only when its
+insert fails in the block's first second. A row whose verdict cannot come by then keeps
+what its write put in, logged as soon as that is known. The cleanup and the settle run
+to their end, the claim held, however often the request is cancelled, and a cancelled or
+timed-out request answers only once they end.
 
-A row that is in, or may be, keeps both: one the read finds on any server, a commit whose
-answer was lost under the Postgres authority, a row still to publish, or a row in whose
-older chunks were not retired. A row that may not have landed keeps them too when the
-settle cannot read, or cannot have its verdict within the claim: search can then serve
-its chunks until the source is written again. So can a row whose insert was answered
-with code 319 and whose part the read found, when ClickHouse later removes that part
-because Keeper never recorded it: the chunks are kept for a document that is gone.
-Sending the write again stores a new version and retires the older chunks.
+A row that is in, or may be, keeps what its write put in: one the read finds on any
+server, a commit whose answer was lost under the Postgres authority, a row still to
+publish, or a row in whose older chunks were not retired. An edit whose row the read
+finds serves its re-flagged, relabelled or retagged chunks and its tables, and a move's
+copy found where it goes stays there whole, with the source live too, as after a move cut
+off at its delete, unless the erasure ledger, read again, says an erasure may reach the
+document: that copy is taken back. A row that may not have landed keeps what its write
+put in too when the settle cannot read, or cannot have its verdict within the claim:
+search can then serve its chunks until the source is written again. So can a row whose
+insert was answered with code 319 and whose part the read found, when ClickHouse later
+removes that part because Keeper never recorded it: the chunks are kept for a document
+that is gone. Sending the write again stores a new version and retires the older chunks.
 
 Every answer says what the call did:
 
@@ -12985,10 +13004,11 @@ counts as no document when it carries a removal entry you do not hold.
 
 `knowledge.list` with `deleted_only: true` lists the namespace's deleted documents a
 restore can still bring back, newest deletion first, with `uri_prefix` and `cursor`; a
-document removed for privacy is not listed. It combines with no filter, order or
-delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason `filter_combination`). Each row
-carries `deleted_at`; `deleted_by`, the person whose delete, move, exclusion or source
-removal deleted it, answered to the namespace's writers ('' for other callers and for a
+document removed for privacy is not listed, one stored in the namespace's derived shadow
+included, whose privacy record is filed under the shadow's name. It combines with no
+filter, order or delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason
+`filter_combination`). Each row carries `deleted_at`; `deleted_by`, the person whose
+delete, move, exclusion or source removal deleted it, answered to the namespace's writers ('' for other callers and for a
 sync's own delete); `deleted_source`; `moved_to`, for a moved document the namespace it
 went to when the caller reads it; `decisions_retired`, the decisions the cascade
 retired for it; of those and the ones it has not retired yet, `decisions_restorable`,

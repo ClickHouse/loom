@@ -4846,9 +4846,10 @@ Private work inside a request (`diagnostics.private_work`), which counts in none
 request's work, sends no request id or call tag: its `log_comment` is empty, or the first word of the
 tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure, source-name
 and grouped `idp_group` reads of `cost.summary`, a derived shadow's document heads read by
-address, the read that fills one of the process caches below, the access reads below
-that take in other principals' rows, and the lookup of the namespaces that hold an id an
-op is addressed by, with each holder's reach check:
+address, the replaces edges and their declaring namespaces read inside a request
+(`link_targets.replacing`), the read that fills one of the process caches below, the access
+reads below that take in other principals' rows, and the lookup of the namespaces that hold
+an id an op is addressed by, with each holder's reach check:
 `reads.live_heads` with no namespace, `id_namespace._holders_verdicts`, and
 `past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`; for a
 links read's pages and the reads that find its starting items, `knowledge.links.read`,
@@ -4899,8 +4900,14 @@ person stores (`mail_guard.facts_for`), three other reads that check a verified 
 (`namespaces.login_emails`, `admin_users._contacts` and the whole-org statement of
 `aliases.held_by_loom_principal`), `person.remove`'s read of the links of the account it
 releases (`sso_links.forget_account`), the reads before a link write (`sso_links._write`),
-the router index's reads of who still holds an address once an account or grant write took
-it off (`identity_index.named`, `identity_index.granted`) and, under ClickHouse-only, the
+the mail limits' counts (`Attempts.counts_apart` in `server.auth.attempts`), all of a join
+request's or a source removal's search for the admins to mail (`invites.tell_admins`,
+`admin_mail.tell_source_admins`), under ClickHouse-only every read of a bot's row or a
+subject's revocations by key (`revocation.stored`, `revocation._next_version`,
+`revocation.revoked_outright`, `revocation._read_revocations`, `machines._stored`,
+`machines._save`) and the read of the bots that name a namespace (`machines.naming`), the
+router index's reads of who still holds an address once an account or grant write took it
+off (`identity_index.named`, `identity_index.granted`) and, under ClickHouse-only, the
 read of the namespaces a caller's grants name ([sharing](sharing.md#read-cost)).
 
 A readiness check is the exception: its answer is cached for every probe and op, so its
@@ -4913,6 +4920,15 @@ tag and so keeps the operation, the request id and the call tag first:
 from code, and `facts.traverse <id> <call tag> memory.facts_closure` for a closure's walk: its hops and the identity reads for the
 names they reach. A step that `after_write.schedule` runs beside its caller (not detached)
 carries its name after the caller's tag the same way, a request's or a background pass's.
+So do a connected account's disconnect (`knowledge.connected_accounts.disconnect`), its
+stop (`knowledge.connected_accounts.stop`) and a subject revocation's stop of the subject's
+connected accounts (`knowledge.connected_accounts.stop_subjects`), and the statements the
+request sends after them carry its own tag. A subject revocation's reads past its org are
+the request's private work (`ch.uncounted_in_request`): the subject's sign-in sessions,
+whose rows the sort key of `loom.oauth_state` (`record_type`, `id`) does not narrow by
+subject or org, and, for a revocation that holds in every org, the tokens the subject made
+in every org and the stop of every org's connected accounts ([connected
+accounts](document-sources.md#connected-accounts)).
 
 ```sql
 -- ClickHouse work per operation over the last hour

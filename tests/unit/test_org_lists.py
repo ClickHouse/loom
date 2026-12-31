@@ -41,7 +41,7 @@ import numpy as np
 import pytest
 
 from server.cli import restore as cli_restore
-from server.core import ch, ch_params, content_directory, pg
+from server.core import ch, ch_params, content_directory, leases, org_registry, pg
 from server.core.content_directory import Entry, ShardRange
 from server.erasure.app import content_masking
 from server.erasure.store import content_passes
@@ -1709,3 +1709,30 @@ def test_the_cells_rows_are_the_levels_the_state_reads() -> None:
     assert {GENERATION, COMPLETE, RELISTED, SUMMED, COVERED, COUNT} <= set(store._STATE_LEVELS)
     assert FINE not in store._STATE_LEVELS and SUBTRACTED not in store._STATE_LEVELS
     assert CENTRE not in store._STATE_LEVELS
+
+
+@pytest.mark.parametrize("fenced", [False, True])
+async def test_a_check_stops_once_a_move_fences_its_org(
+    monkeypatch: pytest.MonkeyPatch, fenced: bool
+) -> None:
+    # Both cells of a move between them reach the org's shards: only the one that serves the
+    # org checks its lists.
+    class _Lease:
+        held = True
+
+        async def release(self) -> None:
+            return None
+
+    async def take(*_a: Any, **_k: Any) -> _Lease:
+        return _Lease()
+
+    seen: list[bool] = []
+
+    async def check(org: str, org_id: int, *, held: Any) -> None:
+        seen.append(held())
+
+    monkeypatch.setattr(leases, "take", take)
+    monkeypatch.setattr(org_registry, "fenced", lambda org: fenced and org == "o")
+    monkeypatch.setattr(app, "check", check)
+    await app.run("o", ORG)
+    assert seen == [not fenced]

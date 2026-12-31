@@ -96,7 +96,7 @@ def _segment(doc: bytes, chunk: int) -> dict[str, Any]:
 def _log(bucket: int, epoch: int, batch: int, at: datetime, **rows: Any) -> Log:
     kind = batch_logs.CLOSING if rows.pop("closing", False) else batch_logs.BATCH
     hv = cb.head_version(epoch, batch)
-    return Log(7, 9, bucket, hv, kind, True, cb.payload(rows), at)
+    return Log(7, 9, "acme", bucket, hv, kind, True, cb.payload(rows), at)
 
 
 async def _stream(batches: Iterable[Batch]) -> AsyncIterator[Batch]:
@@ -1274,6 +1274,30 @@ async def test_the_runs_mark_the_shards_backups_skip_and_when_each_was_restored(
     # Shard 2 is `replaced` in the registry, which leaves it out of every pass.
     assert found.skipped == {1, 7, 4}
     assert found.ended == {8: AT, 3: AT + SECOND}
+
+
+@pytest.mark.parametrize("own_first", [True, False])
+async def test_a_shard_both_cells_restored_is_replaced_by_this_cells_own_run(
+    monkeypatch: pytest.MonkeyPatch, own_first: bool
+) -> None:
+    """Pooled shard 2, which cells 1 and 2 hold, was restored at each: cell 2's run into a
+    shard it drew, and cell 1's run into its own one, which came to cell 2 with an org's
+    move. Cell 2's backups of 2 wait on the shard its own run restored them into, in
+    whichever order the runs are read; each target keeps its run's end."""
+    own, theirs = (2 << content_directory.ID_BITS) | 8, (1 << content_directory.ID_BITS) | 9
+    runs = [
+        {"org": "", "shard": 2, "target": own, "step": "done", "ended_at": AT},
+        {"org": "", "shard": 2, "target": theirs, "step": "done", "ended_at": AT + SECOND},
+    ]
+
+    async def fetch(_sql: str, *_args: Any) -> list[dict[str, Any]]:
+        return runs if own_first else runs[::-1]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(settings, "cell_number", 2)
+    found = await store.restores()
+    assert found.replaced == {2: own}
+    assert found.ended == {own: AT, theirs: AT + SECOND}
 
 
 # -- a restore's status and the postings' presence read -------------------------------------

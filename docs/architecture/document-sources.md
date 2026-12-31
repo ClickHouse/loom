@@ -3318,6 +3318,18 @@ the redirect URI registered with the store is built from it, never from a reques
   source's namespace is stopped (written inactive under the source lease,
   `status: owner_inactive`) and goes as a removed source does, so a missed hook fails
   closed.
+- A subject's revocation stops the connections it ends in the org it holds in, and reads
+  no other org's: `person.remove`, an org admin's `/v1/admin/revoke_subject` and a
+  revocation an identity provider's security event sends stop that org's, and an end
+  user's key those of the org it names. The same subject name in another org is another
+  person, whose connections stay. A revocation that holds in every org (an operator's with
+  no org, a service account's, the deployment's SCIM token's) reads every org's
+  connections and stops each one that the revocations in its own org end; in a request that
+  work is the request's private work, which counts in none of its figures ([query
+  attribution](clickhouse.md#query-attribution)). In one org the stop's statements carry
+  `knowledge.connected_accounts.stop_subjects` after the request's tag (private work sends
+  the op alone), and every statement the request sends after the stop carries the
+  request's own tag.
 
 A connected source reads the person's own files, the files and folders shared with them,
 their recordings folder, and the pages and projects they can read. It reads no
@@ -3915,10 +3927,11 @@ list that names it do, and no caller is an administrator of a mirrored source (e
 administrator: an update answers a chat source's channels and items as a list does, as to
 a reader who is no administrator, a confirmation names in `confirmed` and
 `proposed_channels` the channels that view shows, its audit row names no other channel,
-and a refusal of the update names a channel only by the id the call sent
-([reading for an audience](sharing.md#reading-for-an-audience)). An agent that calls these
-ops through `loom_op` gets the answer the same caller gets over HTTP: the handlers apply
-the view, and the transport adds and removes nothing.
+and a refusal of the update names a channel only by the id the call sent; an update of a
+tracker source in the mirror answers no team item in `items`, `added` or `removed`, and
+its audit row names none ([reading for an audience](sharing.md#reading-for-an-audience)).
+An agent that calls these ops through `loom_op` gets the answer the same caller gets over
+HTTP: the handlers apply the view, and the transport adds and removes nothing.
 
 ### The mirror
 

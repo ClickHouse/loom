@@ -23,7 +23,7 @@ from server.clients._http_errors import (
     refused_key,
 )
 from server.clients._retry import last_failure
-from server.core import ch_params, governance_journal, naming, pg
+from server.core import ch_params, governance_journal, label_scope, naming, pg
 from server.core.background import bounded_gather
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
@@ -2096,7 +2096,13 @@ async def handle_conversation_delete(
     Under the session's cluster lease, a saga of the session still running is answered as it
     stands, and a requester with `SESSION_SAGAS_PER_REQUESTER` unfinished session deletes is
     refused with a retryable 503 until one ends. Until every replica knows the session scope,
-    `erase_session` answers a retryable 503 (rolling upgrades)."""
+    `erase_session` answers a retryable 503 (rolling upgrades).
+
+    The erasure deletes the turns of every label set in the derived shadow, and the evidence
+    turns and chunks a capture stored there, whatever the caller is served, so the answer
+    counts what each step deleted only in an org that holds no labelled row
+    (`label_scope.may_hold_labelled_rows`, decided before the erasure): elsewhere a count
+    would tell the caller how many rows the session held that they cannot read."""
     from fastapi import HTTPException
 
     from server.knowledge.store import conversations as conversation_repo
@@ -2119,6 +2125,7 @@ async def handle_conversation_delete(
     own = await _authorize_session_delete(org, namespace, session_id, me, requester)
     if own is not None:
         return _unfinished_delete(session_id, own)
+    counted = not await label_scope.may_hold_labelled_rows(org)
     async with conversation_repo.saved_message_write_lock(org, namespace, session_id):
         # One read inside the lease, so two deletes of a session on two replicas open one saga.
         open_sagas = await ledger_reads.open_session_sagas(
@@ -2138,6 +2145,8 @@ async def handle_conversation_delete(
                 org, namespace, session_id, requester=requester
             )
     rows = {step.step: step.rows_affected for step in out.steps if step.step in _SESSION_STEPS}
+    if not counted:
+        rows = {}
     return ConversationDeleteOutput(
         thread_id=session_id,
         erasure_id=out.erasure_id,

@@ -798,22 +798,23 @@ class KeyTakenError(LoomServerError):
 class ScopeTooLargeError(ValidationError):
     """422 — the scope is too large: a search, a coding-agent report, a source's retention
     preview or a cost summary by group would read past its bound. A memory.search or
-    memory.search_trace of a namespace past `search_scope_ceiling_rows` vector rows: narrow
-    it with read_scope (own_user with user_id, own_session with session_id), user_id,
-    session_id or session_ids, or an agent under scope private. A `code.agent_use` or
-    `code.agent_sessions` read past its budget: fewer days (since_days), one branch or one
-    client. A `knowledge.source.set_retention` whose preview would read more than 200,000
-    of the source's documents or chat threads in scope past the cut-off: set a longer
-    retention first and shorten it in steps. A `cost.summary` grouped by `idp_group` under
-    the Postgres authority, for an org whose groups hold more than
-    `cost_group_members_ceiling_rows` member rows (`field` `group_by`, with `ceiling`):
-    group by other dimensions. A content read by a bot that can write whose answer holds
-    more items than Loom reads to record which namespaces its run read (`reason`
-    `answer_too_large`), which was not sent: ask for fewer items. A search's `facets` or
-    `facet_counts` (`field` `facets`) over namespaces whose live sources are more than one
-    read takes: narrow the namespaces. A `knowledge.query` facets dataset (`field`
-    `datasets`) over a namespace whose live sources are more than one read takes, which
-    its `sources` and `kinds` do not narrow."""
+    memory.search_trace of a namespace past `search_scope_ceiling_rows` vector rows (`field`
+    `read_scope`, with `ceiling`, and with `vector_rows` only for a caller whose labels were
+    read and hide no row of the namespace): narrow it with read_scope (own_user with
+    user_id, own_session with session_id), user_id, session_id or session_ids, or an agent
+    under scope private. A `code.agent_use` or `code.agent_sessions` read past its budget:
+    fewer days (since_days), one branch or one client. A `knowledge.source.set_retention`
+    whose preview would read more than 200,000 of the source's documents or chat threads in
+    scope past the cut-off: set a longer retention first and shorten it in steps. A
+    `cost.summary` grouped by `idp_group` under the Postgres authority, for an org whose
+    groups hold more than `cost_group_members_ceiling_rows` member rows (`field` `group_by`,
+    with `ceiling`): group by other dimensions. A content read by a bot that can write whose
+    answer holds more items than Loom reads to record which namespaces its run read
+    (`reason` `answer_too_large`), which was not sent: ask for fewer items. A search's
+    `facets` or `facet_counts` (`field` `facets`) over namespaces whose live sources are
+    more than one read takes: narrow the namespaces. A `knowledge.query` facets dataset
+    (`field` `datasets`) over a namespace whose live sources are more than one read takes,
+    which its `sources` and `kinds` do not narrow."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -1576,6 +1577,10 @@ class PreconditionFailedError(LoomServerError):
     "preview_stale"`, a fresh `would_run`, no hash): show the new counts and preview again.
     `decision.review` answers it to a confirm whose `if_match_sha256` is not the
     decision's content: read the decision again and confirm what it says.
+    `org.set_embedding_endpoint` answers it with `reason: "embedding_route_changed"` for a
+    route no longer at the `expected_generation` sent, or one that moved while the save
+    verified the endpoint; nothing is saved: read the route again and save with its
+    `generation`.
     `knowledge.source.set_retention` answers it with `reason` `preview_stale` (a fresh
     `would_delete`, no hash), `change_pending` (with `pending_change`), `change_applied`
     or `change_unreadable` (with `change_ids`: cancel each with `cancel_pending`): show
