@@ -1542,8 +1542,22 @@ before its tags read, in an org that may hold a labelled row
 (`request_work.withhold_store_parts_in`), whichever reader calls it, and a hidden document
 at a withheld address answers with the figures of an address that holds nothing. A release
 or a purge of `knowledge.source.held` reads the held row its item id names before that
-check, whatever the caller may read of the row's document, and holds by the same rule
-before that read.
+check, whatever the caller may read of the row's document, and holds before that read by
+its scope of the namespace the row lives in (`documents.judged_scope`), as below.
+
+A source's held values (`knowledge.source.held`) are rows of `loom.knowledge_held_items`
+in the namespace the source's documents live in, which carry no label columns, so each
+item is judged by its document under the caller's scope of that namespace. The list
+leaves out an item whose document's head the condition hides (`documents.admitted_heads`).
+A release or a purge answers an item whose document's newest row, a deleted one included,
+the condition hides (`documents.label_hidden`) as an unknown id: the same 404, before its
+confirm, a legal hold's read or a decision, and with no audit row. Both take that scope,
+and hold the store figures back by it and the org (`documents.judged_scope`), before their
+first read of the held rows, which takes a hidden document's rows and then judges them. So
+neither `Server-Timing` nor the ledger row carries a statement count, rows or bytes read
+that tell such a row from none. Two channels still grow with the reads a hidden row adds:
+the request's time (`app` and `handler` in `Server-Timing`, `latency_ms` on the ledger
+row) and the ledger row's `out_ch_share_wait_ms` and `out_ch_share_peak`.
 
 A document read or search at a past time decides by the same rule at its start, before its
 first statement, under the request's scope of the namespace (`past_time.get_past`,
@@ -6065,7 +6079,14 @@ tombstoned one included.
   read of a mirror or `degraded` entry and takes no count off the `include_per_item`
   entry, while a check that could not be verified still marks the answer as the
   server's, as a label check or a search prior's read that fails does, taking the
-  replacers it was to judge as hidden. `knowledge.outline`, `knowledge.citations.check`
+  replacers it was to judge as hidden. A write counts a live replaces edge naming a
+  document it writes or affects only when its writer's scope over the declaring document's
+  own namespace admits that document, and the follow leg, the links leg and a worker's
+  parse, which write for no one, count every live edge (`link_targets.replacing`,
+  [living documents](living-documents.md#replaces)). Mark
+  state is shared by every reader of a document: a mark closed because a live document
+  replaces it (`how: replaced`, with `by`) is served to each reader of the target, one who
+  cannot read the replacer included. `knowledge.outline`, `knowledge.citations.check`
   and a proposal's document source read the address as `knowledge.get` serves it: the
   outline through `source_claims.served_document`, the other two through
   `source_claims.served_document_heads`, which reads every address at once and judges each
