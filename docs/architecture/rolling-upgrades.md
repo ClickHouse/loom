@@ -32085,6 +32085,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_review_op.py` and `tests/unit/test_review_backfill.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1220. **A `memory.ask` stores a precedent only where the scopes of its key read every
+      ranked row of the ask, the rows its window leaves out as the rows of the window**
+      (no migration, no setting, no wire field; no stored row changes shape; a precedent's
+      key changes; `precedents.outside_scopes`, `ask_shape_sha256`). N stores no precedent
+      (`loom.memory_ask_precedents`; `memory_ask_precedents`, off by default, or an ask's
+      `precedents` field) when a ranked row its window leaves out, which the synthesis
+      prompt stands for with one line (rule 1099), is a row of a namespace its key does
+      not read or a labelled row the label scopes of its key leave out, as for a row of
+      its window (rule 821). A precedent N stores lists those rows as rule 1099 says. N-1
+      applies the rule to the rows of the window alone. N adds a mark to the shape a
+      precedent is keyed by, always set, which N-1 does not hash, so the two builds hash
+      different keys for one ask: N matches no precedent N-1 stored, and N-1 none N
+      stored. Each build stores and serves its own while both serve, and the two share
+      none: an ask whose answer one build stored is synthesized once more where it reaches
+      the other. The upgrade rewrites and deletes no stored row. A row N-1 stored is
+      matched by no ask of N and expires by the table's TTL, at a merge once 30 days have
+      passed since it was first written; no delete statement reads a precedent's key, so
+      each build deletes the rows the other stored by the keys and namespaces they list,
+      as before. The cost, where precedents are on: each distinct ask whose answer N-1
+      stored is synthesized once more on N, which stores its own answer where the scopes
+      of its key read every ranked row. No operator step is needed. After a rollback N-1
+      matches none of the precedents N stored, which expire the same way, and applies the
+      rule to the rows of the window alone again; a rollback needs no step.
+      `tests/unit/test_ask_cache_window_keys.py` and
+      `tests/unit/test_memory_ask_precedents.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 1220. **A read addressed by a report's id counts the report's read only for a maintainer,
       and asks the caller's role before it** (no migration, no setting, no stored form, no
       wire field; `reports.report_for_reader`, `reports._own_report`, `reports._linked`,

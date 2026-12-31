@@ -1127,11 +1127,12 @@ the org's removals bound (`summary_unread`) is not. A stored `memory.ask` answer
 precedent) keys on what the ask's search may read of each namespace it reads, that
 namespace's scope read alone as the search legs read it: the namespaces it reads beside the
 addressed one while every reader of each reads the same rows (`LabelScope.plain`), else
-each scope whole. An answer whose window holds a row of a namespace the key does not read,
-or a labelled row those scopes leave out, is not stored. Its evidence names a labelled row
-by the shadow it is stored in, read again under its target's scope, so it never shares an
-identity with the target's row of the same key. That read names `loom.memory`, as the legs
-read the row: under per-item `own`, and for a set read on its own rows alone
+each scope whole. An answer is not stored when a row of its window, or a ranked row its
+window leaves out, which the synthesis prompt stands for with one line, is of a namespace
+the key does not read or is a labelled row those scopes leave out. Its evidence names a
+labelled row by the shadow it is stored in, read again under its target's scope, so it never
+shares an identity with the target's row of the same key. That read names `loom.memory`,
+as the legs read the row: under per-item `own`, and for a set read on its own rows alone
 (`LabelScope.own_only`), it reads the caller's own rows, and it reads no version an open
 publication request lets in, which no search serves. A search document carries its memory
 row's label set and removals, which the search legs test on the document. Each leg also

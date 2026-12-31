@@ -971,8 +971,11 @@ of the memories it quotes or names, as a cached response of the ask lists it, wi
 namespace the row is stored in (`window_namespaces`) and `named` where a row of the window
 holds its content hash (`window_sha256`). The read that serves a precedent compares the
 rows that hold a hash and no other, so those rows change neither which ask a precedent
-answers nor when it is served. A `user_id` erasure and `memory.redact` delete the precedent
-by one of their keys, and a `namespace` erasure by a namespace one of them is stored in.
+answers nor when it is served. They decide whether it is stored as a row of the window
+does: no answer is stored as a precedent when one of them is outside the scopes its key was
+hashed from ([labels](labels.md#reading-labelled-rows)). A `user_id` erasure and
+`memory.redact` delete the precedent by one of their keys, and a `namespace` erasure by a
+namespace one of them is stored in.
 
 A response cached outside a settled window lists no key (`window_keys` is empty): a call of
 `memory.ask` that prints no memory row and is sent before its window is settled (the
