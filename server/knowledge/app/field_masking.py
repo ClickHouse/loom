@@ -39,7 +39,7 @@ from typing import Any, Final
 from pydantic import BaseModel
 
 from server.auth import field_access
-from server.auth.fail_closed import noting_failures
+from server.auth.fail_closed import keeping_unverified, noting_failures
 from server.core import grant_cache
 from server.core.ch import decision_reads, query_tag
 from server.core.error_summary import error_summary
@@ -264,7 +264,10 @@ async def masking_for(org: str, storage: Iterable[str]) -> Masking:
     which of those namespaces had their classes read while a role they rest on could not
     be (`Masking.unverified`): a failed read `field_access.held` noted and answered past,
     with the classes the grant maps list. A mirror's owner or a grant that cannot be read
-    raises `FieldClassesUnavailable`, as the declarations do."""
+    raises `FieldClassesUnavailable`, as the declarations do. A caller that masks what it
+    serves of namespaces the caller names or is served keeps the gate's mark of a role
+    check that could not verify through the private work a request with a mirror runs its
+    page reads in (`fail_closed.keeping_unverified`); `_page` leaves it dropped there."""
     classes = await org_classes(org)
     if not classes.by_namespace:
         return NO_MASKING  # the common case: one cached lookup
@@ -716,7 +719,9 @@ async def _page(
         _refs(m, refs, places)
     counts: Counter[str] = Counter()
     # A place a nested model records is where an item is stored: it names that item,
-    # and no copy an answer shows at the same address.
+    # and no copy an answer shows at the same address. Not kept through private work: an
+    # edge is masked under items a link read found past rows the caller may not read (the
+    # items asserting it), so a mark here would turn on whether such a row exists.
     items = await _items(org, {stored.get(k, k) for k in refs} | places, counts)
     return _Walk(items, counts, stored) if items else None
 
@@ -1198,7 +1203,8 @@ async def refuse_hidden(
     or for a namespace an export shows its caller that declares no class (the personal
     collection of an exported user), so it tells nothing of a namespace the caller does
     not read."""
-    masking = await masking_for(org, namespaces)
+    with keeping_unverified():
+        masking = await masking_for(org, namespaces)
     hidden = sorted(
         (ns in masking.unverified, ns, cls)
         for ns, names in masking.hidden.items()
@@ -1256,7 +1262,8 @@ async def refuse_classed_items(org: str, items: Iterable[Item], op: str) -> None
     over `items`, when one of them holds a value of a field class the caller does not
     read: a value computed across items cannot be masked by the values of any one of
     them. A class hidden with every role read decides first."""
-    found = await _items(org, items, Counter())
+    with keeping_unverified():
+        found = await _items(org, items, Counter())
     classes = sorted({(m.unverified, c) for m in found.values() for c in m.value_classes})
     if classes:
         unverified, cls = classes[0]
@@ -1320,7 +1327,8 @@ async def masked_texts(
     try:
         if not (await org_classes(org)).by_namespace:
             return [MaskedText(t) for _, t in texts]
-        walk = _Walk(await _items(org, (key for key, _ in texts), counts), counts)
+        with keeping_unverified():
+            walk = _Walk(await _items(org, (key for key, _ in texts), counts), counts)
     except FieldClassesUnavailable as e:
         if not written:
             raise
@@ -1358,7 +1366,8 @@ async def mask_live_results(found: Sequence[tuple[str, LegResult]]) -> list[LegR
     scopes = sorted(
         {(org, r.namespace) for org, r in found if r.table is not None and r.table.rows}
     )
-    maskings = await asyncio.gather(*(masking_for(org, [ns]) for org, ns in scopes))
+    with keeping_unverified():
+        maskings = await asyncio.gather(*(masking_for(org, [ns]) for org, ns in scopes))
     hidden = {(org, ns): m.names(ns) for (org, ns), m in zip(scopes, maskings, strict=True)}
     counts: Counter[str] = Counter()
     out = []

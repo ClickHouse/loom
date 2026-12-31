@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from server.auth import authz
 from server.auth.context import current_auth
-from server.auth.fail_closed import gather_noted
+from server.auth.fail_closed import gather_noted, keeping_unverified
 from server.auth.gateway import personal_namespace
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError, ValidationError
 from server.operations.base import Role
@@ -77,29 +77,33 @@ async def _gated(
     `strict` checks them one at a time and raises for the first one the caller may not
     read; otherwise at most `_CHECKS_AT_ONCE` checks run at once, a failed read any of
     them notes is noted for the request (`gather_noted`), and a name refused,
-    unverifiable or unresolvable is left out and counted."""
+    unverifiable or unresolvable is left out and counted. Every name is one the read
+    names or covers, so a check that could not verify marks the answer the server's
+    through the private work a request with a mirror runs its page reads in
+    (`fail_closed.keeping_unverified`)."""
     auth = auth if auth is not None else current_auth()
     out: list[str] = []
     seen: set[str] = set()
-    for name in names:
-        resolved = resolve_alias(auth, org, name, otherwise=None if strict else "")
-        if not strict and not resolved:
-            seen.add(name)  # the alias no namespace answers to, counted once
-            continue
-        if resolved in seen:
-            continue
-        seen.add(resolved)
-        if strict and resolved != namespace:
-            try:
-                await authz.check_authorized(auth, Role.VIEWER, org=org, namespace=resolved)
-            except PermissionError as e:  # refused, or unverifiable (`e.unverified`)
-                raise AuthInsufficientError(str(e)) from e
-        out.append(resolved)
-    if not strict:
-        others = [ns for ns in out if ns != namespace]
-        reads = await gather_noted(_CHECKS_AT_ONCE, (_reads(auth, org, ns) for ns in others))
-        refused = {ns for ns, read in zip(others, reads, strict=True) if not read}
-        out = [ns for ns in out if ns not in refused]
+    with keeping_unverified():
+        for name in names:
+            resolved = resolve_alias(auth, org, name, otherwise=None if strict else "")
+            if not strict and not resolved:
+                seen.add(name)  # the alias no namespace answers to, counted once
+                continue
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            if strict and resolved != namespace:
+                try:
+                    await authz.check_authorized(auth, Role.VIEWER, org=org, namespace=resolved)
+                except PermissionError as e:  # refused, or unverifiable (`e.unverified`)
+                    raise AuthInsufficientError(str(e)) from e
+            out.append(resolved)
+        if not strict:
+            others = [ns for ns in out if ns != namespace]
+            reads = await gather_noted(_CHECKS_AT_ONCE, (_reads(auth, org, ns) for ns in others))
+            refused = {ns for ns, read in zip(others, reads, strict=True) if not read}
+            out = [ns for ns in out if ns not in refused]
     return out, len(seen) - len(out)
 
 

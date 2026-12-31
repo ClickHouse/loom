@@ -8,6 +8,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import nullcontext
 
 from server.auth.context import current_auth
+from server.auth.fail_closed import keeping_unverified
 from server.core import ifc, request_work
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
@@ -48,12 +49,16 @@ _RELATIONS = ("contradicts", "corroborates", "extends", "extended_by")
 
 async def _markdown(org: str, hits: Sequence[_SearchHit]) -> dict[Document, list[Addresses]]:
     """Only current parses of the text the search served. An address in masked
-    text must not influence which other documents are returned.
+    text must not influence which other documents are returned. A role check over a
+    served hit's namespace that could not verify leaves its links out, and its mark
+    reaches the request through the private work the expansion runs in
+    (`fail_closed.keeping_unverified`).
     """
     revisions = {stored_at(h): h.revision for h in hits}
     if not revisions:
         return {}
-    masking = await field_masking.masking_for(org, {ns for ns, _ in revisions})
+    with keeping_unverified():
+        masking = await field_masking.masking_for(org, {ns for ns, _ in revisions})
     keys = [k for k in revisions if not masking.names(k[0])]
     rows = await hit_documents.page_rows(org, keys) if keys else []
     heads = {
