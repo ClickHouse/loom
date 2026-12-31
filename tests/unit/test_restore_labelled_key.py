@@ -8,6 +8,7 @@ on one its label hides. Skips without the `clickhouse` binary."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -811,4 +812,257 @@ async def test_a_retried_undo_that_landed_supersedes_the_other_name(
     assert await _stored(ch, "loom.memory", TARGET) == target_before
     (superseded,) = await _stored(ch, "loom.memory", SHADOW)
     assert _changed(live, superseded) == _SUPERSEDED
+    assert superseded["source_trace"] == "superseded:label"
+
+
+# ---- two worlds: a version under the other name the caller is not served ---------------
+
+
+def _noted(monkeypatch: pytest.MonkeyPatch, ch: KeptCH, running: Any) -> None:
+    """Every statement of the restore's database and of the process's client noted on the
+    running world, with whether the request counted it; so is a read of the namespace's
+    protection rule, which judges every call and which only a version a person stands
+    behind takes."""
+    from server.core import ch as core_ch
+    from server.memory.store import protection_gate
+
+    def noting(client: Any, name: str) -> None:
+        method = getattr(client, name)
+
+        async def noted(first: Any, *a: Any, **kw: Any) -> Any:
+            what = first if name == "insert" else " ".join(str(first).split())[:50]
+            running.note(f"{name} {what}")
+            return await method(first, *a, **kw)
+
+        monkeypatch.setattr(client, name, noted)
+
+    for name in ("insert", "query_all", "execute"):
+        noting(ch, name)
+    for name in ("insert", "query_all", "query_one", "execute"):
+        noting(core_ch.get_client(), name)
+
+    async def rule(org: str, namespace: str, **_: Any) -> Any:
+        running.note("protection rule")
+        return frozenset({(org, TARGET)})
+
+    monkeypatch.setattr(protection_gate, "of", rule)
+
+
+def _deleted_plain(memory_id: str, key: str, **over: Any) -> dict[str, Any]:
+    """The plain version of `key` in the target, deleted, or as `over` leaves it."""
+    return _row(memory_id, key, TARGET, version=100, **{"tombstoned_at": _DELETED, **over})
+
+
+def _restore_of(key: str, **over: Any) -> Any:
+    """`memory.restore` of `key`, answering what does not name the key's own row."""
+
+    async def call() -> Any:
+        out = await restore.handle_memory_restore(
+            MemoryRestoreInput(org=ORG, namespace=TARGET, memory_key=key, **WHO, **over)
+        )
+        return out.model_dump(exclude={"memory_id", "version"})
+
+    return call
+
+
+def _in_requests(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> Any:
+    """The running world restores note their statements on, in an org that may hold a
+    labelled row (which holds every such request's store figures back), with the settle of
+    a restored row's facts left out: it reads the graph, which this database lacks."""
+    from tests.unit.test_hidden_removals_private import _org_labelled, _Running
+
+    caplog.set_level(logging.WARNING)
+    monkeypatch.setattr("server.memory.app.handlers.get_client", lambda: ch)
+    _org_labelled(monkeypatch, True)
+
+    async def settled(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr("server.memory.app.triple_projections.settle_single_valued", settled)
+    running = _Running()
+    _noted(monkeypatch, ch, running)
+    return running
+
+
+_HIDDEN_KEY, _ALONE_KEY, _WARM_KEY = KEY, "alone", "warm"
+_IDS = {
+    _HIDDEN_KEY: MEMORY_ID,
+    _ALONE_KEY: "55555555-5555-5555-5555-555555555555",
+    _WARM_KEY: "66666666-6666-6666-6666-666666666666",
+}
+_RETIRED = {"status": "superseded", "superseded_by": ORIGINAL_ID, "tombstoned_at": None}
+
+
+async def _two_worlds(
+    ch: KeptCH,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    other: dict[str, Any],
+    *,
+    how: str,
+) -> tuple[Any, Any]:
+    """The restore of a key whose plain version in the target was deleted (`how` is
+    `undelete`) or retired (`undo`, the Undo of that retirement), beside `other`, a live
+    version of the key under the shadow, and the same restore of a key with no version
+    there, each in an HTTP request of its own after a first restore that fills the
+    process's caches; their worlds."""
+    from tests.unit.test_hidden_removals_private import _call
+
+    over = _RETIRED if how == "undo" else {}
+    sent = {"if_superseded_by": ORIGINAL_ID} if how == "undo" else {}
+    await ch.insert("loom.memory", [_deleted_plain(_IDS[k], k, **over) for k in _IDS])
+    await ch.insert("loom.memory", [other])
+    running = _in_requests(ch, monkeypatch, caplog)
+    await _call(running, _restore_of(_WARM_KEY, **sent), caplog)
+    over_hidden = await _call(running, _restore_of(_HIDDEN_KEY, **sent), caplog)
+    alone = await _call(running, _restore_of(_ALONE_KEY, **sent), caplog)
+    assert over_hidden.answer == alone.answer and over_hidden.answer["restored"] is True
+    return over_hidden, alone
+
+
+@pytest.mark.parametrize("how", ["undelete", "undo"])
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_a_restore_over_a_hidden_version_under_the_other_name_counts_as_one_over_none(
+    restoring: tuple[KeptCH, list[tuple[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    how: str,
+) -> None:
+    """Fails when a restore that supersedes a version of its key under the other name, one
+    the caller is not served, sends that version's tombstone or what retires with it as
+    statements the request counts (its `Server-Timing`, ledger row and trace would show
+    work the same restore of a key with no such version does not do), leaves it for after
+    its answer, or answers, notes or logs under its request id otherwise than that
+    restore. The version is tombstoned before the answer, as a keyed write supersedes it."""
+    from tests.unit.test_hidden_removals_private import _same_request
+
+    ch, _ = restoring
+    over_hidden, alone = await _two_worlds(ch, monkeypatch, caplog, _labelled(200), how=how)
+    _same_request(over_hidden, alone)
+    assert ("insert loom.memory", False) in over_hidden.sent
+    (superseded,) = await _stored(ch, "loom.memory", SHADOW)
+    assert superseded["tombstoned_at"] is not None
+    assert superseded["source_trace"] == "superseded:label"
+
+
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_a_hidden_version_a_person_stands_behind_is_judged_apart_and_stays(
+    restoring: tuple[KeptCH, list[tuple[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A person pinned the key's version under the shadow, which the caller is not served,
+    and the namespace's protection rule judges the agent's restore. Fails when the read of
+    that rule, which a key with no such version never sends, counts for the request, or
+    when the version is tombstoned: only a person may change it, so it stays, as one the
+    caller is served would."""
+    from tests.unit.test_hidden_removals_private import _same_request
+
+    ch, _ = restoring
+    pinned = _labelled(200, pinned=True, pinned_by="human:dana")
+    over_hidden, alone = await _two_worlds(ch, monkeypatch, caplog, pinned, how="undelete")
+    _same_request(over_hidden, alone)
+    assert ("protection rule", False) in over_hidden.sent
+    assert ("protection rule", True) not in over_hidden.sent
+    (left,) = await _stored(ch, "loom.memory", SHADOW)
+    assert left["tombstoned_at"] is None and int(left["version"]) == 200
+
+
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_a_failed_tombstone_of_a_hidden_version_is_logged_from_no_request(
+    restoring: tuple[KeptCH, list[tuple[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when a restore whose tombstone of a hidden version under the other name fails
+    answers, counts, notes or logs under its request id otherwise than the restore of a
+    key with no such version, or when the failure is not logged for the operator: the
+    warning carries no request id, and the version stays for the key's next write."""
+    from server.memory.app import handlers
+    from tests.unit.test_hidden_removals_private import _same_request
+
+    async def refused(rows: Any, **_: Any) -> list[Any]:
+        raise RuntimeError("the store refused the tombstone")
+
+    monkeypatch.setattr(handlers, "tombstone_unannounced", refused)
+    ch, _ = restoring
+    over_hidden, alone = await _two_worlds(ch, monkeypatch, caplog, _labelled(200), how="undelete")
+    _same_request(over_hidden, alone)
+    # The process's own lines (a graph mark this database cannot record) go apart in both.
+    restores = [
+        [m for m in w.apart if m.startswith("memory.restore")] for w in (over_hidden, alone)
+    ]
+    assert restores == [
+        ["memory.restore: 1 row(s) the request is not served stay: RuntimeError"],
+        [],
+    ]
+    (left,) = await _stored(ch, "loom.memory", SHADOW)
+    assert left["tombstoned_at"] is None
+
+
+# The caller's actor, whose own shadow version of a label set that carries items the
+# per-item mode `own` serves it.
+_ME = "agent:a"
+
+
+def _own_items(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The request's scope of the target reads the shadow's `READ_SET`, which carries items,
+    and the caller is `_ME`: under the per-item mode `own`, a version of that set is served
+    only when `_ME` wrote it."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        if targets == (TARGET,):
+            return LabelScope(
+                targets=targets,
+                shadows={SHADOW: (READ_SET,)},
+                per_item={SHADOW: frozenset({READ_SET})},
+                own_actor=_ME,
+            )
+        return LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+@pytest.mark.parametrize("mode", ["admitted", "own"])
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_a_served_version_under_the_other_name_is_superseded_on_the_request(
+    restoring: tuple[KeptCH, list[tuple[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    mode: str,
+) -> None:
+    """The Undo of the target version's retirement landed at 200 and its answer was lost;
+    the shadow holds version 180, which the caller reads: one of a plain label set, or
+    under the per-item mode `own` the caller's own version of a set that carries items,
+    which the key's read serves it as its writer. Fails when the retry tombstones that
+    version as private work, as when the split judges it on no table, where `own` reads as
+    `none`: the caller is served it, so its removal is the request's and counts."""
+    from server.core.per_item_scope import Rows
+    from tests.unit.test_hidden_removals_private import _call
+
+    async def its_undo(*_: Any, **__: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(restore, "_an_undos_restore", its_undo)
+    ch, _ = restoring
+    await ch.insert("loom.memory", [_row(MEMORY_ID, KEY, TARGET, version=200)])
+    await ch.insert("loom.memory", [_labelled(180, READ_SET, actor=_ME)])
+    running = _in_requests(ch, monkeypatch, caplog)
+    if mode == "own":
+        _own_items(monkeypatch)
+    undo = _restore_of(KEY, if_superseded_by=ORIGINAL_ID)
+
+    async def call() -> Any:
+        with label_scope.per_item_ceiling(Rows(mode)):
+            return await undo()
+
+    world = await _call(running, call, caplog)
+
+    assert (world.answer["restored"], world.answer["from_status"]) == (True, "superseded")
+    assert ("insert loom.memory", True) in world.sent
+    assert ("insert loom.memory", False) not in world.sent
+    (superseded,) = await _stored(ch, "loom.memory", SHADOW)
+    assert superseded["tombstoned_at"] is not None
     assert superseded["source_trace"] == "superseded:label"

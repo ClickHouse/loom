@@ -174,7 +174,8 @@ async def placements(
     `pooled` one the `dropping` namespaces of the orgs being deleted among those it drops. A
     move's source copy is taken on the shard alone: its directory row places it elsewhere. An
     org a move between cells fences is left to the cell that serves it after the flip: both
-    cells reach the shard, and only one masks it."""
+    cells reach the shard, and only one masks it. While the cell gate is shut, when this
+    process's listing may be older than such a fence, every org is left."""
     worked = ("active", DROPPING, "draining")
     placed = [p for p in await content_placement.every(c) if p.state in worked]
     by_org: dict[str, list[Placed]] = defaultdict(list)
@@ -187,7 +188,7 @@ async def placements(
     dropped: list[Placed] = []
     moved: list[Placed] = []
     for org, rows in sorted(by_org.items()):
-        if org_registry.fenced(org):
+        if org_registry.gate_shut() or org_registry.fenced(org):
             continue
         entries = {e.ns_id: e for e in await content_directory.org_entries(org)}
         here = {ns_id for ns_id, e in entries.items() if shard_id in _shards_of(e)}

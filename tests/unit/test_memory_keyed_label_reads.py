@@ -239,6 +239,22 @@ async def test_the_statuses_pick_one_entry_an_id_after_the_label_test(
     )
 
 
+async def test_a_status_or_version_read_by_id_judges_each_key_that_holds_the_id() -> None:
+    """Fails when a status or version read by id groups an id's versions by the name
+    alone: the newest version under any key of the name then answers, so an id a restore
+    left live under another key reads deleted once the key it was first written under is
+    deleted."""
+    ch = RecordingCH(strict=False)
+    await memory_reads.statuses_by_ids(ORG, NS, [MID], scope=WHOLE_NAMESPACE, ch=ch)
+    await memory_reads.versions_by_ids(ORG, NS, [MID], scope=WHOLE_NAMESPACE, ch=ch)
+    assert len(ch.calls) == 2
+    for statement in ch.calls:
+        grouped = " ".join(statement.sql.split()).split(" GROUP BY ", 1)[1]
+        assert grouped.startswith(
+            "namespace, agent, user_id, session_id, memory_key, memory_id HAVING "
+        )
+
+
 async def test_heads_read_by_id_leave_out_what_the_scope_hides(
     hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
