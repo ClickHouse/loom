@@ -1377,7 +1377,7 @@ def _no_content(monkeypatch: pytest.MonkeyPatch) -> None:
         return True
 
     async def _shards(record: Deletion, left_s: Callable[[], float]) -> bool:
-        assert left_s() > 0  # the pass's time left, which bounds its cache drops
+        assert left_s() > 0  # its share of the pass, which bounds its cache drops
         return True
 
     monkeypatch.setattr(org_delete_content, "key_step", _keys)

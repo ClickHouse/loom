@@ -538,7 +538,7 @@ async def test_a_dedicated_shard_keeps_its_ids_before_its_database_and_backups_g
 async def test_a_cache_drop_waits_for_the_replicas_at_most_the_pass_left(
     world: _World, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when a cache drop `ON CLUSTER` is not handed the pass's time left, so a replica
+    """Fails when a cache drop `ON CLUSTER` is not handed the org's time left, so a replica
     that is down holds the pass for the server's whole DDL task timeout, or when a step
     with no time left drops a cache or a database."""
     record = _record("content_shards", content={"org_id": 7})
@@ -549,7 +549,7 @@ async def test_a_cache_drop_waits_for_the_replicas_at_most_the_pass_left(
     with caplog.at_level("INFO", logger=odc.log.name):
         assert await odc.shard_step(record, lambda: 0.0) is False
     assert not [c for c in world.calls if c[0] in ("drop_cache", "drop_database")]
-    assert "warehouse acme-wh's caches wait for the next pass" in caplog.text
+    assert "caches wait for the next pass: the org's time in this pass ran out" in caplog.text
 
 
 async def test_a_shard_whose_ids_are_kept_already_is_not_written_again(world: _World) -> None:
@@ -841,8 +841,9 @@ async def test_a_cache_drop_on_a_cluster_waits_for_its_replicas_at_most_the_time
 ) -> None:
     """Fails when the drop `ON CLUSTER` waits for a replica that is down for the server's
     `distributed_ddl_task_timeout`, or a profile's output mode hides one that did not
-    finish, rather than fail within the time the pass has left, or when the mode sends
-    status rows before the timeout, which the client then retries as a dropped connection
+    finish, rather than fail within the time the pass has left, when the mode sends status
+    rows before the timeout, which the client then retries as a dropped connection, or when
+    `max_execution_time` fires first, whose error does not say a replica did not finish
     (tests/integration/test_org_delete_content_pg.py runs it with a replica down)."""
     monkeypatch.setattr(settings, "ch_cluster", cluster)
     c = _Service()
@@ -853,7 +854,7 @@ async def test_a_cache_drop_on_a_cluster_waits_for_its_replicas_at_most_the_time
         bounds = {
             "distributed_ddl_output_mode": "none",
             "distributed_ddl_task_timeout": bound,
-            "max_execution_time": bound,
+            "max_execution_time": bound + 1,
         }
         assert sent == (bounds if cluster else None)
 

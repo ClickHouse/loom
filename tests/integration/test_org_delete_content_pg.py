@@ -224,7 +224,8 @@ async def test_a_cache_drop_with_a_replica_down_fails_once_within_the_time_given
     """Fails when a drop `ON CLUSTER` that a replica never finishes is sent again: with a
     result set, the timeout comes in the middle of a body the server already started, the
     client takes it for a dropped connection and sends the drop again, which takes twice
-    the time given and queues a second drop for the replica."""
+    the time given and queues a second drop for the replica. Fails too when the error is a
+    bare execution timeout rather than the DDL timeout that names the replicas left."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     c = ch.ContentShardClient(settings.ch_host, settings.ch_port, "default")
     await c.connect_once()
@@ -253,6 +254,7 @@ async def test_a_cache_drop_with_a_replica_down_fails_once_within_the_time_given
     finally:
         await c.disconnect()
     assert error_code(dropped.value) == TIMEOUT_EXCEEDED_CODE, dropped.value
+    assert "not finished on" in str(dropped.value)  # the DDL timeout, naming the replicas
     assert sent["n"] == 1
     assert took < 2 * wait_s  # one wait for the replica, not two
 

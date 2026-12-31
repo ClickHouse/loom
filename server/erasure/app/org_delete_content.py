@@ -269,7 +269,8 @@ async def _drop_caches(warehouse: Warehouse, left_s: Callable[[], float]) -> int
         wait_s = left_s()
         if wait_s <= 0:
             log.info(
-                "org_delete: warehouse %s's caches wait for the next pass: the pass's time ran out",
+                "org_delete: warehouse %s's caches wait for the next pass: "
+                "the org's time in this pass ran out",
                 warehouse.name,
             )
             return None
