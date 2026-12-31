@@ -587,9 +587,10 @@ async def commit_set_rows(
             memory_key=w.input.memory_key,
             embedding=w.embedding,
             reach=w.max_distance,
-            peer_ids={str(p.get("memory_id")) for p in w.peer_rows},
+            peers=w.peer_rows,
             user_id=w.input.user_id,
             write_scope=_write_scope(w.input),
+            label=await pg_admission.peer_scope(w.input.org, w.input.namespace, _label_set_id(w)),
         )
     try:
         return await pg_publish.commit(

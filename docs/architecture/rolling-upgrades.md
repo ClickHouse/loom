@@ -34940,6 +34940,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_write_verdict_readable_peers.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1326. **A Postgres commit judges its gap under the label scope its verdict's peers are
+      read under** (no migration, setting, stored form or wire field;
+      `pg_admission.peer_scope`, `pg_admission.set_gap_check`,
+      `pg_admission.batch_gap_check`, `pg_admission.gap_is_clear`). Under the Postgres
+      memory authority, a semantic `memory.set` or `memory.bulk_set` whose namespace took,
+      after its verdict and before its commit, a revision near it that its peers are not
+      read beside (a shadow row of another label set, or a row that carries a removal entry
+      whose rule lapsed) is committed by N as if that revision were missing. N-1 sends the
+      `memory.set` back to its verdict, a labelled one to read its peers anew, and has the
+      batch measure the revision on ClickHouse's copy and start over, so it sends more
+      statements and can answer 503 `ADMISSION_CONTENDED` or `PROJECTION_BEHIND` where N
+      commits. N-1 also sends a labelled `memory.set` back for a person's kept version of
+      one of its peers, stored under the other name with the peer's `memory_id`, which N
+      judges as no change to that peer. Each build judges the gap of its own commits, and
+      a verdict either build reaches again is reached on the same peers, so both store the
+      same rows. A rollback needs no step. `tests/unit/test_gap_check_label_scope.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

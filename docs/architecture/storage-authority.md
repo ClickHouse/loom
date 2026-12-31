@@ -1873,7 +1873,8 @@ generation, and has nothing left to be a peer; a verdict that links the written 
 memory an erasure removed (its canonical, a conflict) is refused at commit and reached
 again on peers read anew, whatever the gap. Each key the gap wrote is judged by its newest
 revision there, the row the commit lands over, so a revision within reach that the gap then
-deleted, relabelled `high` or redacted is no peer:
+deleted, relabelled `high` or redacted is no peer. A labelled `memory.set`'s gap holds the
+target's revisions and its derived shadow's, and a key is judged under each name apart:
 
 - a row that cannot be a peer is ruled out: another memory type, the writer's own key
   (rechecked under its head lock), the key a `memory.move` renames, a row not live or
@@ -1882,14 +1883,28 @@ deleted, relabelled `high` or redacted is no peer:
   holds no value, though the peer read can return either until the retirement of the
   key's older vector is published), a row whose scope key is not the write's (for
   `memory.bulk_set`, the entry's), a row outside the writer's scope (`_writer_scope`)
-  and not pinned, and a vector farther than the check reaches;
+  and not pinned, a row the label scope the verdict's peers are read under leaves out
+  (`pg_admission.peer_scope`: a shadow row of another label set, or a row that carries a
+  removal entry whose rule lapsed, whether the writer holds it or not, which some readers
+  of the written row are not served, [labels](./labels.md#storing-a-labelled-write)), and
+  a vector farther than the check reaches;
 - vectors are measured on this process's copy of the vectors it committed, and only a
   row clearly out of reach (by a margin over ClickHouse's lower stored precision) is
   ruled out that way;
 - a gap that changed one of the verdict's peers never clears, whatever that key's newest
-  revision: for `memory.bulk_set`, any row one of its entries' checks read.
+  revision, one the label scope leaves out included, which takes the peer from the
+  write's readers as a delete does: for `memory.set`, a revision of a peer's key under
+  the name it was read under (a person's kept version of it under the other name keeps
+  its `memory_id` and changes nothing of it); for `memory.bulk_set`, which stores no
+  labelled row and judges its namespace alone, any row with the id of a row one of its
+  entries' checks read.
 
-A cleared gap commits at the new generation. A gap that does not clear on the local vectors
+A cleared gap commits at the new generation. A revision the label scope leaves out moves
+the namespace's generation as every commit does, so a commit whose gap holds only such
+revisions reads that gap, one statement in its transaction whose time grows with the
+gap's rows, where a commit with nothing committed since its capture reads none. Nothing
+else depends on them: the write is not sent back, and none of them is measured or waited
+for. A gap that does not clear on the local vectors
 sends the write back to its verdict outside the transaction: `memory.set` measures the gap
 rows that could be its peers on their stored vectors, adds the ones within reach to its peer
 rows (`pg_admission.absorb`) and reaches its verdict again on them, without reading its

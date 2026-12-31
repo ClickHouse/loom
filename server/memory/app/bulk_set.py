@@ -1129,11 +1129,13 @@ async def _commit_batch(
         generations = pg_memory.policy_part(state.generations, first["org"])
         admission = Admission(generations=generations, recheck=recheck)
     else:
+        # The batch stores no labelled row: its verdicts read their peers as an unlabelled write.
+        label = await pg_admission.peer_scope(first["org"], first["namespace"], 0)
         admission = Admission(
             generations=dict(state.generations),
             recheck=recheck,
             gap_check=pg_admission.batch_gap_check(
-                entries, peer_ids=state.peer_ids, user_id=writer
+                entries, peer_ids=state.peer_ids, user_id=writer, label=label
             ),
         )
     if state.strict_append:
