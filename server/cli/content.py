@@ -3,9 +3,11 @@ whole into a new shard, or one org's namespaces of a shard in place, from the sh
 backups and the batch logs written since (`server.knowledge.app.content_restore`,
 docs/architecture/content-shards.md#restore); `move` moves one namespace to another shard
 while it serves (`server.knowledge.app.content_move`,
-docs/architecture/content-shards.md#moving-a-namespace); `shard add` registers a shard, pooled or
-dedicated to one org, and its warehouse when new (`server.knowledge.app.content_shard_add`);
-`status` prints each shard's load and the orgs past a tenth of a shard's chunks
+docs/architecture/content-shards.md#moving-a-namespace); `shard add` registers a shard,
+pooled or dedicated to one org, and its warehouse when new
+(`server.knowledge.app.content_shard_add`); `status` prints each shard's load, the orgs past
+a tenth of a shard's chunks, the sets where no shard placement draws from is under its
+target, the shards placement leaves out as stale and the shards that did not answer
 (`server.knowledge.app.content_capacity`, docs/architecture/content-directory.md). Postgres
 mode with content shards only: a ClickHouse-only or Loom Lite deployment has none, and each
 command refuses there before it connects."""
@@ -186,8 +188,9 @@ def _add_content_parser(sub: Any) -> None:
         "its target, bytes written and search CPU of its newest metered hour), each org "
         "whose chunks pass a tenth of a shard's while it holds chunks on pooled shards, "
         "which takes dedicated shards, the pooled shards or an org's dedicated ones when "
-        "no shard of the set that placement draws from is under its target, and the shards "
-        "that placement leaves out for totals more than an hour behind.",
+        "no shard of the set that placement draws from is under its target, the shards "
+        "that placement leaves out for totals more than an hour behind, and the shards "
+        "that did not answer, whose chunks are not counted.",
     )
     status.set_defaults(func=_cmd_status)
 

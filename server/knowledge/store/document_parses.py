@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, NamedTuple, NotRequired, TypedDict, cast
+from typing import Any, Final, NamedTuple, NotRequired, TypedDict, cast
 
 from server.core import label_scope
 from server.core.key_range import after_key_params, after_key_sql
@@ -21,6 +21,9 @@ from server.knowledge.domain.anchor_rows import version_after
 from server.knowledge.domain.sections import SectionCol
 
 TABLE = "loom.document_parses"
+# The `doc_version` of a tombstone no parse carries on from (`left_behind`): the version of
+# no document, as a document's version is a clock.
+LEFT_BEHIND: Final = 0
 # not a setting: a record per document; one write or outline reads a handful
 _RECORDS_MAX = 1_000
 # The elements of an `md_links` tuple, in column order.
@@ -499,6 +502,46 @@ def tombstone(row: ParseRow, at: datetime, *, actor: str) -> ParseRow:
     write parses again."""
     version = version_after(row["version"], at)
     return cast(ParseRow, {**row, "actor": actor, "tombstoned_at": at, "version": version})
+
+
+def left_behind(row: ParseRow, at: datetime, *, actor: str) -> ParseRow:
+    """A tombstone version of `row`, written by `actor`, that no later parse at its
+    address carries on from (`carried_on`): the record of a deleted document a writer
+    who is not served it writes over. Its `doc_version` is `LEFT_BEHIND`; a write whose
+    row is known not to have landed puts the version back (`carried_again`). A
+    tombstone keeps its instant, by which a restore of that document within the revive
+    window finds what its delete tombstoned and sets the version again
+    (`anchoring.revive`). Past that window, or when the revive fails, the record stays
+    as it is: the restored document's next parse and its owner's next write over the
+    deleted document both read it as none and key every section anew."""
+    return cast(
+        ParseRow,
+        {
+            **row,
+            "actor": actor,
+            "tombstoned_at": row["tombstoned_at"] or at,
+            "doc_version": LEFT_BEHIND,
+            "version": version_after(row["version"], at),
+        },
+    )
+
+
+def carried_again(left: ParseRow, doc_version: int, *, at: datetime) -> ParseRow:
+    """`left`, a record `left_behind` wrote, as one a parse at its address carries on from
+    again: `doc_version`, the version of its document it held, back, a version above
+    `left`'s. It stays the tombstone `left` is, at its instant: the end of a deleted
+    document stores `left` only once the delete's effects it writes are in
+    (`document_effects.end_left_behind`), so the record agrees with them."""
+    return cast(
+        ParseRow,
+        {**left, "doc_version": doc_version, "version": version_after(left["version"], at)},
+    )
+
+
+def carried_on(rec: ParseRow) -> bool:
+    """Whether a parse at `rec`'s address reads `rec` as its previous record: every
+    record but a tombstone `left_behind` wrote."""
+    return rec["tombstoned_at"] is None or rec["doc_version"] != LEFT_BEHIND
 
 
 async def insert(rows: Sequence[ParseRow], *, ch: _CHClient | None = None) -> None:
