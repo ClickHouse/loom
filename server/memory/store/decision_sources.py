@@ -342,14 +342,16 @@ async def edges_of_source(
     return [_decode(org, r) for r in rows]
 
 
-def _state_widths(item: tuple[LineageEdge, int]) -> tuple[int, int, int]:
-    """What one edge adds to {keys}, {vers} and {jvs}."""
-    edge, jv = item
-    return (
+def _state_widths(item: tuple[LineageEdge, int, PurgedLabel | None]) -> tuple[int, ...]:
+    """What one edge adds to {keys}, {vers} and {jvs}, and in the deleted form to
+    {labels}."""
+    edge, jv, label = item
+    widths = (
         ch_params.rendered_width(edge_key(edge)),
         ch_params.rendered_width(edge.version),
         ch_params.rendered_width(jv),
     )
+    return widths if label is None else (*widths, ch_params.rendered_width(_bound(label)))
 
 
 def _outer_columns(replaced: Mapping[str, str]) -> str:
@@ -387,9 +389,21 @@ _NO_TEXT: Final = {
     "speaker_keys": "[]",
 }
 _NO_ADDRESS: Final = {**_NO_TEXT, "section": "''", "source_uri": "''", "doc_user_id": "''"}
-# `purged_label` while the label is not known (`lineage.UNKNOWN_LABEL`), the column's
-# default: it names no namespace, so no label condition admits it.
-_NO_LABEL: Final = "('', [])"
+# The label each edge in {keys} writes to `purged_label`, bound beside it in {labels}. The
+# column's default, `lineage.UNKNOWN_LABEL`, names no namespace, so no label condition
+# admits it.
+_LABEL: Final = "arrayElement({labels:Array(Tuple(String, Array(String)))}, i)"
+_LABELS_READ: Final = f"""SELECT {_KEY_COLUMNS}, memory_id,
+    purged_label.namespace AS label_namespace, purged_label.reach_removed AS label_removed
+    FROM loom.decision_sources FINAL
+    WHERE org = {{org:String}} AND {_KEY} IN {_KEYS}"""
+
+
+def _bound(label: PurgedLabel) -> tuple[str, list[str]]:
+    """A label as {labels} binds it."""
+    namespace, removed = label
+    return (namespace, list(removed))
+
 
 _READ_BACK: Final = f"""SELECT {_KEY_COLUMNS}, version, state, cause, kept_by, pass_id,
     judged_version, quotes
@@ -446,10 +460,9 @@ async def set_edge_state(
     under a privacy cause) also empties quotes and check flags. State `deleted` writes the
     key's address-less row and deletes each edge's read version and older; with cause
     `erasure` (a purge the residue check confirmed) every edge of the keys goes. The
-    address-less row keeps the label the edge records (`record_purged_labels`) with
-    `recorded_label`, a purge's, and records none otherwise. Answers the edges written,
-    read back: an edge rewritten since its read is not, and the caller leaves it to its
-    next read."""
+    address-less row records no label, or with `recorded_label`, a purge's, the one its
+    key's edges record (`_kept_labels`). Answers the edges written, read back: an edge
+    rewritten since its read is not, and the caller leaves it to its next read."""
     if not edges:
         return 0
     _read_copies(edges)
@@ -469,31 +482,66 @@ async def set_edge_state(
         "pass_id": pass_id,
         "jv_set": int(judged_version is not None),
     }
-    replaced = {**_STATE_COLUMNS, **(_NO_ADDRESS if state == "deleted" else {})}
-    if state == "deleted" and not recorded_label:
-        replaced["purged_label"] = _NO_LABEL
+    replaced = {**_STATE_COLUMNS}
+    labels: list[PurgedLabel | None] = [None] * len(edges)
+    if state == "deleted":
+        replaced |= _NO_ADDRESS | {"purged_label": _LABEL}
+        labels = [UNKNOWN_LABEL] * len(edges)
+        if recorded_label:
+            labels = list(await _kept_labels(client, org, edges))
     if scrub_text:
         replaced |= _NO_TEXT
     written = 0
-    pairs = list(zip(edges, jvs, strict=True))
-    for part in ch_params.chunks_multi(pairs, widths=_state_widths):
+    items = list(zip(edges, jvs, labels, strict=True))
+    for part in ch_params.chunks_multi(items, widths=_state_widths):
         bound = params | {
-            "keys": [edge_key(e) for e, _ in part],
-            "vers": [e.version for e, _ in part],
-            "jvs": [jv for _, jv in part],
+            "keys": [edge_key(e) for e, _, _ in part],
+            "vers": [e.version for e, _, _ in part],
+            "jvs": [jv for _, jv, _ in part],
         }
         with own_write_reads():
-            await client.execute(_rewrite_sql(replaced), bound)
             if state == "deleted":
+                bound["labels"] = [_bound(label or UNKNOWN_LABEL) for _, _, label in part]
+                await client.execute(_rewrite_sql(replaced), bound)
                 # a purge's own path (`decision.purge`) does not hold the lineage
                 with governance_journal.not_journalled("store.derived"):
                     await client.execute(
                         f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = 2", bound
                     )
-                written += await _deleted_back(client, bound, [e for e, _ in part])
+                written += await _deleted_back(client, bound, [e for e, _, _ in part])
             else:
-                written += await _plain_back(client, bound, part, scrub_text)
+                await client.execute(_rewrite_sql(replaced), bound)
+                pairs = [(e, jv) for e, jv, _ in part]
+                written += await _plain_back(client, bound, pairs, scrub_text)
     return written
+
+
+async def _kept_labels(ch: _CHClient, org: str, edges: Sequence[LineageEdge]) -> list[PurgedLabel]:
+    """The label each edge's address-less row keeps on a purge's `deleted` write, one for
+    every edge of a key and document namespace whatever their versions or order: the
+    label the key's edges record (`record_purged_labels`) where they record a known one of
+    one memory id alone and the key holds an edge of that id at that document namespace;
+    not known otherwise (an earlier incarnation's edge alone there, or two labels)."""
+    stored: dict[EdgeKey, tuple[str, PurgedLabel]] = {}
+    for part in ch_params.chunks([edge_key(e) for e in edges]):
+        with own_write_reads():
+            rows = await ch.query_all(_LABELS_READ, {"org": org, "keys": part})
+        for r in rows:
+            removed = tuple(str(e) for e in r["label_removed"])
+            stored[_key_of(r)] = (str(r["memory_id"]), (str(r["label_namespace"]), removed))
+    known: dict[MemoryKey, set[tuple[str, PurgedLabel]]] = defaultdict(set)
+    ids: dict[tuple[MemoryKey, str], set[str]] = defaultdict(set)
+    for e in edges:
+        memory_id, label = stored.get(edge_key(e), (e.memory_id, UNKNOWN_LABEL))
+        ids[(e.key, e.doc_namespace)].add(memory_id)
+        if label != UNKNOWN_LABEL:
+            known[e.key].add((memory_id, label))
+    out: list[PurgedLabel] = []
+    for e in edges:
+        found = known.get(e.key, set())
+        memory_id, label = next(iter(found)) if len(found) == 1 else ("", UNKNOWN_LABEL)
+        out.append(label if memory_id in ids[(e.key, e.doc_namespace)] else UNKNOWN_LABEL)
+    return out
 
 
 async def _plain_back(
@@ -570,7 +618,6 @@ async def _delete_keys(org: str, edges: Sequence[LineageEdge], ch: _CHClient) ->
     return written
 
 
-_LABEL: Final = "arrayElement({labels:Array(Tuple(String, Array(String)))}, i)"
 # The label each edge in {keys} records, from its stored head while that head is at its
 # version in {vers}, written only where it records another.
 _RECORD_LABELS: Final = (
@@ -585,7 +632,7 @@ def _label_widths(item: tuple[LineageEdge, PurgedLabel]) -> tuple[int, int, int]
     return (
         ch_params.rendered_width(edge_key(edge)),
         ch_params.rendered_width(edge.version),
-        ch_params.rendered_width((namespace, list(removed))),
+        ch_params.rendered_width(_bound((namespace, removed))),
     )
 
 
@@ -615,7 +662,7 @@ async def record_purged_labels(
             "org": org,
             "keys": [edge_key(e) for e, _ in part],
             "vers": [e.version for e, _ in part],
-            "labels": [(namespace, list(removed)) for _, (namespace, removed) in part],
+            "labels": [_bound(label) for _, label in part],
         }
         await client.execute(_RECORD_LABELS, bound)
 

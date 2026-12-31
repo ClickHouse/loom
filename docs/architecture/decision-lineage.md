@@ -1074,10 +1074,14 @@ namespace, in groups of at most 500 keys:
    incarnation's edge or where the head is the plain tombstone a move left, whose decision
    lives on under the other name. An edge is written at its version read plus one, and
    only where it records another label, so a later call that finds the rows gone keeps
-   what an earlier one recorded. Then the names only the group's rows hold leave the
-   entity alias map (below).
+   what an earlier one recorded. An erasure's purge records none: its confirm deletes
+   every edge of its keys. Then the names only the group's rows hold leave the entity
+   alias map (below).
 2. Inside the rule-256 fence a forget takes (the namespace's gate and every stripe), the
-   Postgres authority's heads, revisions, deliveries, unconfirmed markers, followers, usage
+   heads read again, and the label recorded again for each key whose head now names
+   another id or label than the one recorded (a move into the shadow that landed before
+   the fence leaves the plain tombstone, which records none), since the fence holds the
+   keys' writes back until the deletes; then the Postgres authority's heads, revisions, deliveries, unconfirmed markers, followers, usage
    counters and content keys of every id, in one transaction with the commit's lock order
    (heads, generations, deliveries) that marks the org owed a content key retirement last
    ([content keys](storage-authority.md#content-keys)), each id kept as evidence, and the
@@ -1138,9 +1142,12 @@ table still holds, the history by identity and key, one statement a table bindin
 form field holds, the rest left to a later call. The history names every id until its
 mutation finishes, so a row's is sent only once no entity table holds a row of its ids, and
 no table takes one while one of its own runs. An edge is written `deleted` only for a key
-whose rows all read clean, keeping the label it recorded (`set_edge_state`'s
-`recorded_label`; another writer's `deleted` edge records none); a key with rows left is
-answered unconfirmed and its caller calls again. No edge waits for the org's content key
+whose rows all read clean. Its address-less row at a document namespace keeps the label
+the key's edges record, whatever their versions (`set_edge_state`'s `recorded_label`): the
+label recorded on the edges of one memory id, where an edge of that id cites that document
+namespace, and none where only an earlier incarnation's edge cites it or the edges record
+two labels. Another writer's `deleted` row records none. A key with rows left is answered
+unconfirmed and its caller calls again. No edge waits for the org's content key
 retirement, after which no copy of the keys' content keys can be unwrapped. The purge
 records no content refusal: a purged decision is not refused.
 `decision_purge.mutations_behind` tells a caller to defer while a table holds two
@@ -3484,4 +3491,4 @@ none, and N accepts it with the decision's class alone, reading a pull request's
 statement as `external` (rule 1017). Per-item decisions, their keys and their reads are
 N's (rule 1059). A purged decision's recorded label is N's: an edge N-1 writes or rewrites
 records none, and N counts it for no reader where a memory of the org may carry a label
-(rule 1159).
+(rule 1158).

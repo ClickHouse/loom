@@ -437,6 +437,96 @@ async def test_a_purge_s_deleted_edge_counts_by_the_label_it_recorded(
     assert (await decision_lineage.cascade_counts(ORG, NS)).deleted == 4
 
 
+async def _deleted_labels(ch: _CountedCH) -> dict[str, tuple[str, list[str]]]:
+    """document namespace → (recorded name, recorded removals) of each address-less row."""
+    rows = await ch.query_all(
+        "SELECT doc_namespace, purged_label.namespace AS name,"
+        " purged_label.reach_removed AS removed FROM loom.decision_sources FINAL"
+        " WHERE state = 'deleted'"
+    )
+    return {r["doc_namespace"]: (r["name"], list(r["removed"])) for r in rows}
+
+
+async def test_a_purge_s_deleted_row_keeps_one_label_whatever_its_edges_versions(
+    tmp_path: Path,
+) -> None:
+    """Fails when the address-less row a purge writes for a key and document namespace takes
+    the label of whichever of its edges has the highest version: an edge of the decision's
+    id written after the record, or an earlier incarnation's edge beside it, records none,
+    and would leave the purged decision counted for no reader. The row keeps the label the
+    key's edges of that id record; a document namespace only an earlier incarnation's edge
+    cites records none."""
+    a = _Decision("decision:a", "00000000-0000-0000-0000-0000000000e1", "live", "calls")
+    earlier_id = "00000000-0000-0000-0000-0000000000e0"
+    ch = await _world(tmp_path, (a,))
+    key = _edge(a).key
+    await store.record_purged_labels(ORG, {key: (a.memory_id, (NS, (LAPSED,)))}, ch=ch)
+    # Written after the record, at higher versions, so they record no label: another edge
+    # of the decision, and earlier incarnations' edges here and at another namespace.
+    later = dataclasses.replace(_edge(a), source_uri="later.md")
+    beside = dataclasses.replace(_edge(a), source_uri="old.md", memory_id=earlier_id)
+    elsewhere = dataclasses.replace(beside, doc_namespace="old-docs")
+    rows = [store._row(later, 10), store._row(beside, 12), store._row(elsewhere, 12)]
+    await ch.insert(store.TABLE, rows)
+    edges = (await store.edges_of_decisions(ORG, [key], ch=ch))[key]
+    assert len(edges) == 4
+    written = await store.set_edge_state(
+        edges, state="deleted", cause="deleted", recorded_label=True, ch=ch
+    )
+    assert written == 4
+    assert await _deleted_labels(ch) == {NS: (NS, [LAPSED]), "old-docs": ("", [])}
+
+
+async def test_the_edge_rewrites_keep_a_recorded_label(tmp_path: Path) -> None:
+    """Fails when a rewrite of an edge between a purge's record and its confirm drops the
+    label recorded: a state change, a re-mine's rewrite, a fold, a pin, the erasure's
+    lineage scrub stamp and a decision move's copy each keep it (the copy names the
+    namespace it was recorded under, so it counts for no reader of the copy's)."""
+    from server.erasure.store import steps_lineage
+    from server.memory.store import decision_moves
+
+    a = _Decision("decision:a", "00000000-0000-0000-0000-0000000000f1", "live", "calls")
+    ch = await _world(tmp_path, (a,))
+    key = _edge(a).key
+    label = (NS, [LAPSED])
+    await store.record_purged_labels(ORG, {key: (a.memory_id, (NS, (LAPSED,)))}, ch=ch)
+
+    async def read() -> LineageEdge:
+        (edge,) = (await store.edges_of_decisions(ORG, [key], ch=ch))[key]
+        return edge
+
+    async def recorded() -> tuple[str, list[str]]:
+        (r,) = await ch.query_all(
+            "SELECT purged_label.namespace AS name, purged_label.reach_removed AS removed"
+            " FROM loom.decision_sources FINAL WHERE namespace = {ns:String}",
+            {"ns": NS},
+        )
+        return (r["name"], list(r["removed"]))
+
+    assert await store.set_edge_state([await read()], state="retired", cause="deleted", ch=ch)
+    assert await recorded() == label
+    edge = await read()
+    remined = dataclasses.replace(edge, section="Elsewhere")
+    assert not await store.rewrite_edges([(remined, edge.version)], ch=ch)
+    assert await recorded() == label
+    assert await store.pin_edges(ORG, [await read()], a.memory_id, ch=ch) == 1
+    assert await recorded() == label
+    assert await store.fold_edges(ORG, [await read()], ch=ch)
+    assert await recorded() == label
+    edge = await read()
+    await steps_lineage._stamp_slice(ch, ORG, [(store.edge_key(edge), edge.version)], "", None)
+    assert await recorded() == label and (await read()).cause == "erasure"
+    # The local client answers no rows written, so the copy's own check reads it as cut.
+    await decision_moves.copy_edges(
+        ORG, key[4], from_namespace=NS, to_namespace="moved", to_key=key[4], scope="", ch=ch
+    )
+    (copy,) = await ch.query_all(
+        "SELECT purged_label.namespace AS name, purged_label.reach_removed AS removed"
+        " FROM loom.decision_sources FINAL WHERE namespace = 'moved'"
+    )
+    assert (copy["name"], list(copy["removed"])) == label
+
+
 async def test_a_purge_s_recorded_removals_are_carried(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -30278,54 +30278,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       mixed-version gate does not check this rule.
 
 1158. **The decision cascade's counts take an edge only where the caller is served its
-      decision** (no migration, no setting, no stored form; `CascadeCounts.deleted` may be
-      null; `decision_sources.cascade_counts`, `cascade_by_sources`, `source_decisions`,
-      `kept_edges`). In an org that may hold a labelled row, or for a caller whose label
-      condition reads a label column, N's `cascade` of the namespace report,
-      `knowledge.source.list` and `knowledge.source.inspect` counts an edge only where
-      that condition admits its decision's head, never the tombstone a move leaves, so a
-      decision a move stored in a shadow set the caller does not read, one carrying a
-      removal it does not hold and an earlier incarnation's edge count nowhere, and
-      `deleted` is null, since a purged decision has no head (`CascadeCounts.deleted` is
-      nullable). N-1 counts every edge of the namespace and answers `deleted` with a
-      number. While both serve, one caller can get either answer. N's dashboard shows a
-      null `deleted` as not counted. N-1's decision line throws on a null, whatever the
-      other counts: on a source's details page it renders under the dashboard's root
-      boundary alone, so in such an org every source's page shows the whole dashboard's
-      error, and the namespace inspection card shows its own card error, until the tab
-      reloads onto N's build. N also holds back the store figures of a request that reads those counts, `decisions` or
-      the curator's citing check under such a scope or in such an org, so its
-      `Server-Timing` carries no `ch` part and its ledger row no `out_ch_*`; N-1 reports
-      them. In an org that holds no labelled row both builds count every edge and keep
-      the figures. Nothing is stored, so a rollback restores N-1's counts and needs no
-      step. `tests/unit/test_cascade_counts_label_scope.py` checks N's side; the
-      mixed-version gate does not check this rule.
-
-1159. **A decision purge records the decision's label on its edges, and the cascade's
-      `deleted` counts a purged decision for a reader that label admits** (migration 543
-      adds `loom.decision_sources.purged_label`; `CascadeCounts.deleted` is a number;
-      `decision_purge._record_labels`, `decision_sources.record_purged_labels`,
-      `set_edge_state`, `cascade_counts`, `cascade_by_sources`). N's decision purge records
-      on a key's edges, before any delete, the label of the head it reads under the
-      namespace's name, and the `deleted` edge it confirms keeps it. In an org that may
-      hold a labelled row, or for a caller whose label condition reads a label column, N
-      counts a `deleted` edge in the `cascade` of the namespace report,
-      `knowledge.source.list` and `knowledge.source.inspect` where the caller's condition
-      on the namespace's own rows admits that label, and answers `deleted` with a number;
-      N-1 answers it null there (the previous rule). N-1 records no label: its purge
-      writes `deleted` edges with none, and a rewrite through its edge store names its
-      columns and so drops a label N recorded. A decision N-1 purges, or whose edge it
-      rewrites between N's record and N's confirming write, counts for no reader there on
-      N, as does every `deleted` edge stored before the migration. N's dashboard reads
-      `deleted` as a number: N-1's null throws in its decision line, so in such an org a
-      source's details page shows the dashboard's error, and the namespace inspection card
-      its own, until the tab's requests reach N. N's `loom reconcile` after a Postgres
-      restore also stores the removal entries a recorded label carries
-      (`label_sets.carried_removals`); N-1's does not, so run it from N. In an org that
-      holds no labelled row both builds count every edge. A rollback needs no step: N-1
-      ignores the column and answers null again.
-      `tests/unit/test_cascade_counts_label_scope.py` and `tests/unit/test_decision_purge.py`
-      check N's side; the mixed-version gate does not check this rule.
+      decision, and a decision purge records the decision's label for that** (migration
+      543 adds `loom.decision_sources.purged_label`; `decision_sources.cascade_counts`,
+      `cascade_by_sources`, `source_decisions`, `kept_edges`, `record_purged_labels`,
+      `set_edge_state`; `decision_purge._record_labels`). In an org that may hold a
+      labelled row, or for a caller whose label condition reads a label column, N's
+      `cascade` of the namespace report, `knowledge.source.list` and
+      `knowledge.source.inspect` counts a retired or kept edge only where that condition
+      admits its decision's head, never the tombstone a move leaves, so a decision a move
+      stored in a shadow set the caller does not read, one carrying a removal it does not
+      hold and an earlier incarnation's edge count nowhere. A purged decision has no head:
+      N's purge records on its key's edges, before any delete and again inside its fence
+      where the head changed, the label of the head it reads under the namespace's name,
+      and the `deleted` row it confirms keeps it. N counts that row where the caller's
+      condition on the namespace's own rows admits the label. N-1 counts every edge of the
+      namespace. While both serve, one caller can get either count; both answer a number.
+      N-1 records no label: its purge writes `deleted` rows with none, and a rewrite
+      through its edge store names its columns and so drops a label N recorded. A decision
+      N-1 purges, or whose edge it rewrites between N's record and N's confirming write,
+      counts for no reader there on N, as does every `deleted` row stored before the
+      migration. N also holds back the store figures of a request that reads those counts,
+      `decisions` or the curator's citing check under such a scope or in such an org, so
+      its `Server-Timing` carries no `ch` part and its ledger row no `out_ch_*`; N-1
+      reports them. N's `loom reconcile` after a Postgres restore also stores the removal
+      entries a recorded label carries (`label_sets.carried_removals`); N-1's does not, so
+      run it from N. In an org that holds no labelled row both builds count every edge and
+      keep the figures. A rollback needs no step: N-1 ignores the column and counts every
+      edge again. `tests/unit/test_cascade_counts_label_scope.py` and
+      `tests/unit/test_decision_purge.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 

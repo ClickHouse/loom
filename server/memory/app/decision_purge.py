@@ -3,12 +3,14 @@ version and copy of the extractor's decisions, under every `memory_id` a key eve
 when the document they were mined from is removed for privacy or a speaker is erased.
 
 Per namespace, in groups of at most `GROUP_KEYS` keys: the ids and records are read first,
-each head's label is recorded on its key's edges, and the names only the group's rows hold
-are pruned from the entity alias map (again once its rows are gone); then, inside the
-rule-256 fence a forget takes (`refusals.forget_fence`), the Postgres authority's rows (the
-memory heads, then the record heads and the record jobs' copies, each step waiting out the
-sends it scrubbed), under Postgres the wait for the namespace's content sends in flight, and
-then every other ClickHouse table of `DECISION_PURGE_TABLES`; then a residue check, of the
+each head's label is recorded on its key's edges (not for an erasure, whose confirm deletes
+them), and the names only the group's rows hold are pruned from the entity alias map (again
+once its rows are gone); then, inside the rule-256 fence a forget takes
+(`refusals.forget_fence`), the label of each key whose head changed since recorded again,
+the Postgres authority's rows (the memory heads, then the record heads and the record jobs'
+copies, each step waiting out the sends it scrubbed), under Postgres the wait for the
+namespace's content sends in flight, and then every other ClickHouse table of
+`DECISION_PURGE_TABLES`; then a residue check, of the
 Postgres heads too, and only for the keys with nothing left, once each one's lineage links
 are deleted under the review lease of the row it held (`decision_lineage_links.erase_purged`,
 which also sends the set of each decision that links to it without that link, or with the
@@ -291,7 +293,8 @@ async def purge_keys(
                     namespace,
                     identity,
                     group,
-                    lineage=lineage,
+                    # An erasure's confirm deletes every edge of its keys, labels too.
+                    labels=lineage and cause != ERASURE_CAUSE,
                     vectors=vectors,
                     due_by=due_by,
                     saga=saga,
@@ -629,7 +632,7 @@ async def _purge_group(
     identity: store.Identity,
     group: list[str],
     *,
-    lineage: bool = False,
+    labels: bool = False,
     derived: bool = False,
     kept: Collection[KeyInNamespace] = (),
     vectors: Literal["now", "window"],
@@ -643,9 +646,9 @@ async def _purge_group(
 ) -> list[str]:
     """The group's deletes, then its residue check: the keys with nothing left. The
     extractor's decision records, or with `derived` the identity's records of any schema
-    and the tables only a derived row fills. `lineage`: the keys' edges record the label of
-    each head read before the prune (`_record_labels`). `kept`: the rows at the keys that
-    stay.
+    and the tables only a derived row fills. `labels`: the keys' edges record the label of
+    each head read before the prune, and again inside the fence of each key whose head
+    changed since (`_record_labels`). `kept`: the rows at the keys that stay.
     `mutations`: the call's rows, each with every id it held, which the group's join once
     its deletes ran, for the call to send their mutations once (`_send_mutations`); without
     it the group sends its own inside its fence, each carrying `tag`. `saga`: the erasure
@@ -686,6 +689,8 @@ async def _purge_group(
         nonlocal parts, sends
         if held_at is not None:
             await _unmoved(identities, held_at)
+        if labels:
+            await _relabel_changed(org, identities, heads)
         # A write since the prune, which the fence now holds back, may add a name.
         names.update(await _names_held(org, namespace, identity, parts, ids))
         if pg.enabled():  # 3: the authority first; nothing is sent to ClickHouse yet
@@ -725,7 +730,7 @@ async def _purge_group(
     if held_at is not None:
         # Before the prune too: a group whose heads moved keeps the names they hold.
         await _unmoved(identities, held_at)
-    if lineage:
+    if labels:
         await _record_labels(org, heads)
     names = await _names_held(org, namespace, identity, parts, ids)
     await _prune_names(org, namespace, names, read)
@@ -767,14 +772,31 @@ async def _record_labels(org: str, heads: Mapping[IdentityKey, MemoryRow]) -> No
     then keep what an earlier call recorded."""
     await decision_sources.record_purged_labels(
         org,
-        {
-            (ident[1], ident[2], ident[3], ident[4], ident[5]): (
-                str(row.memory_id),
-                purged_label(row),
-            )
-            for ident, row in heads.items()
-        },
+        {ident[1:]: (str(row.memory_id), purged_label(row)) for ident, row in heads.items()},
     )
+
+
+async def _relabel_changed(
+    org: str, identities: Sequence[IdentityKey], read: Mapping[IdentityKey, MemoryRow]
+) -> None:
+    """Inside the fence, which holds the keys' writes back until the deletes: the heads
+    read again, and the label recorded again for each key whose head now names another id
+    or label than the one recorded before the fence (a move into the shadow leaves a
+    tombstone, whose label is not known). A key with no head left keeps what was recorded:
+    its rows are going already."""
+    with decision_reads():
+        heads = await memory_rows_by_identity_keys(
+            identities, sequential=True, include_tombstoned=True
+        )
+    changed = {
+        ident: row
+        for ident, row in heads.items()
+        if ident not in read
+        or (str(row.memory_id), purged_label(row))
+        != (str(read[ident].memory_id), purged_label(read[ident]))
+    }
+    if changed:
+        await _record_labels(org, changed)
 
 
 async def _own_ids(

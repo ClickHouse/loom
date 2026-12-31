@@ -41,6 +41,8 @@ class _World:
     def __init__(self) -> None:
         self.log: list[str] = []
         self.heads: dict[tuple, Any] = {}
+        # The heads a read inside the fence finds, when a write landed before it.
+        self.heads_in_fence: dict[tuple, Any] | None = None
         self.incarnations: dict[str, set[str]] = {}
         self.entity_rows: set[str] = set()  # ids with entity rows
         self.versions_left: set[str] = set()  # keys whose history is still readable
@@ -115,7 +117,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def heads(keys: list, **kw: Any) -> dict:
         note("heads")
         assert kw == {"sequential": True, "include_tombstoned": True}
-        return {k: w.heads[k] for k in keys if k in w.heads}
+        found = w.heads if not w.inside or w.heads_in_fence is None else w.heads_in_fence
+        return {k: found[k] for k in keys if k in found}
 
     async def incarnations(org: str, ns: str, keys: list[str], **kw: Any) -> dict:
         note("incarnations")
@@ -704,6 +707,8 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "wait_projections",
         "labels",
         "names",
+        # The heads again, for a label that changed before the fence.
+        "heads@fence",
         "names@fence",
         "pg@fence",
         "pg_records@fence",
@@ -775,6 +780,47 @@ async def test_each_head_read_records_its_label_and_a_move_s_tombstone_none(
     assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 2
     assert world.labels[1:] == [{}]
     assert world.edge_writes[-1][1]["recorded_label"] is True
+
+
+async def test_a_head_changed_before_the_fence_records_its_label_again_inside_it(
+    world: _World,
+) -> None:
+    """Fails when a purge keeps the label it recorded before its fence for a key whose head
+    changed before the fence held the key's writes back: a move into the shadow leaves the
+    plain tombstone, whose label is not known, so the decision would count for a reader of
+    the plain name. A key whose head did not change, or whose rows are gone, is not
+    recorded again."""
+    moved = {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace": SUPERSEDED_TRACE}
+    a, b, c = (_key("team", k) for k in ("decision:a", "decision:b", "decision:c"))
+    world.heads = {
+        (ORG, *a): _head("m-a"),
+        (ORG, *b): _head("m-b", memory_key="decision:b"),
+        (ORG, *c): _head("m-c", memory_key="decision:c"),
+    }
+    world.heads_in_fence = {
+        (ORG, *a): _head("m-a", version=8, **moved),
+        (ORG, *b): _head("m-b", memory_key="decision:b"),
+    }
+    world.versions_left = {"decision:a", "decision:b", "decision:c"}
+    await app.purge_decisions(ORG, [a, b, c], cause="retention", pass_id="p", vectors="now")
+    plain = ("team", ())
+    assert world.labels == [
+        {a: ("m-a", plain), b: ("m-b", plain), c: ("m-c", plain)},
+        {a: ("m-a", UNKNOWN_LABEL)},
+    ]
+    log = world.log
+    assert log.index("labels") < log.index("heads@fence") < log.index("labels@fence")
+    assert log.index("labels@fence") < log.index("rows@fence")
+
+
+async def test_an_erasure_records_no_label(world: _World) -> None:
+    """Fails when an erasure's purge records labels: its confirm deletes every edge of its
+    keys, so the record would be work thrown away."""
+    world.heads = {(ORG, *_key("team", "decision:a")): _head("m-a")}
+    world.versions_left = {"decision:a"}
+    keys = [_key("team", "decision:a")]
+    await app.purge_decisions(ORG, keys, cause="erasure", pass_id="p", vectors="now")
+    assert world.labels == [] and "heads@fence" not in world.log
 
 
 async def test_the_names_only_the_group_holds_are_pruned_before_its_rows_go_and_after(
@@ -930,7 +976,8 @@ async def test_postgres_record_heads_and_pending_rows_go_first_then_clickhouse(
     assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 2
     assert world.record_scrubs == [{"r1", "r2"}]
     assert world.deleted_records == [["r1", "r2"]]
-    steps = [step for step in world.log if step.endswith("@fence") and step != "names@fence"]
+    reads = ("names@fence", "heads@fence")
+    steps = [step for step in world.log if step.endswith("@fence") and step not in reads]
     assert steps[:4] == ["pg@fence", "pg_records@fence", "sends@fence", "embeddings:now@fence"]
     assert world.record_heads == {} and world.pending_records == {}
     assert world.pg_sagas == [""]

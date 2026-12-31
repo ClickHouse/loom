@@ -2741,15 +2741,16 @@ carry its head's label:
   the source rows they came from. A session summary is served only while each source head
   is admitted under the reader's scope. Where a row of the org may be hidden from a reader,
   the decision cascade's counts take an edge only when the reader's scope admits the head
-  of its decision, never by the plain tombstone a move leaves under the namespace, and a
-  purged decision, which has no head, only when it admits the label the purge recorded on
-  the edge, which no scope admits while it is not known
-  ([decision lineage](decision-lineage.md#the-cascade)). A worker that derives from summaries (the
-  reflection distiller, the period digest) takes only a summary whose every source is a
-  plain row with no removals. The entity graph of a namespace comes from rows of the
-  namespace itself, never of its shadow, so a reader whose scope leaves out none of those
-  rows reads every source of the graph, and the graph is withheld from any other reader,
-  as below.
+  of its decision, never by the plain tombstone a move leaves under the namespace. A
+  purged decision has no head, so the purge records its label on the edge, the one
+  exception to that rule: `decision_sources.purged_label`, a tuple of the head's name and
+  removal entries, which the counts read as the head's columns, and which no scope admits
+  while it is not known ([decision lineage](decision-lineage.md#the-cascade)). A worker
+  that derives from summaries (the reflection distiller, the period digest) takes only a
+  summary whose every source is a plain row with no removals. The entity graph of a
+  namespace comes from rows of the namespace itself, never of its shadow, so a reader
+  whose scope leaves out none of those rows reads every source of the graph, and the graph
+  is withheld from any other reader, as below.
 - A worker that writes `loom.memory` rows through a memory op (the profile fold, the
   structured profile) leaves out a row that carries removals, since the op stores none of
   them.
