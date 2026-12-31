@@ -33732,7 +33732,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_tag_selector_census.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1270. **The held list's pages and `held_now` leave out the held values of a document the
+1281. **The held list's pages and `held_now` leave out the held values of a document the
       caller's labels hide** (no migration, no stored form, no wire field;
       `held_items.listed` and `held_items.held_counts` take the caller's scope, and
       `sources._count_held` calls `documents.judged_scope` before its count). Where the
