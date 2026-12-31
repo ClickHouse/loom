@@ -4719,14 +4719,19 @@ def test_a_clickhouse_replay_of_a_user_erasure_runs_the_cached_response_step_a_p
 
 
 def test_the_census_step_a_reconcile_reads_is_the_step_a_saga_always_runs_again() -> None:
-    """The step name the census of a reconcile reads in a trusted row is the name a saga
-    checkpoints its census under: a run of the saga skips every other checkpointed
-    step and runs that one again."""
+    """The step name the census of a reconcile reads in a trusted row is one a run of
+    the saga takes out of its checkpoint, as it does the census: over that name and
+    `memory.retire` the run skips `memory.retire` alone."""
     from server.erasure.app import saga
+    from server.erasure.app.saga_steps import HOLD_WAITS_STEP, steps_for
 
     checkpointed = {replay._CENSUS_STEP, "memory.retire"}
     skipped = saga._reopen_checkpointed_steps("org-a", "e-1", checkpointed, None, "user_id")
     assert asyncio.run(skipped) == {"memory.retire"}
+    # No scope's step table holds the name, and it is not `HOLD_WAITS_STEP`.
+    for scope_type in ("user_id", "namespace", "session", "speaker"):
+        assert replay._CENSUS_STEP not in _names(steps_for(scope_type)), scope_type
+    assert replay._CENSUS_STEP != HOLD_WAITS_STEP
 
 
 def test_a_clickhouse_replay_bounds_the_name_rewrite_alone_by_the_second_after_the_completion(
