@@ -34431,7 +34431,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_keyed_label_reads.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1307. **The audit rows of a source's stored copies, of the decision cascade, of the extractor's
+1308. **The audit rows of a source's stored copies, of the decision cascade, of the extractor's
       placements, said times, settles, moves and re-derivation receipts, and of the
       `decision.record` and `memory.delete_version` rows of `loom decisions extract` carry the
       label of the row they name** (no migration, no setting, no stored form, no wire field;
