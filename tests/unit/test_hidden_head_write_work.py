@@ -45,6 +45,7 @@ hidden document cost."""
 from __future__ import annotations
 
 import contextvars
+import dataclasses
 import json
 import re
 import uuid
@@ -1825,17 +1826,22 @@ async def test_the_claims_judgement_of_a_head_its_writer_is_not_served_counts_no
     its judgement of an address that holds nothing does not: a read of the address under
     the other name, by a write that is not kept, that depends on the head (one made over
     a live kept version alone, say), or a read by id of a label set its loader did not
-    read that counts, or runs more than once. The request's counted statements and its
-    work figures, which `cost.summary` and the request's spans follow, would tell such a
-    head from none, and its kind from another label's document. Each answer stays: 409
-    (HeadMoved) over a kept version, and none over another label's document, which the
-    write decides over as none."""
+    read that counts, or runs more than once; or when that write does not read the other
+    name at an empty address too. The request's counted statements and its work figures,
+    which `cost.summary` and the request's spans follow, would tell such a head from none,
+    and its kind from another label's document. Each answer stays: 409 (HeadMoved) over a
+    kept version, and none over another label's document, which the write decides over as
+    none."""
     at = _UNSERVED_AT_CLAIM[case]
+    # Postgres builds no `admit` for a capped shadow (`namespace_labels._with_shadows`).
+    scope = dataclasses.replace(at.scope, admit=None) if postgres else at.scope
     seam, names = await _claim_world(monkeypatch, postgres)
-    seen, sent, columns = await _judged(seam, names, at.head(), at.scope, at.rows)
-    none, at_empty, empty_columns = await _judged(seam, names, None, at.scope, at.rows)
+    seen, sent, columns = await _judged(seam, names, at.head(), scope, at.rows)
+    none, at_empty, empty_columns = await _judged(seam, names, None, scope, at.rows)
     assert (seen, none) == (HeadMoved if at.refused else None, None)
     assert (_counted(sent), columns) == (_counted(at_empty), empty_columns)
+    # The other name is read under the claim at an empty address too.
+    assert _counted(at_empty)["store documents.get_one"] == 1
     # A set its loader did not read is read by id once, as private work.
     assert sent.count((_BY_ID[postgres], True)) == int(at.scope is _CAPPED_SCOPE)
 
