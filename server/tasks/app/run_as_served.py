@@ -234,14 +234,15 @@ def _served_shared(found: SharedServed) -> RunRelianceServed:
 def _ended_by(
     row: Any, key_id: KeyId, held: Sequence[LadderVersion], serving: Collection[str]
 ) -> list[int]:
-    """The versions of the ladder above `row`, the version a receipt matched under the
-    identity `key_id`, that end it, as a read at another time dates it
-    (`past_time._dated`): under its own name any version, and under another name whose
-    head the check serves (`serving`) one a read by key takes over it (`takes_over`). A
-    version there the caller may not read, a delete, or one of an unserved status above a
-    served one does not end it."""
+    """When each version of the ladder above `row`, the version a receipt matched under the
+    identity `key_id`, that ends it counts from (`LadderVersion.at`), as a read at another
+    time dates it (`past_time._dated`): under its own name any version, and under another
+    name whose head the check serves (`serving`) one a read by key takes over it
+    (`takes_over`). A version there the caller may not read, a delete, or one of an
+    unserved status above a served one does not end it. A judged retirement ends it when
+    it took effect, after its stamp."""
     return [
-        v.version
+        v.at
         for v in held
         if v.key_id == key_id
         and v.version > row.version
