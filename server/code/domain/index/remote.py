@@ -104,6 +104,29 @@ def _address_in_brackets(hostinfo: str, hostname: str) -> bool:
     return True
 
 
+# The zone of an address in the first part of a name: the characters an owner or a
+# name of `owner/name` takes (`_SLUG_RE`).
+_ZONE = re.compile(r"[A-Za-z0-9_.-]+")
+
+
+def _first_in_brackets(name: str) -> tuple[str, bool] | None:
+    """(the first part of `name`, percent-decoded once; whether it names a host) for a
+    name that has a path after a first part that holds a square bracket, written or
+    percent-encoded; None for any other name, and for one that is itself a URL with a
+    host or `login@host:path` (`_remote_parts`), which names its host as a remote
+    does. The first part names a host where it is one IPv6 address in brackets with
+    nothing before the brackets and a port alone after them (`_address_in_brackets`),
+    and its zone, where it has one, holds letters, digits, `_`, `.` and `-` alone."""
+    name = name.strip()
+    first, _, rest = name.partition("/")
+    written = unquote(first)
+    if not rest or not ("[" in written or "]" in written) or _remote_parts(name) is not None:
+        return None
+    address, mark, zone = written[1:].partition("]")[0].partition("%")
+    hosted = _address_in_brackets(written, address) and (not mark or bool(_ZONE.fullmatch(zone)))
+    return written, hosted
+
+
 def _holds(text: str, marks: str) -> bool:
     """Whether `text` holds one of the characters `marks`, written or percent-encoded:
     the text is decoded once, as git decodes a URL before it reads its host."""
@@ -306,10 +329,8 @@ def repo_key(repo: str, git_remote: str) -> str:
     renames the mirror. The remote decides when it is a URL or `user@host:path` with a
     host; a local path or `file://` mirror leaves the entry's `repo` to decide (a bare
     `owner/name` is GitHub unless its first segment holds a dot, which makes it the
-    host). A name whose first part is an IPv6 address in brackets, with a port after
-    them or without, is the key as written, with a `.` in the address or without; one
-    with a `.` is keyed so where the key keeps that first part: no `..` segment follows
-    it, and it holds no `@`, `?` or `#`.
+    host). A name whose first part holds a square bracket, written or percent-encoded,
+    is keyed with that part whole, as written, and the path after it folded.
     The host is lower-cased and IDNA-folded, its trailing dot, default port (any port on
     github.com, gitlab.com and bitbucket.org) and aliases dropped, and one that holds a
     `:` is written in brackets, as `parse_remote` names it, so a port stands after
@@ -317,35 +338,33 @@ def repo_key(repo: str, git_remote: str) -> str:
     leading and trailing `/` and `.git` dropped, and lower-cased."""
     raw = (repo or "").strip()
     parts = _remote_parts((git_remote or "").strip()) or _remote_parts(raw)
+    whole = False
     if parts is None:
-        # A GitHub login holds no dot, so a dotted first segment is the host. An IPv6
-        # address in brackets can hold one too, where it ends in a dotted quad: it is no
-        # host name with a port, and the name is the key as written, as with no `.`. The
-        # first part is tested percent-decoded, as the name is keyed. The name is keyed
-        # as written where the key keeps its first part: no `..` segment follows it, and
-        # it holds no `@`, `?` or `#`.
+        # A GitHub login holds no dot, so a dotted first segment is the host. A first
+        # part that holds a square bracket is the host position whole, as written and
+        # percent-decoded: no `:` cuts it and no `..` segment of the path folds it away.
         first, _, rest = raw.partition("/")
-        written = unquote(first)
-        as_written = (
-            _address_in_brackets(written, written[1:].partition("]")[0])
-            and ".." not in unquote(rest).split("/")
-            and not _holds(first, "@?#")
-        )
-        if "." in first and rest and not as_written:
+        bracketed = _first_in_brackets(raw)
+        if bracketed:
+            parts, whole = (bracketed[0].lower(), None, rest), True
+        elif "." in first and rest:
             name, _, digits = first.partition(":")
             # ASCII digits only, as a URL's port: `int` refuses a digit that is no decimal
             parts = (name, int(digits) if digits.isascii() and digits.isdigit() else None, rest)
         else:
             parts = ("github.com" if _SLUG_RE.fullmatch(raw) else "", None, raw)
     host, port, path = parts
-    host = _host_key(host)
-    if ":" in host:
-        host = f"[{host}]"
-    if port not in _DEFAULT_PORTS and host not in _ANY_PORT_HOSTS:
-        host = f"{host}:{port}"
+    if not whole:
+        host = _host_key(host)
+        if ":" in host:
+            host = f"[{host}]"
+        if port not in _DEFAULT_PORTS and host not in _ANY_PORT_HOSTS:
+            host = f"{host}:{port}"
     path = posixpath.normpath("/" + unquote(path)).strip("/").lower()
     while path.endswith(".git"):
         path = path[:-4].rstrip("/")
+    if whole and not path:
+        return host
     return f"{host}/{path}" if host else path
 
 
@@ -714,10 +733,14 @@ def _entry_remote(git_remote: str, repo: str) -> str:
     on the machine (`_LOCAL_PATH`, after any remote-helper prefix) it is the name as
     `repo_key` reads one: the folders of a path name no repository, so the name decides
     the id as it decides the key. A name that is itself written as such a path is no
-    name of a repository either: '' for it, so the entry has no id."""
+    name of a repository either: '' for it, so the entry has no id. Neither is a name
+    whose first part holds a square bracket and names no host (`_first_in_brackets`)."""
     if not _LOCAL_PATH.match(_address(git_remote)):
         return git_remote or repo
-    return "" if _LOCAL_PATH.match(_address(repo)) else repo_key(repo, "")
+    bracketed = _first_in_brackets(repo)
+    if _LOCAL_PATH.match(_address(repo)) or (bracketed is not None and not bracketed[1]):
+        return ""
+    return repo_key(repo, "")
 
 
 def entry_host_owner_name(git_remote: str, repo: str) -> str:
@@ -726,7 +749,9 @@ def entry_host_owner_name(git_remote: str, repo: str) -> str:
     remote is a path on the machine has that of its name: `host/owner/name` as written,
     and `owner/name` on PUBLIC_HOST, as an entry added by that name has. '' when the
     entry names no host, owner and name, as one over a path whose name is neither of the
-    two: one part, a host and one part, or a path on the machine."""
+    two: one part, a host and one part, a path on the machine, or a first part that
+    holds a square bracket and is not one IPv6 address in brackets, with a port after
+    them or none."""
     return host_owner_name(_entry_remote(git_remote, repo))
 
 

@@ -5487,8 +5487,20 @@ a live org admin row, which grants org admin authority and which JIT reads too
 one is written over a revoked one (`agents._granted`, `jit._ever_granted`), an org's own
 row, which decides its create, update, delete and claim (`local_orgs`), the listing of
 idle bench namespaces, whose names the collector erases without a recheck
-(`namespace_census.bench_gc_candidates`), the idempotency replay read, the keyed revision
-lookup of a memory update resend, the read of the instance transfers' org index a
+(`namespace_census.bench_gc_candidates`), the idempotency replay read, the refusal
+policy's probes (`server/memory/store/refusals.py`: the policy read of a write, of the
+intake and of landing captures, with its legs of the erasures that hold intake back or
+erase a capture, the digest, anchor and passage lookups after it, a read's sizes read and
+its lookups in every probe's scopes, and a restore's whole-value lookup, each at the
+sequential consistency its caller reads at), which decide whether a value its writer
+deleted is written or served, the reads an erasure records its scope's refusals from
+(`server/erasure/store/refusals.py`: the pages of the scope's rows, the summaries other
+users hold of a user's rows and, under the Postgres authority, a native delete's raw
+dependents), the pages that copy an erasure's refusals into a restored Postgres
+(`copy_twin`), the blacklist's reads (the watermark and the patterns a replica's
+refusal cache loads, the pattern a remove or a sweep finds by id and the regexes of the
+scope an add is capped by, `server/memory/store/blacklist.py`), the keyed revision lookup
+of a memory update resend, the read of the instance transfers' org index a
 reconcile after a Postgres restore ends a transfer by, the byte step of a user's erasure
 (`steps_memory.erase_blobs_by_user`, `own_uploaded_originals`), whose reads of the user's
 own originals and whose counts decide which originals and rows are deleted, and the reads

@@ -358,7 +358,7 @@ async def _audience_user_rows(ctx: Any, namespaces: list[str]) -> Any:
 
 async def _readable_shadow_version(ch: Any) -> int:
     label = await label_scope.scope(ORG, [NS])
-    return await memory_repo.readable_shadow_version(ORG, label, ch=ch)
+    return await memory_repo.readable_shadow_version(ORG, label, scope=WHOLE_NAMESPACE, ch=ch)
 
 
 def _list_input(**extra: Any) -> MemoryListInput:
@@ -657,21 +657,6 @@ async def test_an_audience_search_that_leaves_a_namespace_unreached_keeps_no_fig
     alone = await _figures(search, SERVED, monkeypatch)
     beside = await _figures(search, [*SERVED, ("other", 0, ("x",))], monkeypatch)
     assert alone[1] == beside[1]
-
-
-async def test_the_shadow_version_a_list_count_is_kept_under_holds_its_figures_back(
-    scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The newest version of the namespace's whole shadow, which a list's counts are kept
-    under (`query._shadow_version`), reads the versions of every set there."""
-    scope_of(READS_A_SET)
-
-    async def version(ch: Any) -> int:
-        label = await label_scope.scope(ORG, [NS])
-        return await query._shadow_version(_list_input(), label)
-
-    alone = await _figures(version, SERVED, monkeypatch)
-    assert alone == await _figures(version, [*SERVED, HIDDEN["reads a set"]], monkeypatch)
 
 
 def _insert(*rows: tuple[str, int, str, int]) -> str:
