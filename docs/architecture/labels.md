@@ -1924,6 +1924,38 @@ a document that carries a removal entry after the merge, and a links read's head
 org that may hold a labelled row (`request_work.withhold_store_parts_in`), and one inside a
 links read run uncounted holds nothing back.
 
+The marks read `knowledge.get` starts beside its row's read checks the decisions that the
+parse record at the address names, and reads them, before the read knows whether the row
+at the address is the one it serves. Until then it keeps five things off the request
+(`document_reads._marks_apart`): a check of such a decision that could not verify
+(`fail_closed.noting_unverified` with `apart`), a `degraded` entry such as a failed
+decision read, a platform grant's admission (`request_work.platform_access_held`), an
+audience cut (`reach.withheld_held`) and the mark of a read of a mirror that the item
+checks of a decision namespace's label scope make (`request_work.mirror_marks_held`).
+Inside the read a held mark reads as made (`request_work.mirror_marked`,
+`request_work.http_mirror_marked`); outside it, the request reads its own mark alone.
+They are noted once the answer serves the row at the address. They are dropped when it serves a
+shadow's document or a mirror's copy, which a marks read of its own judges, or no
+document. The read builds its label scopes, gate checks and item loads in memos of its
+own (`context.request_memos_apart`), since a build notes an unverified check only when it
+runs, and one inside the read keeps its audience cuts off the scope
+(`reach.withheld_held`): a later read of the request builds again what it takes, and
+notes it. It reads login handles and collection limits in copies of the request's
+(`reach.login_handles_apart`, `per_item_scope.limits_apart`), so a read of one that fails
+inside it, which the request would keep, fails no later read. Its item checks ask no
+source whether the caller may still read a copy past its recheck age
+(`permission_recheck.deferring`): the ask would run a leg, file its `live.leg` audit row
+under the mirror and keep its outcome for the request. Such a copy is withheld in the
+read, and when the answer serves the row at the address and a check left one unasked, the
+marks are read again after the row's read, and that read asks. So the ledger row's status
+and whether it is written as a marked call's, the answer's `degraded`, the
+`namespace.platform_access` and `live.leg` audit rows, the `loom.read.audience` tick and
+an MCP batch entry's answer are the same with and without a hidden document at the
+address. The read's statements still count in the request, whose figures are held back
+as above, and its logs, metrics and spans are recorded, a failed grant read's warning
+included, until its item checks read a mirror; from then on its work is private and they
+are dropped, as in any read of a mirror.
+
 Under a native withhold, the check of an address against it (`copy_freshness.kept`, which
 `served`, `hidden` and `kept_at` call) first reads the tags of every row at its addresses
 (`documents.tags_of`), counted, whatever label columns they carry. An address it leaves out
