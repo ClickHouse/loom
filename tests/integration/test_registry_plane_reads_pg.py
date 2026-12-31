@@ -1,5 +1,5 @@
-"""The knowledge, code, tracker, password-link, namespace.get, cost-cap and upload-mining
-reads of the namespace registry under the Postgres authority, on a database of the test's
+"""The knowledge, code, tracker, password-link, namespace.get, cost-cap, upload-mining and
+embedding-route opt-in reads of the namespace registry under the Postgres authority, on a database of the test's
 own (LOOM_PG_DSN) and no ClickHouse: each answers from the registry's Postgres head as its
 ClickHouse statement answers from the mirror. What they read from ClickHouse beside the head
 (the cost caps' spend) is a stub; the org's default retention days are read in the head's
@@ -17,7 +17,7 @@ import pytest
 from server.code.app import repos
 from server.code.app.index import ingest_pass
 from server.code.domain.index import repos as configured
-from server.core import pg, pg_mirrors, pg_org_retention, pg_registry
+from server.core import embedding_routes, pg, pg_mirrors, pg_org_retention, pg_registry
 from server.identity.app import namespace, password_link
 from server.identity.store import namespaces
 from server.knowledge.store import conversations, legal_holds, sources
@@ -48,6 +48,7 @@ ROWS: list[dict[str, Any]] = [
         "daily_cost_cap_usd": 5.0,
         "daily_user_cost_cap_usd": 2.0,
         "budget_alert_inbox": "ops",
+        "embedding_route_host": "embed.example.com",
     },
     {"org": ORG, "namespace": "signup", "owner_email": "signup", "mine_uploads": True},
     {
@@ -57,6 +58,7 @@ ROWS: list[dict[str, Any]] = [
         "tags": ["agent:two", "trust:abc"],
         "active": False,
         "mine_uploads": True,
+        "embedding_route_host": "embed.example.com",
     },
     {"org": ORG, "namespace": "sso", "contact_email": "pat@example.com"},
     {
@@ -65,7 +67,13 @@ ROWS: list[dict[str, Any]] = [
         "contact_email": "pat@example.com",
         "password_hash": "stored-hash",
     },
-    {"org": OTHER, "namespace": "sso", "contact_email": "pat@example.com", "mine_uploads": True},
+    {
+        "org": OTHER,
+        "namespace": "sso",
+        "contact_email": "pat@example.com",
+        "mine_uploads": True,
+        "embedding_route_host": "embed.other.example",
+    },
     # Named as an active row of ORG: a read of keys pairs org and name by position.
     {"org": OTHER, "namespace": "home", "active": False},
 ]
@@ -174,6 +182,14 @@ async def test_the_namespaces_that_mine_uploads_are_the_active_ones_switched_on(
     assert await namespaces.mining_uploads() == [(ORG, "signup"), (OTHER, "sso")]
 
 
+async def test_the_opted_in_namespaces_are_the_orgs_active_ones_with_a_host(dsn: str) -> None:
+    assert await embedding_routes.opted_in_of([ORG, OTHER, "nobody"]) == {
+        ORG: {"home": "embed.example.com"},
+        OTHER: {"sso": "embed.other.example"},
+        "nobody": {},
+    }
+
+
 async def test_the_reads_beside_org_retention_take_the_rows_from_the_head(dsn: str) -> None:
     rows = await conversations.session_reach_rows(ORG, ["home", "retired", "nobody"])
     assert [r["org_retention_days"] for r in rows] == [0, 0]  # no default set
@@ -217,6 +233,7 @@ async def test_the_reads_beside_org_retention_take_the_rows_from_the_head(dsn: s
         "classification": "restricted",
     }
     assert (row["retention_days"], row["org_retention_days"], row["kind"]) == (30, 90, "tracker")
+    assert row["embedding_route_host"] == "embed.example.com"
     assert row["created_at"].tzinfo is None
     assert await namespace._registry_row(ORG, "nobody") is None
     # Another org's default is not this org's.

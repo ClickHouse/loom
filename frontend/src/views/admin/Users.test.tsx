@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { listCollections, type AdminUserRow, type AdminUsersResult } from "../../api";
+import { listCollections, type AdminUserRow, type AdminUsersResult, type WhoAmI } from "../../api";
 import { invalidateShared } from "../../lib/sharedReads";
 import { useStore } from "../../lib/state";
 import { Users } from "./Users";
@@ -27,6 +27,13 @@ const changeOrgAdmin = vi.fn();
 const adminListBots = vi.fn();
 const confirmAction = vi.fn();
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: (...a: unknown[]) => confirmAction(...a) }));
+const getOrgOwner = vi.fn();
+vi.mock("../../api/orgOwner", () => ({ getOrgOwner: (...a: unknown[]) => getOrgOwner(...a), setOrgOwner: vi.fn() }));
+const listPlatformGrants = vi.fn();
+vi.mock("../../api/platformGrants", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/platformGrants")>()),
+  listPlatformGrants: (...a: unknown[]) => listPlatformGrants(...a),
+}));
 vi.mock("../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api")>();
   return {
@@ -973,5 +980,60 @@ describe("Users tabs", () => {
     expect(screen.queryByRole("tab", { name: "Credentials" })).toBeNull();
     await new Promise((r) => setTimeout(r, 20));
     expect(listCredentials).not.toHaveBeenCalled();
+  });
+});
+
+describe("Users, Operator access", () => {
+  const orgAdmin: WhoAmI = { authenticated: true, subject: "op@example.com", org: "acme", roles: ["org_admin"] };
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/?tab=operators");
+    getOrgOwner.mockReset().mockResolvedValue({ org: "acme", owner_email: "ann@x.com" });
+    listPlatformGrants.mockReset().mockResolvedValue({ org: "acme", grants: [], truncated: false });
+  });
+  afterEach(() => window.history.replaceState(null, "", "/"));
+
+  // platform_admin neither adds to nor takes from an org admin's own reach.
+  it.each([
+    ["an org admin's own token", orgAdmin],
+    [
+      "an org admin's own token that also holds platform_admin",
+      { ...orgAdmin, roles: ["org_admin", "platform_admin"] },
+    ],
+  ])("shows %s the owner address, the grants, the grant form and Delete org", async (_, whoami: WhoAmI) => {
+    useStore.setState({ whoami });
+    render(<Users />);
+    expect(await screen.findByText("ann@x.com")).toBeInTheDocument();
+    expect(await screen.findByText("No operator reaches a namespace of acme.")).toBeInTheDocument();
+    expect(screen.getByLabelText("New owner address")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Give access" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete org…" })).toBeInTheDocument();
+  });
+
+  // org.owner.get, org.platform_grants and the changes refuse each of these tokens.
+  it.each([
+    ["a delegated org admin token", { ...orgAdmin, delegated: true }],
+    ["a scoped org admin token", { ...orgAdmin, ns_roles: { team: "admin" } }],
+    ["an org admin token of another org", { ...orgAdmin, org: "other" }],
+  ])("reads nothing for %s and says who sees the tab", async (_, whoami: WhoAmI) => {
+    useStore.setState({ whoami });
+    render(<Users />);
+    expect(
+      screen.getByText(
+        "Only an org admin of acme, signed in on their own token, sees its owner address and operator grants.",
+      ),
+    ).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(getOrgOwner).not.toHaveBeenCalled();
+    expect(listPlatformGrants).not.toHaveBeenCalled();
+  });
+
+  it("shows the address and the grants with sign-in off, and says the changes need sign-in on", async () => {
+    useStore.setState({ whoami: { authenticated: false, org: "acme", roles: ["PLATFORM_ADMIN"] } });
+    render(<Users />);
+    expect(await screen.findByText("ann@x.com")).toBeInTheDocument();
+    expect(await screen.findByText("No operator reaches a namespace of acme.")).toBeInTheDocument();
+    expect(screen.getByText("Changing it needs a server with sign-in on.")).toBeInTheDocument();
+    expect(screen.getByText("Giving an operator access needs a server with sign-in on.")).toBeInTheDocument();
+    expect(screen.getByText("Deleting the org needs a server with sign-in on.")).toBeInTheDocument();
   });
 });

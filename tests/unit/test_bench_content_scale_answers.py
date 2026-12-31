@@ -25,6 +25,7 @@ from server.core.schema import content_migrate
 from server.embedding import content as content_embedding
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import content_search
+from server.llm.embedding_route import Reads
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
@@ -111,7 +112,8 @@ async def test_each_answer_asks_the_page_lexical_weight_and_depth_of_knowledge_s
     asked: list[dict[str, Any]] = []
 
     async def search(org, namespaces, query, principals, **kw) -> Any:
-        vector = await content_embedding.documents_vector(query, "prefix:2:m")
+        reads = Reads.of(org, namespaces)
+        vector = await content_embedding.documents_vector(query, "prefix:2:m", reads=reads)
         asked.append(
             {
                 "org": org,

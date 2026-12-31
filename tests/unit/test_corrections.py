@@ -1585,6 +1585,42 @@ def test_the_live_versions_leave_out_a_deleted_row_and_one_past_its_retention() 
     assert params["ls_t0"] == NS and "HAVING (namespace = {ls_t0:String})" in sql
 
 
+def test_the_live_versions_answer_the_row_a_read_by_id_picks_under_two_names() -> None:
+    """Fails when an id the namespace and its derived shadow both hold answers with
+    whichever name's row the store returns last. A read by id picks the id's newest
+    undeleted row, at one version the namespace's own, and serves it to nobody when it is
+    a `high` row past its retention; the statement returns the namespace's rows first."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import reads
+
+    asked: list[str] = []
+    own_newer, shadow_newer, tied, deleted = (str(uuid.UUID(int=n)) for n in range(1, 5))
+
+    class _Ch:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            asked.append(sql)
+            return [
+                {"id": own_newer, "newest": 7, "deleted": 0, "lapsed": 0},
+                {"id": shadow_newer, "newest": 2, "deleted": 0, "lapsed": 0},
+                {"id": tied, "newest": 5, "deleted": 0, "lapsed": 1},
+                {"id": deleted, "newest": 9, "deleted": 1, "lapsed": 0},
+                # The shadow's rows of the same ids.
+                {"id": own_newer, "newest": 3, "deleted": 0, "lapsed": 0},
+                {"id": shadow_newer, "newest": 6, "deleted": 0, "lapsed": 0},
+                {"id": tied, "newest": 5, "deleted": 0, "lapsed": 0},
+                {"id": deleted, "newest": 4, "deleted": 0, "lapsed": 0},
+            ]
+
+    ids = [own_newer, shadow_newer, tied, deleted]
+    found = asyncio.run(reads.versions_by_ids(ORG, NS, ids, scope=WHOLE_NAMESPACE, ch=_Ch()))
+    assert found == {own_newer: 7, shadow_newer: 6, deleted: 4}
+    (sql,) = asked
+    assert " ".join(sql.split()).endswith(
+        "HAVING (namespace = {ls_t0:String}) ORDER BY namespace"
+        " SETTINGS select_sequential_consistency = 1"
+    )
+
+
 def test_the_live_versions_send_no_postgres_statement_on_clickhouse_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -117,6 +117,11 @@ from server.knowledge.domain.conversations import (
     clickhouse_refuses,
     metadata_object,
 )
+from server.knowledge.domain.data_uris import (
+    SENSITIVITY_CHANGE,
+    SensitivityChange,
+    elide_data_uris,
+)
 from server.knowledge.domain.session_reach import delete_verdict
 from server.knowledge.domain.session_refs import (
     SessionRef,
@@ -822,6 +827,14 @@ async def _append_turn(
             return ConversationAppendOutput(
                 msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
             )
+    # A mapped writer marks a stored turn that an instance transfer moves: its text stays.
+    if mapped_writer is None:
+        # Derive the id from the original turn. Different images can have the same header.
+        try:
+            content = await asyncio.to_thread(elide_data_uris, input.content)
+        except SensitivityChange as exc:
+            raise ValidationError(SENSITIVITY_CHANGE) from exc
+        input = input.model_copy(update={"content": content})
     never_embedded = await _never_embedded_reason(input.role, input.content)
     meta = dict(input.metadata)
     if source_class:

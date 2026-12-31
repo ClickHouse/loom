@@ -49,7 +49,7 @@ from server.router.org_routes import OrgRoutes
 from server.settings import settings
 from tests.unit._pg_tables import migrated_sql
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH
-from tests.unit.clock_fake import ManualClock, idle_time
+from tests.unit.clock_fake import ManualClock, idle_time, needs_session_loop
 from tests.unit.principals import acting_as, principal
 from tests.unit.schema_ddl import columns, tables
 from tests.unit.test_ch_replica_bound_retry import _client
@@ -2294,8 +2294,11 @@ async def test_batch_logs_uncounted_for_want_of_time_cost_no_round(
 
 
 @pytest.fixture
-async def clock(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ManualClock]:
+async def clock(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[ManualClock]:
     """The job and the running loop on one manual clock."""
+    needs_session_loop(request)
     manual = ManualClock(t=1000.0)
     monkeypatch.setattr(org_delete, "time", manual)
     with idle_time(asyncio.get_running_loop(), manual):
