@@ -34099,39 +34099,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_bulk_entry_labels.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1296. **A draft records what its author's write decided about its address, and its publish
-      decides over the address from that record** (`541_document_draft_address.sql`;
-      `DraftRow.unserved_version`, `DraftRow.beside_version`; `drafts.DraftBatch.store`,
-      `writes._publish_under_claim`; no setting, no wire field). The migration adds
-      `unserved_version` and `beside_version` (both UInt64) to `loom.document_drafts`,
-      both defaulting to 0, with no sort-key change, so the `ALTER` changes metadata
-      alone. N stores both on every new draft version its author's write stores: the
-      version of the deleted row the write left under the draft's name when the row there
-      was one the author is not served, and the version of the live document under the
-      other name, one the author is not served, that the write would have removed with its
-      row. A retry of the author's open draft stores no version and keeps the record of
-      the one it repeats. N-1 reads drafts by named columns and never reads them, and a
-      draft version N-1 writes (a retry of the author's write, an outdating, a rejection,
-      a publish's `published` version) stores 0 in both. N publishes a draft that records
-      an address as at an address that holds nothing: a deleted row there no newer than
-      the recorded one is decided over as none, its lineage ended and its held rows
-      retired as private work, and the recorded version under the other name is removed
-      first, as private work, while it is still the live one there. N-1 publishes every
-      draft, and N a draft that records neither or over a row newer than the recorded one,
-      over the address as stored: the published row takes such a row's label and sticky
-      columns and builds on its parse record, and a document under the other name stays
-      live beside it. A draft that N-1 wrote again after N recorded its address keeps no
-      record, and N publishes it as N-1 does. N reads the target's legal holds for every
-      publish, before its claim and under it; N-1 reads them only when the publish drops
-      a source tag of a row there, so holds that cannot be read refuse a publish 503 on N
-      that N-1 lands. Where N's removal under the other name is refused (422
-      `row_key_held` under a hold, 409 for a head moved since), N refuses a publish that
-      N-1 lands; otherwise both builds answer it alike. A rollback keeps the columns, which
-      N-1 neither reads nor writes; no operator step is needed.
-      `tests/unit/test_hidden_head_draft_publish.py` checks N's side; the mixed-version
-      gate does not check this rule.
-
-1297. **A draft records the label its author's write computed, and its publish stores it**
+1296. **A draft records the label its author's write computed, and its publish stores it**
       (`550_document_draft_label.sql`; `DraftRow.label_recorded`; `drafts.drafted_label`,
       `drafts.publish_label`, `drafts._publishable`, `label_sets.CARRYING_TABLES`; no
       setting, no wire field). The migration adds the head columns of `loom.documents`
