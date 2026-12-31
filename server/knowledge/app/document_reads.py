@@ -1087,8 +1087,8 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     document is the one `knowledge.get` serves at the address, under the namespace or its
     derived shadow (`source_claims.served_document`), and its sections are those of its
     chunks under the name it is stored under. Whether the namespace withholds the address
-    is judged by the name whose head the request's label scope serves (`_serving_scope`).
-    The outline notes no row on the run's record, so its record takes every set its label
+    is judged by the document the request's label scope serves (`_serving_scope`). The
+    outline notes no row on the run's record, so its record takes every set its label
     scopes admit (`run_reads`), those of the document's marks included."""
     # served: hidden_text.served
     from server.knowledge.app import source_access, source_claims, source_documents
@@ -2177,11 +2177,11 @@ async def _serving_scope(org: str, namespace: str) -> label_scope.LabelScope:
     figures held back by it and the org before the read's first statement
     (`request_work.withhold_store_parts_under`). The read first asks whether the namespace
     withholds the address (`copy_freshness.hidden`): under a native withhold, the tags of
-    every version of the one name whose head this scope serves decide
-    (`documents.served_tags`), so a document the caller's labels hide withholds nothing,
-    though the tags read still reads it, and an address left out answers before the
-    document read holds anything back. In an org with no labelled row the plain filter
-    keeps the figures."""
+    every version of the name whose head this scope serves, and of the target whenever
+    this scope admits its head, decide (`documents.served_tags`), so a document the
+    caller's labels hide withholds nothing, though the tags read still reads it, and an
+    address left out answers before the document read holds anything back. In an org with
+    no labelled row the plain filter keeps the figures."""
     scope = await label_scope.scope(org, [naming.target_of(namespace)])
     await request_work.withhold_store_parts_under(org, scope)
     return scope
@@ -2205,7 +2205,7 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     """The namespace's own document at the address; None for an address that holds
     nothing, and for a copy of an assigned source nobody verified within the bound or a
     document of a native source withheld past its deletion bound, which is not read. The
-    withhold is judged by the name whose head the request's label scope serves
+    withhold is judged by the document the request's label scope serves
     (`_serving_scope`)."""
     # served: hidden_text.served
     from server.knowledge.app import source_claims
@@ -2239,20 +2239,18 @@ async def readable_heads(
     read of a shadow through `documents._newest` is. Of the sets that carry items, the scope
     checks those the shadow's heads carry alone, and reads by id those of them the
     shadow's loaded copy lacks (`namespace_labels.citing`). What the namespace withholds
-    is judged as `knowledge.get` judges it, under the request's label scope of the target.
-    Raises `StampsUnread` when what the namespace withholds could not be read
-    (`copy_freshness.served` with `strict`), `LabelStateUnavailable` when that scope
-    could not be read whole or a
-    mirror's check could not be read, so a document the caller may read is never answered
-    as missing, and `LabelSetsPastBound` when the sets of heads the writer's entries admit
-    are past a bound of that scope."""
+    is judged as `knowledge.get` judges it (`_served_as_get`). Raises `StampsUnread` when
+    what the namespace withholds could not be read (`copy_freshness.kept` with `strict`),
+    `LabelStateUnavailable` when that scope could not be read whole or a mirror's check
+    could not be read, so a document the caller may read is never answered as missing, and
+    `LabelSetsPastBound` when the sets of heads the writer's entries admit are past a bound
+    of that scope."""
     # not served: the label reads the rows' namespace and label columns
     from server.auth import namespace_labels
     from server.knowledge.app import source_access
     from server.knowledge.store import documents as documents_repo
 
-    target = await label_scope.scope(org, [naming.target_of(namespace)])
-    served = await copy_freshness.served(org, namespace, source_uris, strict=True, scope=target)
+    served = await _served_as_get(org, namespace, source_uris)
     shadow = None if naming.is_reserved_name(namespace) else naming.shadow_of(namespace)
     read = await asyncio.gather(
         documents_repo.head_reach(org, namespace, served),
@@ -2272,6 +2270,21 @@ async def readable_heads(
         if plan.marked:
             found.update(await _admitted_copy_heads(plan, namespace, missing))
     return list(found.values())
+
+
+async def _served_as_get(org: str, namespace: str, source_uris: Sequence[str]) -> list[str]:
+    """`source_uris` less those a read of `namespace` withholds, as `copy_freshness.served`
+    with `strict` leaves them out and judged as `knowledge.get` judges them: the request's
+    label scope of the target is built only where a native withhold reads the tags, so a
+    write that cites a document of a namespace with none builds no scope beside its own."""
+    uris = list(source_uris)
+    if not uris:
+        return []
+    held = await copy_freshness.withheld_for(org, [(namespace, uri) for uri in uris])
+    scope = None
+    if held.needs_tags(namespace):
+        scope = await label_scope.scope(org, [naming.target_of(namespace)])
+    return await copy_freshness.kept(held, org, namespace, uris, strict=True, scope=scope)
 
 
 async def _admitted_copy_heads(
@@ -2769,8 +2782,7 @@ async def served_chunks(
     a hidden-text reason is led by its label for the model. Empty for a document chunked
     under another model, until `loom rechunk`, and for a copy of an assigned source nobody
     verified within the bound or a document of a native source withheld past its deletion
-    bound, judged by the name whose head the request's label scope serves
-    (`_serving_scope`)."""
+    bound, judged by the document the request's label scope serves (`_serving_scope`)."""
     # served: hidden_text.served
     from server.knowledge.app import source_claims
     from server.knowledge.store import chunks as knowledge_repo

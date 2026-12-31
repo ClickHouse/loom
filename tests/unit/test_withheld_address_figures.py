@@ -4,15 +4,18 @@ there or not.
 
 `knowledge.get` (today and at a past time), `knowledge.outline` and the chunks
 `knowledge.synthesize` reads of a document (`document_reads.served_chunks`) ask first
-whether the namespace withholds the address (`copy_freshness.hidden`), and so do a
-citation check (`citations.served_revision_heads`), a write's label of the documents it
-cites (`document_reads.readable_heads`) and a get's read of the address's drafts. Under a
-native withhold that reads the tags of the address's rows (`documents.tags_of`), counted.
-With the request's label scope of the target, the read takes the tags of every version of
-the one name whose head that scope serves: a document a label hides decides neither
-whether the address is withheld nor anything the request counts, and the document served
-is judged by its own tags. The request's store figures are held back by that scope and
-the org before the first statement (`request_work.withhold_store_parts_under`).
+whether the namespace withholds the address (`copy_freshness.hidden`), and so do both
+reads of a citation check (`citations.served_revision_heads`, `citations._compared`),
+the check of what a shared row may cite (`citations.first_unshared`), a write's label of
+the documents it cites (`document_reads.readable_heads`), the passages a run at a past
+time was served (`past_time.passages_as_served`) and a get's read of the address's
+drafts. Under a native withhold that reads the tags of the address's rows, counted. With
+the request's label scope of the target, the read takes the tags of every version of the
+one name whose head that scope serves, and of the target whenever the scope admits its
+head (`documents.served_tags`): a document a label hides decides neither whether the
+address is withheld nor anything the request counts. The request's store figures are
+held back by that scope and the org before the first statement
+(`request_work.withhold_store_parts_under`).
 
 `namespace.history_coverage` reads where the namespace's document history starts
 (`store.retained_from`) and, for a period, how many keys changed (`store.change_counts`),
@@ -21,7 +24,7 @@ condition leaves out. It holds the figures back the same way at its start.
 
 The answer, `Server-Timing` and the ledger row's `out_ch_*` and `out_pg_*` columns are
 compared in two worlds that differ by one row the caller's labels hide. An org that holds
-no labelled row keeps its figures. The cases of two versions run the statements on
+no labelled row keeps its figures. The cases of `_VERSIONS` run the statements on
 clickhouse-local."""
 
 from __future__ import annotations
@@ -42,6 +45,7 @@ from server.identity.api.models import NamespaceHistoryCoverageInput
 from server.identity.app import namespace_history_coverage as coverage_op
 from server.identity.app import past_reads
 from server.identity.store import namespace_guides, skills
+from server.knowledge.api.models_citations import Citation
 from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeOutlineInput
 from server.knowledge.app import (
     citations,
@@ -150,7 +154,8 @@ class _CH:
     """`loom.documents` rows by (namespace, address), one version each: the withhold's tags
     read and the keyed head reads. Each statement notes every row it reads, the ones its
     condition then leaves out included. The tags read answers as its statement does
-    (`documents.tags_of`), which the cases on clickhouse-local below run."""
+    (`documents.tags_of`, `documents.served_tags`), which the cases on clickhouse-local
+    below run."""
 
     def __init__(self, state: dict[str, Any]) -> None:
         self.state = state
@@ -163,11 +168,16 @@ class _CH:
             _counted(len(read))
             if "ns" in params:  # the namespace's own rows, whatever they carry
                 return [{"source_uri": r["source_uri"], "tags": r["tags"]} for r in read]
+            scope = self.state["scope"]
             served: dict[str, dict[str, Any]] = {}
             for r in sorted(read, key=_served_first):  # the head the scope admits served
-                if label_scope.admits(r, self.state["scope"]):
+                if label_scope.admits(r, scope):
                     served.setdefault(r["source_uri"], r)
-            return [{"source_uri": u, "tags": r["tags"]} for u, r in served.items()]
+            judged = {u: list(r["tags"]) for u, r in served.items()}
+            for r in read:  # and the target's, whenever the scope admits its head
+                if r["namespace"] == NS and label_scope.admits(r, scope):
+                    judged[r["source_uri"]] += r["tags"]
+            return [{"source_uri": u, "tags": tags} for u, tags in judged.items()]
         assert "FROM loom.documents FINAL" in sql, sql
         found = [dict(rows[(params["ns"], u)]) for u in params["uris"] if (params["ns"], u) in rows]
         for row in found:
@@ -372,65 +382,84 @@ async def test_an_org_with_no_labelled_row_keeps_its_figures(
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 
-def _version(
-    namespace: str,
-    version: int,
-    month: int,
-    *,
-    label: int = 0,
-    removed: tuple[str, ...] = (),
-    tags: tuple[str, ...] = (),
-) -> str:
+class _Version(NamedTuple):
     """A version of the document at `URI`, ingested in `month`: each month is a partition
     of its own, so FINAL resolves the versions across parts that never merge."""
-    inputs = "['hr#0']" if label else "[]"
+
+    namespace: str
+    version: int
+    month: int
+    label: int = 0
+    removed: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()
+    deleted: bool = False
+
+
+# Words of every version's text, long enough to quote.
+QUOTED = "the plan ships the store before the reader"
+
+
+def _insert(v: _Version, user: str) -> str:
+    """The insert of `v`, written for `user` ('-' for no one user)."""
+    inputs = "['hr#0']" if v.label else "[]"
+    at = f"toDateTime('2030-{v.month:02d}-01 00:00:00', 'UTC')"
     return (
         "INSERT INTO loom.documents (org, namespace, source_uri, title, content, version,"
-        " revision, content_sha256, label_set_id, input_namespaces, reach_removed, tags,"
-        f" ingested_at) VALUES ('{ORG}', '{namespace}', '{URI}', 'Plan', 'text', {version},"
-        f" {version}, 'h{version}', {label}, {inputs}, {list(removed)}, {list(tags)},"
-        f" toDateTime('2030-{month:02d}-01 00:00:00', 'UTC'))"
+        " revision, content_sha256, user_id, label_set_id, input_namespaces, reach_removed,"
+        f" tags, superseded_at, ingested_at) VALUES ('{ORG}', '{v.namespace}', '{URI}',"
+        f" 'Plan', '{QUOTED}', {v.version}, {v.version}, 'h{v.version}', '{user}', {v.label},"
+        f" {inputs}, {list(v.removed)}, {list(v.tags)}, {at if v.deleted else 'NULL'}, {at})"
     )
 
 
 # The versions at `URI`, and the document `knowledge.get` serves the caller there, by
 # (name, version), None for an address it withholds. A name's head the caller's labels
 # hide gives none of its versions' tags a say; a name whose head the caller is served is
-# judged by every version's tags, an older one its labels hide included; a name the caller
-# is not served gives its tags no say.
-_VERSIONS: dict[str, tuple[tuple[str, ...], tuple[str, int] | None]] = {
+# judged by every version's tags, an older one its labels hide included, and so is the
+# target whenever the caller's labels admit its head, a deleted one included; a shadow the
+# caller is not served gives its tags no say.
+_VERSIONS: dict[str, tuple[tuple[_Version, ...], tuple[str, int] | None]] = {
     "hidden head over a tagged version": (
         (
-            _version(NS, 1, 1, tags=(WITHHELD,)),
-            _version(NS, 2, 2, removed=(REMOVED,)),
-            _version(SHADOW, 1, 1, label=SHARED),
+            _Version(NS, 1, 1, tags=(WITHHELD,)),
+            _Version(NS, 2, 2, removed=(REMOVED,)),
+            _Version(SHADOW, 1, 1, label=SHARED),
         ),
         (SHADOW, 1),
     ),
     "readable head over a hidden tagged version": (
-        (_version(NS, 1, 1, removed=(REMOVED,), tags=(WITHHELD,)), _version(NS, 2, 2)),
+        (_Version(NS, 1, 1, removed=(REMOVED,), tags=(WITHHELD,)), _Version(NS, 2, 2)),
         None,
     ),
     "newer target beside a tagged shadow document": (
-        (_version(NS, 3, 3), _version(SHADOW, 2, 2, label=SHARED, tags=(WITHHELD,))),
+        (_Version(NS, 3, 3), _Version(SHADOW, 2, 2, label=SHARED, tags=(WITHHELD,))),
         (NS, 3),
     ),
     "newer shadow document beside a tagged target": (
-        (_version(NS, 1, 1, tags=(WITHHELD,)), _version(SHADOW, 2, 2, label=SHARED)),
-        (SHADOW, 2),
+        (_Version(NS, 1, 1, tags=(WITHHELD,)), _Version(SHADOW, 2, 2, label=SHARED)),
+        None,
     ),
-    "tagged shadow document": ((_version(SHADOW, 2, 2, label=SHARED, tags=(WITHHELD,)),), None),
+    "labelled revision moved to the shadow over a tagged target": (
+        (
+            _Version(NS, 1, 1, tags=(WITHHELD,)),
+            _Version(NS, 2, 2, deleted=True),
+            _Version(SHADOW, 3, 3, label=SHARED),
+        ),
+        None,
+    ),
+    "tagged shadow document": ((_Version(SHADOW, 2, 2, label=SHARED, tags=(WITHHELD,)),), None),
     "hidden tagged shadow document beside the target's": (
-        (_version(SHADOW, 3, 3, label=OTHER, tags=(WITHHELD,)), _version(NS, 2, 2)),
+        (_Version(SHADOW, 3, 3, label=OTHER, tags=(WITHHELD,)), _Version(NS, 2, 2)),
         (NS, 2),
     ),
 }
 
 
 @pytest.fixture
-def stored(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
+def stored(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
     """Store the versions of a case of `_VERSIONS` on clickhouse-local, under the
-    ClickHouse authority: every read of `loom.documents` runs its statement there."""
+    ClickHouse authority: every read of `loom.documents` runs its statement there. The
+    shadow's versions are written for `shadow_user`."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
 
     @asynccontextmanager
@@ -439,8 +468,11 @@ def stored(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Callable[[
 
     monkeypatch.setattr(namespace_labels, "citing", citing)
 
-    def store(case: str) -> None:
-        local = LocalCH(ddl("documents"), *_VERSIONS[case][0])
+    def store(case: str, *, shadow_user: str = "-") -> None:
+        inserts = [
+            _insert(v, shadow_user if v.namespace == SHADOW else "-") for v in _VERSIONS[case][0]
+        ]
+        local = LocalCH(ddl("documents"), *inserts)
         monkeypatch.setattr(documents_repo, "_default_client", lambda: local)
 
     return store
@@ -449,13 +481,14 @@ def stored(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Callable[[
 @needs_clickhouse
 @pytest.mark.parametrize("case", list(_VERSIONS))
 async def test_a_read_of_one_document_judges_the_withhold_by_the_name_it_serves(
-    stored: Callable[[str], None], case: str
+    stored: Callable[..., None], case: str
 ) -> None:
     """Fails when the withhold's tags read judges each version on its own: a tagged older
     version under a head the caller's labels hide withheld the shadow's document, and a
     readable head over a hidden tagged version was served. Fails too when the tags of a
-    name the caller is not served decide: a tagged shadow document withheld the newer
-    document of the target. `knowledge.get` today and at a past time agree."""
+    shadow the caller is not served decide, a tagged shadow document withholding the
+    newer document of the target, or when a newer shadow document escapes the tag of the
+    target it was moved from. `knowledge.get` today and at a past time agree."""
     stored(case)
     expected = _VERSIONS[case][1]
     assert (await _figures(_ordinary_row))[0] == expected
@@ -466,7 +499,7 @@ async def test_a_read_of_one_document_judges_the_withhold_by_the_name_it_serves(
 @needs_clickhouse
 @pytest.mark.parametrize("case", list(_VERSIONS))
 async def test_a_citation_and_a_writes_label_judge_the_withhold_as_a_get_does(
-    stored: Callable[[str], None], case: str
+    stored: Callable[..., None], case: str
 ) -> None:
     """Fails when a citation check (`citations.served_revision_heads`) or a write's label
     of the documents it cites (`document_reads.readable_heads`) judges the withhold apart
@@ -485,24 +518,96 @@ async def test_a_citation_and_a_writes_label_judge_the_withhold_as_a_get_does(
 
 
 @needs_clickhouse
+@pytest.mark.parametrize("case", list(_VERSIONS))
+async def test_a_citation_is_checked_and_kept_as_a_get_serves_its_document(
+    stored: Callable[..., None], monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Fails when the text read of `knowledge.citations.check` (`citations._compared`) or
+    the check of what a row every reader reads may cite (`citations.first_unshared`)
+    judges the withhold apart from `knowledge.get`: a quote of the shadow's document a
+    get serves answered `missing`, and a citation of it, written for one user, was let
+    into a shared row because the label-blind check withheld it."""
+    stored(case, shadow_user="user-1")
+    expected = _VERSIONS[case][1]
+
+    async def readable(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(citations, "reads_named_namespace", readable)
+    cite = Citation.model_validate(
+        {"ref": {"key": URI, "version": expected[1] if expected else 1}, "quote": QUOTED}
+    )
+    checked = (await _figures(lambda: citations.check_citations(ORG, NS, [cite])))[0]
+    answer = checked.citations[0]
+    assert (answer.verdict, answer.reason) == (
+        ("found", "") if expected else ("unchecked", "missing")
+    )
+    unshared = (await _figures(lambda: citations.first_unshared(ORG, NS, [cite])))[0]
+    assert unshared == (0 if expected and expected[0] == SHADOW else None)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("case", list(_VERSIONS))
+async def test_the_passages_a_run_was_served_are_withheld_as_its_head_is(
+    stored: Callable[..., None], monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Fails when the passages a run at a past time was served
+    (`past_time.passages_as_served`) judge the withhold apart from the head a read at a
+    past time serves (`past_time._head`): the shadow's document a get serves answered as
+    one never stored."""
+    stored(case)
+    expected = _VERSIONS[case][1]
+
+    async def no_passages(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    async def no_retirements(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(document_past_store, "passages_named", no_passages)
+    monkeypatch.setattr(document_past_store, "retirements", no_retirements)
+    served = (await _figures(lambda: past_time.passages_as_served(ORG, NS, {URI: [(1, -1)]})))[0]
+    assert served.live == ({URI: (expected[1], expected[1])} if expected else {})
+
+
+def _drafts_case(case: str, scope: LabelScope, read: bool) -> Any:
+    return pytest.param(case, scope, read, id=f"{case}, {'plain' if scope is PLAIN else 'labels'}")
+
+
+@needs_clickhouse
 @pytest.mark.parametrize(
-    ("case", "read"),
+    ("case", "scope", "read"),
     [
-        ("tagged shadow document", False),
-        ("newer target beside a tagged shadow document", True),
-        ("newer shadow document beside a tagged target", False),
-        ("hidden tagged shadow document beside the target's", True),
+        _drafts_case("tagged shadow document", LEAVES_OUT, False),
+        _drafts_case("newer target beside a tagged shadow document", LEAVES_OUT, True),
+        _drafts_case("newer shadow document beside a tagged target", LEAVES_OUT, False),
+        _drafts_case(
+            "labelled revision moved to the shadow over a tagged target", LEAVES_OUT, False
+        ),
+        _drafts_case("hidden tagged shadow document beside the target's", LEAVES_OUT, True),
+        _drafts_case("newer target beside a tagged shadow document", PLAIN, True),
+        _drafts_case("newer shadow document beside a tagged target", PLAIN, False),
     ],
 )
 async def test_the_drafts_of_an_address_are_withheld_where_its_get_withholds_them(
-    stored: Callable[[str], None], monkeypatch: pytest.MonkeyPatch, case: str, read: bool
+    world: dict[str, Any],
+    stored: Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    scope: LabelScope,
+    read: bool,
 ) -> None:
     """Fails when `knowledge.get` reads the drafts of an address whose document it
-    withholds: a readable shadow document of the withheld source left the target's
-    drafts read. The drafts are the target document's, so its own tag withholds them
-    too, when a newer document of the shadow is the one served."""
+    withholds, or withholds those of a document it serves: a readable shadow document of
+    the withheld source left the target's drafts read, and a tagged shadow document the
+    caller is not served withheld the drafts of the target's document a get serves. The
+    drafts are the target document's, so its own tag withholds them, and the document a
+    get serves, when a newer document of the shadow is the one served. Fails too when the
+    read asks the withhold twice: one tags statement decides, under either scope."""
+    world["scope"] = scope
     stored(case)
     asked: list[str] = []
+    tag_reads: list[str] = []
 
     async def of_document(org: str, namespace: str, uri: str, **_: Any) -> list[Any]:
         asked.append(uri)
@@ -511,13 +616,25 @@ async def test_the_drafts_of_an_address_are_withheld_where_its_get_withholds_the
     async def writer(*_a: Any, **_k: Any) -> bool:
         return True
 
+    def counted(name: str) -> Callable[..., Awaitable[Any]]:
+        read_tags = getattr(documents_repo, name)
+
+        async def tags(*a: Any, **k: Any) -> Any:
+            tag_reads.append(name)
+            return await read_tags(*a, **k)
+
+        return tags
+
     monkeypatch.setattr(document_drafts, "of_document", of_document)
     monkeypatch.setattr(authz, "row_reach", writer)
     monkeypatch.setattr(document_rules, "review_actor", lambda: "writer")
+    for name in ("tags_of", "served_tags"):
+        monkeypatch.setattr(documents_repo, name, counted(name))
     await _figures(
-        lambda: drafts_app.get_reads(ORG, NS, URI, mine=False, draft_id=None, scope=LEAVES_OUT)
+        lambda: drafts_app.get_reads(ORG, NS, URI, mine=False, draft_id=None, scope=scope)
     )
     assert asked == ([URI] if read else [])
+    assert tag_reads == ["tags_of" if scope is PLAIN else "served_tags"]
 
 
 async def test_a_withhold_check_refuses_a_scope_of_another_target(world: dict[str, Any]) -> None:

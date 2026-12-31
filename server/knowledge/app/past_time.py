@@ -562,8 +562,10 @@ async def passages_as_served(
     (ingestion stamp, chunk) with chunk -1 for the whole document, as they are stored
     now, by the rules of a document read at a past time: a chunk an erasure stamped,
     a document an unfinished erasure may cover, and a copy of an assigned source nobody
-    verified within the bound are not returned, and answer as passages never stored.
-    A retired ingestion is read: its text is what the run was served. Each document is
+    verified within the bound are not returned, and answer as passages never stored, as
+    is a native source's document withheld past its deletion bound, judged under the
+    request's label scope of the target as `_head` judges it. A retired ingestion is
+    read: its text is what the run was served. Each document is
     judged by the head the request is served under the namespace or its derived shadow,
     a deleted one included, by the rule of a read at a past time (`_head`,
     `source_claims.served_heads`): one with none, hidden by the label condition or never
@@ -574,7 +576,8 @@ async def passages_as_served(
     Under the Postgres authority the read starts once ClickHouse holds what the
     namespace committed, or answers 503 PROJECTION_BEHIND."""
     # served: hidden_text.served
-    served = await copy_freshness.served(org, namespace, list(named))
+    scope = await label_scope.scope(org, [naming.target_of(namespace)])
+    served = await copy_freshness.served(org, namespace, list(named), scope=scope)
     async with pg_validation.published_reads(org, [namespace]):
         with sequential_reads(), query_tag("knowledge.past_time.as_served"):
             heads = await source_claims.served_heads(org, namespace, served, own_write=False)

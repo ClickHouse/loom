@@ -628,32 +628,40 @@ async def served_tags(
 ) -> dict[str, list[str]]:
     """{address: tags} of `source_uris` under `scope`, a request's label scope of one
     target (any other raises `ValueError`): every tag of every version, a deleted one
-    included, of the one name at each address whose head a read under that scope serves,
-    as `source_claims.served_document` picks it. Of the target and the derived shadows
+    included, of the names at each address that decide whether a read under that scope
+    withholds the document it serves. The first is the name whose head the read serves,
+    as `source_claims.served_document` picks it: of the target and the derived shadows
     the scope reads, the name whose head (`FINAL`) the condition admits, a live head
-    before a deleted one, then the newest, then the target's. The condition judges heads,
-    never a version on its own: a name whose head the scope hides gives none of its
-    versions a say, and the tags of a name the scope admits are every version's, an older
-    one the scope hides included, as `tags_of` takes them. The heads are those ClickHouse
-    holds, as the statements that leave held addresses out read them. An address with no
-    head the scope admits is absent. One statement for each list of addresses a parameter
-    carries; it reads every row of the names in its range twice, hidden ones included."""
+    before a deleted one, then the newest, then the target's. The second is the target,
+    whenever the condition admits its head, a deleted one included: a document a labelled
+    revision moved into the shadow is still the target's document. The condition judges
+    heads, never a version on its own: a name whose head the scope hides gives none of
+    its versions a say, and a name's tags are every version's, an older one the scope
+    hides included, as `tags_of` takes them. A shadow document that is not served gives
+    its tags no say. The heads are those ClickHouse holds, as the statements that leave
+    held addresses out read them. An address with no head the scope admits is absent.
+    One statement for each list of addresses a parameter carries; it reads every row of
+    the names in its range twice, hidden ones included."""
     if scope.targets is None or len(scope.targets) != 1:
         raise ValueError(f"served_tags reads one target's names, not {scope.targets!r}")
     client = ch or _default_client()
+    target = f"NOT {shadow_name_sql()}"
     out: dict[str, list[str]] = {}
     for part in ch_params.chunks(sorted(set(source_uris))):
         params: dict[str, Any] = {"org": org, "uris": part, "limit": len(part)}
         names = label_scope.namespaces_sql(scope, params)
-        # Each name's head is judged after FINAL resolves it, and the target's wins a tie,
-        # as `served_document` picks; the outer read takes every version of that name.
+        # Each name's head is judged after FINAL resolves it: the name served (the
+        # target's on a tie, as `served_document` picks), and the target when admitted.
+        # The outer read takes every version of those names.
         rows = await client.query_all(
             "SELECT source_uri, groupUniqArrayArray(tags) AS tags FROM loom.documents "
-            "WHERE org = {org:String} AND (namespace, source_uri) IN (SELECT argMax(namespace,"
-            f" (superseded_at IS NULL, version, NOT {shadow_name_sql()})) AS served_name,"
-            " source_uri FROM loom.documents FINAL WHERE org = {org:String}"
+            "WHERE org = {org:String} AND (namespace, source_uri) IN (SELECT"
+            " arrayJoin(judged) AS judged_name, source_uri FROM (SELECT source_uri,"
+            " arrayDistinct(arrayPushFront(groupArrayIf(namespace, "
+            f"{target}), argMax(namespace, (superseded_at IS NULL, version, {target}))))"
+            " AS judged FROM loom.documents FINAL WHERE org = {org:String}"
             f" AND {names} AND source_uri IN {{uris:Array(String)}}"
-            " GROUP BY source_uri LIMIT {limit:UInt32}) "
+            " GROUP BY source_uri LIMIT {limit:UInt32})) "
             "AND source_uri IN {uris:Array(String)} GROUP BY source_uri LIMIT {limit:UInt32}",
             params=params,
         )

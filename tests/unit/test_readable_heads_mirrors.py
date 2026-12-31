@@ -90,8 +90,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     )
     state["plan"] = plan
 
-    async def served(org: str, namespace: str, uris: Any, **_: Any) -> list[str]:
-        return list(uris)
+    async def withheld_for(org: str, pairs: Any, **_: Any) -> copy_freshness.Withheld:
+        return copy_freshness.Withheld()
 
     async def head_reach(org: str, namespace: str, uris: list[str]) -> dict[str, Any]:
         state["head_reads"].append((namespace, sorted(uris)))
@@ -125,7 +125,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def no_get(*_: Any, **__: Any) -> Any:
         raise AssertionError("a copy's text was read")
 
-    monkeypatch.setattr(copy_freshness, "served", served)
+    monkeypatch.setattr(copy_freshness, "withheld_for", withheld_for)
     monkeypatch.setattr(documents_repo, "head_reach", head_reach)
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
@@ -263,14 +263,12 @@ async def test_the_scope_checks_the_items_of_the_sets_the_shadows_heads_carry_al
     world["by_id"] = {7: SETS[0]}
     await document_reads.readable_heads(ORG, NS, [OWN, ONE])
     assert world["head_reads"] == [(NS, sorted([OWN, ONE])), (SHADOW, sorted([OWN, ONE]))]
-    # The request's own scope, which the withhold is judged under as `knowledge.get`
-    # judges it, is built outside the block (None); the block's first build, which the
-    # cited heads' removals are judged by, checks no set.
-    assert set(world["checked"]) == {None, frozenset(), frozenset({(SHADOW, 7)})}
+    # The first build, which the cited heads' removals are judged by, checks no set.
+    assert set(world["checked"]) == {frozenset(), frozenset({(SHADOW, 7)})}
     assert world["by_id_asked"] == [[7]]
     world["sets"], world["checked"] = SETS, []
     await document_reads.readable_heads(ORG, NS, [OWN, ONE])
-    assert set(world["checked"]) == {None, frozenset(), frozenset({(SHADOW, 7)})}
+    assert set(world["checked"]) == {frozenset(), frozenset({(SHADOW, 7)})}
     assert world["by_id_asked"] == [[7]]
 
 

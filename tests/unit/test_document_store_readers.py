@@ -334,6 +334,7 @@ APPLIES = frozenset(
         "knowledge.app.discussion_reads.turn_texts",
         "knowledge.app.doc_set_resolve._Reads._keep",
         "knowledge.app.document_reads._ordinary_get_row",
+        "knowledge.app.document_reads._served_as_get",
         "knowledge.app.document_reads.served_heads",
         "knowledge.app.document_reads.document_heads",
         "knowledge.app.document_reads.document_heads_split",

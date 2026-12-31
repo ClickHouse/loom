@@ -925,11 +925,13 @@ async def kept(
     statement, and only while a native withhold applies in the namespace
     (`Withheld.needs_tags`): of every row of the namespace at them (`documents.tags_of`),
     or with `scope`, the request's label scope of the namespace whose condition reads a
-    label column (another target's raises `ValueError`), of every version of the one name
-    at each address whose head a read under that scope serves (`documents.served_tags`,
-    as `source_claims.served_document` picks it): a document the caller's labels hide
-    withholds no address of theirs, and the document they are served is judged by its own
-    tags. That read still reads the hidden rows in its range, so with `scope` the
+    label column (another target's raises `ValueError`), of every version of the name at
+    each address whose head a read under that scope serves, as
+    `source_claims.served_document` picks it, and of the target whenever the scope admits
+    its head (`documents.served_tags`): a document the caller's labels hide withholds no
+    address of theirs, nor does a shadow document they are not served, and the document
+    they are served is judged by its own tags and its target's. That read still reads the
+    hidden rows in its range, so with `scope` the
     request's store figures are held back by it and the org first
     (`request_work.withhold_store_parts_under`). A tags read that fails leaves every such
     address out and notes `source_withhold_unread`. With `strict`, for a caller to whom a

@@ -299,9 +299,10 @@ async def first_unshared(org: str, namespace: str, citations: Sequence[Citation]
     What a row every reader of the namespace reads may cite."""
     named = cited_namespaces(org, namespace, citations)
     keys = list(dict.fromkeys(c.ref.key for c in citations))
-    served = await copy_freshness.served(org, namespace, keys)
-    names = key_names(namespace)
     scope = await label_scope.scope(org, [target_of(namespace)])
+    # Withheld as `knowledge.get` withholds the document it serves, under the scope.
+    served = await copy_freshness.served(org, namespace, keys, scope=scope)
+    names = key_names(namespace)
     # Each name's live head whatever the writer may read: `_for_one_user` judges a head
     # under the namespace on its user alone, and one under the shadow on whether the
     # writer is served it.
@@ -452,8 +453,11 @@ async def _compared(
     # served: hidden_text.served
     left = MAX_TEXT_BYTES
     for ns, documents in chosen.items():
-        # Asked again: a source may pass the bound between the two reads.
-        served = set(await copy_freshness.served(org, ns, [d.key for d in documents]))
+        # Asked again, as the identifier read asked: a source may pass the bound between
+        # the two reads.
+        scope = await label_scope.scope(org, [target_of(ns)])
+        keys = [d.key for d in documents]
+        served = set(await copy_freshness.served(org, ns, keys, scope=scope))
         rows = await _stored_rows(org, ns, [d for d in documents if d.key in served])
         for document in documents:
             row = rows.pop(document.key, None)

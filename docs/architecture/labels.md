@@ -1293,35 +1293,45 @@ org check repeats theirs.
 
 A read of one document at an address first asks whether the namespace withholds the
 address (`copy_freshness.hidden`, `copy_freshness.served`), then reads the document
-`source_claims.served_document` serves (below): `knowledge.get`, at a past time too,
-`knowledge.outline`, the chunks `knowledge.synthesize` reads of a document, a citation
-check and a proposal's document sources (`source_claims.served_document_heads`), a write's
-label of the documents it cites (`document_reads.readable_heads`) and a get's read of the
-address's drafts. Under a native withhold that check reads the tags at the address, and a
-withheld source's tag leaves the address out. Each of these readers passes the request's
-label scope of the target to the check. Where that scope's condition reads a label column,
-the tags are those of every version of the one name whose head a read under the scope
-serves, as `served_document` picks it: of the target and the derived shadows the scope
-reads, the name whose head (`FINAL`) the condition admits, a live head before a deleted
-one, then the newest, then the target's (`documents.served_tags`). The condition judges
-heads, never a version on its own. A name whose head the caller's labels hide gives none
-of its versions a say. The tags of the name served are every version's, an older one the
-caller's labels hide included, so a document that carried a withheld source's tag stays
-withheld after an untagged revision. A tagged document under the other name withholds
-nothing of the one served. Under the Postgres authority those heads are the ones
-ClickHouse holds, as for the statements that leave held addresses out. The drafts of an
-address are the target document's, so the target's own tags withhold them too when a newer
-document of the shadow is the one served. The tags read reads every row of the names in
-its range, hidden ones included, so the check holds the request's store figures back by
-the scope and the org before it (`request_work.withhold_store_parts_under`), and
-`knowledge.get`, `knowledge.outline` and the chunks read hold them before their first
-statement (`document_reads._serving_scope`); `knowledge.get` holds before it starts its
-reads of the address side by side. Under a scope whose condition reads no label column,
-and for the other callers of the check, the tags are those of every row of the target at
-the address (`documents.tags_of`). The statements that leave the held addresses out of a
-search or a list (`documents.held_addresses_sql`) take the target's rows alone, a row the
-caller's labels hide among them, so a document of the shadow that carries a withheld
-source's tag is not left out there.
+`source_claims.served_document` serves (below): `knowledge.get`, at a past time too, the
+passages a run at a past time was served (`past_time.passages_as_served`),
+`knowledge.outline`, the chunks `knowledge.synthesize` reads of a document, both reads of a
+citation check (`citations.served_revision_heads`, `citations._compared`), the check of
+what a row every reader of the namespace reads may cite (`citations.first_unshared`), a
+proposal's document sources (`source_claims.served_document_heads`), a write's label of
+the documents it cites (`document_reads.readable_heads`) and a get's read of the address's
+drafts. Under a native withhold that check reads the tags at the address, and a withheld
+source's tag leaves the address out. Each of these readers passes the request's label
+scope of the target to the check; a write's label builds that scope only where a native
+withhold reads the tags. Where that scope's condition reads a label column, the tags are
+those of every version of the one name whose head a read under the scope serves, as
+`served_document` picks it: of the target and the derived shadows the scope reads, the
+name whose head (`FINAL`) the condition admits, a live head before a deleted one, then the
+newest, then the target's. To them the check adds those of every version of the target
+whenever the condition admits the target's head, a deleted one included
+(`documents.served_tags`). The condition judges heads, never a version on its own. A name
+whose head the caller's labels hide gives none of its versions a say, and so does a shadow
+whose document the caller is not served: a tagged document there withholds nothing of the
+target's document served. A version the caller's labels hide under a name that has a say
+counts, so a document that carried a withheld source's tag stays withheld after an
+untagged revision, under its own name or moved to the shadow by a labelled revision that
+deleted the target's. The drafts of an address are the target document's, and the same
+check withholds them where `knowledge.get` withholds the address. Under the Postgres
+authority the heads judged are the ones ClickHouse holds, as for the statements that leave
+held addresses out: until a revision Postgres committed reaches ClickHouse, the check can
+judge another name than the one served, and so withhold an address or serve it as the
+earlier head decides. The tags read reads every row of the names in its range, hidden ones
+included, so the check holds the request's store figures back by the scope and the org
+before it (`request_work.withhold_store_parts_under`), and `knowledge.get`,
+`knowledge.outline` and the chunks read hold them before their first statement
+(`document_reads._serving_scope`); `knowledge.get` holds before it starts its reads of the
+address side by side. Under a scope whose condition reads no label column, and for the
+other callers of the check, a read of a document's versions at a past time among them
+(`past_time._kept`), the tags are those of every row of the target at the address
+(`documents.tags_of`). The statements that leave the held addresses out of a search or a
+list (`documents.held_addresses_sql`) take the target's rows alone, a row the caller's
+labels hide among them, so a document of the shadow that carries a withheld source's tag
+is not left out there.
 
 `namespace.history_coverage` reads, counted and under the label condition, where the
 document history starts (`store.retained_from`) and a period's change counts, so it holds
