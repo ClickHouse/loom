@@ -5257,31 +5257,37 @@ Each mirror turn of a feed source drains the feed first, for at most half of wha
 the pass, so a backlog longer than a pass still leaves the turn's listing and the other
 sources their time. It reads the change list from the row's cursor a page at a time: a page
 asks each corpus the source reads (each shared drive item's, and the account's own for its
-other items) for its changes, 1,000 a request, and stops asking it once more than its even
-share of `knowledge_source_feed_changes_per_page`, at least 1, are in: at most that share
-and 1,000 more for each corpus. Each changed file comes with its permissions where Drive
-gives them (it leaves them out for a shared drive's files and for a file the account may not
+other items) for its even share of the page size, at least 1, the share and at most 1,000 a
+request, and stops asking it once more than the share are in: at most the share and one more
+request's for each corpus. The page size is `knowledge_source_feed_changes_per_page` unless
+a drain's time cut a page. Each changed file comes with its permissions where Drive gives
+them (it leaves them out for a shared drive's files and for a file the account may not
 share, whose list is read on its own then), and the turn has the namespace's writer write a
 head row for the copy's live content version with the new list's access group. A removed
-file's copy takes `unread`. A rate limit or a refused credential on a list read, a list read
+file's copy takes `unread`. The drain checks its time before each list read on its own: a
+page whose reads do not fit is left unapplied, since a smaller page from the same cursor may
+hold an older change of a file, and the next turn's drain asks for half as many changes. The
+turn's state keeps the smaller size, and each later drain that applies a page doubles it
+back toward the setting's. A rate limit or a refused credential on a list read, a list read
 that gets no answer, or one answered with a 5xx while the feed is drained to within half of
 `knowledge_source_acl_stale_seconds` leaves its page unapplied and ends the drain, and the
 next turn reads the page again. No answer is the store's state, not the file's, so it ends
 the page at its first read whatever the feed's age: a stalled permissions endpoint costs a
-turn one read's timeout. Past half the bound a 5xx is asked once more after the pace; a
-second one, like a list the store refuses (a 4xx, a redirect, a body that is not JSON),
-leaves the copy with no list (`unread`, or a connected source's owner alone) until a later
-read of its list, counted in the turn's note: a file whose read keeps answering a 5xx holds
-the page back only until the feed is half the bound behind, not until the source's evidence
-lapses. Only once the writer acknowledged every head row of a page (the batch's head insert
-landed and its lease was still held) does one statement move the row's cursor and drained
-time past it. A batch whose outcome is unknown, or one a writer refused, leaves both where
-they were, and the next turn reads the page again, so the feed never counts a revocation as
-drained before its head row is written. A read of the change list ends with its drained time
-at the read's start only when every corpus answered its end; a read cut at the page bound
-moves the cursor alone. A refused token, a shared drive the account no longer sees, or a
-cursor that lacks a token of a corpus the source reads now records a gap in the statement
-that finds it.
+turn one read's timeout. Past half the bound a 5xx is asked once more after the pace, until
+the first file of the page asked twice in vain, after which the rest of the page asks once;
+a 5xx at the last ask, like a list the store refuses (a 4xx, a redirect, a body that is not
+JSON), leaves the copy with no list (`unread`, or a connected source's owner alone) until a
+later read of its list, counted in the turn's note: a file whose read keeps answering a 5xx
+holds the page back only until the feed is half the bound behind, not until the source's
+evidence lapses. Only once the writer acknowledged every head row of a page (the batch's
+head insert landed and its lease was still held) does one statement move the row's cursor
+and drained time past it. A batch whose outcome is unknown, or one a writer refused, leaves
+both where they were, and the next turn reads the page again, so the feed never counts a
+revocation as drained before its head row is written. A read of the change list ends with
+its drained time at the read's start only when every corpus answered its end; a read cut at
+the page bound moves the cursor alone. A refused token, a shared drive the account no longer
+sees, or a cursor that lacks a token of a corpus the source reads now records a gap in the
+statement that finds it.
 
 The turn's list reads are the permissions listing. Every turn takes a fresh cursor of the
 feed before its list reads, so a change made while they run is drained after them. A cycle

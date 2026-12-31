@@ -2,15 +2,16 @@
 of the test's own (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/document-sources.md
 #permission-feeds), with a stub Drive change list: a permission removed upstream reaches the
 copy's head, from the change list's own permissions or a read of the file's, and the reader
-loses the copy while a reader who keeps access still reads it;
-each gap (an expired page token, a shared drive the account lost, a cursor of other corpora)
-admits nobody to its source's copies until a permissions listing that started after it
-completes, while another source keeps serving; a gap another process records refuses the
-next mirrored read here; no copy reaches a reader its list leaves out, and a lapsed feed
-admits nobody; a revocation whose head the writer did not acknowledge leaves the feed row as
-it was and lands on the next drain; a source in a namespace that is not a content namespace
-keeps the listing rule; the feed row's statements; org deletion; and the feed's fault
-cases."""
+loses the copy while a reader who keeps access still reads it; each gap (an expired page
+token, a shared drive the account lost, a cursor of other corpora) admits nobody to its
+source's copies until a permissions listing that started after it completes, while another
+source keeps serving; a gap another process records refuses the next mirrored read here; no
+copy reaches a reader its list leaves out, and a lapsed feed admits nobody; a revocation
+whose head the writer did not acknowledge leaves the feed row as it was and lands on the
+next drain; a page whose own list reads outrun the drain's time writes nothing and moves
+nothing, and the next drain's page of half as many changes lands; a source in a namespace
+that is not a content namespace keeps the listing rule; the feed row's statements; org
+deletion; and the feed's fault cases."""
 
 from __future__ import annotations
 
@@ -212,10 +213,14 @@ async def _drain(
 
     async def apply(page: permission_feeds.Page, may_wait: bool) -> bool:
         return await permission_feeds.apply_drive(
-            src, entry, "token", page, reads, set(), may_wait=may_wait
+            src, entry, "token", page, reads, set(), may_wait=may_wait, out_of_time=_never
         )
 
-    return await permission_feeds.drain(_key(src), feed, apply, out_of_time=lambda: False)
+    return await permission_feeds.drain(_key(src), feed, apply, out_of_time=_never)
+
+
+def _never() -> bool:
+    return False
 
 
 @pytest.mark.parametrize("inline", [True, False])
@@ -355,6 +360,63 @@ async def test_a_revocation_the_writer_did_not_acknowledge_lands_on_the_next_dra
     assert found.pages == 1 and len(sent) == 2
     assert await _admitted(entry, [src], ANA) == set()
     assert await _admitted(entry, [src], BOB) == {address}
+
+
+async def test_a_page_cut_by_the_drains_time_moves_nothing_and_its_smaller_page_lands(
+    shards: Shards, drive: _Drive, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _mirror(shards, "pf-cut")
+    src = await _source(entry.org, "drive", entry.namespace)
+    await _listed(src, json.dumps({"": "t0"}))
+    files = [f"cut{n}" for n in range(4)]
+    for file_id in files:
+        await _copy(entry, src, file_id, "ana@example.com", "bob@example.com")
+        drive.permissions[file_id] = _permissions("bob@example.com")
+    before_heads, before_row = await _heads(entry), await feed_store.read(_key(src))
+    asked: list[tuple[str, int, int]] = []
+
+    async def changes(
+        token: Any, page_token: str, *, limit: int, page_size: int, **kw: Any
+    ) -> gdrive.ChangePage:
+        # The files from the token on, a request's worth: their changes carry no
+        # permissions, so each file's list is read on its own.
+        asked.append((page_token, limit, page_size))
+        start = int(page_token.removeprefix("t"))
+        found = files[start : start + page_size]
+        end = start + len(found)
+        page = [{"fileId": f, "file": {"id": f, "webViewLink": _link(f)}} for f in found]
+        return gdrive.ChangePage(page, f"t{end}", end == len(files))
+
+    monkeypatch.setattr(gdrive, "changes", changes)
+    monkeypatch.setattr(settings, "knowledge_source_feed_changes_per_page", 4)
+    reads = DriveReads(source_sync.source_uri_of, drive_access, sources.copies_of_files, 0.0)
+    turn = permission_feeds.TurnFeed(_key(src), src, reads, datetime.now(UTC))
+
+    def out_of_time() -> bool:
+        return len(drive.reads) >= 2  # the drain's time is two files' reads
+
+    await permission_feeds.drain_drive(turn, "token", out_of_time)
+
+    # The page's third file finds no time: nothing of the page is written or moved.
+    assert asked == [("t0", 4, 4)] and drive.reads == files[:2]
+    assert await _heads(entry) == before_heads
+    assert await feed_store.read(_key(src)) == before_row
+    assert turn.page == 2
+    drive.reads.clear()
+
+    await permission_feeds.drain_drive(turn, "token", out_of_time)
+
+    # The next page asks for half as many changes from the same cursor, and lands.
+    assert asked[1:] == [("t0", 2, 2)] and drive.reads == files[:2]
+    bobs = groups.list_group(
+        entry.ns_id, UUID(src.source_id), drive_access(src, _permissions("bob@example.com"))
+    )
+    moved = {str(h["source_uri"]): bytes.fromhex(h["g"]) == bobs.id for h in await _heads(entry)}
+    assert moved == {mirror_uri(_link(f), src.source_id): f in files[:2] for f in files}
+    row = await feed_store.read(_key(src))
+    assert row is not None and before_row is not None
+    assert (json.loads(row.cursor), row.drained_to) == ({"": "t2"}, before_row.drained_to)
+    assert turn.page == 0
 
 
 async def test_a_source_outside_a_content_namespace_keeps_the_listing_rule(
