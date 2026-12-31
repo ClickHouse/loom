@@ -32821,7 +32821,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_write_unpublished_head.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1244. **A source's upload that per-item reads attribute is refused** (no migration, no
+1248. **A source's upload that per-item reads attribute is refused** (no migration, no
       setting, no stored form, no wire field; `labels._refuse_upload_items`). On N,
       `knowledge.source.worker.put` and each entry of `knowledge.source.worker.put_batch`
       take the writer's per-item reads into the upload's label, with their markers, as a
