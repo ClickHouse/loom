@@ -739,22 +739,48 @@ goes on.
 
 ### Restore
 
-`knowledge.restore` of a document restores, after the document, every decision the
+`knowledge.restore` of a document restores, after the document, the decisions the
 cascade retired from it alone within 14 days (`decision_lineage.restore_for_document`),
-counted in namespaces the caller may read: `decisions_restored` counts them, and
-`decisions_not_restored` says why the others stay (`expired`: retired more than 14 days
-ago; `replaced`: a newer row or another writer's holds the key, or a person deleted,
-blacklisted or redacted its text since). A restore that fails counts in neither, notes
-the degradation `decisions_deferred`, and the worker revives the row within the window
-(R3). An earlier incarnation's edge restores nothing, and a privacy-marked edge is
-never restored. A decision restored on its own (`memory.restore`) while its document is
-gone is kept with `kept_by = restored`.
+those in namespaces the caller may not read included, and counts those in namespaces it
+may read: `decisions_restored` counts them, and `decisions_not_restored` says why the
+others stay (`expired`: retired more than 14 days ago; `replaced`: a newer row or
+another writer's holds the key, or a person deleted, blacklisted or redacted its text
+since). A decision whose row carries a [removal entry](labels.md#reading-labelled-rows)
+the caller does not hold counts `replaced`, as a key with no row: neither its writer
+record nor memory.restore, which reads the key under the same scope and would restore
+none of it, is read for it, and the worker revives it later (R3). A restore that fails
+counts in neither, notes the degradation `decisions_deferred`, and the worker revives
+the row within the window (R3). An earlier incarnation's edge restores nothing, and a
+privacy-marked edge is never restored. A decision restored on its own (`memory.restore`)
+while its document is gone is kept with `kept_by = restored`.
 
 `knowledge.inspect` `decisions_of` previews what removing up to 50 addresses would do:
 per address, the served decisions mined from it alone that a removal would retire or
 delete (`decisions_unfrozen`) and those it would keep (`decisions_frozen`). The
 namespace report's `cascade` and `knowledge.source.inspect`'s `cascade` and `decisions`
 count the cascade's edges by state.
+
+The preview, the source and legal hold previews that share it, and the deleted document
+list's `decisions_retired`, `decisions_restorable`, `decisions_restorable_until` and
+`decisions_restorable_ids` count a decision only in a namespace the caller may read, and
+only when the caller is served its row: a row that carries a
+[removal entry](labels.md#reading-labelled-rows) the caller does not hold counts as a
+key with no row (`decision_lineage._admitted_heads`), so no read after the heads asks
+for it. The other documents that keep a decision live are read under the caller's label
+condition too (`document_state.admitted_head_facts`): a document the caller's labels
+hide reads as an address with no row. A withheld copy counts as stored and keeps its
+decision live, as the cascade keeps it. Both reads, and the heads read of
+`knowledge.restore` above, take a row before it is judged, so in each of these calls
+that reads decision heads the caller's scope and the org decide before the read whether
+the request holds its store figures back
+([reading labelled rows](labels.md#reading-labelled-rows)). A count therefore says what
+the removal does as far as the documents the caller's labels admit tell: a decision that
+a document the caller's labels hide keeps live counts as one the removal retires or
+deletes, while the cascade keeps it. That happens only while the decision's row lacks a
+removal entry that document carries, as after the document gained it since the decision
+was last mined ([mined decisions](labels.md#mined-decisions)): a decision carries the
+removal entries of the documents it is mined from, so the caller's labels otherwise hide
+the decision too.
 
 ### Metrics
 
@@ -1207,8 +1233,11 @@ restores as any deleted one.
 ## A decision's version and digests
 
 `server/memory/app/decision_targets.py` is the one read of a decision key's state
-(`key_states`). It is the system's view, read over the whole namespace, and is never
-served as it is.
+(`key_states`). It is the system's view, read over the whole namespace unless a caller's
+read scope is given, and is never served as it is. A read scope bounds the rows, and so
+liveness, the departure, the successor, the last user, whether a team row is live and the
+versions the fingerprint covers. The key's records (the ordinal, the digests, the stage,
+`success`, and whether the history holds the key) are read whoever wrote them.
 
 | Field          | Meaning                                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1237,6 +1266,21 @@ A caller is served a decision's text (`reader_view`) only when it holds the view
 the namespace, a decision row at the key lies in its read scope, and the identity that
 wrote the record served lies in that scope too: a key's one active record may be another
 identity's than the row the reader holds, and no older text is served in its place.
+
+How a decision left and which decision superseded it come from the rows the caller reads.
+A document's Rests on list and a write's `decisions` warnings read them with
+`reader_states`: in a namespace where the caller holds the viewer role, the rows of its
+read scope that its label scope admits, under the request's per-item limits. A write
+judges whether a decision it names is live over the whole namespace's rows, its writer's
+among them (`resolve_refs`). When none of the writer's rows is live, it stores and answers
+`not_live` with the departure of those rows alone (`key_states` under the writer's scope)
+when one of them was ever live; otherwise `unknown`. Under a narrowed scope the
+namespace's read looks up no successor, which no answer takes: the writer's state, its
+successor included, is read over its own rows. The Rests on list words that stored
+departure only when the reader's own state names none. Another user's or session's row at
+the key, or a row the caller's labels leave out, changes neither the departure nor the
+successor, nor whether the successor's key is read. A scope that does not resolve, or a
+namespace without the grant, reads no state.
 
 Two reads find what changed in a namespace at the cost of its change rate, whatever number
 of its keys a caller follows:
