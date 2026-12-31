@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 
 from server.core.hashing import sha256_value
+from server.memory.domain.decision_rederive import stripped
 from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.redaction_lineage import RecordStamp, Version, records_of_versions
 
@@ -252,6 +253,47 @@ def test_a_record_whose_text_no_version_here_holds_is_paired_with_none() -> None
     assert records_of_versions(history, [], records, live=30, apart_texts=[_sha("y")]) == ["r22"]
     scrubbed = RecordStamp("r22", 22, json.dumps({"outcome": "", "scrubbed": True}), "decision")
     assert records_of_versions(history, [10, 21], [scrubbed], live=30) == ["r22"]
+
+
+def test_a_record_an_erasure_emptied_goes_only_with_a_redaction_naming_its_version() -> None:
+    """X at 10 and Y at 20, each with its record, W at 15 with none, and Z at 30, the
+    head. A person erasure emptied record 11, marked it scrubbed, redacted version 10 and
+    keeps the record: paired by its stamp with version 10, it goes with a redaction that
+    names version 10 and stays at one of version 20 or 15. The decision cascade's strip
+    empties a record's texts unmarked and redacts the versions that held them: the record
+    states the empty statement, which no version holds, so no redaction pairs it with the
+    version the cascade redacted. Fails when a later redaction takes a kept record with a
+    version an earlier erasure redacted."""
+    history = [
+        Version(10, _sha("x"), redacted=True),
+        Version(15, _sha("w")),
+        Version(20, _sha("y")),
+        Version(30, _sha("z")),
+    ]
+    scrubbed = RecordStamp("r11", 11, json.dumps({"outcome": "", "scrubbed": True}), "decision")
+    records = [scrubbed, _record("r21", 21, "y")]
+    assert records_of_versions(history, [20], records, live=30) == ["r21"]
+    assert records_of_versions(history, [15], records, live=30) == []
+    assert records_of_versions(history, [10], records, live=30) == ["r11"]
+    strip = RecordStamp("r11", 11, json.dumps(stripped(_fields("x"), ())), "decision")
+    assert records_of_versions(history, [20], [strip, records[1]], live=30) == ["r21"]
+    assert records_of_versions(history, [10, 15], [strip], live=30) == []
+
+
+def test_a_scrubbed_records_pending_removal_waits_for_a_call_naming_its_version() -> None:
+    """X at 10 (record 11) and X again at 12, the head: a writer's redaction of 10 keeps
+    record 11, of the head's run. An erasure then scrubs record 11 and leaves version 10
+    as it was, since the head shares it. Once Z at 30 is the head, a redaction of 12 keeps
+    record 11, and one that names 10 takes it. Fails when a scrubbed record goes with a
+    version an earlier redaction scrubbed."""
+    history = [
+        Version(10, _sha("x"), redacted=True),
+        Version(12, _sha("x")),
+        Version(30, _sha("z")),
+    ]
+    scrubbed = RecordStamp("r11", 11, json.dumps({"outcome": "", "scrubbed": True}), "decision")
+    assert records_of_versions(history, [12], [scrubbed], live=30) == []
+    assert records_of_versions(history, [10, 12], [scrubbed], live=30) == ["r11"]
 
 
 def test_a_record_that_is_not_an_object_is_matched_by_its_stamp_alone() -> None:

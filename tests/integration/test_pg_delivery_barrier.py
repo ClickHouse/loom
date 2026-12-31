@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from server.core import content_keys, pg, unconfirmed
+from server.core import content_keys, label_scope, naming, pg, unconfirmed
 from server.memory.store import pg_memory
 from tests.integration._pg_database import own_database
 from tests.integration._stored_memory import seal_as_boot
@@ -307,6 +307,96 @@ async def test_a_keys_owed_revisions_are_read_through_the_index_once(
         await transaction.rollback()
     assert [(c.org, c.namespace, c.seq) for c in claims] == [(ORG, "a", owing)], claims
     await _read_through_the_index(conn, sent)
+
+
+async def test_a_wait_over_the_revisions_its_caller_reads_reads_and_confirms_those_alone(
+    seeded: tuple[Any, dict[tuple[str, str], int]],
+    sent: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rollback's wait (`pg_validation.admit_readable`). Of namespace "a"'s two owed
+    revisions, the first's journal row carries a removal the caller does not hold; a third
+    owed revision points at no journal row; its derived shadow owes one revision of a label
+    set the caller holds and one of a set it does not; "c", no target of the caller's,
+    owes one too. Fails when Postgres refuses the read of what the wait waits for or of the
+    markers it confirms, when that read takes a revision whose row the scope leaves out, a
+    direct write's marker or another org's, leaves out one it admits or whose journal row
+    is not found, answers past its bound, or reads the owed deliveries past their index;
+    rolled back, so the other tests see the seeded rows."""
+    conn, _ = seeded
+    settled, parked, _ = _DELIVERIES[ORG]["a"]
+    hidden, read = settled + parked + 1, settled + parked + 2
+    shadow = naming.shadow_of("a")
+    scope = label_scope.LabelScope(
+        targets=("a",), shadows={shadow: (1,)}, unheld={"a": ("src#1:everyone",)}
+    )
+    searched = pg_memory.SEARCHED
+    transaction = conn.transaction()
+    await transaction.start()
+    try:
+        await conn.execute(
+            "UPDATE loom.memory_journal SET payload = jsonb_set(payload, '{row}', "
+            """'{"reach_removed": ["src#1:everyone"]}') """
+            "WHERE org = $1 AND namespace = 'a' AND seq = $2",
+            ORG,
+            hidden,
+        )
+        await conn.execute(
+            "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+            "committed_at) VALUES ($1, 'a', 100000, $2, now() + interval '30 seconds', now())",
+            ORG,
+            searched,
+        )
+        # The shadow's revision 1 is of a label set the caller holds, 2 of one it does not.
+        await _journal_rows(conn, ORG, shadow, "generate_series(1, 2)")
+        await conn.execute(
+            "UPDATE loom.memory_journal SET payload = jsonb_set(payload, '{row}', "
+            "jsonb_build_object('label_set_id', seq)) WHERE org = $1 AND namespace = $2",
+            ORG,
+            shadow,
+        )
+        await conn.execute(
+            "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until) "
+            "SELECT $1, $2, s, $3, now() + interval '30 seconds' FROM generate_series(1, 2) s",
+            ORG,
+            shadow,
+            searched,
+        )
+        await _point_at_journal(conn)
+
+        async def marker(org: str, table: str, seq: int | None) -> int:
+            return int(
+                await conn.fetchval(
+                    "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version, "
+                    "seq, committed_at) SELECT $1, 'a', $2, '[]', 1, $3, "
+                    "(SELECT committed_at FROM loom.memory_journal WHERE org = $1 "
+                    "AND namespace = 'a' AND seq = $3) RETURNING id",
+                    org,
+                    table,
+                    seq,
+                )
+            )
+
+        marked = await marker(ORG, "memory", read)
+        await marker(ORG, "memory_embeddings", hidden)
+        direct = await marker(ORG, "memory_chunks", None)
+        await marker(OTHER, "memory", read)
+        owed = [("a", read, 0), ("a", 100000, 0), (shadow, 1, 0)]
+        for with_markers in (False, True):
+            found = await pg_memory.unpublished(
+                ORG, ["a", shadow, "c"], searched, marked=with_markers, scope=scope
+            )
+            assert found is not None
+            assert sorted(found) == sorted(owed + [("a", read, marked)] * with_markers)
+        monkeypatch.setattr(pg_memory, "UNPUBLISHED_MAX", 2)
+        assert await pg_memory.unpublished(ORG, ["a"], searched, marked=True, scope=scope) is None
+        await _read_through_the_index(conn, sent)
+        later = await marker(ORG, "memory_embeddings", read)
+        kept = unconfirmed.Kept({"a": frozenset({marked, direct})}, {"a": frozenset({read})})
+        stored = await unconfirmed.kept(ORG, kept, 10)
+        assert [s.id for s in stored] == [marked, later]
+    finally:
+        await transaction.rollback()
 
 
 async def test_the_identity_dedup_reads_the_owed_deliveries_through_their_index(

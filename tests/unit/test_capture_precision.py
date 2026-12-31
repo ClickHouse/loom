@@ -1509,6 +1509,9 @@ class StubServer:
             },
         )
         self.entries: Callable[[dict[str, Any]], list[dict[str, Any]]] = lambda body: []
+        self.seed: Callable[[dict[str, Any]], list[dict[str, Any]]] = lambda body: [
+            {"memory_key": e["memory_key"], "version": 1} for e in body["entries"]
+        ]
         self.status: Callable[[dict[str, Any]], dict[str, Any]] = lambda body: {
             "batches": [{"status": "done"}]
         }
@@ -1532,6 +1535,8 @@ class StubServer:
         body = json.loads(request.content)
         path = request.url.path
         self.calls.append((path, body))
+        if path == "/v1/memory.bulk_set":
+            return httpx.Response(200, json={"written": self.seed(body)})
         if path == "/v1/memory.set_from_messages":
             reply = self.capture(body)
             if reply.status_code == 200:
@@ -1793,6 +1798,12 @@ async def test_a_local_model_is_priced_as_the_server_bills_it(
         (
             "qwen-local:3b",
             True,
+            {"memory_extract_model": "gpt-6-sol"},
+            cp.MSG_HOSTED_MODELS.format(url=URL, models="gpt-6-sol (LOOM_MEMORY_EXTRACT_MODEL)"),
+        ),
+        (
+            "qwen-local:3b",
+            True,
             {"llm_fallback_model": "gpt-6-sol"},
             cp.MSG_HOSTED_MODELS.format(url=URL, models="gpt-6-sol (LOOM_LLM_FALLBACK_MODEL)"),
         ),
@@ -1817,6 +1828,7 @@ async def test_a_local_model_is_priced_as_the_server_bills_it(
         "metered",
         "metered-local",
         "hosted-verifier",
+        "hosted-extractor",
         "hosted-fallback",
         "hosted-resolver",
         "hosted-links",
@@ -2143,11 +2155,39 @@ async def test_seed_planted_before_first_capture(tmp_path: Path, env_file: None)
             "memory_key": "idea",
             "value": "Redis sidecar for CI",
             "memory_type": "decision",
+            "labels": [],
             "tags": ["source:claude-code", "source_role:assistant"],
         }
     ]
     listed = task_calls[3][1]
     assert listed["user_id"] == listed["session_id"] == "*" and listed["limit"] == 500
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        [],
+        [{"memory_key": "idea", "version": 0, "conflict_verdict": "derivation_required"}],
+        [{"memory_key": "other", "version": 1}],
+    ],
+)
+async def test_unwritten_seed_withholds_before_capture(
+    tmp_path: Path,
+    env_file: None,
+    capsys: pytest.CaptureFixture[str],
+    results: list[dict[str, Any]],
+) -> None:
+    server = StubServer()
+    server.seed = lambda body: results
+    flags = ("--repeats", "1", "--concurrency", "1")
+    assert await run_live(tmp_path, server, *flags) == cp.EXIT_WITHHELD
+    out = capsys.readouterr().out
+    assert "memory.bulk_set did not write every seed" in out
+    assert "false_rule_rate" not in out
+    assert not any(
+        p == "/v1/memory.set_from_messages" and "-task-" in b["namespace"] for p, b in server.calls
+    )
+    assert "/v1/erasure.request" in server.paths()
 
 
 async def test_context_tier_reported(

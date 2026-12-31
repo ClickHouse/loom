@@ -3,8 +3,9 @@
 The stored text holds a placeholder where the value was, and the row keeps the value
 sealed (`knowledge.held_span`), a short preview with every value masked, and where its
 placeholders stand in the revision it describes. A person's decision (`released`,
-`purged`) stays on the row, and the next write of the same value follows it
-(docs/features/knowledge.md#secret-screening)."""
+`purged`) stays on the row, and the next write of the same value follows it when its
+writer reads the document version the row describes, whose label the row carries
+(`label_of`, `decisions_for`; docs/features/knowledge.md#held-values)."""
 
 from __future__ import annotations
 
@@ -15,14 +16,17 @@ from datetime import datetime
 from itertools import accumulate
 from typing import Any, Final
 
-from server.core import ch_params
+from server.core import ch_params, label_scope, naming
 from server.core.ch import decision_settings, query_tag, sequential_reads
 from server.core.ch_writes import encodable_row
 from server.core.invisible_chars import escape_invisible
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
+from server.knowledge.domain import screen
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.screen import Decision, SecretSpan
+from server.knowledge.store.documents import DocumentRow
 from server.memory.domain.sensitivity import mask_high
 
 TABLE: Final = "loom.knowledge_held_items"
@@ -37,12 +41,40 @@ _CARRIED_COLUMNS = (
 )
 # Each address's floor (`carry_decisions`); an address outside the bound array has none.
 _FLOOR = "transform(source_uri, {uris:Array(String)}, {revs:Array(UInt64)}, toUInt64(0))"
+# The rows at an address that describe a version of the document of label set `{set}` and
+# removals `{removed}` (`_of_document`): those that carry its set and no removal it lacks,
+# so every reader of the document reads each. A row of another set, or one that carries a
+# removal the document lacks, describes another document there (another label's, in a
+# shared derived shadow, or one under a removal); a row an older build wrote carries no
+# label to tell, and stays with none of them.
+_OF_DOCUMENT = (
+    "(label_carried = 1 AND label_set_id = {set:UInt64} "
+    "AND hasAll({removed:Array(String)}, reach_removed))"
+)
+# A held row an older build wrote that the write of a namespace document's live revision
+# `{rev}` placed: held at that revision, under a placeholder `{refs}` its text holds. A
+# write over another document at the address numbers its revision past that document's,
+# and a purge's carry moves decided rows alone, so no other document's held row stands at
+# that revision under that reference (`rows_of`). A released or purged row an older build
+# wrote, whichever build decided on it, is not taken: the carry stores each decided row at
+# the address at its floor, the live revision, with its reference kept, whatever document
+# it was decided on, so its state alone tells it from a held value that revision placed.
+# It stays, and the copy screens the value by its policy. The cost: a release of the
+# document's own value interrupted between its decision and its rewrite, which leaves the
+# placeholder in the text, then moved, loses the released value to the source's purge.
+_PLACED_UNTIED = (
+    "(label_carried = 0 AND state = 'held' AND revision = {rev:UInt64} "
+    "AND placeholder_ref IN {refs:Array(String)})"
+)
 # A version past the row it stores again, on ClickHouse's clock as `next_version` reads it.
 _NEWER = "greatest(version + 1, toUInt64(toUnixTimestamp64Nano(now64(9))))"
+# The label of the document version a row describes (`label_of`), which a write that
+# places the row again takes from its own version instead.
+_LABEL_COLUMNS = "label_set_id, reach_removed, label_carried"
 # Every column but `version`: what a write that did not land puts back (`restore`).
 _ROW_COLUMNS = (
     "org, namespace, source_uri, item_id, revision, chunk_idx, char_starts, preview, state, "
-    f"decided_by, decided_at, removed, {_CARRIED_COLUMNS}"
+    f"decided_by, decided_at, removed, {_CARRIED_COLUMNS}, {_LABEL_COLUMNS}"
 )
 
 
@@ -50,6 +82,13 @@ def item_id(source_uri: str, match_hmac: str) -> str:
     """A held value's id: hex sha256 of its address and key, 24 characters. The key is an
     HMAC under the hold key, so the id names no value either."""
     return hashlib.sha256(f"{source_uri}\0{match_hmac}".encode()).hexdigest()[:24]
+
+
+def label_of(row: object) -> dict[str, Any]:
+    """The label columns of the held rows that describe the document version `row` (its
+    row, as stored): its label set and removals, and `label_carried` 1. A row an older
+    build wrote carries none (`label_carried` 0)."""
+    return {**label_scope.carried(row, label_scope.DEPENDENT_COLUMNS), "label_carried": 1}
 
 
 def preview(text: str, place: tuple[int, int]) -> str:
@@ -77,11 +116,13 @@ def held_rows(
     actor: str,
     source_name: str,
     at: datetime,
+    label: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
     """One row per distinct value among `held` (aligned with its placeholders `places` in
     the stored `text` and its `sealed` copies): every placeholder of the value in
     `char_starts`, the chunk that holds the first (`chunk_of` its place), a preview
-    around it. The identity tuple is the document's author's."""
+    around it. The identity tuple is the document's author's, and `label` the label of
+    the version the rows describe (`label_of`)."""
     starts: dict[str, list[int]] = {}
     first: dict[str, tuple[SecretSpan, tuple[int, int], str]] = {}
     for span, place, seal in zip(held, places, sealed, strict=True):
@@ -115,6 +156,7 @@ def held_rows(
                     "session_id": author["session_id"],
                     "actor": actor,
                     "source_class": author["source_class"],
+                    **label,
                 }
             )
         )
@@ -128,11 +170,13 @@ def placed_again(
     text: str,
     revision: int,
     chunk_of: Callable[[tuple[int, int]], int],
+    label: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
     """Held rows an earlier write stored (`held_by_ref`), each at `revision` of stored
     `text`, where its placeholders stand at `places` (by reference): its chunk, its
     placeholders and a preview cut from this text, so no preview keeps words the text
-    lost. The value, its decision and who held it stay."""
+    lost, and `label`, that of the version they now describe (`label_of`). The value and
+    who held it stay."""
     out: list[dict[str, Any]] = []
     for row in rows:
         at = sorted(places[str(row["placeholder_ref"])])
@@ -148,6 +192,7 @@ def placed_again(
                     "decided_by": "",
                     "decided_at": None,
                     "removed": 0,
+                    **label,
                 }
             )
         )
@@ -186,12 +231,14 @@ def decided(
 async def insert_held(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) -> int:
     """The held rows of one write (one namespace's documents), each a new version of its
     key past every row of the namespace, in one insert; the version they took, 0 for
-    none."""
+    none. One past `next_version`: a relabel stores a row at its version + 1
+    (`relabel`), which `next_version` can equal when that row is the namespace's newest
+    and the clock reads behind it, so a decision that read the row stays above it."""
     if not rows:
         return 0
     client = ch or _default_client()
     key = {c: rows[0][c] for c in ("org", "namespace")}
-    version = await next_version(client, TABLE, key)
+    version = await next_version(client, TABLE, key) + 1
     await client.insert(
         TABLE, [{**r, "version": version} for r in rows], settings={"async_insert": 0}
     )
@@ -251,19 +298,52 @@ async def _paged(
         after = (str(rows[-1]["source_uri"]), str(rows[-1]["match_hmac"]))
 
 
+def _of_document(document: object) -> dict[str, Any]:
+    """The parameters of `_OF_DOCUMENT` for the document version `document` (its row, as
+    stored)."""
+    label = label_scope.carried(document, label_scope.DEPENDENT_COLUMNS)
+    return {"set": label["label_set_id"], "removed": label["reach_removed"]}
+
+
 async def rows_of(
-    org: str, namespace: str, source_uri: str, *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_uri: str,
+    *,
+    document: DocumentRow,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Every row of the document, every column but `version`: what a move copies to where
-    the document goes. A decision statement: a row it misses leaves a placeholder with no
-    value, or drops a person's decision."""
-    return await _paged(
-        ch or _default_client(),
-        _ROW_COLUMNS,
-        "source_uri = {uri:String}",
-        {"org": org, "ns": namespace, "uri": source_uri},
-        "knowledge.screen.moved",
-    )
+    """Every row at the address of the document whose live version `document` is (its
+    row, as stored), every column but `version`: what a move copies to where the document
+    goes. The rows that carry its label (`_OF_DOCUMENT`), and in a namespace a held row an
+    older build wrote that the write of that version placed (`_PLACED_UNTIED`, by the
+    references of the placeholders its text holds), so a move keeps the document's own
+    held values. Any other row an older build wrote stays, and goes with the source's
+    purge: a released or purged one, whichever build decided on it, which a purge's carry
+    can place at the live revision under its reference whatever document it was decided
+    on, so the copy's next write screens its value by the policy (fail closed), and in a
+    derived shadow every one, which may be another label's document's and is no decision
+    for a writer with a scope there. One read per list of references a parameter carries.
+    A decision statement: a row it misses leaves a placeholder with no value, or drops a
+    person's decision."""
+    client = ch or _default_client()
+    params = {"org": org, "ns": namespace, "uri": source_uri, **_of_document(document)}
+    placed = {} if naming.is_shadow(namespace) else screen.placeholders(document.content)
+    out: dict[str, dict[str, Any]] = {}
+    for part in list(ch_params.chunks(sorted(placed))) or [[]]:
+        where, more = _OF_DOCUMENT, {}
+        if part:
+            where = f"({_OF_DOCUMENT} OR {_PLACED_UNTIED})"
+            more = {"rev": document.revision, "refs": part}
+        rows = await _paged(
+            client,
+            _ROW_COLUMNS,
+            f"source_uri = {{uri:String}} AND {where}",
+            {**params, **more},
+            "knowledge.screen.moved",
+        )
+        out.update((str(r["match_hmac"]), r) for r in rows)
+    return list(out.values())
 
 
 async def restore(
@@ -300,19 +380,29 @@ async def restore(
 
 
 async def decisions_for(
-    org: str, namespace: str, source_uris: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    *,
+    scope: LabelScope | None,
+    ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Decision]]:
-    """{source_uri: {match_hmac: state}} of the documents' values: what a person decided
-    on each, or `held`; one statement for each list of addresses a parameter carries. A
-    decision statement: what it answers lets a value back into the text."""
+    """{source_uri: {match_hmac: state}} of the documents' values whose rows `scope`, the
+    label scope the write decides over the document at the address with, admits
+    (`_readable_term`); every row with no scope, as such a write decides over the document
+    as read. One statement for each list of addresses a parameter carries. A row the scope
+    leaves out answers as none, and the statements are those of an address that holds no
+    such row. A decision statement: what it answers lets a value back into the text."""
     client = ch or _default_client()
     out: dict[str, dict[str, Decision]] = {}
     for part in ch_params.chunks(sorted(set(source_uris))):
+        params: dict[str, Any] = {"org": org, "ns": namespace, "uris": part}
+        readable = _readable_term(namespace, scope, params)
         rows = await _paged(
             client,
             "source_uri, match_hmac, state",
-            "source_uri IN {uris:Array(String)}",
-            {"org": org, "ns": namespace, "uris": part},
+            f"source_uri IN {{uris:Array(String)}} AND {readable}",
+            params,
             "knowledge.screen.decisions",
         )
         for r in rows:
@@ -321,28 +411,57 @@ async def decisions_for(
     return out
 
 
+def _readable_term(namespace: str, scope: LabelScope | None, params: dict[str, Any]) -> str:
+    """The rows of `namespace` a writer under `scope` reads, as one term, its values bound
+    in `params`: with no scope, every row. Else, in a shadow, a row that carries its
+    version's label and that `namespaces_sql` keeps of the shadows alone: a label set the
+    scope reads (bound by id; where the sets are stored in ClickHouse, `admit`, past
+    `SHADOW_IDS_BOUND_MAX` ids and in a capped shadow judged by its entries in SQL, while
+    under the Postgres authority every readable id is bound, as every labelled read binds
+    them there), no removal the scope leaves out, and no version a publication request
+    lets in. In a target, every row when `scope` keeps all of them whatever removals they
+    carry (`LabelScope.leaves_out`), else a row that carries its label and no removal the
+    scope leaves out. So a decision on another label's document at the address, on one
+    whose removal the writer lacks, or on one whose row carries no label to judge, is
+    none."""
+    if scope is None:
+        return "1"
+    if naming.is_shadow(namespace):
+        shadows = label_scope.without_requested(label_scope.shadows_alone(scope))
+        return f"(label_carried = 1 AND {label_scope.namespaces_sql(shadows, params, prefix='hr')})"
+    target = naming.target_of(namespace)
+    if scope.leaves_out(target):
+        return f"(label_carried = 1{label_scope.removals_and(scope, target, params, prefix='hr')})"
+    return "1"
+
+
 async def held_by_ref(
     org: str,
     namespace: str,
     source_uri: str,
     refs: Collection[str],
     *,
+    scope: LabelScope | None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The document's held rows whose placeholder reference (`screen.ref`) is among
-    `refs`: the values an earlier write held that a later text of the document keeps; one
-    read for each list of references a parameter carries. A decision statement: a row it
-    misses keeps a preview of words the text lost, and its value goes with the revision
-    that last placed it."""
+    `refs` and that `scope`, the label scope the write decides over the document at the
+    address with, reads (`_readable_term`; every row with none): the values an earlier
+    write held that a later text of the document keeps; one read for each list of
+    references a parameter carries. A placeholder of a row the scope leaves out is text,
+    as one no row holds. A decision statement: a row it misses keeps a preview of words
+    the text lost, and its value goes with the revision that last placed it."""
     client = ch or _default_client()
     out: list[dict[str, Any]] = []
     for part in ch_params.chunks(sorted(refs)):
+        params: dict[str, Any] = {"org": org, "ns": namespace, "uri": source_uri, "refs": part}
+        readable = _readable_term(namespace, scope, params)
         out += await _paged(
             client,
             f"org, namespace, source_uri, item_id, {_CARRIED_COLUMNS}",
             "source_uri = {uri:String} AND state = 'held' "
-            "AND placeholder_ref IN {refs:Array(String)}",
-            {"org": org, "ns": namespace, "uri": source_uri, "refs": part},
+            f"AND placeholder_ref IN {{refs:Array(String)}} AND {readable}",
+            params,
             "knowledge.screen.carried",
         )
     return out
@@ -454,6 +573,49 @@ async def carry_decisions(
             "AND source_uri IN {uris:Array(String)} AND state != 'held' AND removed = 0 "
             f"AND revision < {_FLOOR})",
             params={"org": org, "ns": namespace, "uris": uris, "revs": [floors[u] for u in uris]},
+            settings=decision_settings(),
+        )
+
+
+async def relabel(
+    org: str,
+    namespace: str,
+    source_uri: str,
+    *,
+    was: object,
+    label: Mapping[str, Any],
+    ch: _CHClient | None = None,
+) -> None:
+    """The rows at the address of the document whose version `was` is (its row before a
+    relabel in place, as stored), by its label (`_OF_DOCUMENT`), each stored again past
+    itself with `label`, that of the version the relabel stored (`label_of` its row):
+    their decisions follow the document to its new readers, and leave those it no longer
+    has. One statement, run in ClickHouse. A row an older build wrote keeps no label.
+    Each row is stored one version past itself, below the version a decision on a row
+    the namespace held takes (`insert_held`, past every row of the namespace and one
+    more). So a release or a purge that this relabel lands between the op's read of the
+    row and its decision stores its decision over the moved row: the decision puts the
+    row back on the old label, the new readers read no decision on its value, and the
+    screen applies the policy to it. A decision statement: a row it misses keeps its
+    decision from the document's readers."""
+    client = ch or _default_client()
+    columns = label_of(label)
+    # Sequential: a decision inserted just before, on another replica, is read too.
+    with query_tag("knowledge.held.relabel"), sequential_reads():
+        await client.execute(
+            f"INSERT INTO {TABLE} SELECT * REPLACE ({{to_set:UInt64}} AS label_set_id, "
+            "{to_removed:Array(String)} AS reach_removed, toUInt8(1) AS label_carried, "
+            f"version + 1 AS version) FROM (SELECT * FROM {TABLE} FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            f"AND source_uri = {{uri:String}} AND removed = 0 AND {_OF_DOCUMENT})",
+            params={
+                "org": org,
+                "ns": namespace,
+                "uri": source_uri,
+                **_of_document(was),
+                "to_set": columns["label_set_id"],
+                "to_removed": columns["reach_removed"],
+            },
             settings=decision_settings(),
         )
 

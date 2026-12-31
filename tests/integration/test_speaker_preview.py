@@ -4,8 +4,8 @@ one from a Zoom app without the participants scope, a Meet export and a Slack th
 and decisions mined from the transcripts. The answer lists exactly the documents and
 turns the identifiers reach, the decision that quotes the person and the one that names
 them, the title that names them and what could not be checked; the call writes one
-audit row, with hashed identifiers, and the preview record of addresses and hashes, and
-no other row of the org.
+audit row with hashed identifiers and the preview record of addresses and hashes.
+Only request telemetry and the request count may accompany them.
 
 A defect these fail on: a statement the schema refuses, a predicate that drops the Meet
 export or the thread from the discussion documents, a turn counted for the wrong
@@ -183,9 +183,16 @@ def test_a_namespace_preview_lists_exactly_what_the_identifiers_reach_and_writes
     after = residue(ch_client, "loom", frozenset({org}))
     record = ch_client.query(_RECORD, parameters={"org": org, "id": answer["preview_id"]})
     kinds = sorted(kind for kind, _key, _value in record.result_rows)
-    # Beside the audit row, the request's own telemetry row, as every op writes one, and
-    # the preview record.
-    assert {t: n - before.get(t, 0) for t, n in after.items() if n != before.get(t, 0)} == {
+    delta = {t: n - before.get(t, 0) for t, n in after.items() if n != before.get(t, 0)}
+    # The usage meter flushes independently of the request event.
+    if "usage_meter" in delta:
+        assert delta.pop("usage_meter") == 1
+        counted = ch_client.query(
+            "SELECT meter, value FROM loom.usage_meter FINAL WHERE org = {org:String}",
+            parameters={"org": org},
+        )
+        assert counted.result_rows == [("requests.write", 1)]
+    assert delta == {
         "audit_log": 1,
         "agent_events": 1,
         "speaker_erasure_items": len(kinds),

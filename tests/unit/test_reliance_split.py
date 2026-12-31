@@ -227,11 +227,13 @@ async def test_include_usage_fills_the_counters_and_leaves_the_default_payload_a
         ],
         folded=[
             {
+                "namespace": "n",
                 "agent": "bot",
                 "user_id": "-",
                 "memory_key": "k1",
                 "reinforcement_count": 17,
                 "last_reinforced_at": datetime(2026, 9, 15, tzinfo=UTC).replace(tzinfo=None),
+                "mid": "a",
             }
         ],
     )
@@ -311,18 +313,22 @@ async def test_a_user_scoped_read_counts_only_that_users_rows(monkeypatch) -> No
     }
     folded = [
         {
+            "namespace": "n",
             "agent": "bot",
             "user_id": "u2",
             "memory_key": "k1",
             "reinforcement_count": 50,
             "last_reinforced_at": datetime(2026, 9, 1),
+            "mid": "a",
         },
         {
+            "namespace": "n",
             "agent": "bot",
             "user_id": "u1",
             "memory_key": "k1",
             "reinforcement_count": 4,
             "last_reinforced_at": datetime(2026, 9, 1),
+            "mid": "a",
         },
     ]
     ch = _CH(rows=[row], counts=[], folded=folded)
@@ -342,6 +348,51 @@ async def test_a_user_scoped_read_counts_only_that_users_rows(monkeypatch) -> No
     )
     rows_sql, rows_params = ch.calls[0]
     assert "user_id = {user_id:String}" in rows_sql and rows_params["user_id"] == "u1"
+    assert fact.reinforcement_count == 4
+
+
+@pytest.mark.asyncio
+async def test_a_hit_takes_no_fold_of_a_row_its_labels_leave_out(monkeypatch) -> None:
+    """Fails when a hit's `reinforcement_count` takes the fold of another writer's row of
+    its key in the shadow, one of a label set the request does not read: the rows read
+    serves only the memory of the set it reads, and only that memory's fold counts."""
+    from server.memory.app.search import payload as mod
+
+    row = {
+        "namespace": "n~derived",
+        "memory_key": "k1",
+        "mids": ["a"],
+        "pinned": 0,
+        "evidence_count": 1,
+        "reinforcement_base": 1,
+    }
+    folded = [
+        {
+            "namespace": "n~derived",
+            "agent": "bot",
+            "user_id": "u1",
+            "memory_key": "k1",
+            "reinforcement_count": 4,
+            "last_reinforced_at": datetime(2026, 9, 1),
+            "mid": "a",
+        },
+        {
+            "namespace": "n~derived",
+            "agent": "bot",
+            "user_id": "u2",
+            "memory_key": "k1",
+            "reinforcement_count": 50,
+            "last_reinforced_at": datetime(2026, 9, 1),
+            "mid": "b",
+        },
+    ]
+    monkeypatch.setattr(mod, "get_client", lambda: _CH(rows=[row], counts=[], folded=folded))
+    fact = _hit("k1", ns="n~derived")
+    await mod._fill_hit_usage(
+        [fact],
+        MemorySearchInput(org="o", namespace="n", query="q", include_usage=True),
+        ["n"],
+    )
     assert fact.reinforcement_count == 4
 
 
