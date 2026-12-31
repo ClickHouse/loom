@@ -736,11 +736,11 @@ async def _accept(
     keeps the pin and the protection and takes their label joined with the row's
     (`update.revise_fetched_row`). A pin on another row of the key, a lock or a label the
     row cannot carry refuses it as it refuses any edit of theirs, and the change keeps
-    waiting. A memory changed since the person read it answers `MEMORY_MOVED`, whether the
-    revision in place found it (409) or `memory.set`, writing a revision whose label only
-    the derived shadow carries, did (503 `ADMISSION_CONTENDED`,
-    `write._refuse_moved_revision`); a 503 over the version they read is left as it is,
-    for a resend to read again."""
+    waiting. A memory changed since the person read it answers `MEMORY_MOVED` (not found
+    for one deleted since), whether the revision in place found it (409) or `memory.set`,
+    writing a revision whose label only the derived shadow carries, did (503
+    `ADMISSION_CONTENDED`, `write._refuse_moved_revision`); a 503 over the version they
+    read is left as it is, for a resend to read again."""
     from server.memory.api.models_crud import MemoryUpdateByIdInput
     from server.memory.app.update import revise_fetched_row
 
