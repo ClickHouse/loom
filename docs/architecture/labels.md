@@ -1133,18 +1133,18 @@ session lends it no count. A hit's `reinforcement_count` under `include_usage` i
 the largest folded count written for any copy of the key the read serves, so two hits of one
 key in two sessions show the same count. A folded row that names no memory, as a build
 before the fold stamped the id wrote it, may hold any copy's use, a hidden one's too, so it
-counts for no row in any of these reads ([rolling upgrades](rolling-upgrades.md), rule
-1099). A known gap: the table is keyed by identity and not by memory, so a fold of another
-copy of a served row's identity, a hidden copy included, replaces the row's own, and the row
-then ranks by its write-time base. A served row's rank thus depends on whether a hidden copy
-of its identity was folded after it, and no read of the table can tell; closing that takes a
-change of the table's key. Under the Postgres authority the counters a page of
-`memory.list`'s score order serves come from `loom.memory_usage_counters`, one row a memory,
-keyed by its namespace and id (`pg_memory._counted`), so a row of the shadow shows its own
-counts there, and the page keeps the folded score's order. A procedure's key vector comes
-from the newest
-row of its key that holds one and that the whole condition admits within the request's read
-scope, named by the target (`procedure._load_key_embeddings`). Under the Postgres authority
+counts for no row in any of these reads ([rolling upgrades](rolling-upgrades.md), the rule
+that a folded usage count boosts only the memory it was folded for). A known gap: the table
+is keyed by identity and not by memory, so a fold of another copy of a served row's
+identity, a hidden copy included, replaces the row's own, and the row then ranks by its
+write-time base. A served row's rank thus depends on whether a hidden copy of its identity
+was folded after it, and no read of the table can tell; closing that takes a change of the
+table's key. Under the Postgres authority the counters a page of `memory.list`'s score order
+serves come from `loom.memory_usage_counters`, one row a memory, keyed by its namespace and
+id (`pg_memory._counted`), so a row of the shadow shows its own counts there, and the page
+keeps the folded score's order. A procedure's key vector comes from the newest row of its
+key that holds one and that the whole condition admits within the request's read scope,
+named by the target (`procedure._load_key_embeddings`). Under the Postgres authority
 the chunk leg reads a chunk's parent head in the namespace the chunk is stored in
 (`pg_memory.parent_heads`) and drops the chunk when that head is not served, as ClickHouse's
 `NOT IN loom.memory FINAL` keyed by the chunk's namespace does. A hit's usage counters

@@ -259,11 +259,13 @@ def test_an_unread_hold_leaves_every_row_its_write_time_base(monkeypatch, degrad
     assert rescored == 0 and UNREAD in degraded
 
 
-def test_the_holds_are_not_read_without_a_free_pool_slot(monkeypatch, degraded):
-    """An optional read takes no place in the pool's queue ahead of the search's own: with
-    no slot free neither the holds nor the fold is read, and every row keeps its SQL score.
-    Fails when either read is sent or a row is re-scored."""
-    monkeypatch.setattr(search, "pool_has_room", lambda slots: False)
+@pytest.mark.parametrize("free", [0, 1])
+def test_the_holds_are_not_read_without_a_free_pool_slot(monkeypatch, degraded, free):
+    """An optional read takes no place in the pool's queue ahead of the search's own: the
+    holds and the fold are sent together, so with fewer slots free than the two reads
+    neither is read, and every row keeps its SQL score. Fails when either read is sent or a
+    row is re-scored, or when one free slot is taken as room for both."""
+    monkeypatch.setattr(search, "pool_has_room", lambda slots: slots <= free)
 
     async def answering(*_: Any, **__: Any) -> dict[HoldKey, Hold]:
         return {}

@@ -61,7 +61,7 @@ from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
 
-# not a setting: what the holds, an optional correction of the boost, may add to a search
+# not a setting: what the holds read, without which no row takes a fold, may add to a search
 HOLDS_WAIT_S = 0.25
 
 
@@ -113,8 +113,9 @@ async def _fold_reinforcement_into_rows(
     the derived shadow takes no folded row (`reinforcement.takes_fold`), so no shadow name
     is read for it. The holds name the memory each row holds, which decides the folded row
     it takes, so the two are one read: a failure of either, or a holds read past
-    `HOLDS_WAIT_S`, cuts the other. Neither is sent while the ClickHouse pool has no slot
-    free, so the optional reads take no place in its queue ahead of the search's own.
+    `HOLDS_WAIT_S`, cuts the other. Neither is sent unless the ClickHouse pool has a free
+    slot for each read sent, so the optional reads take no place in its queue ahead of the
+    search's own.
     Never raises: a replica that cannot serve the read keeps the SQL's write-time base, the
     value an unfolded row carries."""
     global _reinforcement_read_failures
@@ -124,10 +125,11 @@ async def _fold_reinforcement_into_rows(
         stored_in,
     )
 
-    if not pool_has_room(1):
+    own = [r for r in rows if not is_shadow(stored_in(r))]
+    # The fold read is sent only for rows stored in the namespace; the holds read always.
+    if not pool_has_room(2 if own else 1):
         degradations.partial("memory.search", "reinforcement_unread", "no free ClickHouse slot")
         return 0
-    own = [r for r in rows if not is_shadow(stored_in(r))]
     names = {stored_in(r) for r in own}
     keys = [str(r.get("memory_key") or "") for r in own]
     try:
@@ -143,8 +145,9 @@ async def _fold_reinforcement_into_rows(
         if _reinforcement_read_failures <= 3 or _reinforcement_read_failures % 100 == 0:
             log.warning(
                 "memory_reinforcement or holds read failed (%d so far); rows keep the "
-                "write-time base: %s",
+                "write-time base: %s: %s",
                 _reinforcement_read_failures,
+                type(e).__name__,
                 str(e)[:200],
             )
         return 0

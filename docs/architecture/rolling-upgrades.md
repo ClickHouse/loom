@@ -28952,8 +28952,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1099. **A folded usage count boosts only the memory it was folded for, and no row of the
       derived shadow; a curator count counts only the rows its reader reads** (no
       migration, setting or wire field). The statements that change: the search's holds
-      read (`reads.fetch_holds`) also selects the memory each row holds, and runs beside
-      the fold read whenever that runs, with no wait bound and no free-slot check;
+      read (`reads.fetch_holds`) also selects the memory each row holds, and is sent with
+      the fold read as one read, only while the pool has a free slot for each and with the
+      holds read under its 0.25 s bound: a failure of either, or a holds read past the
+      bound, leaves every row its write-time base, where N-1 sent the fold read with no
+      slot check and re-scored the rows without the holds it did not get;
       `usage_counters.folded_join` joins a folded row by its namespace and memory id;
       `include_usage` reads no folded row under a shadow's name; and the curator's
       `flagged`, `pin` and `unpin` reads bind each total, label and served day to the live
