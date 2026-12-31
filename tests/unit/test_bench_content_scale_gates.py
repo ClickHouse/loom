@@ -217,7 +217,7 @@ def passing_results() -> dict[str, Any]:
             ],
             **{
                 key: [{"name": name, "verdict": "pass", "detail": "inside"} for name in names]
-                for key, names in gates.GENERATOR_CHECKS
+                for key, names in gates.RECORDED_RIG_CHECKS
             },
             "slope": {"verdict": "pass", "detail": "0.510 against 0.520, 0.010 apart"},
         },
@@ -228,13 +228,27 @@ CHECKPOINTS = (1e5, 1e6)  # the H1 checkpoints both sources' bytes are measured 
 
 
 def checkpoint_bytes(
-    source: str, n: float, a_chunk: float, rung: str = "H1"
+    source: str, n: float, a_row: float, rung: str = "H1", chunks_a_document: float = 10.0
 ) -> list[dict[str, Any]]:
-    """`growth`'s bytes of every content table at checkpoint `n`, `a_chunk` bytes a chunk."""
-    return [
-        {"rung": rung, "source": source, "n": n, "table": t, "bytes": a_chunk * n, "chunks": n}
-        for t in gates.BYTES_TABLES
-    ]
+    """`growth`'s rows and bytes of every content table at checkpoint `n`, a slice of `n`
+    chunks: `a_row` bytes a head in `heads` and a chunk in the others, whatever rows each
+    holds of a chunk."""
+    rows_a_chunk = {"heads": 1 / chunks_a_document, "postings": 40.0}
+    out = []
+    for t in gates.BYTES_TABLES:
+        weighed_by = n / chunks_a_document if t == "heads" else n
+        rows = n * rows_a_chunk.get(t, 1.0)
+        out.append(
+            {
+                "rung": rung,
+                "source": source,
+                "n": n,
+                "table": t,
+                "bytes": a_row * weighed_by,
+                "rows": rows,
+            }
+        )
+    return out
 
 
 ORG_CHUNKS = (8.6e6, 8.6e7, 8.6e8, 8.6e9)
@@ -1697,33 +1711,119 @@ def test_the_load_gates_are_rung_ls_that_read_the_generators_neighbourhoods() ->
     assert tuple(sorted(n for n, g in gates.GATES.items() if g.load)) == LOAD_AT_L
     assert {g.load for g in gates.GATES.values() if g.load} == {("L",)}
     assert set(JUDGED_AT_L) <= set(gates.RUNGS["L"].gates)
+    # The checks a load gate judges are its line's.
+    judged = {n: g.judged for n, g in gates.GATES.items() if g.judged}
+    assert judged == {
+        "end_to_end": (gates.LISTS_PROBED, gates.INGESTING),
+        "cold": (gates.COLD_ORG,),
+    }
+    for name, checks in judged.items():
+        assert set(checks) <= {c.name for c in _line(name, passing_results()).checks}
 
 
-def test_at_rung_l_a_load_gate_is_recorded_where_its_line_fails(monkeypatch) -> None:
+def _failing_figures() -> dict[str, Any]:
+    """A rung L whose load gates' figures, every one measured, fail their lines, and whose
+    checks that read no neighbourhood pass."""
+    results = passing_results()
+    for row in results["searches"]:
+        row.update(recall=0.5, p99_ms=5000.0)
+    results["exhaustive"]["setting"] = 1
+    results["lexical"]["recall"] = dict.fromkeys(results["lexical"]["recall"], 0.5)
+    results["cost"]["components"] = dict.fromkeys(gates.COST_COMPONENTS, 1e9)
+    return results
+
+
+def test_at_rung_l_a_load_gates_figures_are_recorded_where_its_line_fails_them(
+    monkeypatch,
+) -> None:
     monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
     model = gates.Model.from_json(passing_model())
-    results = passing_results()
-    for section in ("searches", "exhaustive", "lexical", "cost", "latency"):
-        del results[section]
+    results = _failing_figures()
 
     found = {r.gate: r for r in gates.judge(gates.RUNGS["L"], results, model)}
 
     for name in LOAD_AT_L:
         line = _line(name, results)
-        assert line.verdict == "fail", name
-        assert found[name].verdict == "recorded"
-        assert found[name].then == ""
-        assert [(c.name, c.verdict) for c in found[name].checks] == [
-            (c.name, "recorded") for c in line.checks
-        ]
+        # The latency line records its figures at L whatever they are.
+        assert line.verdict == ("recorded" if name == "latency" else "fail"), name
+        judged = gates.GATES[name].judged
         for c, was in zip(found[name].checks, line.checks, strict=True):
-            assert c.detail == f"{gates.LOAD}; {was.verdict}" + (
-                f": {was.detail}" if was.detail else ""
-            )
+            if was.name in judged:
+                assert c == was
+            else:
+                detail = f"{gates.LOAD}; {was.verdict}" + (f": {was.detail}" if was.detail else "")
+                assert c == gates.Check(was.name, "recorded", detail)
+        assert found[name].then == ""
+    # The two gates with checks that read no neighbourhood pass on them.
+    assert {n: found[n].verdict for n in LOAD_AT_L} == {
+        **dict.fromkeys(LOAD_AT_L, "recorded"),
+        "end_to_end": "pass",
+        "cold": "pass",
+    }
     assert gates.rung_verdict(list(found.values())) == "pass"
     # The same lines judge where the generator is not the corpus.
     hosted = {r.gate: r for r in gates.judge(gates.RUNGS["H2"], results, model)}
     assert hosted["lexical"].verdict == "fail"
+
+
+def _writer_slow(results: dict[str, Any]) -> None:
+    results["ingest"]["docs_per_s"] = 0.1
+
+
+def _writer_stopped(results: dict[str, Any]) -> None:
+    for row in results["searches"]:
+        row["ingesting"] = False
+
+
+def _slice_read_whole(results: dict[str, Any]) -> None:
+    for row in results["searches"]:
+        row["paths"] = {"ns0": "exhaustive"}
+
+
+def _org_answers_short(results: dict[str, Any]) -> None:
+    for row in results["searches"]:
+        if row["class"] == "org":
+            row["unmarked_short"] = 3
+
+
+@pytest.mark.parametrize(
+    ("gate", "check", "change"),
+    [
+        ("end_to_end", gates.INGESTING, _writer_slow),
+        ("end_to_end", gates.INGESTING, _writer_stopped),
+        ("end_to_end", gates.LISTS_PROBED, _slice_read_whole),
+        ("cold", gates.COLD_ORG, _org_answers_short),
+    ],
+)
+def test_at_rung_l_a_load_gates_checks_that_read_no_neighbourhood_are_judged(
+    monkeypatch, gate, check, change
+) -> None:
+    monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
+    model = gates.Model.from_json(passing_model())
+    results = _failing_figures()
+    change(results)
+
+    found = {r.gate: r for r in gates.judge(gates.RUNGS["L"], results, model)}
+
+    assert found[gate].verdict == "fail"
+    assert [c.name for c in found[gate].checks if c.verdict == "fail"] == [check]
+    assert gates.rung_verdict(list(found.values())) == "fail"
+
+
+@pytest.mark.parametrize("name", LOAD_AT_L)
+def test_at_rung_l_a_load_gates_figure_no_section_holds_fails_as_not_measured(
+    monkeypatch, name
+) -> None:
+    monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
+    model = gates.Model.from_json(passing_model())
+    results = passing_results()
+    del results["searches" if name in ("end_to_end", "cold") else name]
+
+    found = {r.gate: r for r in gates.judge(gates.RUNGS["L"], results, model)}
+
+    assert found[name].verdict == "fail"
+    assert {c.detail for c in found[name].checks if c.verdict == "fail"} == {"not measured"}
+    assert gates.rung_verdict(list(found.values())) == "fail"
 
 
 @pytest.mark.parametrize("name", JUDGED_AT_L)
@@ -1948,10 +2048,14 @@ def test_org_deletion_fails_each_check_off_its_line(change, check, detail) -> No
     assert "the shard step reports done only once every replica's cache is empty" in found.then
 
 
-def _bytes_line(weights: list[dict[str, Any]]) -> gates.GateResult:
+def _bytes_line(measured: list[dict[str, Any]]) -> gates.GateResult:
     results = passing_results()
-    results["generator"]["bytes"] = weights
+    results["generator"]["bytes"] = measured
     return _line("generator", results)
+
+
+def _name(table: str, n: float) -> str:
+    return f"{table}: bytes a {'head' if table == 'heads' else 'chunk'} at {n:.3g} rows"
 
 
 def test_h3s_generator_gate_passes_with_rows_at_least_as_heavy_as_real_ones() -> None:
@@ -1960,13 +2064,15 @@ def test_h3s_generator_gate_passes_with_rows_at_least_as_heavy_as_real_ones() ->
     assert found.verdict == "pass"
     judged = [(c.name, c.detail) for c in found.checks if c.verdict != "recorded"]
     assert judged == [
-        (f"{t}: bytes a chunk at {n:.3g} rows", "120.0 against the self-hosted vectors' 100.0")
+        (_name(t, n), "120.0 against the real corpus's 100.0")
         for n in CHECKPOINTS
         for t in gates.BYTES_TABLES
     ]
-    # Equal is enough; a checkpoint one source alone measured, or rung H2's, is not compared.
+    # Equal is enough, and so is a table within the band under real's; a checkpoint one
+    # source alone measured, or rung H2's, is not compared.
+    within = 100.0 * (1 - gates.BYTES_BAND / 2)
     equal = [
-        *checkpoint_bytes(fits.GENERATOR, 1e5, 100.0),
+        *checkpoint_bytes(fits.GENERATOR, 1e5, within),
         *checkpoint_bytes(fits.SELF_HOSTED, 1e5, 100.0),
         *checkpoint_bytes(fits.GENERATOR, 1e7, 10.0),
         *checkpoint_bytes(fits.SELF_HOSTED, 1e6, 200.0, rung="H2"),
@@ -1974,34 +2080,61 @@ def test_h3s_generator_gate_passes_with_rows_at_least_as_heavy_as_real_ones() ->
     found = _bytes_line(equal)
     assert found.verdict == "pass"
     assert {c.name for c in found.checks if c.verdict == "pass"} == {
-        f"{t}: bytes a chunk at 1e+05 rows" for t in gates.BYTES_TABLES
+        _name(t, 1e5) for t in gates.BYTES_TABLES
     }
 
 
+def test_h3s_generator_gate_weighs_heads_by_the_head_and_the_others_by_the_chunk() -> None:
+    # Real documents of half the generator's chunks: a head weighs as much from either,
+    # though the real corpus has twice the heads a chunk.
+    measured = [
+        *checkpoint_bytes(fits.GENERATOR, 1e5, 100.0, chunks_a_document=10.0),
+        *checkpoint_bytes(fits.SELF_HOSTED, 1e5, 100.0, chunks_a_document=5.0),
+    ]
+    found = _bytes_line(measured)
+
+    assert found.verdict == "pass"
+    assert dict((c.name, c.detail) for c in found.checks)[_name("heads", 1e5)] == (
+        "100.0 against the real corpus's 100.0"
+    )
+    # Postings hold 40 rows a chunk, and are weighed by the chunk all the same.
+    assert gates.a_row({r["table"]: r for r in measured[: len(gates.BYTES_TABLES)]}) == (
+        dict.fromkeys(gates.BYTES_TABLES, 100.0)
+    )
+
+
 @pytest.mark.parametrize("table", gates.BYTES_TABLES)
-def test_h3s_generator_gate_fails_on_one_table_lighter_than_real(table: str) -> None:
-    weights = [
+def test_h3s_generator_gate_fails_on_one_table_lighter_than_real_past_the_band(
+    table: str,
+) -> None:
+    measured = [
         *checkpoint_bytes(fits.GENERATOR, 1e5, 100.0),
         *checkpoint_bytes(fits.SELF_HOSTED, 1e5, 100.0),
     ]
-    lighter = next(w for w in weights if w["table"] == table)
-    lighter["bytes"] = 99.0 * lighter["chunks"]
+    lighter = next(r for r in measured if r["table"] == table)
+    lighter["bytes"] *= 1 - 2 * gates.BYTES_BAND
 
-    found = _bytes_line(weights)
+    found = _bytes_line(measured)
 
     assert found.verdict == "fail"
     assert [(c.name, c.detail) for c in found.checks if c.verdict == "fail"] == [
-        (f"{table}: bytes a chunk at 1e+05 rows", "99.0 against the self-hosted vectors' 100.0")
+        (_name(table, 1e5), "98.0 against the real corpus's 100.0")
     ]
     assert "lighter than real ones" in found.then
-    # A table one source did not measure at a shared checkpoint fails as not measured.
-    weights.remove(lighter)
-    missing = [(c.name, c.detail) for c in _bytes_line(weights).checks if c.verdict == "fail"]
-    assert missing == [(f"{table}: bytes a chunk at 1e+05 rows", "not measured")]
+    # A table one source did not measure at a shared checkpoint fails as not measured, and
+    # without the vectors' rows so does every table weighed by the chunk.
+    measured.remove(lighter)
+    missing = [(c.name, c.detail) for c in _bytes_line(measured).checks if c.verdict == "fail"]
+    chunks = table == "vectors"
+    assert missing == [
+        (_name(t, 1e5), "not measured")
+        for t in gates.BYTES_TABLES
+        if t == table or (chunks and t != "heads")
+    ]
 
 
 @pytest.mark.parametrize(
-    "weights",
+    "measured",
     [
         [],
         checkpoint_bytes(fits.GENERATOR, 1e5, 100.0),
@@ -2015,12 +2148,12 @@ def test_h3s_generator_gate_fails_on_one_table_lighter_than_real(table: str) -> 
         ],
     ],
 )
-def test_h3s_generator_gate_fails_with_no_checkpoint_both_h1_sources_measured(weights) -> None:
-    found = _bytes_line(weights)
+def test_h3s_generator_gate_fails_with_no_checkpoint_both_h1_sources_measured(measured) -> None:
+    found = _bytes_line(measured)
 
     assert found.verdict == "fail"
     assert [(c.name, c.detail) for c in found.checks if c.verdict == "fail"] == [
-        ("bytes a chunk", "no checkpoint both measured")
+        ("bytes a row", "no checkpoint both measured")
     ]
 
 

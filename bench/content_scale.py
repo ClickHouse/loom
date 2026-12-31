@@ -44,10 +44,10 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   self-hosted vectors' over the sizes both were measured at,
                                   and each hosted checkpoint's parts a partition; and with
                                   F, the generator section rung H3's generator gate reads,
-                                  each hosted checkpoint's compressed bytes by table with
-                                  the slice's chunks, and beside them the rig's spec, its
-                                  two checks and that slope check. Every generator point
-                                  must be of the rig's spec
+                                  each hosted checkpoint's live rows and compressed bytes
+                                  by table, and beside them the rig's spec, its two checks
+                                  and that slope check. Every generator point must be of
+                                  the rig's spec
     judge  --rung R --results F... --model M [--section NAME=F...]
                                   every gate of R on the recorded sections (merged from
                                   each file, and each NAME read whole from its F), exit 1 on
@@ -55,14 +55,14 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   `content_scale_answers`'s results
 
 A hosted rung refuses to start without its services' endpoints, the approval of its spend
-and what its spend and its services' drop need, and creates nothing. This harness runs
-rungs L, H1 and H2. The generator is load, not evidence: rung L and H1's generator run take
-it whether its check passed or not, and rung L records the gates that read its
-neighbourhoods without judging them. The harness judges rung H3, which runs on the
-generator's vectors and refuses a generator whose rows are lighter than real ones at H1's
-checkpoints; H3's legs drive namespace moves and org deletion on content shards, and come
-with the build that has them. Every run, the local one included, reads and writes only a
-stack of the ladder's own. `rig` and `run` measure: they are benchmark runs, not tests.
+and what its spend and its services' drop need, and creates nothing. This harness runs rungs
+L, H1 and H2. The generator is load, not evidence: rung L and H1's generator run, on its
+growth leg alone, take it whether its check passed or not, and rung L records the figures
+that read its neighbourhoods without judging them. The harness judges rung H3, which runs on
+the generator's vectors and refuses a generator whose rows are lighter than real ones at
+H1's checkpoints; H3's legs drive namespace moves and org deletion on content shards, and
+come with the build that has them. Every run, the local one included, reads and writes only
+a stack of the ladder's own. `rig` and `run` measure: they are benchmark runs, not tests.
 
 The model file holds the lines measured or priced before this harness
 (`content_scale_gates.Model`): the planning line, the vector leg's scoped p99, the lexical
@@ -80,6 +80,7 @@ import json
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
+from operator import itemgetter
 from pathlib import Path
 from typing import Any
 
@@ -418,9 +419,9 @@ def growth(args: argparse.Namespace) -> int:
     recall 0.95 over every source, the generator's slope against the self-hosted vectors'
     over the sizes both were measured at, and each hosted checkpoint's parts a partition;
     and with the rig's results, the generator section rung H3's gate reads: each hosted
-    checkpoint's compressed bytes by table with the slice's chunks, and beside them the
-    rig's spec, its two checks and that slope check. Refused when a generator point is of
-    another spec than the rig's."""
+    checkpoint's live rows and compressed bytes by table, and beside them the rig's spec,
+    its two checks and that slope check. Refused when a generator point is of another spec
+    than the rig's."""
     found = [pm for path in args.points for pm in load_points(path)]
     rig_out = json.loads(Path(args.rig).read_text()) if args.rig else {}
     # The rig's checks and the slope check count for the generator at the rig's spec alone.
@@ -443,18 +444,15 @@ def growth(args: argparse.Namespace) -> int:
         section["parts"] = [{"source": s, "n": n, "parts": k} for s, n, k in layouts]
     out: dict[str, Any] = {"vector_growth": section}
     if args.rig:
-        weights = sorted(
-            (m["rung"], p.source, p.n, table, b, m["chunks"])
+        measured = [
+            {"rung": m["rung"], "source": p.source, "n": p.n, "table": table, **figures}
             for p, m in found
-            if "bytes" in m
-            for table, b in m["bytes"].items()
-        )
+            for table, figures in (m.get("tables") or {}).items()
+        ]
+        measured.sort(key=itemgetter("rung", "source", "n", "table"))
         generator = {
             "spec": rig_out["spec"],
-            "bytes": [
-                {"rung": r, "source": s, "n": n, "table": t, "bytes": b, "chunks": c}
-                for r, s, n, t, b, c in weights
-            ],
+            "bytes": measured,
             "generator_check": checks,
             "filtered_check": rig_out.get("filtered_check"),
             "slope": section.get("generator_slope"),
@@ -536,9 +534,9 @@ def generator_refusal(args: argparse.Namespace) -> str | None:
     if not args.rig:
         return "the generator runs at the spec the rig calibrated: --rig"
     if not args.growth:
-        return "rung H3's gates rest on the generator's bytes a chunk: --growth, H1's growth file"
+        return "rung H3's gates rest on the generator's bytes a row: --growth, H1's growth file"
     found = json.loads(Path(args.growth).read_text())
-    failed = [c for c in gates.generator_checks(found, gates.Model()).checks if c.verdict == "fail"]
+    failed = [c for c in gates.generator_bytes(found, gates.Model()).checks if c.verdict == "fail"]
     if failed:
         named = "; ".join(f"{c.name} ({c.detail})" if c.detail else c.name for c in failed)
         return f"the generator failed {named}: H3's lines would pass on a lighter load"

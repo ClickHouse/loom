@@ -14,22 +14,23 @@ landing every document and vector. And a slice trained by its writer read as run
 one (`bench/content_scale_slices.py`): its lists and their rows, each query's ranking by the
 server's int8 score with the queries sent as a table larger than a form field holds, each
 reader's top 10 from it by the server's bitmap scoring as the exact top 10 over the
-documents the reader reads, its records over its own lists, and each content table's
-compressed bytes in its partition with its chunks; and a slice grown since its training,
-short of the retraining growth, trained by its writer on the rows it holds at the harness's
-call (`hosted.trained_at_rows`). Rung L's writer, as its process runs it, timing each of its
-writes of one document beside its batches, and the writer's six steps within it in the
-order the write chain gate names them, its upserts landing as new versions over the live
-ones, and its readers' warm gets by address of the documents they read, both sections read
-by `judge` as measured. Rung L's run from a rig output whose generator check failed: its
-generator section recorded as load, its corpus loaded, and its write_chain and get sections
-judged as measured. And rung H2's legs (`bench/content_scale_hosted.py`) on the two
-pooled shards: the ladder's namespaces and a neighbour org's spread over both, the neighbour
-holding the first documents the load writes and no others; the org leg's whole-org searches
-reaching both shards complete, each with its candidate statements' CPU from every replica's
-query log; and the latency leg's searches at a rate, each answer complete, with the search
-service's replicas counted and its busiest replica's CPU a second read from every replica's
-metric log, then the victim's beside the neighbour's load in a process of its own."""
+documents the reader reads, its records over its own lists, and each content table's live
+rows of it with their compressed bytes; and a slice grown since its training, short of the
+retraining growth, trained by its writer on the rows it holds at the harness's call
+(`hosted.trained_at_rows`), settled once its earlier generation's code rows are deleted.
+Rung L's writer, as its process runs it, timing each of its writes of one document beside
+its batches, and the writer's six steps within it in the order the write chain gate names
+them, its upserts landing as new versions over the live ones, and its readers' warm gets by
+address of the documents they read, both sections read by `judge` as measured. Rung L's run
+from a rig output whose generator check failed: its generator section recorded as load, its
+corpus loaded, and its write_chain and get sections judged as measured. And rung H2's legs
+(`bench/content_scale_hosted.py`) on the two pooled shards: the ladder's namespaces and a
+neighbour org's spread over both, the neighbour holding the first documents the load writes
+and no others; the org leg's whole-org searches reaching both shards complete, each with its
+candidate statements' CPU from every replica's query log; and the latency leg's searches at
+a rate, each answer complete, with the search service's replicas counted and its busiest
+replica's CPU a second read from every replica's metric log, then the victim's beside the
+neighbour's load in a process of its own."""
 
 from __future__ import annotations
 
@@ -253,12 +254,13 @@ async def test_a_trained_slice_gives_each_reader_its_exact_top_and_records_over_
     assert len(lists.centres.lists) > 1
     assert set(lists.rows) == {int(x) for x in lists.centres.lists}
     assert await slices.parts(search, entry.ns_id) >= 1
-    # A growth checkpoint's bytes: each content table's in the slice's partition, and the
-    # slice's chunks.
-    weights, chunks = await slices.table_bytes(search, entry.ns_id)
-    assert chunks == len(rows)
-    assert set(weights) == set(gates.BYTES_TABLES)
-    assert all(b > 0 for b in weights.values()), weights
+    # A growth checkpoint's bytes: each content table's live rows of the slice, a head a
+    # document and a vector and a code row a chunk, and their compressed bytes.
+    tables = await slices.table_bytes(search, entry.org_id, entry.ns_id)
+    assert set(tables) == set(gates.BYTES_TABLES)
+    assert tables["heads"]["rows"] == DOCUMENTS
+    assert tables["vectors"]["rows"] == tables["vector_codes"]["rows"] == len(rows)
+    assert all(t["bytes"] > 0 and t["rows"] > 0 for t in tables.values()), tables
 
     # Queries at the model's full width, more than a form field of 128 KiB would hold.
     queries = np.asarray([q.vector for q in corpus.queries(spec, 24)], dtype=np.float32)
@@ -325,6 +327,14 @@ async def test_a_slice_grown_since_its_training_is_trained_on_the_rows_it_holds(
     after = await slices.settled(writer, entry.org_id, entry.ns_id, model, 60.0)
     assert after.generation > before.generation
     assert after.rows == rows
+    # Settled once the earlier generation's code rows are deleted, which the parts still
+    # count until they merge: the checkpoint's bytes are the live rows' alone.
+    assert await vector_codes.slice_rows(writer, entry.org_id, entry.ns_id) == {
+        (model, after.generation): rows
+    }
+    search = await content_directory.search_client(shard)
+    tables = await slices.table_bytes(search, entry.org_id, entry.ns_id)
+    assert tables["vector_codes"]["rows"] == tables["vectors"]["rows"] == rows
 
 
 async def test_rung_ls_writer_times_its_chain_and_its_readers_gets_and_judge_reads_both(
@@ -501,9 +511,6 @@ async def test_rung_l_runs_as_load_on_a_generator_whose_check_failed(
         f"get p99 at f = {s:g}" for s in gates.GET_SHARES
     }
     assert all(row["count"] > 0 for row in results["get"])
-    # The searches' gates, which read the generator's neighbourhoods, are recorded as load.
-    assert found["end_to_end"].verdict == "recorded"
-    assert found["end_to_end"].checks[0].detail.startswith(gates.LOAD)
 
 
 async def test_h2s_legs_search_the_org_over_both_shards_beside_a_neighbour(

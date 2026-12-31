@@ -355,6 +355,23 @@ async def test_a_slice_settles_once_no_training_runs_or_is_due(monkeypatch) -> N
     assert slept == [slices.SETTLE_POLL_S] * 3
 
 
+async def test_a_slice_settles_once_its_earlier_generations_code_rows_are_deleted(
+    monkeypatch,
+) -> None:
+    slept = _settling(
+        monkeypatch,
+        [
+            # The training wrote its complete row; its last step deletes generation 0's
+            # rows, and another model's rows are not the slice's space.
+            ([GENERATION], {(MODEL, 0): 50, (MODEL, 1): 50, ("other", 0): 9}),
+            ([GENERATION], {(MODEL, 1): 50, ("other", 0): 9}),
+        ],
+    )
+
+    assert await slices.settled(FakeShard(lambda *_: []), 7, 9, MODEL, 3600.0) == GENERATION
+    assert slept == [slices.SETTLE_POLL_S]
+
+
 async def test_a_slice_below_the_exhaustive_threshold_or_past_the_wait_is_refused(
     monkeypatch,
 ) -> None:
@@ -374,22 +391,32 @@ async def test_parts_count_the_code_rows_partition_of_the_slice() -> None:
     assert shard.calls[0][1] == {"ns_id": 9}
 
 
-async def test_table_bytes_give_each_content_tables_bytes_and_the_slices_chunks() -> None:
-    rows = [
-        {"table": "vectors", "bytes": 9000, "rows": 30},
-        {"table": "heads", "bytes": 700, "rows": 4},
+async def test_table_bytes_give_each_content_tables_live_rows_of_the_slice_and_their_bytes() -> (
+    None
+):
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return (
+            [{"rows": 30, "bytes": 9000}]
+            if params["table"] == "vectors"
+            else [{"rows": 0, "bytes": 0}]
+        )
+
+    shard = FakeShard(answer)
+
+    found = await slices.table_bytes(shard, 7, 9)
+
+    assert found == {
+        **{t: {"bytes": 0, "rows": 0} for t in gates.BYTES_TABLES},
+        "vectors": {"bytes": 9000, "rows": 30},
+    }
+    assert [params for _, params, _ in shard.calls] == [
+        {"org_id": 7, "ns_id": 9, "table": t} for t in gates.BYTES_TABLES
     ]
-    shard = FakeShard(lambda sql, params: rows)
-
-    weights, chunks = await slices.table_bytes(shard, 9)
-
-    # A table with no active part in the slice's partition weighs nothing.
-    assert weights == {**dict.fromkeys(gates.BYTES_TABLES, 0), "vectors": 9000, "heads": 700}
-    assert chunks == 30
-    [(sql, params, _)] = shard.calls
-    assert "partition_id = toString({ns_id:UInt64} % 64)" in sql
-    assert params == {"ns_id": 9, "tables": list(gates.BYTES_TABLES)}
-    assert await slices.table_bytes(FakeShard(lambda *_: []), 9) == (
-        dict.fromkeys(gates.BYTES_TABLES, 0),
-        0,
-    )
+    # Each reads the slice's rows of its table whole.
+    assert shard.bounds == [slices.SCAN_S] * len(gates.BYTES_TABLES)
+    for (sql, _, _), table in zip(shard.calls, gates.BYTES_TABLES, strict=True):
+        # The slice's live rows of each part of its partition, against the rows the part
+        # counts, a delete's masked rows among them.
+        assert f"count() AS n FROM {table} WHERE org_id = {{org_id:UInt64}}" in sql
+        assert "_partition_id = toString({ns_id:UInt64} % 64)" in sql
+        assert "sum(c.n * p.bytes / p.rows)" in sql

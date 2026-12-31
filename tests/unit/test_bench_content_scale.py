@@ -173,10 +173,10 @@ def _without(key: str) -> dict[str, Any]:
 
 
 def _lighter(table: str) -> dict[str, Any]:
-    """A growth file whose generator's `table` is lighter a chunk than the real one."""
+    """A growth file whose generator's `table` is 2% lighter a row than the real one."""
     section = _generator_section()
-    lighter = next(w for w in section["bytes"] if w["table"] == table)
-    lighter["bytes"] = 99.0 * lighter["chunks"]
+    lighter = next(r for r in section["bytes"] if r["table"] == table)
+    lighter["bytes"] *= 0.98
     return {"generator": section}
 
 
@@ -193,16 +193,16 @@ PAST_IT = "rung H3's legs are not in this harness yet"  # past the generator's r
         (
             ON_THE_RIG,
             {"vector_growth": {}},
-            "the generator failed bytes a chunk (no checkpoint both measured):",
+            "the generator failed bytes a row (no checkpoint both measured):",
         ),
         (
             ON_THE_RIG,
             _lighter("postings"),
             "the generator failed postings: bytes a chunk at 1e+05 rows "
-            "(99.0 against the self-hosted vectors' 100.0): H3's lines would pass on a "
+            "(98.0 against the real corpus's 100.0): H3's lines would pass on a "
             "lighter load",
         ),
-        (ON_THE_RIG, _without("bytes"), "the generator failed bytes a chunk"),
+        (ON_THE_RIG, _without("bytes"), "the generator failed bytes a row"),
         # The rig's checks and H1's slope are recorded beside the gate, not required.
         (ON_THE_RIG, _failed("generator_check", 1), PAST_IT),
         (ON_THE_RIG, _failed("filtered_check", 1), PAST_IT),
@@ -515,10 +515,11 @@ def _points(
         records = np.asarray([[[0.5, 1.0], [rows / 2, rows]]] * 6, dtype=np.float32)
         meta: dict[str, Any] = {"rung": rung}
         if rung != "rig":
-            a_chunk = 110 if source == fits.GENERATOR else 100
+            a_row = 110 if source == fits.GENERATOR else 100
             meta["parts"] = int(n) % 7
-            meta["bytes"] = {t: int(n) * a_chunk for t in gates.BYTES_TABLES}
-            meta["chunks"] = int(n)
+            meta["tables"] = {
+                t: {"bytes": int(n) * a_row, "rows": int(n)} for t in gates.BYTES_TABLES
+            }
         if spec is not None:
             meta["spec"] = spec
         out.append((fits.Point(source, n, records), meta))
@@ -552,19 +553,19 @@ def test_growth_fits_every_files_points_and_the_generators_slope_on_the_hosted_r
     section = found["vector_growth"]
     assert {p[0] for p in section["fit"]["points"]} == {fits.SELF_HOSTED, fits.GENERATOR}
     assert section["generator_slope"]["verdict"] == "pass"
-    # The section rung H3's generator gate reads: each hosted checkpoint's bytes by table,
-    # and beside them the rig's spec and checks and the slope check.
+    # The section rung H3's generator gate reads: each hosted checkpoint's rows and bytes by
+    # table, and beside them the rig's spec and checks and the slope check.
     assert found["generator"] == {
         **checked,
         "bytes": [
-            {"rung": "H1", "source": s, "n": n, "table": t, "bytes": int(n) * a, "chunks": int(n)}
+            {"rung": "H1", "source": s, "n": n, "table": t, "bytes": int(n) * a, "rows": int(n)}
             for s, a in ((fits.GENERATOR, 110), (fits.SELF_HOSTED, 100))
             for n in checkpoints
             for t in sorted(gates.BYTES_TABLES)
         ],
         "slope": section["generator_slope"],
     }
-    assert gates.generator_checks(found, gates.Model()).verdict == "pass"
+    assert gates.generator_bytes(found, gates.Model()).verdict == "pass"
     # Each hosted checkpoint's parts, recorded beside the slope; the rig's points have none.
     assert section["parts"] == [
         {"source": source, "n": n, "parts": int(n) % 7}

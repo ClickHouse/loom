@@ -15,14 +15,14 @@ beside them: at the default, the eight neighbours' copies of the first namespace
 2% of a full shard to its shard.
 
 The corpus is real text (`--texts`, a JSONL file of `{"text": ...}` documents), chunked as a
-write chunks it and embedded by the content embedder the settings name, the self-hosted
-one; or, at H1 alone, the generator at the spec the rig calibrated (`--rig`), as load
-whether its check passed or not, for its slope and its bytes a chunk against the real
-vectors: H2 runs on real vectors. Its first `--queries` documents are held out as the
-queries: each one's first chunk, its vector and its first words. The documents are dealt
-over the ladder's namespaces as at rung L (`load.namespace_of`), one in 2,000 of them
-namespace-wide; the last namespace deals the others into groups in proportion to its size
-(`corpus.proportional_layout`), the rest into the corpus's fixed count.
+write chunks it and embedded by the content embedder the settings name, the self-hosted one;
+or, at H1 alone and on the growth leg alone, the generator at the spec the rig calibrated
+(`--rig`), as load whether its check passed or not, for its slope and its bytes a row
+against the real corpus's: H2 runs on real vectors. Its first `--queries` documents are held
+out as the queries: each one's first chunk, its vector and its first words. The documents
+are dealt over the ladder's namespaces as at rung L (`load.namespace_of`), one in 2,000 of
+them namespace-wide; the last namespace deals the others into groups in proportion to its
+size (`corpus.proportional_layout`), the rest into the corpus's fixed count.
 
 The load writes `--in-flight` batches at once, each batch's namespaces at once, and draws
 and embeds the next batches while those write (`load_corpus`).
@@ -33,8 +33,8 @@ The legs (`--leg`, every one of the rung's by default):
   drain, the slice is trained on the rows it holds (`trained_at_rows`), as the rig's lists
   are trained at each size, and the IVF path's records over its own lists are recorded
   (`content_scale_slices`), at every readable row, with the active parts of the slice's
-  partition beside them, and each content table's compressed bytes in that partition with
-  the slice's chunks. The load runs with `content_exhaustive_rows` at 0, so a slice below the
+  partition beside them, and each content table's live rows of the slice with their
+  compressed bytes. The load runs with `content_exhaustive_rows` at 0, so a slice below the
   exhaustive threshold has lists to measure. The records are the run's points, saved as
   each is measured, which `content_scale.py growth` fits with the rig's.
 - filtered: on the first namespace (groups at a fixed count) and the last (in proportion),
@@ -203,6 +203,10 @@ def refusal(args: argparse.Namespace) -> str | None:
             rig_generator(args.rig)
         except ValueError as e:
             return str(e)
+        # No gate reads which corpus a section came from: a generator's filtered or
+        # latency cells would be merged with the real corpus's.
+        if set(legs(args)) != {"growth"}:
+            return "the generator is load: at H1 it runs the growth leg alone (--leg growth)"
     if "filtered" in legs(args) and model_of(args).narrowest_draws is None:
         return "the filtered leg draws rung L's count at f = 0.001 from the model file: --model"
     return None
@@ -753,15 +757,14 @@ async def checkpoint(run: Run, n: int) -> None:
 
 async def growth_point(run: Run, n: int) -> None:
     """The first namespace's IVF records at every readable row, as the point of size `n`,
-    with the active parts of its partition beside them, and each content table's compressed
-    bytes there with the slice's chunks; the points and the results saved."""
+    with the active parts of its partition beside them, and each content table's live rows
+    of the slice with their compressed bytes; the points and the results saved."""
     entry, lists = await _lists(run, FIXED)
     search, _ = await _clients(run)
     ranked = await slices.top_rows(search, entry, lists, run.vectors, rig.TOP)
     records = slices.records(lists, slices.orders(lists, run.vectors), ranked, None)
     if records is None:
         raise RuntimeError(f"the checkpoint at {n:,} rows ranked too few rows")
-    weights, chunks = await slices.table_bytes(search, entry.ns_id)
     meta = {
         "rung": run.args.rung,
         "rows": lists.total,
@@ -769,8 +772,7 @@ async def growth_point(run: Run, n: int) -> None:
         "lists": len(lists.centres.lists),
         "trained_rows": lists.generation.rows,
         "parts": await slices.parts(search, entry.ns_id),
-        "bytes": weights,
-        "chunks": chunks,
+        "tables": await slices.table_bytes(search, entry.org_id, entry.ns_id),
     }
     if run.source.spec is not None:
         meta["spec"] = asdict(run.source.spec)

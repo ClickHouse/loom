@@ -124,7 +124,7 @@ def test_a_run_is_refused_until_its_drop_its_price_its_corpus_and_its_model_are_
     assert "does not resume" in hosted.refusal(_args(*ready, "--model", model, "--resume"))
     assert "--texts" in hosted.refusal(_args(*READY, "--model", model))
 
-    generator = [*READY, "--corpus", "generator", "--model", model]
+    generator = [*READY, "--corpus", "generator", "--model", model, "--leg", "growth"]
     assert "--rig" in hosted.refusal(_args(*generator))
     spec = asdict(corpus.Spec(seed=3))
     checked = [{"name": "rows for recall 0.95", "verdict": "pass", "detail": ""}]
@@ -139,6 +139,13 @@ def test_a_run_is_refused_until_its_drop_its_price_its_corpus_and_its_model_are_
     assert hosted.refusal(_args(*generator, "--rig", no_spec)) == (
         f"{no_spec} names no generator spec: --rig takes the rig's output"
     )
+    # It runs the growth leg alone, whatever its check: no gate keeps a generator's filtered
+    # or latency cells apart from the real corpus's.
+    for extra in ([], ["--leg", "filtered"], ["--leg", "latency"]):
+        argv = [*generator[:-2], *extra, "--rig", rig]
+        assert hosted.refusal(_args(*argv)) == (
+            "the generator is load: at H1 it runs the growth leg alone (--leg growth)"
+        )
 
     assert "--hourly-usd" in hosted.refusal(_args(*READY[:-2], "--texts", "c.jsonl"))
     assert "--cloud-org and --service" in hosted.refusal(_args("--hourly-usd", "9"))
@@ -469,11 +476,12 @@ async def test_a_growth_point_records_the_generators_spec_beside_its_facts(
     async def parts(client, ns_id):
         return 3
 
-    weights = dict.fromkeys(gates.BYTES_TABLES, 4096)
+    tables = {t: {"bytes": 4096, "rows": 380} for t in gates.BYTES_TABLES}
 
-    async def table_bytes(client, ns_id):
-        assert (client, ns_id) == ("search", run.entries[hosted.FIXED].ns_id)
-        return weights, 380
+    async def table_bytes(client, org_id, ns_id):
+        entry = run.entries[hosted.FIXED]
+        assert (client, org_id, ns_id) == ("search", entry.org_id, entry.ns_id)
+        return tables
 
     monkeypatch.setattr(hosted, "_lists", lists_of)
     monkeypatch.setattr(hosted, "_clients", clients)
@@ -494,9 +502,8 @@ async def test_a_growth_point_records_the_generators_spec_beside_its_facts(
         "lists": 2,
         "trained_rows": 300,
         "parts": 3,
-        # Each content table's compressed bytes in the partition, and the slice's chunks.
-        "bytes": weights,
-        "chunks": 380,
+        # Each content table's live rows of the slice, and their compressed bytes.
+        "tables": tables,
     }
     # `content_scale.py growth` ties a generator's points to the rig that checked its spec.
     assert meta == ({**facts, "spec": asdict(SPEC)} if generator else facts)
