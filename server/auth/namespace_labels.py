@@ -1153,6 +1153,17 @@ async def may_hold_labelled_rows(org: str) -> bool:
     return removals is None or bool(removals) or await _any_set(org)
 
 
+async def may_hold_labelled_rows_now(org: str) -> bool:
+    """`may_hold_labelled_rows` as the store answers it now, never as this process keeps
+    it, so in any process alike, one with no label scope loader too (the workers child, the
+    CLI): the org's removal entries (`_load_removals`), then its label sets and their
+    watermark (`_load_any_set`), each a sequential decision read. For an answer recorded
+    for other processes to serve. True past `label_removals_max`; raises when either read
+    fails."""
+    removals = await _load_removals(org)
+    return removals is None or bool(removals) or await _load_any_set(org)
+
+
 # The orgs whose label sets this process last failed to read, each with when (monotonic).
 _sets_unread_at: dict[str, float] = {}
 

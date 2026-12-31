@@ -1896,7 +1896,10 @@ Select named columns or `*` for the public columns. Use `DISTINCT`, `count()`,
 `countDistinct`, `uniqExact`, `sum`, `avg`, `min` or `max`. For dates use `toDate`,
 `toStartOfHour`, `toStartOfDay`, `toStartOfWeek`, `toStartOfMonth` or `toYYYYMM`.
 Other functions are `isNull`, `length`, `toString`, `arraySort` and, on a document
-set, `groupArray`. To count by tag add `ARRAY JOIN tags AS tag` after the source.
+set, `groupArray`. To count by tag add `ARRAY JOIN tags AS tag` after the source. A
+report reads no memory value, so `tags` and `tag` hold a `high` memory's tags without
+its `decision:owner:<key>` and `decision:maker:<key>` tags
+([who decided, who owns it](../features/tasks-and-decisions.md#who-decided-who-owns-it)).
 
 Filter with `WHERE` comparisons joined by `AND`, using a column and a number or a
 single-quoted string. Double a quote inside a string. `LIKE`, `IN` with a list of

@@ -21,6 +21,7 @@ from server.core import label_scope, leases
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     ChangeRequestLimitError,
+    LabelTooWideError,
     MemoryMovedError,
     NotFoundError,
     OverloadedError,
@@ -849,24 +850,66 @@ async def test_an_accept_of_a_waiting_change_takes_no_claim(
 
     stored, events = _waiting_change(monkeypatch, asked)
     wanted = _claim_held(monkeypatch)
-    revised: list[tuple[str, Any, str]] = []
+    revised: list[tuple[str, Any, str, bool]] = []
 
     async def texts(*_: Any, **__: Any) -> dict[Any, Any]:
         return {(_MID, "f" * 64): (json.dumps(_NEW), "")}
 
     async def revise(
-        sent: MemoryUpdateByIdInput, _head: MemoryRow, *, op: str
+        sent: MemoryUpdateByIdInput, _head: MemoryRow, *, op: str, labelled: bool
     ) -> MemoryUpdateByIdOutput:
-        revised.append((sent.memory_id, sent.value, op))
+        revised.append((sent.memory_id, sent.value, op, labelled))
         return MemoryUpdateByIdOutput(updated=True)
 
     monkeypatch.setattr(store, "texts", texts)
     monkeypatch.setattr(update, "revise_fetched_row", revise)
     said = await app.decide(_decide("accept"))
     assert (said.decided, said.state) == (True, "accepted")
-    assert revised == [(_MID, _NEW, "memory.change_request_decide")]
+    # The accepted text is the accepting person's revision, labelled with their reads.
+    assert revised == [(_MID, _NEW, "memory.change_request_decide", True)]
     assert [row["state"] for row in stored] == ["accepted"]
     assert events == ["memory.change_request"] and wanted == []
+
+
+# Fails when an accept whose revision is refused for its label settles the change. The
+# accepted text is the person's revision, labelled as their memory.update_by_id of it would
+# be, so a label refused there refuses the accept, 422 `label_too_wide`: no decision row
+# and no audit event, and the change keeps waiting, as a reject after it shows.
+async def test_an_accept_refused_for_its_label_leaves_the_change_waiting(
+    asked: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import update, write
+
+    stored, events = _waiting_change(monkeypatch, asked)
+    claims = memory_claims(monkeypatch)
+    labelled: list[str] = []
+
+    async def texts(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {(_MID, "f" * 64): (json.dumps(_NEW), "")}
+
+    async def too_wide(org: str, row: MemoryRow) -> Any:
+        labelled.append(str(row.memory_id))
+        # A decision of the namespace itself, whose record a label stored apart cannot keep.
+        raise LabelTooWideError(
+            write.REVISION_KIND_LABEL_TEXT.format(names="s"),
+            namespaces=["s"],
+            limit=0,
+            cause="record",
+        )
+
+    monkeypatch.setattr(store, "texts", texts)
+    monkeypatch.setattr(update, "revision_label", too_wide)
+    with pytest.raises(LabelTooWideError) as refused:
+        await app.decide(_decide("accept"))
+    assert (refused.value.status_code, refused.value.to_detail()["reason"]) == (
+        422,
+        "label_too_wide",
+    )
+    assert labelled == [_MID]
+    assert stored == [] and events == []
+    said = await app.decide(_decide("reject"))
+    assert (said.decided, said.state) == (True, "rejected")
+    assert [row["state"] for row in stored] == ["rejected"] and not claims.held
 
 
 # ---- the audit rows that name the memory ----------------------------------------------
@@ -998,7 +1041,7 @@ async def test_a_change_is_judged_shown_and_decided_on_the_shared_version_beside
     async def texts(*_: Any, **__: Any) -> dict[Any, Any]:
         return {(_MID, "f" * 64): (json.dumps(_NEW), "")}
 
-    async def revise(input: Any, head: MemoryRow, *, op: str) -> Any:
+    async def revise(input: Any, head: MemoryRow, *, op: str, labelled: bool) -> Any:
         revised.append(head)
         return SimpleNamespace(updated=True)
 

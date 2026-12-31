@@ -987,14 +987,16 @@ def test_a_link_page_sign_in_gets_the_group_role_only_while_the_group_is_set(
     assert approved[-1]["subject"]["roles"] == want  # the log names the admin
 
 
-def test_declining_while_jit_cannot_read_starts_again(bobs_password_account, monkeypatch) -> None:
+def test_declining_while_jit_cannot_read_starts_again(
+    bobs_password_account, monkeypatch, caplog
+) -> None:
     from server.auth.login import SignInUnavailable
     from server.settings import settings
 
     revoked: list[str] = []
 
     async def unavailable(email: str, **kw: Any) -> None:
-        raise SignInUnavailable
+        raise SignInUnavailable("an absorb begun here brings org corp, not landed yet")
 
     async def revoke(token: str, **kw: Any) -> bool:
         revoked.append(token)
@@ -1008,6 +1010,7 @@ def test_declining_while_jit_cannot_read_starts_again(bobs_password_account, mon
     r = c.post("/oauth/link", data={"ticket": _ticket(page.text), "decision": "not_mine"})
     assert r.status_code == 503 and "/oauth/device?user_code=" in r.text
     assert revoked == ["idp-r1"]
+    assert "no account made: an absorb begun here brings org corp" in caplog.text
 
 
 @pytest.mark.parametrize(

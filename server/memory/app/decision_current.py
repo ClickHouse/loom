@@ -28,7 +28,11 @@ from server.memory.app.records import UNSET, RecordChange, restamp_records
 from server.memory.domain import decision_versions
 from server.memory.domain.decision_people import people_tags, read_people
 from server.memory.domain.decision_rederive import states_nothing
-from server.memory.domain.decision_schema import PEOPLE_FAMILY, PROPOSED_TAG, SCHEMA_NAME
+from server.memory.domain.decision_schema import (
+    PROPOSED_TAG,
+    SCHEMA_NAME,
+    without_people_tags,
+)
 from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.decision_versions import stamp_of
 from server.memory.domain.labels import LabelSet
@@ -425,7 +429,7 @@ async def _empty_row(row: MemoryRow, payload: Mapping[str, Any]) -> bool:
     if row.value == "":
         return False
     people = people_tags(read_people(dict(payload), writer_agent=EXTRACTOR_AGENT))
-    tags = [*(t for t in row.tags or () if not t.lower().startswith(PEOPLE_FAMILY)), *people]
+    tags = [*without_people_tags(row.tags), *people]
     empty = build_revision_row(
         row,
         {

@@ -18,7 +18,6 @@ from datetime import datetime, timedelta
 from itertools import batched
 from typing import Final, NamedTuple
 
-from server.core import tenant_pool
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError
@@ -124,14 +123,11 @@ async def _group(key: _Key) -> _Found:
 
 
 async def _read(key: _Key) -> _Found:
-    from server.auth.context import org_quota_key
-    from server.core.ch import set_query_tag, set_quota_key
+    from server.auth.context import set_org_keys
+    from server.core.ch import set_query_tag
 
     set_query_tag(OP)
-    # The org's work, as a call's own statement is: its quota key and its key in the pools'
-    # tenant reserve.
-    set_quota_key(org_quota_key(key.org))
-    tenant_pool.set_key(key.org)
+    set_org_keys(key.org)
     try:
         found = await _judge(key)
     except Exception as e:  # noqa: BLE001 — a group that fails must not take the others' rows

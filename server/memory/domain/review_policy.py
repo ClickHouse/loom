@@ -217,7 +217,8 @@ def judging_now() -> bool:
 def require_publication() -> Iterator[None]:
     """Leave publication to the commit check. A move retires its source and a
     correction records its item as applied. Neither may do that for a proposal
-    still waiting for review."""
+    still waiting for review. A revision stored apart from its row is refused there
+    as a revision in place is."""
     token = _must_publish.set(True)
     try:
         yield
