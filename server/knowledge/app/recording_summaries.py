@@ -12,11 +12,11 @@ the transcript takes it (`document_removals.privacy_remove`), and a recording tu
 retiring the summaries whose transcript holds no live copy, a turn that did not read every
 copy at most once every SWEEP_EVERY_S (`sweep`). The same sweep links a stored summary whose
 `derived_from` its write did not apply (`_link_unlinked`): a later turn finds the summary at
-its revisions and does not write it again. A new summary takes
-room under the source's document bound as a new transcript does, and judging a
-meeting's summary costs one of the pass bound. A meeting whose summary was judged with
-nothing to write is judged again only once its transcript or its listed summary moves, or
-in the next full listing (`judged_of`).
+its revisions and does not write it again. The sources someone else chose for a summary stay
+until the sync writes the summary again. A new summary takes room under the source's
+document bound as a new transcript does, and judging a meeting's summary costs one of the
+pass bound. A meeting whose summary was judged with nothing to write is judged again only
+once its transcript or its listed summary moves, or in the next full listing (`judged_of`).
 
 A summary is free text that neither the speaker suppression nor the opt-out relabel can
 rewrite, so a meeting that names a person either list holds has no summary written
@@ -565,7 +565,8 @@ async def _link_unlinked(
     """Link the next page of UNLINKED_PER_TURN summaries that are stored without the edge
     to the transcript revision they were built from (`store.summaries_unlinked`): the
     write stored the text and its links failed, or were never tried beside a publication
-    that was pending. The stored rows decide it, so a restart loses none. Nothing is asked
+    that was pending. The stored rows decide it, so a restart loses none, and a list
+    someone else chose is left. Nothing is asked
     of the meeting store and no text is embedded. The next sweep's page starts past this
     one, and after a short page the walk starts again. A link that fails is logged and
     tried again on a later walk, LINK_TRIES times at one transcript revision, at most once
@@ -628,9 +629,9 @@ async def _link(src: KnowledgeSource, uri: str, transcript_uri: str, revision: i
     """Apply the `derived_from` of the stored summary at `uri` to its live row, under its
     source's claim, as a write that settles `unchanged` applies the links it sent: no text
     is stored. A summary that was retired or written again since the page was read is
-    left, and so is one an edge links to that revision or a later one by now: a person's
-    confirm moves the edge to the transcript's live revision, and the older one sent again
-    would set it back to `revised`."""
+    left, and so is one whose edges are to stay (`recording_copies.link_settled`): the
+    list sent here replaces the stored one, so it would end a source a person named,
+    bring back a link they ended, or set one they confirmed back to `revised`."""
     namespace = home(src)[0]
     sent = [DerivedFromIn(source_uri=transcript_uri, revision=revision)]
     links = await link_targets.resolve(src.org, namespace, uri, derived_from=sent)
@@ -638,16 +639,14 @@ async def _link(src: KnowledgeSource, uri: str, transcript_uri: str, revision: i
         # not served: the row the effects run on
         with own_write_reads():
             live = await documents.get_one(src.org, namespace, uri)
-            edges = await document_links.of_documents(src.org, [(namespace, uri)])
+            edges = await document_links.of_documents(
+                src.org, [(namespace, uri)], include_ended=True
+            )
         if live is None or live.actor != SYNC_WORKER_ACTOR:
             return
         if json_object(live.metadata).get("source_transcript_revision") != str(revision):
             return
-        if any(
-            (e["target_namespace"], e["target_uri"]) == (namespace, transcript_uri)
-            and int(e["target_revision"]) >= revision
-            for e in edges
-        ):
+        if recording_copies.link_settled(edges, (namespace, transcript_uri), revision):
             return
         await document_effects.after_publish(
             document_effects.WriteContext(

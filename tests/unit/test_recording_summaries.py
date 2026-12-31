@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -24,9 +24,11 @@ from server.core.datetimes import parse_iso_aware
 from server.core.errors import BackendUnavailableError, SecretRefusedError, ValidationError
 from server.core.pg_lease import PublicationPending
 from server.core.secrets_at_rest import seal
+from server.core.tombstone_purge import TOMBSTONE_DAYS
 from server.erasure.app import speaker_entries
 from server.erasure.domain import scopes
 from server.erasure.domain import speaker_match as sm
+from server.knowledge.api.models_anchors import DerivedFromIn
 from server.knowledge.app import (
     document_effects,
     link_targets,
@@ -36,10 +38,11 @@ from server.knowledge.app import (
 )
 from server.knowledge.domain import access_list, media, recording_copies, speaker_text
 from server.knowledge.domain.document_links import TargetHead
+from server.knowledge.domain.marks import WORKER_ACTOR as ANCHOR_WORKER_ACTOR
 from server.knowledge.domain.recording_copies import summary_address, transcript_address
 from server.knowledge.domain.recording_scope import walk_order
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
-from server.knowledge.store import document_links
+from server.knowledge.store import document_links, documents
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.sources import summaries_unlinked as stored_listing
 from server.memory.app.provenance import acting_as
@@ -76,6 +79,7 @@ SUMMARY_SCOPE = "meeting:read:summary:admin"
 MEETING_TRANSCRIPT_SCOPE = "cloud_recording:read:meeting_transcript:admin"
 TRANSCRIPT = "https://api.zoom.us/v2/meetings/rec1/recordings"
 SUMMARY = "https://api.zoom.us/v2/meetings/rec1/meeting_summary"
+OTHER = "kb/notes.md"
 MARKDOWN = (
     "## Decisions\n\nThe index rebuild goes before the migration.\n\n"
     "## Next steps\n\nThe team drafts the rollout plan."
@@ -452,10 +456,13 @@ def test_the_moved_listing_names_the_summaries_built_from_another_transcript_rev
 def test_the_unlinked_listing_names_the_summaries_with_no_edge_to_the_revision_they_were_built_from(
     tmp_path: Path,
 ) -> None:
-    """On clickhouse-local: a summary with no `derived_from` edge, with an ended one, with
-    one to an earlier revision or with one of another kind is listed; one linked at the
-    revision it was built from or, once a person confirmed it, at a later one is not, nor
-    one whose transcript is gone or behind it."""
+    """On clickhouse-local: a summary with no `derived_from` edge, with one the sync ended,
+    with one to an earlier revision or with one of another kind is listed. One linked at
+    the revision it was built from or, once a person confirmed it, at a later one is not,
+    nor one whose transcript is gone or behind it. Nor is one whose list someone else
+    chose: they ended the link, named an earlier revision, or another source is linked,
+    erased since or not. Nor is one stored so long ago that the purge of old tombstones
+    may have taken the edge a person ended."""
     meetings = "https://api.zoom.us/v2/meetings"
 
     def copy(name: str, revision: int, *, built: int = 0) -> dict[str, Any]:
@@ -484,7 +491,8 @@ def test_the_unlinked_listing_names_the_summaries_with_no_edge_to_the_revision_t
             "namespace": NS,
             "source_uri": f"{meetings}/{name}/meeting_summary",
             "kind": "derived_from",
-            "edge_id": str(uuid.uuid5(uuid.NAMESPACE_URL, name)),
+            "edge_id": str(uuid.uuid4()),
+            "actor": SYNC_WORKER_ACTOR,
             "declared_by": "field",
             "target_namespace": NS,
             "target_uri": f"{meetings}/{name}/recordings",
@@ -494,17 +502,45 @@ def test_the_unlinked_listing_names_the_summaries_with_no_edge_to_the_revision_t
             **more,
         }
 
-    names = ("confirmed", "ended", "linked", "moved", "none", "other-kind", "stale")
+    def ended(name: str, by: str) -> list[dict[str, Any]]:
+        live = edge(name, 2)
+        at = datetime(2026, 12, 1, 10, tzinfo=UTC)
+        return [live, {**live, "version": 2, "tombstoned_at": at, "actor": by}]
+
+    names = (
+        "confirmed",
+        "ended",
+        "ended-by-a-person",
+        "linked",
+        "moved",
+        "none",
+        "observed",
+        "old",
+        "other-kind",
+        "other-source",
+        "scrubbed-source",
+        "stale",
+        "stale-by-a-person",
+    )
     ahead = ("confirmed", "moved")
     rows = [copy(n, 3 if n in ahead else 2) for n in names] + [copy(n, 1, built=2) for n in names]
+    for row in rows:
+        days = TOMBSTONE_DAYS if "/old/" in row["source_uri"] else 0
+        row["ingested_at"] = f"{datetime.now(UTC) - timedelta(days=days):%Y-%m-%d %H:%M:%S}"
     rows += [copy("gone", 1, built=1), copy("behind", 1), copy("behind", 1, built=2)]
     edges = [
-        edge("confirmed", 3),
+        edge("confirmed", 3, actor="human:ada"),
         edge("linked", 2),
         edge("moved", 2, state="revised"),
         edge("stale", 1, state="revised"),
-        edge("ended", 2),
-        edge("ended", 2, version=2, tombstoned_at=datetime(2026, 12, 1, 10, tzinfo=UTC)),
+        edge("observed", 1, state="revised", actor=ANCHOR_WORKER_ACTOR),
+        edge("stale-by-a-person", 1, state="revised", actor="human:ada"),
+        *ended("ended", SYNC_WORKER_ACTOR),
+        *ended("ended-by-a-person", "human:ada"),
+        *ended("other-source", SYNC_WORKER_ACTOR),
+        # The anchor worker observed the source a person named: its actor says nothing.
+        edge("other-source", 1, target_uri="kb/notes.md", actor=ANCHOR_WORKER_ACTOR),
+        edge("scrubbed-source", 1, target_namespace="", target_uri="", state="gone"),
         edge("other-kind", 2, kind="replaces"),
     ]
 
@@ -534,9 +570,39 @@ def test_the_unlinked_listing_names_the_summaries_with_no_edge_to_the_revision_t
             "transcript_uri": f"{meetings}/{name}/recordings",
             "transcript_revision": "2",
         }
-        for name in ("ended", "none", "other-kind", "stale")
+        for name in ("ended", "none", "observed", "other-kind", "stale")
     ]
     assert second == [whole[1]]
+
+
+@pytest.mark.parametrize(
+    ("changed", "settled"),
+    [
+        ({}, True),
+        ({"target_revision": 3}, True),
+        ({"target_revision": 1}, False),
+        ({"target_revision": 1, "actor": ANCHOR_WORKER_ACTOR}, False),
+        ({"target_revision": 1, "actor": "human:ada"}, True),
+        ({"target_revision": 1, "target_uri": OTHER}, True),
+        ({"target_revision": 1, "target_namespace": "", "target_uri": ""}, True),
+        ({"tombstoned_at": datetime(2026, 12, 1, tzinfo=UTC)}, False),
+        ({"tombstoned_at": datetime(2026, 12, 1, tzinfo=UTC), "target_uri": OTHER}, False),
+        ({"tombstoned_at": datetime(2026, 12, 1, tzinfo=UTC), "actor": "process:bot"}, True),
+        ({"tombstoned_at": datetime(2026, 12, 1, tzinfo=UTC), "actor": ""}, True),
+    ],
+)
+def test_a_summary_keeps_the_edges_someone_chose(changed: dict[str, Any], settled: bool) -> None:
+    """What the claim decides, as the listing does, on a summary built from revision 2."""
+    edge = {
+        "actor": SYNC_WORKER_ACTOR,
+        "tombstoned_at": None,
+        "target_namespace": NS,
+        "target_uri": TRANSCRIPT,
+        "target_revision": 2,
+        **changed,
+    }
+    assert recording_copies.link_settled([edge], (NS, TRANSCRIPT), 2) is settled
+    assert recording_copies.link_settled([], (NS, TRANSCRIPT), 2) is False
 
 
 class _Links:
@@ -553,10 +619,16 @@ class _Links:
         monkeypatch.setattr(document_effects, "after_publish", self.apply)
         monkeypatch.setattr(document_links, "of_documents", self.edges)
 
-    async def edges(self, org: str, docs: Any) -> list[dict[str, Any]]:
+    async def edges(self, org: str, docs: Any, **_: Any) -> list[dict[str, Any]]:
         found = [(uri, self.world.links[uri]) for _, uri in docs if uri in self.world.links]
         return [
-            {"target_namespace": NS, "target_uri": target, "target_revision": revision}
+            {
+                "actor": SYNC_WORKER_ACTOR,
+                "tombstoned_at": None,
+                "target_namespace": NS,
+                "target_uri": target,
+                "target_revision": revision,
+            }
             for _, (target, revision) in found
         ]
 
@@ -865,68 +937,135 @@ def test_a_listing_that_fails_leaves_the_turn_whole(
     assert sorted(world.links) == [first, second]
 
 
-@pytest.mark.document_anchors
-@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_the_edge_a_sweep_writes_takes_the_summary_off_the_listing(
+class _StoredLinks:
+    """The sweep over the effects a write runs, which resolve the sources, plan the edges
+    and write them, and over the listing on clickhouse-local: `pages` counts what each
+    listing named, `between` runs once between a listing and the claim."""
+
+    def __init__(
+        self,
+        world: _World,  # noqa: F811
+        monkeypatch: pytest.MonkeyPatch,
+        path: Path,
+    ) -> None:
+        self.ch = clickhouse_local.KeptCH(
+            path, clickhouse_local.ddl("documents"), clickhouse_local.ddl("document_links")
+        )
+        self.pages: list[int] = []
+        self.between: Callable[[], Awaitable[None]] | None = None
+        self.links = LinkStore()
+        self.links.install(monkeypatch)
+        no_anchoring(monkeypatch)
+        head = TargetHead(1, "h1", "-", False)
+        self.links.heads = {(NS, TRANSCRIPT): head, (NS, OTHER): head}
+        self._insert, self._resolve = document_links.insert, link_targets.resolve
+        monkeypatch.setattr(document_links, "insert", self.insert)
+        monkeypatch.setattr(link_targets, "resolve", self.resolve)
+        monkeypatch.setattr(source_store, "summaries_unlinked", self.listed)
+        copies = [
+            {
+                "org": ORG,
+                "namespace": NS,
+                "source_uri": uri,
+                "content": "x",
+                "tags": ["source:calls"],
+                "metadata": json.dumps(d["metadata"]),
+                "version": 1,
+                "revision": d["revision"],
+                "actor": SYNC_WORKER_ACTOR,
+            }
+            for uri, d in world.docs.items()
+        ]
+        asyncio.run(self.ch.insert("loom.documents", copies))
+
+    async def insert(self, rows: Any, **kw: Any) -> None:
+        await self._insert(rows, **kw)
+        await self.ch.insert(document_links.TABLE, rows)
+
+    async def resolve(self, *a: Any, **kw: Any) -> Any:
+        resolved = await self._resolve(*a, **kw)
+        if self.between is not None:
+            between, self.between = self.between, None
+            await between()
+        return resolved
+
+    async def listed(self, *a: Any, **kw: Any) -> list[dict[str, str]]:
+        page = await stored_listing(*a, **kw, ch=self.ch)  # type: ignore[arg-type]
+        self.pages.append(len(page))
+        return page
+
+    async def sends(self, actor: str, *sources: str) -> None:
+        """`actor`'s write of the summary with its text as it is and `derived_from`
+        `sources`: the row stays the sync's, and the edges it writes name `actor`."""
+        sent = [DerivedFromIn(source_uri=uri, revision=1) for uri in sources]
+        plan = await self._resolve(ORG, NS, SUMMARY, derived_from=sent)
+        live = await documents.get_one(ORG, NS, SUMMARY)
+        route = "knowledge.upsert"
+        await document_effects.after_publish(
+            document_effects.WriteContext(
+                ORG, NS, SUMMARY, route, actor, prior=live, row=live, links=plan
+            )
+        )
+
+    def live(self) -> list[str]:
+        return [e["target_uri"] for e in self.links.edges if e["tombstoned_at"] is None]
+
+
+@pytest.fixture
+def stored_links(
     world: _World,  # noqa: F811
     stores: _Stores,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-) -> None:
-    """The listing on clickhouse-local, with the sources resolved and the edge planned and
-    written by the effects a write runs. Fails when the edge a sweep writes is not one the
-    listing counts, so that every sweep links the summary again."""
-    ch = clickhouse_local.KeptCH(
-        tmp_path, clickhouse_local.ddl("documents"), clickhouse_local.ddl("document_links")
-    )
+) -> _StoredLinks:
+    """One meeting's stored summary with no edge, on turns that always sweep."""
     world.sources = [_summarised(stores)]
     _one_meeting(stores, _ago(5))
     monkeypatch.setattr(recording_summaries, "SWEEP_EVERY_S", 0)
     asyncio.run(source_sync.run_sync())
-    links = LinkStore()
-    links.install(monkeypatch)
-    no_anchoring(monkeypatch)
-    links.heads = {(NS, TRANSCRIPT): TargetHead(1, "h1", "-", False)}
-    insert = document_links.insert
+    return _StoredLinks(world, monkeypatch, tmp_path)
 
-    async def kept(rows: Any, **kw: Any) -> None:
-        await insert(rows, **kw)
-        await ch.insert(document_links.TABLE, rows)
 
-    pages: list[int] = []
-
-    async def listed(*a: Any, **kw: Any) -> list[dict[str, str]]:
-        page = await stored_listing(*a, **kw, ch=ch)  # type: ignore[arg-type]
-        pages.append(len(page))
-        return page
-
-    monkeypatch.setattr(document_links, "insert", kept)
-    monkeypatch.setattr(source_store, "summaries_unlinked", listed)
-    copies = [
-        {
-            "org": ORG,
-            "namespace": NS,
-            "source_uri": uri,
-            "content": "x",
-            "tags": ["source:calls"],
-            "metadata": json.dumps(d["metadata"]),
-            "version": 1,
-            "revision": d["revision"],
-            "actor": SYNC_WORKER_ACTOR,
-        }
-        for uri, d in world.docs.items()
-    ]
-    asyncio.run(ch.insert("loom.documents", copies))
+@pytest.mark.document_anchors
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_edge_a_sweep_writes_takes_the_summary_off_the_listing(
+    stored_links: _StoredLinks,
+) -> None:
+    """Fails when the edge a sweep writes is not one the listing counts, so that every
+    sweep links the summary again."""
     asyncio.run(source_sync.run_sync())
     asyncio.run(source_sync.run_sync())
-    (edge,) = links.edges
+    (edge,) = stored_links.links.edges
     assert (edge["source_uri"], edge["target_uri"]) == (SUMMARY, TRANSCRIPT)
-    assert (edge["target_revision"], edge["state"], edge["actor"]) == (
-        1,
-        "live",
-        SYNC_WORKER_ACTOR,
-    )
-    assert pages == [1, 0]
+    written = (edge["target_revision"], edge["state"], edge["actor"])
+    assert written == (1, "live", SYNC_WORKER_ACTOR)
+    assert stored_links.pages == [1, 0]
+
+
+@pytest.mark.document_anchors
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("sent", [[OTHER], []])
+@pytest.mark.parametrize("when", ["before the listing", "before the claim"])
+def test_the_sources_a_person_sent_for_a_summary_stay(
+    stored_links: _StoredLinks, sent: list[str], when: str
+) -> None:
+    """A person's `derived_from` replaces the list and `[]` ends it, and the row stays the
+    sync's. Fails when a sweep then sends the transcript alone, which ends the person's
+    source or brings back the link they ended."""
+
+    async def person() -> None:
+        await stored_links.sends(SYNC_WORKER_ACTOR, TRANSCRIPT)  # the sync's own write
+        await stored_links.sends("human:ada", *sent)
+
+    if when == "before the listing":
+        asyncio.run(person())
+        asyncio.run(source_sync.run_sync())
+        assert stored_links.pages == [0]
+    else:
+        stored_links.between = person
+        asyncio.run(source_sync.run_sync())
+        assert stored_links.pages == [1]
+    assert stored_links.live() == sent
 
 
 def _orphan_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:

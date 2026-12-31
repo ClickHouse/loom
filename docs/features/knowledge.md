@@ -7304,17 +7304,20 @@ every scope:
   summaries on. A summary stored without that `derived_from` link, because the link failed
   after the text was committed, is linked by the same look, up to 100 of them a look and
   each costing one document of the pass: its text is not written, embedded or asked for
-  again. A link a person confirmed at a later transcript revision is left as it is. A
+  again. Only a summary whose text was stored in the last six days is linked this way. A
   link that fails is tried again at most once an hour; after 24 tries at one transcript
-  revision it is given up and logged, until the summary is built from another revision. A
-  new summary takes room under the
-  source's document bound and the org's documents limit as a new transcript does, and
-  waits unread past either. Judging a meeting's summary costs one document of the sync
-  pass's bound: a stored transcript's summary waits for a later turn once the pass is
-  spent. A meeting whose summary the store does not have or the secret policy refuses, or
-  that is withheld (below), is judged once in each full listing, and again when its
-  transcript or the summaries listing's change time for it moves. The credential needs
-  `meeting:read:summary:admin`, and a source read by scope also
+  revision it is given up and logged, until the summary is built from another revision.
+  The look leaves the sources someone else chose for a summary: a link they confirmed at a
+  later transcript revision, a list they sent in `derived_from`, and a list they ended
+  with `[]`. The sync replaces such a list only when it writes the summary again, because
+  the meeting store changed the summary or the transcript has another revision. A new
+  summary takes room under the source's document bound and the org's documents limit as a
+  new transcript does, and waits unread past either. Judging a meeting's summary costs one
+  document of the sync pass's bound: a stored transcript's summary waits for a later turn
+  once the pass is spent. A meeting whose summary the store does not have or the secret
+  policy refuses, or that is withheld (below), is judged once in each full listing, and
+  again when its transcript or the summaries listing's change time for it moves. The
+  credential needs `meeting:read:summary:admin`, and a source read by scope also
   `meeting:read:list_summaries:admin` (or the scopes without `:admin`); without them no
   summary is asked for. With them a scope's walk lists each person's summaries beside
   their recordings, one more request for each person's window, and a meeting only the
