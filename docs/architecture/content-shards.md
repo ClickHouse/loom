@@ -3010,21 +3010,24 @@ worker's later rows of it there: the target counts that hour from the flip on, t
 quota reads its written bytes as such, and the hours before it move.
 
 **Erasure during a move.** A user erasure before the flip writes on the source, and its
-heads are copied as any row is. A namespace erasure reads the namespace's row again before
-it drops it. One found `moving` has its move aborted under the namespace's leases, which the
-run holds from step 4 to the flip, so no flip comes after: the directory row `active` on the
-source and the move `aborted` in one transaction, and the leases go back. Then, without the
-leases, it waits until the write the run last announced on the move's row answered or its
-deadline passed (a run announces each before it sends it, and stops once the move is
-aborted), marks the target's `placement` row of the namespace `dropping`, which the target's
-masking pass drops, and ends the move (`content_move_abort`), or only ends it where a
-restore replaced the target; an erasure or a run that finds the move aborted and unfinished
-does that part first. The erasure then drops the namespace as any: the key step reads the
-row under the leases, refuses one that turned `moving` since, which the saga runs again, and
-takes the shards and generation of a move that flipped while it waited for the leases; a
-move refuses to start while the key step is marked. After the flip, until the drop, the
-erasure marks both copies `dropping`, and the run then ends the move. A target that still
-drops a copy refuses a move to it until its masking pass.
+heads are copied as any row is. Each of its pages reads the directory row again after its
+reads and before its writes, so a flip since fails the step, which runs again on the target
+([a namespace larger than a shard](#a-namespace-larger-than-a-shard)). A namespace erasure
+reads the namespace's row again before it drops it. One found `moving` has its move aborted
+under the namespace's leases, which the run holds from step 4 to the flip, so no flip comes
+after: the directory row `active` on the source and the move `aborted` in one transaction,
+and the leases go back. Then, without the leases, it waits until the write the run last
+announced on the move's row answered or its deadline passed (a run announces each before it
+sends it, and stops once the move is aborted), marks the target's `placement` row of the
+namespace `dropping`, which the target's masking pass drops, and ends the move
+(`content_move_abort`), or only ends it where a restore replaced the target; an erasure or a
+run that finds the move aborted and unfinished does that part first. The erasure then drops
+the namespace as any: the key step reads the row under the leases, refuses one that turned
+`moving` since, which the saga runs again, and takes the shards and generation of a move
+that flipped while it waited for the leases; a move refuses to start while the key step is
+marked. After the flip, until the drop, the erasure marks both copies `dropping`, and the
+run then ends the move. A target that still drops a copy refuses a move to it until its
+masking pass.
 
 **An org deletion during a move.** The deletion's content key step aborts an unflipped move
 and drops what its target holds, as a namespace erasure does, and marks a flipped move's

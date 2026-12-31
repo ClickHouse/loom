@@ -1094,6 +1094,12 @@ async def test_a_moved_documents_waits_run_on_the_shard_that_owns_its_bucket_alo
     await ce.finish_waits(result, FOREVER)
     assert waits.erased == [(11, [kept])] and waits.done == [(11, kept)]
     assert (result.waits, result.failed) == (1, [])
+    # Once no hold names the moved document, the target ends it.
+    waits.named_on = {1: set()}
+    again = content_holds.Released()
+    await ce.finish_waits(again, FOREVER)
+    assert waits.erased == [(11, [kept]), (11, [moved])]
+    assert waits.done == [(11, kept), (11, moved)] and again.waits == 1
 
 
 async def test_a_whole_moves_source_copy_leaves_its_waits_to_the_target(

@@ -81,8 +81,8 @@ async def erase_user(org: str, user_id: str, spellings: Sequence[str], *, saga: 
     head of every other version that is not erased, a page of
     `content_erasure_page_versions` versions of a shard at a time; a document an active hold
     names is skipped, with a `hold_waits` row naming the erasure `saga`. The heads written.
-    A namespace being dropped is left to its own erasure; one being restored fails the step,
-    which runs again."""
+    A namespace being dropped is left to its own erasure; one being restored, or moved since
+    a page read it (`_check_unmoved`), fails the step, which runs again."""
     entries = await content_directory.org_entries(org)
     if any(e.state == "restoring" for e in entries):
         raise BackendUnavailableError(

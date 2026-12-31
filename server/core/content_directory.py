@@ -164,8 +164,8 @@ class Entry:
         and the greatest (`bucket_keys`), for a namespace spread over shards; None for one
         on a single shard, which owns every key, or on none of `shard`. Between a split's
         flip and its drop the source copy keeps the moved buckets' rows as they were at the
-        flip (only erasure heads reach it after): no read of it serves them, and only the
-        shard that owns a document decides by its heads."""
+        flip (only an erasure's heads and a hold's kept keys reach it after): no read of it
+        serves them, and only the shard that owns a document decides by its heads."""
         found = [r for r in self.shards if r.shard == shard]
         if len(self.shards) == 1 or not found:
             return None
