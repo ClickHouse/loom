@@ -1859,14 +1859,14 @@ async def _kept_pages(run: SpeakerRun) -> AsyncIterator[_KeptPage]:
 
 
 async def _keep(org: str, actor: str, kept: Kept, pkeys: frozenset[str]) -> None:
-    """One kept decision changed by `actor`, under the decision's review lease, which the
-    decision cascade and another erasure's step take for their writes of the key
-    (`speaker_decisions.rewrite_lease`): its records rewritten once (the scrubbed versions
-    emptied, the person's keys out of every record holding them), then its scrubbed
-    versions' edges and memory versions, its proposals with their edges, and its row's
-    people tags. A record rewrite that leaves a record raises before the rest, and a scrub
-    that leaves an edge or a memory version (the row's live head) raises after the others:
-    the next run builds them again from storage."""
+    """One kept decision changed by `actor`, or a purged one's people clear, under the
+    review leases of every writer's row at its memory key, which the decision cascade and
+    another erasure's step take for their writes there (`speaker_decisions.rewrite_lease`):
+    its records rewritten once (the scrubbed versions emptied, the person's keys out of
+    every record holding them), then its scrubbed versions' edges and memory versions, its
+    proposals with their edges, and its row's people tags. A record rewrite that leaves a
+    record raises before the rest, and a scrub that leaves an edge or a memory version (the
+    row's live head) raises after the others: the next run builds them again from storage."""
     k = kept.key
     matched = pkeys if kept.clear else frozenset()
     async with speaker_decisions.rewrite_lease(org, k):

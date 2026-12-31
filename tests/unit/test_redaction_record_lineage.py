@@ -280,6 +280,22 @@ def test_a_record_an_erasure_emptied_goes_only_with_a_redaction_naming_its_versi
     assert records_of_versions(history, [10, 15], [strip], live=30) == []
 
 
+def test_a_scrubbed_records_pending_removal_waits_for_a_call_naming_its_version() -> None:
+    """X at 10 (record 11) and X again at 12, the head: a writer's redaction of 10 keeps
+    record 11, of the head's run. An erasure then scrubs record 11 and leaves version 10
+    as it was, since the head shares it. Once Z at 30 is the head, a redaction of 12 keeps
+    record 11, and one that names 10 takes it. Fails when a scrubbed record goes with a
+    version an earlier redaction scrubbed."""
+    history = [
+        Version(10, _sha("x"), redacted=True),
+        Version(12, _sha("x")),
+        Version(30, _sha("z")),
+    ]
+    scrubbed = RecordStamp("r11", 11, json.dumps({"outcome": "", "scrubbed": True}), "decision")
+    assert records_of_versions(history, [12], [scrubbed], live=30) == []
+    assert records_of_versions(history, [10, 12], [scrubbed], live=30) == ["r11"]
+
+
 def test_a_record_that_is_not_an_object_is_matched_by_its_stamp_alone() -> None:
     history = [Version(10, _sha("a")), Version(20, _sha("b"))]
     records = [

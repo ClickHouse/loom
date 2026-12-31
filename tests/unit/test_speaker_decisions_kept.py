@@ -122,13 +122,14 @@ async def test_each_kept_change_is_recorded_before_it_is_written(world: World) -
 async def test_a_kept_decision_is_written_under_its_review_lease(world: World) -> None:
     """The decision cascade rewrites a decision's records under its review lease, and two
     erasure-form rewrites of one record that overlap delete each other's copy at its first
-    version: every write to a kept decision runs while the step holds the key's lease. A
-    lease another holder keeps leaves the key, its item recorded and nothing written, for
-    the next run. Fails when a kept decision is written outside its lease."""
+    version: every write to a kept decision, the clear of the person's keys included, runs
+    while the step holds the key's lease. A lease another holder keeps leaves the key, its
+    item recorded and nothing written, for the next run. Fails when a kept decision is
+    written outside its lease."""
     _planning(world)
     d = sw.decision("k1", PLANNING)
     world.quoting[PLANNING] = [d]
-    world.judged[d.key] = Judged("scrub_only", scrub={"r1": (2,)}, proposals=("p1",))
+    world.judged[d.key] = Judged("scrub_only", scrub={"r1": (2,)}, proposals=("p1",), clear=True)
     world.lease_busy = {d.key}
     run = _run()
     with pytest.raises(OverloadedError):
@@ -137,7 +138,38 @@ async def test_a_kept_decision_is_written_under_its_review_lease(world: World) -
     assert world.kept_changes == []
     world.lease_busy = set()
     await speaker_saga.step_decisions(run)
-    assert [c[0] for c in world.kept_changes] == ["restamp", "scrub", "proposals"]
+    assert [c[0] for c in world.kept_changes] == ["restamp", "scrub", "proposals", "clear"]
+    assert (world.unleased, world.leased) == ([], [])
+
+
+async def test_a_purged_decisions_people_clear_holds_the_lease_of_another_writer_at_its_key(
+    world: World,
+) -> None:
+    """The extractor's decision at a key is purged, and another writer's record and row at
+    the same key name the person: the clear of their keys rewrites that writer's record in
+    the erasure form and untags its row under the review lease of that writer's row, which
+    another erasure keeping that writer's decision takes for its rewrites of the key. A
+    lease another holder keeps leaves the clear, recorded, for the next run. Fails when the
+    clear runs outside the lease of a writer whose rows it changes."""
+    _planning(world)
+    mined, other = _key("k-owner"), _key("k-owner", agent="planner")
+    world.holding[NS] = [mined]
+    world.judged[mined] = Judged("naming", by_field=True, clear=True)
+    held = {"loom.memory_records": 1, "loom.memory_record_fields": 1, "loom.memory": 1}
+    world.people_rows = {mined: dict(held), other: dict(held)}
+    world.stored_keys.add(mined)
+    world.lease_busy = {other}
+    run = _run(include_naming=True)
+    with pytest.raises(OverloadedError):
+        await speaker_saga.step_decisions(run)
+    assert world.purged_keys == [[mined]]
+    assert speaker_items.key_text(mined) in world.recorded(speaker_items.DECISION_KEPT)
+    assert world.kept_changes == []
+    world.lease_busy = set()
+    await speaker_saga.step_decisions(run)
+    keys = sorted(await run.person_keys())
+    assert world.kept_changes == [("restamp", mined, ([], keys)), ("clear", mined, keys)]
+    assert world.people_rows == {other: {}}
     assert (world.unleased, world.leased) == ([], [])
 
 

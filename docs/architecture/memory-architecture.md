@@ -3374,17 +3374,17 @@ head is not redacted, and its record stays: the head's run is the head and the v
 right before it with its text, and a redaction of an older version of the run keeps the
 records written with it. Once the head moves on or the key is deleted, a later redaction of
 a version of the key also takes the records of the versions earlier redactions scrubbed,
-which read as redacted. A record an erasure scrubbed is the exception: the erasure redacted
-the version it was written with and kept it, so it goes only with a call that redacts that
-version: one that names it, or an earlier version whose text it copies. A version stored
-in the shadow is paired with no record and keeps none, and a shadow head's run spares
-none, so no shadow version but the one redacted, served to the caller or not, changes
-which records go or `records_deleted`. A redaction of a shadow version names its text: a
-record that states it and no text of a target version goes, and one whose text a target
-version holds, a declassified copy's for one, is paired with that version. The version
-stamps, each with whether it deletes the key and whether a redaction scrubbed it, come
-from `loom.memory_versions` by the key; under the Postgres authority the journal's
-versions of the redacted and the live memory ids are added, their tombstones and
+which read as redacted. A record an erasure scrubbed is the exception: it goes only with a
+call that redacts the version it was written with, one that names it or an earlier
+version whose text it copies, so a removal an earlier redaction left pending for it waits
+for such a call. A version stored in the shadow is paired with no record and keeps none,
+and a shadow head's run spares none, so no shadow version but the one redacted, served to
+the caller or not, changes which records go or `records_deleted`. A redaction of a shadow
+version names its text: a record that states it and no text of a target version goes, and
+one whose text a target version holds, a declassified copy's for one, is paired with that
+version. The version stamps, each with whether it deletes the key and whether a redaction
+scrubbed it, come from `loom.memory_versions` by the key; under the Postgres authority the
+journal's versions of the redacted and the live memory ids are added, their tombstones and
 redactions read from each revision's payload, so a version not yet delivered to ClickHouse
 still bounds a record. A version of a memory that is neither typed nor tagged as a
 decision reads no record table.

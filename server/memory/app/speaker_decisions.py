@@ -21,7 +21,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
@@ -30,7 +30,6 @@ from server.core import pg
 from server.core.ch import decision_reads
 from server.erasure.domain.person_hash import Needles
 from server.erasure.domain.speaker_match import names_person, quoted_runs
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.domain.discussion import normalize_name
 from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
 from server.memory.app import decision_purge, decision_versions_read
@@ -63,14 +62,7 @@ from server.memory.domain.lineage import (
 from server.memory.domain.provenance import pipeline_actor, strictest_of
 from server.memory.domain.redaction_lineage import ERASURE_SCRUB_REASON
 from server.memory.domain.trust import row_content_sha256
-from server.memory.store import (
-    Identity,
-    MemoryRow,
-    get_by_key,
-    memory_rows_by_identity_keys,
-    pg_memory,
-    records,
-)
+from server.memory.store import MemoryRow, memory_rows_by_identity_keys, pg_memory, records
 from server.memory.store import decision_purge as purge_store
 from server.memory.store import decision_sources as store
 from server.memory.store.decision_purge import HeldRecord
@@ -628,21 +620,29 @@ async def _judged_page(
 
 @asynccontextmanager
 async def rewrite_lease(org: str, key: MemoryKey) -> AsyncIterator[None]:
-    """Hold, for the block, the review lease of the decision `key`'s live row, or with none
-    its deleted one (`decision_review.review_lease`), waited for as a review waits: the
-    decision cascade rewrites the key's records under the same lease, so neither it nor
-    another person erasure rewrites them while the block does. Two erasure-form rewrites
+    """Hold, for the block, the review lease (`decision_review.review_lease`) of every
+    writer's row at the decision `key`'s memory key, live or deleted, taken in memory-id
+    order: the block rewrites any writer's records at the memory key and untags any
+    writer's live row there, and the decision cascade rewrites the key's records under
+    the review lease of the extractor's row, so neither it nor another person erasure
+    rewrites a record of the memory key while the block does. Two erasure-form rewrites
     of one record that overlap delete each other's copy at its first version
-    (`record_rewrites.delete_below`). With no row at the key there is no lease to take. A
-    lease held past the wait, or lost, raises OverloadedError."""
-    ident = Identity(org=org, namespace=key[0], agent=key[1], user_id=key[2], session_id=key[3])
-    row = await get_by_key(
-        ident, key[4], scope=WHOLE_NAMESPACE, include_tombstoned=True, fresh=True, strong=True
-    )
-    lease: AbstractAsyncContextManager[None] = (
-        review_lease(org, str(row.memory_id)) if row is not None else nullcontext()
-    )
-    async with lease:
+    (`record_rewrites.delete_below`). The writers are every identity that holds a row at
+    the memory key or its history in ClickHouse, and `key`'s own
+    (`decision_purge.identities_at`); their rows are read from the authority by identity,
+    whoever asked for the erasure, as a write reads the heads it decides by. A purged
+    key's people clear takes the leases of the rows other writers keep there; a memory key
+    with no row takes none. Each lease is waited for as a review waits; one held past the
+    wait, or lost, raises OverloadedError."""
+    namespace, memory_key = key[0], key[4]
+    held = await purge_store.identities_at(org, namespace, [memory_key])
+    idents = sorted({(org, *key), *(i for i, h in held.items() if h.memory_id)})
+    # A decision statement: a writer's row it misses is rewritten without its lease.
+    with decision_reads():
+        rows = await memory_rows_by_identity_keys(idents, sequential=True, include_tombstoned=True)
+    async with AsyncExitStack() as stack:
+        for memory_id in sorted({str(r.memory_id) for r in rows.values()}):
+            await stack.enter_async_context(review_lease(org, memory_id))
         yield
 
 

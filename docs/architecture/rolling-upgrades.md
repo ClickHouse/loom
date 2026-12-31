@@ -29360,7 +29360,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       redaction takes a record an erasure scrubbed only by naming its version** (no
       migration, setting or wire field; the rows the rewrite leaves in
       `loom.memory_record_versions`, the redactions that delete a scrubbed record and the
-      lease a person erasure's writes to a kept decision take differ by build). The
+      leases a person erasure's writes to a kept decision take differ by build). The
       erasure form of `records.restamp_records` (a person erasure's scrub and people clear
       of a kept decision's records, the decision cascade's strip and people clear) writes
       each rewritten record's new row again at the version the record was first written
@@ -29383,17 +29383,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reopens `speaker.decisions` from the census key; run on N-1, it rewrites the record
       in N-1's form, which deletes the copy and stamps the record at that rewrite, and run
       on N it finds the record settled, so the saga completes on either build within one
-      more attempt. N's writes to a kept decision run under the decision's review lease
-      (`speaker_decisions.rewrite_lease`), which the cascade holds for its rewrites of the
-      key; N-1's take none, so an erasure step N-1 runs can still overlap the cascade or
-      another erasure on one key, which can delete a copy and leave that record stamped at
-      the later rewrite, as N-1 leaves every record it rewrites. A record N-1 rewrote
-      keeps that rewrite's stamp after the upgrade. A read of the records as they stood at
-      an earlier time finds the record from its first version on, holding the rewrite's
-      values, on both builds, where N-1's rewrite leaves none below its own version. After
-      a rollback the copies N wrote stay, and N-1's census counts one only in an erasure
-      that scrubs that record again, whose rewrite deletes it; no operator step is needed.
-      `tests/unit/test_redact_kind_records.py`,
+      more attempt. N's writes to a kept decision, and a purged one's people clear, run
+      under the review leases of every writer's row at the memory key
+      (`speaker_decisions.rewrite_lease`), the extractor's of which the cascade holds for
+      its rewrites of the key; N-1's take none, so an erasure step N-1 runs can still
+      overlap the cascade or another erasure on one key, which can delete a copy and leave
+      that record stamped at the later rewrite, as N-1 leaves every record it rewrites. A
+      record N-1 rewrote keeps that rewrite's stamp after the upgrade. A read of the
+      records as they stood at an earlier time finds the record from its first version on,
+      holding the rewrite's values, on both builds, where N-1's rewrite leaves none below
+      its own version. After a rollback the copies N wrote stay, and N-1's census counts
+      one only in an erasure that scrubs that record again, whose rewrite deletes it; no
+      operator step is needed. `tests/unit/test_redact_kind_records.py`,
       `tests/unit/test_redaction_record_lineage.py`,
       `tests/unit/test_speaker_decisions_scrub.py` and
       `tests/unit/test_speaker_decisions_kept.py` check N's side; the mixed-version gate

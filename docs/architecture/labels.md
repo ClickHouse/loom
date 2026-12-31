@@ -4601,26 +4601,26 @@ tombstoned one included.
   one a previous build wrote beside a version it stored in the shadow, is paired with no
   version there, and one an erasure scrubbed is paired by the stamp it was first written
   at, which the erasure's rewrite keeps, and goes only with a call that redacts the
-  version it was written with: the erasure redacted it and kept the record. A version
-  stored in the shadow is paired with no record and keeps none, so no shadow version but
-  the one redacted, served to the caller or not, changes which records go or the count, which
-  takes the purged records the caller's labels admit, by each record's removal entries
-  and, under ClickHouse, by those of its writer's newest memory row at the key, as a
-  record read judges it (`record_query.hidden_records`). A redaction of a shadow version
-  names its text: a record that states it and no text of a target version goes, and one
-  whose text a target version holds, a declassified copy's for one, is paired with that
-  version. A request to change the memory is filed under the name of the head it was
-  refused on or under the target a caller names, so the key's requests are purged under
-  both names. A definition's drafts and plans are filed under the target and scrubbed
-  there, unless the key's live head stored under the target still serves the text. A head
-  in the shadow spares none, whoever calls: drafts kept for it would stay listed to every
-  reader of the target while the only live version of their text is one those readers are
-  not served, and what the redaction leaves does not depend on the caller's labels. A
-  reader of the label who redacts an older copy of the shadow head's text therefore loses
-  that text's drafts and plan item, where a key with no shadow keeps them. A head stored
-  under the target spares them even when a removal the caller lacks hides it, as for a key
-  with no shadow, so the drafts kept then show that a version the caller is not served
-  holds the text.
+  version it was written with, which a removal an earlier redaction left pending for it
+  waits for. A version stored in the shadow is paired with no record and keeps none, so
+  no shadow version but the one redacted, served to the caller or not, changes which
+  records go or the count, which takes the purged records the caller's labels admit, by
+  each record's removal entries and, under ClickHouse, by those of its writer's newest
+  memory row at the key, as a record read judges it (`record_query.hidden_records`). A
+  redaction of a shadow version names its text: a record that states it and no text of a
+  target version goes, and one whose text a target version holds, a declassified copy's
+  for one, is paired with that version. A request to change the memory is filed under the
+  name of the head it was refused on or under the target a caller names, so the key's
+  requests are purged under both names. A definition's drafts and plans are filed under
+  the target and scrubbed there, unless the key's live head stored under the target still
+  serves the text. A head in the shadow spares none, whoever calls: drafts kept for it
+  would stay listed to every reader of the target while the only live version of their
+  text is one those readers are not served, and what the redaction leaves does not depend
+  on the caller's labels. A reader of the label who redacts an older copy of the shadow
+  head's text therefore loses that text's drafts and plan item, where a key with no shadow
+  keeps them. A head stored under the target spares them even when a removal the caller
+  lacks hides it, as for a key with no shadow, so the drafts kept then show that a version
+  the caller is not served holds the text.
 - **Names.** The key lock, the record lock and the document source claim hash the
   target's name, so a write to a target and one to its shadow serialize on one name, and
   a build that never writes a shadow takes the same name. A build that stores labelled

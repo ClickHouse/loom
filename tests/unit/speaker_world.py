@@ -424,8 +424,9 @@ class World:
     # leaves and the edges a version stamp leaves; key -> what a kept decision still holds
     # by census key, and each page of kept decisions the census read
     kept_changes: list[tuple[str, MemoryKey, Any]] = field(default_factory=list)
-    # the decision keys whose review lease the step holds now (`rewrite_lease`), those
-    # another holder keeps, and each kept change written outside its key's lease
+    # the writers' decision keys whose review lease the step holds now (`rewrite_lease`:
+    # every writer's at the memory key), those another holder keeps, and each kept change
+    # written to a writer's key outside that key's lease
     leased: list[MemoryKey] = field(default_factory=list)
     lease_busy: set[MemoryKey] = field(default_factory=set)
     unleased: list[tuple[str, MemoryKey]] = field(default_factory=list)
@@ -978,20 +979,23 @@ class World:
 
         @asynccontextmanager
         async def rewrite_lease(org: str, key: MemoryKey) -> AsyncIterator[None]:
-            if key in w.lease_busy:
+            # Every writer's key at the memory key, the purged key's included.
+            keys = sorted({key, *at_key(key)})
+            if w.lease_busy.intersection(keys):
                 raise OverloadedError("another review of this decision is being saved; retry")
-            w.leased.append(key)
+            w.leased.extend(keys)
             try:
                 yield
             finally:
-                w.leased.remove(key)
+                for k in keys:
+                    w.leased.remove(k)
 
-        def leased(what: str, key: MemoryKey) -> None:
-            if key not in w.leased:
-                w.unleased.append((what, key))
+        def leased(what: str, *keys: MemoryKey) -> None:
+            w.unleased.extend((what, k) for k in keys if k not in w.leased)
 
         async def restamp_kept(org: str, key: MemoryKey, scrub: Any, **kw: Any) -> int:
-            leased("restamp", key)
+            # A rewrite takes every writer's records at the memory key.
+            leased("restamp", key, *at_key(key))
             w.kept_changes.append(("restamp", key, (sorted(scrub), sorted(kw["person_keys"]))))
             if kw["person_keys"] and not w.restamp_left:
                 for k in at_key(key):
@@ -1013,7 +1017,7 @@ class World:
             return 0
 
         async def clear_people(org: str, key: MemoryKey, person_keys: Any) -> int:
-            leased("clear", key)
+            leased("clear", key, *at_key(key))
             w.kept_changes.append(("clear", key, sorted(person_keys)))
             for k in at_key(key):
                 w.people_rows[k].pop("loom.memory", None)

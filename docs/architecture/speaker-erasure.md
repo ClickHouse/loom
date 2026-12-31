@@ -991,11 +991,15 @@ A kept decision's changes are recorded in one item (`decision_kept`: each earlie
 that quotes the person with the memory versions holding its text, each proposal
 that quotes or links them, and whether a stored record holds their keys; a later
 judgement adds to the item and never drops what it holds) before the step writes them,
-after the purge. The writes of one kept decision run under its review lease
-(`decision_review.review_lease`, of the key's live row, or with none its deleted one),
-which the decision cascade holds while it rewrites the key's records: two rewrites of one
-record in the erasure form that overlap would delete each other's copy at the record's
-first version. A lease held past its wait leaves the step to run again.
+after the purge. The writes of one kept decision, and of a purged one's people clear, run
+under the review leases (`decision_review.review_lease`) of every writer's row at its
+memory key, live or deleted, taken in memory-id order (`speaker_decisions.rewrite_lease`):
+they rewrite any writer's records at the memory key and untag any writer's live row there,
+and the decision cascade rewrites the key's records under the extractor's lease, so no
+two rewrites of one record in the erasure form overlap, which would delete each other's
+copy at the record's first version. The writers are those that hold a row at the memory
+key or its history, read whoever asked for the erasure. A lease held past its wait fails
+the step, which runs again.
 
 1. Its records are rewritten once in place, built from storage (`records.restamp_records`
    in its erasure form, which also deletes the lower versions and field rows, which may
@@ -1752,8 +1756,10 @@ version, and one to a decision a person stands behind is a proposal. A decision 
 a version or proposal of which quotes the person is judged over every version and proposal
 at once and kept as `speaker.decisions` keeps one (items 1 to 3 of
 [decisions version by version](#decisions-version-by-version)): those versions are
-scrubbed and those proposals deleted (`speaker_saga._keep_quoting`). A change that a write
-since its read leaves fails the mining try, and the next try finds the decision again.
+scrubbed and those proposals deleted (`speaker_saga._keep_quoting`), under the same review
+leases. A change that a write since its read leaves, or a lease held past its wait, fails
+the mining try, one of the `failures.GIVE_UP_PASSES` failed tries after which mining gives
+the revision up, and the next try finds the decision again.
 
 A namespace keeps at most `erasure_keep_out_max_entries` active entries, a live setting
 from 1,000 to 50,000. A read of the whole list asks for one row more than the setting;

@@ -121,13 +121,12 @@ def records_of_versions(
     paired with none: a previous build wrote it beside a version stored apart, so a
     redaction of the versions here keeps it. A record an erasure scrubbed states its texts
     no more and is paired by its stamp, the stamp it was first written at, which the
-    erasure's rewrite keeps; it goes only with a redaction that names its version: the
-    erasure redacted that version and kept the record, so no earlier redaction's scrub
-    takes it. One redacted now under the other name names its text in `apart_texts`, and
-    a record that states it and no text of `history` goes with it. With `stated_only` a
-    record goes only when it also states a redacted version's text: a person erasure
-    judged each record by its own texts. The ids come back in the order of `records`, each
-    once."""
+    erasure's rewrite keeps; it goes only with a call that redacts its version, and a
+    removal an earlier redaction left pending for it waits for such a call. One redacted
+    now under the other name names its text in `apart_texts`, and a record that states it
+    and no text of `history` goes with it. With `stated_only` a record goes only when it
+    also states a redacted version's text: a person erasure judged each record by its own
+    texts. The ids come back in the order of `records`, each once."""
     seen: dict[int, str] = {}
     gone: dict[int, bool] = {}
     now = set(redacted)
