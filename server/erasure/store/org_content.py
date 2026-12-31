@@ -35,9 +35,9 @@ async def drop_cache(c: ch.ContentShardClient, wait_s: float) -> None:
     """Drop the whole filesystem cache of the service behind `c`, on every replica of
     `ch_cluster`, or of the connected server alone with none set. A service that does not
     know the cluster fails: an erasure does not fall back to one replica. On a cluster the
-    drop waits for every replica at most `wait_s`, and three seconds less than the client
-    waits for a DDL statement (`ch.client_cut_s`), and at least a second: one that has not
-    finished by then fails it, and the drop stays queued for that replica."""
+    drop waits for every replica at most the shorter of `wait_s` and three seconds less than
+    the client's own cut for a DDL statement (`ch.client_cut_s`), and at least a second: one
+    that has not finished by then fails it, and the drop stays queued for that replica."""
     sql = "/* content:org_delete_cache_drop */ SYSTEM DROP FILESYSTEM CACHE"
     cluster = settings.ch_cluster
     if not cluster:

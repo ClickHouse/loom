@@ -1180,8 +1180,10 @@ def _driver_read_timeout_s() -> int:
 
 
 def client_cut_s(cls: str) -> float:
-    """Seconds after which the client gives up on a statement of class `cls`: its class
-    deadline, or with none the driver's read timeout."""
+    """Seconds after which the client gives up on a statement of class `cls` outside a
+    `statement_timeout()` scope: its class deadline, or with none the driver's read timeout.
+    Inside a scope longer than the read timeout the client connected with, that read timeout
+    cuts the statement first."""
     return class_timeout_s(cls) or float(_driver_read_timeout_s())
 
 
