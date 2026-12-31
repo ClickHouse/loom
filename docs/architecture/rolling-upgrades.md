@@ -29251,11 +29251,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       even when the caller does not read that version. While both builds serve, the same
       rollback can be refused by an N replica and applied by an N-1 one, and what N-1 wrote
       stays: once the caller's reads are whole again its history lists such a head ending
-      with no delete. A scope within every bound is answered alike by both. The rows of
+      with no delete. A scope within every bound is answered alike by both. N's label loader
+      also keeps a capped shadow's flag, and on ClickHouse its subquery term, when no set of
+      that shadow was loaded, where N-1 drops both and serves no row of the shadow, and N
+      keeps a shadow a read stopped in only when that shadow's own sets filled the read,
+      where N-1 keeps it after a read of several shadows too. So while both builds serve, a
+      read of such a shadow can serve its rows past the cut on an N replica and none on an
+      N-1 one, and `namespace.rollback` and the kept count refuse it on N alone. The rows of
       either build are rows of the other's shape. No operator step is needed; a platform
       admin who raises `LOOM_LABEL_REMOVALS_MAX` above the org's entries lifts that bound
-      for N. `tests/unit/test_rollback_removal_entries.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      for N. `tests/unit/test_rollback_removal_entries.py` and
+      `tests/unit/test_label_scope_shadows.py` check N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

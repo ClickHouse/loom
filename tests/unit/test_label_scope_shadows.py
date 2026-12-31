@@ -380,10 +380,52 @@ async def test_a_read_past_the_cap_caps_the_shadow_it_stopped_in_and_those_after
         (ShadowSet(2, ("r2#0",)), ShadowSet(3, ("r3#0",))), capped=True
     )
     assert got["c~derived"] == ShadowSets(capped=True)
-    # The shadows kept answer from this process; the one the read never reached is read.
+    # The shadow read whole answers from this process. The one the read stopped in, whose
+    # own sets did not fill it, is read again with the one it never reached, and read so,
+    # it is whole.
     again = await namespace_labels.shadow_sets(ORG, wanted)
-    assert again == {**got, "c~derived": ShadowSets()} and reads[-1] == ["c~derived"]
+    assert reads[-1] == ["b~derived", "c~derived"]
+    assert again == {
+        "a~derived": got["a~derived"],
+        "b~derived": ShadowSets(tuple(ShadowSet(i, (f"r{i}#0",)) for i in (2, 3, 4))),
+        "c~derived": ShadowSets(),
+    }
     namespace_labels._shadow_sets.clear()
+
+
+async def test_a_shadow_whose_own_sets_fill_the_read_is_kept_capped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a shadow that holds more sets than one read loads is not kept capped,
+    and read again, by each request."""
+    rows = [
+        {
+            "namespace": "b~derived",
+            "label_set_id": i,
+            "input_namespaces": [f"r{i}#0"],
+            "item_set_id": 0,
+            "item_count": 0,
+        }
+        for i in (2, 3, 4, 5)
+    ]
+    reads: list[list[str]] = []
+
+    async def read_sets(org: str, shadows: list[str]) -> list[Any]:
+        reads.append(shadows)
+        return [r for r in rows if r["namespace"] in shadows]
+
+    monkeypatch.setattr(namespace_labels, "SETS_READ_MAX", 3)
+    monkeypatch.setattr(namespace_labels, "_read_sets", read_sets)
+    namespace_labels._shadow_sets.clear()
+    try:
+        for _ in range(2):
+            got = await namespace_labels.shadow_sets(ORG, ["a~derived", "b~derived"])
+            assert got["b~derived"] == ShadowSets(
+                tuple(ShadowSet(i, (f"r{i}#0",)) for i in (2, 3, 4)), capped=True
+            )
+        assert reads == [["a~derived", "b~derived"]]
+    finally:
+        namespace_labels._shadow_sets.clear()
 
 
 class _Sets:
@@ -717,6 +759,27 @@ async def test_a_capped_shadow_is_named_and_postgres_binds_its_ids(
     monkeypatch.setattr(namespace_labels.pg, "enabled", lambda: True)
     scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
     assert scope.admit is None and scope.shadows == {"c~derived": (R1,)}
+
+
+@pytest.mark.parametrize("check_items", [False, True])
+async def test_a_capped_shadow_with_no_set_loaded_stays_capped(
+    world: Any, monkeypatch: pytest.MonkeyPatch, check_items: bool
+) -> None:
+    """A read of several shadows stopped at the first set of this one, which it caps with
+    no set loaded. Fails when the scope drops `capped`, and on ClickHouse `admit`, so that
+    a read serves no row of the shadow and a caller that refuses a capped shadow, such as
+    `namespace.rollback`, runs past the bound."""
+    world.sets.held["c~derived"] = ShadowSets(capped=True)
+    scope = await namespace_labels._with_shadows(
+        ORG, LabelScope(targets=("c",)), check_items=check_items
+    )
+    assert scope.capped == frozenset({"c~derived"}) and scope.admit is not None
+    assert label_scope.reads_shadows(scope, ["c"]) == ["c~derived"]
+    monkeypatch.setattr(namespace_labels.pg, "enabled", lambda: True)
+    scope = await namespace_labels._with_shadows(
+        ORG, LabelScope(targets=("c",)), check_items=check_items
+    )
+    assert scope.capped == frozenset({"c~derived"}) and scope.admit is None
 
 
 async def test_unread_sets_serve_no_shadow_and_keep_the_removal_part(world: Any) -> None:

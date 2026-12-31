@@ -1436,8 +1436,11 @@ async def shadow_sets(org: str, shadows: Iterable[str]) -> dict[str, ShadowSets]
     """Each of `shadows` with its live label sets, from this process's copy or one read of
     the shadows it lacks (sequentially consistent, or from Postgres under its authority).
     A read past `SETS_READ_MAX` rows keeps the first: the shadow it stopped in is capped
-    with the sets it read and kept so, and the shadows after it are capped with none and
-    not kept, so the next read loads them. Raises what the read raises."""
+    with the sets it read, and the shadows after it are capped with none. The process
+    keeps the shadow it stopped in only when that shadow's own sets filled the read, so a
+    copy capped holds more sets than one read loads; a shadow a read of several stopped in,
+    and every shadow after the cut, is not kept, so the next read loads it. Raises what the
+    read raises."""
     out: dict[str, ShadowSets] = {}
     missing = []
     mark = grant_cache.mark(org, SETS)
@@ -1461,7 +1464,9 @@ async def shadow_sets(org: str, shadows: Iterable[str]) -> dict[str, ShadowSets]
     for shadow, sets in loaded.items():
         capped = cut is not None and shadow >= cut
         out[shadow] = ShadowSets(tuple(sets), capped=capped)
-        if not capped or shadow == cut:
+        # A cut shadow is kept only when its own sets filled the read: one a read of several
+        # stopped in may hold far fewer, and read alone, may not be capped at all.
+        if not capped or (shadow == cut and len(sets) == SETS_READ_MAX):
             _shadow_sets.put((org, shadow, mark), out[shadow], generation=generation)
     return out
 
@@ -1539,7 +1544,8 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     `items_past_bound` where a bound on the sets or the item rows the request checks refused
     it. `check_items` checks the sets that carry items whatever the mode, for a caller that
     reads only `per_item` (`scope_with_items`): a scope whose shadows hold none is returned
-    with no shadow read."""
+    with no shadow read. A scope with a capped shadow is always built whole, even with no
+    set of it loaded: the shadow's term reads the sets past the cut (`capped`, `admit`)."""
     targets = [t for t in scope.targets or () if not naming.is_reserved_name(t)]
     if not targets:
         return scope
@@ -1552,7 +1558,7 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
         to_read = [s for held in sets.values() for s in held.sets]
         if check_items:
             to_read = [s for s in to_read if s.item_set_id]
-        if not to_read:
+        if not to_read and not any(held.capped for held in sets.values()):
             return replace(scope, loaded=loaded)
         entries = {e for held in sets.values() for s in held.sets for e in s.entries}
         named = {

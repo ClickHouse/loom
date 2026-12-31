@@ -86,7 +86,8 @@ async def kept_count(org: str) -> KeptCount:
     scope, unverified = await namespace_labels.scope_apart(org, sets)
     if unverified or scope.shadows_unread or scope.items_unchecked:
         raise namespace_labels.LabelStateUnavailable(_SHORT)
-    # a cut read caches the shadow as capped, and one past it is cut again when re-read
+    # a shadow whose own sets filled a read stays capped in this process's copy; one that a
+    # read of several stopped in is read again by the next request
     if not scope.capped.isdisjoint(sets):
         raise namespace_labels.LabelSetsPastBound(_PAST_SHADOWS)
     if scope.items_past_bound:

@@ -2756,12 +2756,17 @@ too (`label_scope.read_names`). Past `SHADOW_IDS_BOUND_MAX` (1,000) readable set
 term reads the shadow's sets in a subquery of `label_sets` that applies the same rule, so
 no statement binds an unbounded array. One read of the sets keeps at most `SETS_READ_MAX`
 rows: the shadow it stopped in and every shadow after it are capped, and their terms read
-the subquery; the process keeps the shadow it stopped in and reads the later ones again.
-Under the Postgres memory authority, which keeps the sets in Postgres, no subquery is
-built: the term binds the ids read, so a capped shadow serves only the sets read. A read
-of the sets that fails serves no shadow row, keeps the removal part of the scope and marks
-the scope `shadows_unread`, as a set naming a namespace whose gate answer could not be
-verified does: a read serves the rows the scope holds, while an erasure's plan refuses
+the subquery. The process keeps the shadow it stopped in only when that shadow's own sets
+filled the read, so a copy kept capped holds more sets than one read loads; a shadow a
+read of several stopped in, and every shadow after the cut, is read again by the next
+request (`namespace_labels.shadow_sets`). A capped shadow with no set of it loaded keeps
+its flag, and on ClickHouse its subquery term, as one with sets loaded does
+(`namespace_labels._with_shadows`). Under the Postgres memory authority, which keeps the
+sets in Postgres, no subquery is built: the term binds the ids read, so a capped shadow
+serves only the sets read. A read of the sets that fails serves no shadow row, keeps the
+removal part of the scope and marks the scope `shadows_unread`, as a set naming a
+namespace whose gate answer could not be verified does: a read serves the rows the scope
+holds, while an erasure's plan refuses
 ([Erasure](#erasure)). Where the request checks items, to serve or to count them
 ([per-item entries](#per-item-entries)), either names no per-item count
 (`left_out: null`): the sets left unread, or a set that carries items refused for want of

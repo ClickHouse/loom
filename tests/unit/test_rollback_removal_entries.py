@@ -290,6 +290,55 @@ async def test_a_scope_past_a_bound_refuses_the_rollback_before_it_reads_a_row(
     assert bound in detail["message"] and "nothing was rolled back" in detail["message"]
 
 
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_a_shadow_the_loader_capped_with_no_set_loaded_refuses_the_rollback(
+    monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """The scope the loader builds (`namespace_labels._with_shadows`) over a shadow that a
+    read of several shadows capped at its first set, as a process can hold it. Fails when
+    that scope drops `capped`, so a dry run or an applied rollback runs past the bound and
+    its pass writes the keys whose head the scope hides."""
+    from server.auth import authz, namespace_labels
+    from server.auth.namespace_labels import (
+        LabelSetsPastBound,
+        NamespaceLabelFacts,
+        ShadowSets,
+        _OrgState,
+    )
+
+    world = seeded_world(monkeypatch, hidden=False, scope=_HOLDS)
+    _removed(world)
+    _under(monkeypatch, world, authority)
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: ShadowSets(capped=True) for s in shadows}
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        return True
+
+    async def state(org: str) -> _OrgState:
+        return _OrgState(settings={}, labelled=frozenset())
+
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        return {n: NamespaceLabelFacts() for n in names}
+
+    async def loaded(org: str, targets: Any) -> label_scope.LabelScope:
+        held = label_scope.LabelScope(targets=tuple(sorted(targets)))
+        return await namespace_labels._with_shadows(org, held)
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(namespace_labels, "_state", state)
+    monkeypatch.setattr(namespace_labels, "facts", facts)
+    monkeypatch.setattr(label_scope, "scope", loaded)
+    for dry_run in (True, False):
+        with pytest.raises(LabelSetsPastBound):
+            await rollback(dry_run=dry_run)
+        await pass_done()
+    assert (world.reads, world.applied, world.audited, world.leased) == ([], [], [], [])
+    assert world.heads[NS, _REMOVED].value == f"{_REMOVED} now"
+
+
 @pytest.mark.parametrize(
     "scope",
     [
