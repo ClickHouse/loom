@@ -7060,7 +7060,8 @@ tombstoned one included.
   served at each read, so its audit row carries that document's label.
   `knowledge.dedup_resolve` retires the served document under the name it is stored under,
   leaves a live document the caller is not served as it is, and judges a deleted one the
-  caller is not served as none. `knowledge.restore` reads the newest row at the address
+  caller is not served as none.
+- **Document restore.** `knowledge.restore` reads the newest row at the address
   under the target and under its shadow, whatever label columns each carries, and judges the
   address as `documents.label_split` does, before any answer names a row and again under the
   claim: by the live rows under either name, else by the newest deleted one, leaving out
@@ -7205,8 +7206,9 @@ tombstoned one included.
   that notes no row of its own, as the structured check and `memory.proposals`, still
   records every set its label scopes admit. A head the request is not served there answers
   as an address that holds nothing and counts, as in `knowledge.get`, the statements such
-  an address counts. A document write's prior and compare read the head under the name
-  the write lands in, under the claim: that head also carries the document's sticky
+  an address counts.
+- **Document writes.** A document write's prior and compare read the head under the name
+  the write lands in, under the claim. That head also carries the document's sticky
   columns, original, marks and reusable chunks, which a write under the other name does
   not inherit. A head there the caller is not served is written
   over as none: the write settles, is judged, inherits and answers as over no document.
@@ -7425,12 +7427,13 @@ tombstoned one included.
   `system.query_log` by the request id. `cost.summary` still counts the compute of their
   counted statements, which it joins by request id (`insights.store.usage_measures`), so
   that compute still follows those documents.
-  A `knowledge.bulk_add` entry written by the batch path is written over a head under the
-  target it is not served as a single write is, from one split of every entry's head, and
-  its conflict, `unchanged` under `replace`, refusal and inherited columns name no such
-  head. The batch needs no `labels.over_other_side` check under its claims: it writes
-  plain entries into the target alone, which holds no kept version, since a kept label
-  stores apart. A batch call whose label scope leaves out rows of the target
+- **Batch writes.** When a caller cannot read a head in the target, the batch path of
+  `knowledge.bulk_add` treats that head as a single write does. The batch calls
+  `writes._seen_all` on the initial heads and again on the heads it reads under claim.
+  An entry's conflict, `unchanged` under `replace`, refusal and inherited columns name
+  no such head. The batch needs no `labels.over_other_side` check under its claims.
+  It writes plain entries into the target alone, which holds no kept version, since a
+  kept label stores apart. A batch call whose label scope leaves out rows of the target
   (`LabelScope.leaves_out`), so that a head there may be hidden from its caller, reads the
   target's holds before its checks (`writes._target_holds`, once per request with the
   entries written alone) and again under its claims (`writes._holds_under_claim`), one
