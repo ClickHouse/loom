@@ -934,8 +934,8 @@ decision reads `unconfirmed`. For a decision stored in its namespace's derived s
 the limit counts the records the caller reads: past 500 of every record of the decision
 but not of those, a review is taken and folded from the records every reader of the
 decision reads, except a withdraw that would reopen it, which answers 422
-`review_history_full`, and its status then moves only towards `rejected`. Record it
-again with `decision.record` to review it. A read that could not fold a decision's
+`review_history_full`; the decision's status there moves only towards `rejected`. Record
+it again with `decision.record` to review it. A read that could not fold a decision's
 records names `decision_trust: review_records_unread` (or `review_records_over_cap`,
 past the limit) in `degraded` and serves it `unconfirmed`; the dashboard and
 `loom review show` then say the decision's reviews could not be read instead of

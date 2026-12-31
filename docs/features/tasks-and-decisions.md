@@ -802,16 +802,17 @@ leg write from the records every reader of the revision reads, and neither reope
 back to live, since a mark the caller cannot read may hold it rejected: a withdraw that would reopen it there is refused
 422 `review_history_full`. Its status there moves only towards `rejected`: a mark taken there is final, since its
 maker's withdraw would reopen the decision, and the leg can reject the decision over a mark among those records whose
-withdraw was made on a version under another label set. A withdraw that folds for no reader (one an older build
-recorded, or one made on a version the caller no longer reads) leaves the confirmation or mark it took back standing in
-their reads, a mark on a decision that withdraw reopened included: its maker is offered the withdraw again, and it takes
-back that record. A mark that folds for no reader still leaves the decision `rejected`, since the mark wrote its status:
-the decision reads `rejected` with no `marked_wrong`, and no withdraw reopens it: its marker's finds no mark of theirs,
-and a namespace admin's takes back no mark the admin cannot read. When a decision's head has since moved to a label set
-the caller does not read, `memory.related` and `memory.timeline` serve it without them, and a fresh search,
-`context.pack`'s included, leaves out a fact or anchor hit whose head it cannot read, as one whose head is gone. A
-passage hit is still served with its `origin` and people fields, and its `confirmation` reads `unconfirmed`, since the
-confirmation is folded from the head.
+withdraw is not among them (made on a version under another label set or carrying a removal entry the revision does not,
+on another row key, or by an older build). A withdraw that folds for no reader (one an older build recorded, or one made
+on a version the caller no longer reads) leaves the confirmation or mark it took back standing in their reads, a mark on
+a decision that withdraw reopened included: its maker is offered the withdraw again, and it takes back that record. A
+mark that folds for no reader still leaves the decision `rejected`, since the mark wrote its status: the decision reads
+`rejected` with no `marked_wrong`, and no withdraw reopens it: its marker's finds no mark of theirs, and a namespace
+admin's takes back no mark the admin cannot read. When a decision's head has since moved to a label set the caller does
+not read, `memory.related` and `memory.timeline` serve it without them, and a fresh search, `context.pack`'s included,
+leaves out a fact or anchor hit whose head it cannot read, as one whose head is gone. A passage hit is still served with
+its `origin` and people fields, and its `confirmation` reads `unconfirmed`, since the confirmation is folded from the
+head.
 
 | `origin`   | The decision                                                                                  |
 | ---------- | --------------------------------------------------------------------------------------------- |
