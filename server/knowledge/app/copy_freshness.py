@@ -951,7 +951,11 @@ async def kept(
     tags: Mapping[str, Collection[str]] = {}
     if native and held.needs_tags(namespace):
         if scope is not None and scope.targets != (namespace,):
-            targets = quoted_names(scope.targets or ()) or "other names"
+            targets = (
+                "every name"
+                if scope.targets is None
+                else quoted_names(scope.targets) or "other names"
+            )
             raise ValueError(f"kept reads {quoted_name(namespace)} under a scope of {targets}")
         if scope is None:
             await request_work.withhold_store_parts_in(org)

@@ -46,6 +46,7 @@ from server.core.errors import (
 from server.core.final_reads import keyed_by_index
 from server.core.hashing import hash_text, sha256_document_text, sha256_text
 from server.core.key_range import after_key_params, after_key_sql
+from server.core.listed_names import quoted_names
 from server.core.naming import (
     is_mirror_name,
     is_shadow,
@@ -659,7 +660,8 @@ async def served_tags(
     parameter carries; it reads every row of the scope's names in its range twice, hidden
     ones included, and under the Postgres authority each name's heads are read before it."""
     if scope.targets is None or len(scope.targets) != 1:
-        raise ValueError(f"served_tags reads one target's names, not {scope.targets!r}")
+        shown = "every name" if scope.targets is None else quoted_names(scope.targets)
+        raise ValueError(f"served_tags reads one target's names, not {shown or 'other names'}")
     from server.core import pg
 
     client = ch or _default_client()
@@ -680,8 +682,8 @@ async def served_tags(
         # Each name's head is judged after FINAL resolves it: the name served (the
         # target's on a tie, as `served_document` picks), and the target when admitted.
         # The outer read takes every version of the target there and the versions of a
-        # shadow the condition admits, by name, and keeps those of the names judged here
-        # or by the authority's heads.
+        # shadow the condition admits, by name, marking those of the names judged here;
+        # the loop below keeps those and the names the authority's heads judge.
         rows = await client.query_all(
             "SELECT source_uri, namespace, groupUniqArrayArray(tags) AS tags,"
             " (namespace, source_uri) IN (SELECT"
