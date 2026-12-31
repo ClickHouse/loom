@@ -851,6 +851,16 @@ def _four_ranked_rows(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "memory_ask_recency_weight", 0.0)
 
 
+def _twelve_ranked_rows(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The search ranks twelve rows and the window takes the first two. The seventh has
+    the key `m 7`, which the prompt's one line does not print."""
+    _four_ranked_rows(env, monkeypatch)
+    env.hits += [
+        _hit(key, excerpt=f"sanded step {step} of the stairs")
+        for step, key in enumerate(("m5", "m6", "m 7", "m8", "m9", "m10", "m11", "m12"), 5)
+    ]
+
+
 @pytest.mark.asyncio
 async def test_a_synthesis_row_lists_the_rows_its_elision_note_names(
     prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch
@@ -1010,11 +1020,7 @@ async def test_a_precedent_lists_every_row_outside_its_window_past_the_keys_its_
     the label rule rewrites. The precedent lists all ten rows under `named`, `m 7` under
     its key as stored, and the cache row lists the same keys. Fails when the precedent
     lists the rows whose keys the line prints alone."""
-    _four_ranked_rows(prec_env, monkeypatch)
-    prec_env.hits += [
-        _hit(key, excerpt=f"sanded step {step} of the stairs")
-        for step, key in enumerate(("m5", "m6", "m 7", "m8", "m9", "m10", "m11", "m12"), 5)
-    ]
+    _twelve_ranked_rows(prec_env, monkeypatch)
     outside = [hit.memory_key for hit in prec_env.hits[2:]]
     degradations.begin()
     out = await _ask()
@@ -1092,6 +1098,26 @@ async def test_no_precedent_is_stored_when_the_key_does_not_read_a_row_the_windo
     assert prec_env.inserts == []
     again = await _ask(**asked)
     assert again.source == "synthesized" and len(prec_env.llm.calls) == 2
+    assert prec_env.inserts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_no_precedent_is_stored_when_the_key_does_not_read_a_row_the_line_leaves_out(
+    prec_env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ask reads `ns`, and of the ten rows the window leaves out the one with the key
+    `m 7` is stored in the namespace `b`. The prompt's one line prints eight keys and
+    not that one, the scopes the key was hashed from do not read the row, and no answer
+    is stored. Fails when the store reads against those scopes only the rows whose keys
+    the line prints, or only the last row the window leaves out."""
+    _twelve_ranked_rows(prec_env, monkeypatch)
+    _stored_in(prec_env.hits[6], "b")
+    assert prec_env.hits[6].memory_key == "m 7"
+    out = await _ask()
+    assert out.source == "synthesized"
+    [(_system, user)] = prec_env.llm.calls
+    assert "m 7" not in user
     assert prec_env.inserts == []
 
 
