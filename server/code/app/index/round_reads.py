@@ -853,8 +853,10 @@ class RoundReads:
             for r in rows:
                 name = str(r.get("name") or "")
                 qualified = str(r.get("qualified_name") or "")
-                self._by_name.setdefault(name, []).append(r)
-                self._by_qualified.setdefault(qualified, []).append(r)
+                # A row without an identity invalidates caches but cannot define a candidate.
+                if r.get("symbol_id"):
+                    self._by_name.setdefault(name, []).append(r)
+                    self._by_qualified.setdefault(qualified, []).append(r)
                 self._known.discard(name)
                 self._names.pop(name, None)
                 self._read_names.pop(name, None)

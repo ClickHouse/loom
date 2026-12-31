@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
-from itertools import groupby, islice
+from itertools import groupby
 from operator import itemgetter
 from types import MappingProxyType
 from typing import Any, NamedTuple
@@ -1967,20 +1967,13 @@ WHERE org = {org:String} AND /*label*/
 ORDER BY memory_key, /*first*/agent, user_id, session_id
 LIMIT {per:UInt32} BY memory_key
 LIMIT {lim:UInt32}"""
-# A served row has neither expired (a demoted one still serves) nor passed its validity.
+# A served row has neither expired (a demoted one still serves) nor passed its validity
+# (Postgres: `pg_memory._CURRENT`).
 _CURRENT_SQL = """
   AND (expires_at IS NULL OR expires_at > now() OR on_expire = 'demote')
   AND (valid_to IS NULL OR valid_to > now())"""
 # The identity whose row leads its key, before the cut.
 _FIRST_SQL = "(agent, user_id, session_id) != {first:Tuple(String, String, String)}, "
-
-
-def _current(r: dict[str, Any], now: datetime) -> bool:
-    """The Python twin of `_CURRENT_SQL`, over a Postgres head; `now` is naive UTC."""
-    end, until = r.get("expires_at"), r.get("valid_to")
-    return (end is None or end > now or r.get("on_expire") == "demote") and (
-        until is None or until > now
-    )
 
 
 def _kind_head(r: dict[str, Any]) -> record_kinds.KindHead:
@@ -2027,8 +2020,9 @@ async def kind_heads(
     the identity `first` names leads its key, so the cut never drops it. A row the
     namespace's label scope leaves out is not read; a write that derives what it sets from
     the rows it reads calls `kind_heads_for_write`.
-    Under the Postgres authority, the heads it holds (`pg_memory.live_key_heads`), filtered
-    the same way. A caller that writes after reading wraps it in `sequential_reads()`.
+    Under the Postgres authority, the heads it holds in the same names under the same
+    condition, filtered, ordered and cut the same way (`pg_memory.readable_key_heads`). A
+    caller that writes after reading wraps it in `sequential_reads()`.
     Each row served is noted for the request's audit rows that name it
     (`audit_label.note`). The read holds the request's store figures back by its scope
     (`request_work.withhold_store_parts_under`)."""
@@ -2036,7 +2030,6 @@ async def kind_heads(
     await request_work.withhold_store_parts_under(org, label)
     return await _kind_heads(
         org,
-        namespace,
         keys,
         label=label_scope.without_requested(label),
         scope=scope,
@@ -2065,7 +2058,6 @@ async def kind_heads_for_write(
     await request_work.withhold_store_parts_in(org)
     return await _kind_heads(
         org,
-        namespace,
         keys,
         label=label_scope.every_row(namespace),
         scope=WHOLE_NAMESPACE,
@@ -2078,7 +2070,6 @@ async def kind_heads_for_write(
 
 async def _kind_heads(
     org: str,
-    namespace: str,
     keys: Sequence[str],
     *,
     label: LabelScope,
@@ -2088,31 +2079,26 @@ async def _kind_heads(
     ch: _CHClient | None,
     served: bool,
 ) -> list[record_kinds.KindHead]:
-    """`kind_heads`' read under `label`; `served` notes each row (`audit_label.note`), for a
-    read whose rows the request is served."""
+    """`kind_heads`' read under `label`, in the names it reads: its namespace and the shadow
+    whose sets it reads. `served` notes each row (`audit_label.note`), for a read whose rows
+    the request is served."""
     wanted = sorted({k for k in keys if k})
     if not wanted:
         return []
     statuses = VALUE_STATUSES if held else SERVED_STATUSES
     chars = KIND_HEAD_TEXT_CHARS * 3
     if pg.enabled():
-        now = naive_utc_now()
-        identity = itemgetter("agent", "user_id", "session_id")
-        kept = sorted(
-            (
-                {**r, "head_value": str(r["value"])[:chars]}
-                for r in await pg_memory.live_key_heads(org, namespace, wanted, scope=scope)
-                if r.get("status") in statuses
-                and (held or _current(r, now))
-                and label_scope.admits(r, label, table="loom.memory")
-            ),
-            key=lambda r: (r["memory_key"], identity(r) != first, identity(r)),
+        heads = await pg_memory.readable_key_heads(
+            org,
+            wanted,
+            label=label,
+            scope=scope,
+            statuses=statuses,
+            current=not held,
+            first=first,
+            per=KIND_HEADS_PER_KEY,
         )
-        rows = [
-            r
-            for _, at_key in groupby(kept, key=itemgetter("memory_key"))
-            for r in islice(at_key, KIND_HEADS_PER_KEY)
-        ]
+        rows = [{**r, "head_value": str(r["value"])[:chars]} for r in heads]
     else:
         params: dict[str, Any] = {
             "org": org,
@@ -4580,7 +4566,6 @@ async def live_revisions(
             list(dict.fromkeys(_row_key(r) for r in rows)),
             label=label,
             scope=scope,
-            include_tombstoned=False,
             include_expired=include_expired,
         )
         rows = [r for r in rows if _served(r, heads.get(_row_key(r)))]
