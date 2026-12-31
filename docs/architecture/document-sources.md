@@ -3966,7 +3966,9 @@ recording source in the mirror answers an empty `probe`, and an update of a reco
 source names in `config` only the people the call sent
 ([reading for an audience](sharing.md#reading-for-an-audience)). An agent that calls these
 ops through `loom_op` gets the answer the same caller gets over HTTP: the handlers apply
-the view, and the transport adds and removes nothing.
+the view, and the transport adds and removes nothing. A check, a rotation of the
+credential and an add of a source are refused under a request narrowed to an audience, 403
+`audience_unsupported`: the transports' read-scope step refuses them, and no handler runs.
 
 ### The mirror
 
