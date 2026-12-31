@@ -1062,11 +1062,11 @@ not name, except where an org admin's own token of the org reaches past the clai
 (`authz.org_reach`; a `write_namespaces` claim still holds it); the handler then keeps a
 request only where the gate admits the caller at admin, the same check `grants.approve`
 makes, once per namespace. So every row listed is one its reader can decide, and these rows
-say `has_admin: false`. The requests in the namespaces the caller's subject administers
-pass the same check, since a token can hold less than its subject: a delegated token holds
-no more than its creator holds now, so a service account's token is not shown a request
-where the account is an admin and its creator is not, and a token with a role map holds no
-more than the map names, so for it the statement reads only the namespaces its map names at
+say `has_admin: false`. The requests in the namespaces the caller's subject administers pass
+the same check, since a token can hold less than its subject: a delegated token holds no
+more than its creator holds now, so a service account's token is not shown a request where
+the account is an admin and its creator is not, and a token with a role map holds no more
+than the map names, so for it the statement reads only the namespaces its map names at
 admin. A grant of the subject never stands in for the gate. An org admin's own token of the
 org passes that check on every namespace of it but a personal collection, since it
 administers access there (`authz._administers_access`). For anyone else, on a restricted
@@ -1078,19 +1078,18 @@ sign-in of a person who is no org admin, a platform admin's sign-in included, wh
 person makes with `loom token create`, the dashboard or `admin/token.mint`, and a bot's
 token under a consent or a group consent) counts at most `writer` as its own role on a
 restricted namespace (`authz.restricted_own_role`), whatever its claim or the bot's roles
-say, so it never lists or decides those requests.
-A namespace whose settings carry a default label, which the gate refuses to a request that
-does not hold the label ([labels](labels.md#reading-a-labelled-namespace)), has its
-requests listed only to a token that holds it. Rows the gate refuses are skipped by
-reading further windows of at least 500 rows, at most four a poll; behind a longer run of
-refused rows, older requests are not listed until that run shrinks, while one more read
-past the cap takes the older requests in the caller's own namespaces and lists those the
-gate admits. On a namespace with no admin, the gate keeps out another org's admins, and a
-restricted namespace from everyone but an org admin of its org, who administers access
-there and may know its name. So a request on a restricted namespace with no admin waits
-on the org's admins as any other does. No one is emailed about a request on a namespace
-with no admin: `org_admin` is a token role with no account behind it, and a platform
-admin runs the deployment for every org.
+say, so it never lists or decides those requests. A namespace whose settings carry a default
+label, which the gate refuses to a request that does not hold the label
+([labels](labels.md#reading-a-labelled-namespace)), has its requests listed only to a token
+that holds it. Rows the gate refuses are skipped by reading further windows of at least 500
+rows, at most four a poll; behind a longer run of refused rows, older requests are not
+listed until that run shrinks, while one more read past the cap takes the older requests in
+the caller's own namespaces and lists those the gate admits. On a namespace with no admin,
+the gate keeps out another org's admins, and a restricted namespace from everyone but an org
+admin of its org, who administers access there and may know its name. So a request on a
+restricted namespace with no admin waits on the org's admins as any other does. No one is
+emailed about a request on a namespace with no admin: `org_admin` is a token role with no
+account behind it, and a platform admin runs the deployment for every org.
 
 A link that admits a sign-up goes to whatever address its admin typed, and a password
 account's address is whatever its sign-up typed, unchecked, so the limits below, not

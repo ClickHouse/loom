@@ -4265,14 +4265,14 @@ that registers a name as new and makes its caller admin (`namespace.register`,
 or tracker source, which checks again under the account's claim after its remote probe)
 refuses a name in use unless the caller passes the gate's ADMIN check on it, within its
 token's limit on the name (`registration.refused_as_in_use`; for a collection name outside
-the tree, a platform admin). The refusal is the one a registered name's non-admin gets; the
-time it takes may still differ, as a registered name is answered before the in-use read.
-With auth off nobody is refused. An operator gives such a namespace an owner: `loom
-namespaces-adopt` registers the ones holding live memory, and an admin grant covers the
-rest, an ownerless auto-registered row (`owner_email = ''`, tagged `auto-registered`)
-included. An auto-registered row written before first writes checked for use may name an
-owner of a name that held another identity's data; an operator reviews rows tagged
-`auto-registered` and not `adopted`, with an owner, and re-registers one as its admin.
+the tree, no one). The refusal is the one a registered name's non-admin gets; the time it
+takes may still differ, as a registered name is answered before the in-use read. With auth
+off nobody is refused. An operator gives such a namespace an owner: `loom namespaces-adopt`
+registers the ones holding live memory, and an admin grant covers the rest, an ownerless
+auto-registered row (`owner_email = ''`, tagged `auto-registered`) included. An
+auto-registered row written before first writes checked for use may name an owner of a name
+that held another identity's data; an operator reviews rows tagged `auto-registered` and not
+`adopted`, with an owner, and re-registers one as its admin.
 
 A new name also takes the rule's alphabet: lowercase letters, digits and hyphens, starting
 with a letter or digit (`naming.fits_rule`). `namespace.register`, `namespace.restore` into

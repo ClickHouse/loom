@@ -499,25 +499,24 @@ def test_the_hosts_claim_says_where_to_post_it_with_no_public_url(
 
 
 @pytest.mark.parametrize(
-    ("cell_name", "authority", "argv", "named"),
+    ("cell_name", "argv", "named"),
     [
-        ("", "postgres", ("--subject", "ann"), "--roles org_admin` mints from the host"),
-        ("", "postgres", ("--claim",), "--roles org_admin` mints from the host"),
-        ("eu-1", "postgres", ("--claim",), "pass --subject"),
+        ("", ("--subject", "ann"), "--roles org_admin` mints from the host"),
+        ("", ("--claim",), "--roles org_admin` mints from the host"),
+        ("eu-1", ("--claim",), "pass --subject"),
     ],
 )
 def test_the_host_refuses_where_it_keeps_no_rows_it_could_write(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     cell_name: str,
-    authority: str,
     argv: tuple[str, ...],
     named: str,
 ) -> None:
     """Fails when a refusal names a platform admin as an org-wide authority: platform_admin
     counts at no tenant check. The mint it names runs in test_mint_token_org_admin.py."""
     monkeypatch.setattr(settings, "cell", cell_name)
-    monkeypatch.setattr(settings, "storage_authority", authority)
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
 
     def _no_connect(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("a refused command connects to nothing")

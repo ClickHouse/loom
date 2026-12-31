@@ -58,8 +58,8 @@ An org admin reaches both from the dashboard's Users → Bots: a bot's detail li
 consents (`delegation.list` with `scope: "org"` and the bot), read when the detail first
 opens, filtered by a person and paged with the listing's cursor, and **Revoke** sends
 `delegation.revoke` after a confirmation. The detail shows what the listing answers: a
-consent's namespaces cut to the reader's view and no consent that view reaches none of,
-with no count of what was left out, as for the bot's roles, mappings and use beside it.
+consent's namespaces cut to the reader's view and no consent that view reaches none of, with
+no count of what was left out, as for the bot's roles, mappings and use beside it.
 
 ## Renewal
 
