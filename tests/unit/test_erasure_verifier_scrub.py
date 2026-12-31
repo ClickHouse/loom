@@ -432,7 +432,7 @@ def _writers(conn: _ScrubConn) -> list[tuple[Any, ...]]:
     """The arguments of the scrub's first two statements, each its own, that rewrite the
     writer of the org's deliveries and then of its delivery markers (`_rewrite_writers`)."""
     first = conn.statements[:2]
-    tables = [s.split("(UPDATE ")[1].split()[0] for s, _ in first]
+    tables = [s.split(") UPDATE ")[1].split()[0] for s, _ in first]
     assert tables == ["loom.memory_deliveries", "loom.memory_unconfirmed"]
     return [args for _, args in first]
 
@@ -466,7 +466,9 @@ async def test_the_postgres_scrub_rewrites_the_writer_each_delivery_and_marker_n
     # Before the fences and the pages, and in no transaction of theirs.
     assert "max(d.fenced_until)" in conn.statements[2][0]
 
-    # Bounded: a revision's commit time dates its delivery and marker.
+    # Bounded by each row's `committed_at`: the commit time, or for a delivery still pointing
+    # into a journal partition that was dropped, the drop's time, which the carry-forward
+    # moved it to (`pg_journal._carry_forward`).
     conn = _ScrubConn()
     _scrubbing(monkeypatch, conn)
     await steps_pg.scrub_pg_principals("o", ["bo"], before=CUT)

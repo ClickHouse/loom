@@ -2841,19 +2841,19 @@ user on
 
 Two steps of a user erasure rewrite rows of any writer in place rather than remove the
 user's own: `pg_memory_principals.scrub` writes `<erased>` where a memory head or journal
-row names the user as its verifier, the holder of its lock, who settled a conflict over
-it, or the writer of a memory not their own (a journal row in its payload and its `actor`
+row names the user as its verifier, the holder of its lock, who settled a conflict over it,
+or the writer of a memory not their own (a journal row in its payload and its `actor`
 column), and `document_people.scrub` (`scrub_pg_document_people`) where a document head or
-owed row names the user in a people column. Before its pages, `pg_memory_principals.scrub`
-also writes `<erased>` in the writer of each of the org's memory deliveries and delivery
-markers that names the user (`actor`, who committed the revision, which a copy's journal
-row does not hold), one statement a table, deliveries first, each locking its rows by key
-as a delivery's clear does; nothing publishes that column, so nothing is waited out. Each
-runs in pages: a page locks, by key,
-heads of the organization naming the user and holds the locks until it commits. A commit
-of one of those heads, such as another writer's update of a memory the user checked or
-locked or of a document that names the user, waits for that page; a commit of any other
-head does not, nor does a commit of a memory whose earlier versions alone name the user.
+owed row names the user in a people column. Both steps run in pages: a page locks, by key,
+heads of the organization naming the user and holds the locks until it commits. A commit of
+one of those heads, such as another writer's update of a memory the user checked or locked
+or of a document that names the user, waits for that page; a commit of any other head does
+not, nor does a commit of a memory whose earlier versions alone name the user. Before its
+pages, `pg_memory_principals.scrub` also writes `<erased>` in the writer of each of the
+org's memory deliveries and delivery markers that names the user (`actor`, who committed
+the revision, which a copy's journal row does not hold), one statement a table, deliveries
+first, each locking its rows by key as a delivery's clear does; nothing publishes that
+column, so nothing is waited out.
 
 Each Postgres statement of a user erasure matches the user's name in a writer, user id or
 people column as ClickHouse-only's lowerUTF8 does, whatever the database's locale.

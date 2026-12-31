@@ -29811,8 +29811,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       what is left in its census (`pg_memory_principals.scrub`); an erasure an N-1 replica
       runs reads neither column, so a delivery or marker N wrote keeps the user's name there
       until it goes (a delivery swept once it lands, a marker once confirmed, a parked
-      delivery once an operator releases or deletes it) or the erasure runs again on N. On N
-      a read of ClickHouse that waits for publication for a caller (`memory.list`, a
+      delivery once an operator releases or deletes it). Operator step: once N serves alone,
+      run again with N each user erasure that completed while an N-1 replica served since N
+      first served, a rollback's included, so that no such delivery or marker keeps the
+      user's name; a user erasure requested again also erases what the user wrote since. On
+      N a read of ClickHouse that waits for publication for a caller (`memory.list`, a
       past-time read, `memory.definitions.disputes`, the namespace inventory and the other
       callers that pass `scope`) waits, in the derived shadow of each target whose label
       sets its scope reads on `loom.memory` and that it does not list, for the owed
@@ -29825,10 +29828,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N-1 committed can be left out of an N read right after it. N-1 waits for the names it
       lists alone, so its read can answer before ClickHouse holds such a write and leave it
       out. While both builds serve, a read right after a labelled write can list it or leave
-      it out, or answer 503, by the replicas that committed and served it. No operator step
-      is needed; a rollback needs none and leaves the columns and the indexes, which N-1
-      ignores. `tests/unit/test_reads_wait_for_readable_revisions.py` checks N's side, and
-      the `integration-postgres` job runs N's statement
+      it out, or answer 503, by the replicas that committed and served it. A rollback leaves
+      the columns and the indexes, which N-1 ignores.
+      `tests/unit/test_reads_wait_for_readable_revisions.py` checks N's side, and the
+      `integration-postgres` job runs N's statement
       (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
       check this rule.
 

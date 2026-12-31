@@ -9,7 +9,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -569,6 +569,66 @@ async def test_a_wait_for_its_callers_own_writes_reads_that_writers_rows_alone(
         await transaction.rollback()
 
 
+@contextlib.asynccontextmanager
+async def _committing(monkeypatch: pytest.MonkeyPatch, *, locale: str = "") -> AsyncIterator[None]:
+    """The server's pool under the Postgres authority, on a migrated database of the test's
+    own of `locale` when given, as a commit and a clear on a self-managed replicated
+    ClickHouse need it: the clear writes its markers."""
+    from server.core import mode_steps, pg_code_repos
+    from server.settings import settings
+
+    async with own_database(locale=locale) as dsn:
+        await pg.close_pool()
+        monkeypatch.setattr(settings, "pg_dsn", dsn)
+        monkeypatch.setattr(settings, "storage_authority", "postgres")
+        monkeypatch.setattr(settings, "cell", "")
+        # The repository registry's head was copied, as a boot leaves it.
+        monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
+        monkeypatch.setattr(unconfirmed, "_listing", unconfirmed.Listing("c", False, {}))
+        try:
+            yield
+        finally:
+            await pg.close_pool()
+
+
+async def _commit_as(key: str, earlier: str, writer: str) -> tuple[str, str, int]:
+    """Commit, under `writer`, a version of memory `key` of namespace "n" whose row names
+    `earlier` as its writer, as a copy of another writer's memory (a tombstone or a pin)
+    keeps it; its delivery held by the commit (`follow_ups`). Its (org, namespace, seq)."""
+    from server.memory.store import rows
+    from tests.integration._review_rule import rules_off
+
+    value = f"the deploy window of {key} is friday"
+    row = rows.build_first_version_row(
+        {
+            "org": ORG,
+            "namespace": "n",
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": key,
+            "memory_type": "semantic",
+            "value": value,
+            "confidence": 0.9,
+            "content_sha256": hashlib.sha256(value.encode()).hexdigest(),
+            "actor": earlier,
+            "source_class": "user",
+            "version": rows.next_version(),
+        },
+        now=datetime.now(UTC),
+    )
+    committed = await pg_memory.commit_versions(
+        [row],
+        [{}],
+        writer=writer,
+        rules=rules_off([row]),
+        protection=frozenset(),
+        follow_ups=True,
+    )
+    [seq] = committed.seqs
+    return seq
+
+
 async def test_a_commits_delivery_and_its_marker_name_who_committed_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -579,111 +639,141 @@ async def test_a_commits_delivery_and_its_marker_name_who_committed_it(
     them by it (`pg_memory.own_unpublished`). Fails when the delivery or the marker takes
     the row's writer, so the committer's read misses its own write and the earlier
     writer's reads wait for another's; when either loses its revision's place in the
-    journal; or when the clear leaves no marker."""
-    from server.core import mode_steps, pg_code_repos
-    from server.memory.store import rows
+    journal or the delivery a column the commit sets; or when the clear leaves no
+    marker."""
     from server.settings import settings
-    from tests.integration._review_rule import rules_off
 
     earlier, committer = "human:earlier@loom.test", "human:committer@loom.test"
     searched = pg_memory.SEARCHED
-    async with own_database() as dsn:
-        await pg.close_pool()
-        monkeypatch.setattr(settings, "pg_dsn", dsn)
-        monkeypatch.setattr(settings, "storage_authority", "postgres")
-        monkeypatch.setattr(settings, "cell", "")
-        # The repository registry's head was copied, as a boot leaves it.
-        monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
-        monkeypatch.setattr(unconfirmed, "_listing", unconfirmed.Listing("c", False, {}))
-        try:
-            value = "the deploy window is friday"
-            row = rows.build_first_version_row(
-                {
-                    "org": ORG,
-                    "namespace": "n",
-                    "agent": "a",
-                    "user_id": "-",
-                    "session_id": "-",
-                    "memory_key": "k",
-                    "memory_type": "semantic",
-                    "value": value,
-                    "confidence": 0.9,
-                    "content_sha256": hashlib.sha256(value.encode()).hexdigest(),
-                    "actor": earlier,
-                    "source_class": "user",
-                    "version": rows.next_version(),
-                },
-                now=datetime.now(UTC),
-            )
-            committed = await pg_memory.commit_versions(
-                [row],
-                [{}],
-                writer=committer,
-                rules=rules_off([row]),
-                protection=frozenset(),
-                follow_ups=True,
-            )
-            [key] = committed.seqs
-            journal = await pg.fetchrow(
-                "SELECT org, namespace, seq, committed_at, actor, version, user_id "
-                "FROM loom.memory_journal WHERE org = $1",
-                ORG,
-            )
-            assert (journal["org"], journal["namespace"], journal["seq"]) == key
-            assert journal["actor"] == earlier
-            delivery = await pg.fetchrow(
-                "SELECT org, namespace, seq, committed_at, targets, lease_token, settled, "
-                "vectors_follow, actor FROM loom.memory_deliveries WHERE org = $1",
-                ORG,
-            )
-            assert dict(delivery) == {
-                "org": ORG,
-                "namespace": "n",
-                "seq": key[2],
-                "committed_at": journal["committed_at"],
-                "targets": pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW,
-                "lease_token": pg_memory.FIRST_TOKEN,
-                "settled": False,
-                "vectors_follow": False,
-                "actor": committer,
-            }
-            own = await pg_memory.own_unpublished(
-                ORG, ["n"], searched, actor=committer, marked=False
-            )
-            assert own == pg_memory.Pending([pg_memory.Unpublished("n", key[2], 0)], False)
-            assert await pg_memory.own_unpublished(
-                ORG, ["n"], searched, actor=earlier, marked=True
-            ) == pg_memory.Pending([], False)
+    async with _committing(monkeypatch):
+        key = await _commit_as("k", earlier, committer)
+        journal = await pg.fetchrow(
+            "SELECT org, namespace, seq, committed_at, actor, version, user_id "
+            "FROM loom.memory_journal WHERE org = $1",
+            ORG,
+        )
+        assert (journal["org"], journal["namespace"], journal["seq"]) == key
+        assert journal["actor"] == earlier
+        delivery = await pg.fetchrow("SELECT * FROM loom.memory_deliveries WHERE org = $1", ORG)
+        assert dict(delivery) == {
+            "org": ORG,
+            "namespace": "n",
+            "seq": key[2],
+            "committed_at": journal["committed_at"],
+            "targets": pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW,
+            "lease_token": pg_memory.FIRST_TOKEN,
+            # The writer's lease, from the commit's time.
+            "lease_until": journal["committed_at"]
+            + timedelta(seconds=settings.pg_publish_lease_seconds),
+            "attempts": 0,
+            "last_error": "",
+            "held": False,
+            "fenced_until": None,
+            "settled": False,
+            "isolate": False,
+            "silent_sends": 0,
+            "vectors_follow": False,
+            "quiet_token": 0,
+            "actor": committer,
+        }
+        own = await pg_memory.own_unpublished(ORG, ["n"], searched, actor=committer, marked=False)
+        assert own == pg_memory.Pending([pg_memory.Unpublished("n", key[2], 0)], False)
+        assert await pg_memory.own_unpublished(
+            ORG, ["n"], searched, actor=earlier, marked=True
+        ) == pg_memory.Pending([], False)
 
-            # The clear of its memory row leaves the marker, of the writer the delivery
-            # names, and the delivery owes its audit row alone.
-            await pg_memory.complete_each([pg_memory.Clear(key, pg_memory.MEMORY_ROW)])
-            marker = await pg.fetchrow(
-                "SELECT id, org, namespace, tbl, version, user_id, seq, committed_at, actor "
-                "FROM loom.memory_unconfirmed WHERE org = $1",
-                ORG,
+        # The clear of its memory row leaves the marker, of the writer the delivery names,
+        # and the delivery owes its audit row alone.
+        await pg_memory.complete_each([pg_memory.Clear(key, pg_memory.MEMORY_ROW)])
+        marker = await pg.fetchrow(
+            "SELECT id, org, namespace, tbl, version, user_id, seq, committed_at, actor "
+            "FROM loom.memory_unconfirmed WHERE org = $1",
+            ORG,
+        )
+        assert {k: v for k, v in dict(marker).items() if k != "id"} == {
+            "org": ORG,
+            "namespace": "n",
+            "tbl": "memory",
+            "version": journal["version"],
+            "user_id": journal["user_id"],
+            "seq": key[2],
+            "committed_at": journal["committed_at"],
+            "actor": committer,
+        }
+        own = await pg_memory.own_unpublished(ORG, ["n"], searched, actor=committer, marked=True)
+        assert own == pg_memory.Pending([pg_memory.Unpublished("n", key[2], marker["id"])], False)
+        assert await pg_memory.own_unpublished(
+            ORG, ["n"], searched, actor=earlier, marked=True
+        ) == pg_memory.Pending([], False)
+
+
+async def test_a_user_erasure_rewrites_the_writer_their_deliveries_and_markers_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user, `human:JOSÉ@x.io`, whose commits in the org are copies of another writer's
+    memories: the journal rows keep that writer, and the deliveries and markers alone name
+    the user. One delivery parked, which stays until an operator acts, and one cleared
+    whole, which leaves its marker; another person, `human:JOSÈ@x.io`, committed the same.
+    In a database of the C locale, where Postgres keeps the `É` a fold leaves, the user
+    erasure's census counts the user's delivery and marker for `josé@x.io`, its principal
+    step writes `<erased>` in both, and the census then counts none. Fails when the
+    erasure widens the spellings by the heads' and journal's values alone and misses
+    them, when it rewrites the other person's, or when the census misses either table."""
+    from server.erasure.domain.scopes import ERASED, WRITER
+    from server.erasure.store import memory_names, steps_pg
+
+    class _NoHistory:
+        """ClickHouse, holding no version of these memories."""
+
+        async def query_all(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
+            return []
+
+    async def wait_out(_leases: list[float]) -> None:
+        return None  # the step's waits for the publishers: none holds these revisions
+
+    spelling, ann = "josé@x.io", "human:ann@x.io"
+    user, other = "human:JOSÉ@x.io", "human:JOSÈ@x.io"
+    census = [f"{WRITER}:pg:loom.memory_deliveries", f"{WRITER}:pg:loom.memory_unconfirmed"]
+    monkeypatch.setattr(memory_names, "_default_client", _NoHistory)
+    monkeypatch.setattr(pg, "wait_out", wait_out)
+    async with _committing(monkeypatch, locale="C"):
+        for n, writer in enumerate((user, other)):
+            parked = await _commit_as(f"parked-{n}", ann, writer)
+            await pg.execute(
+                "UPDATE loom.memory_deliveries SET lease_until = 'infinity', "
+                "fenced_until = now() WHERE (org, namespace, seq) = ($1, $2, $3)",
+                *parked,
             )
-            assert {k: v for k, v in dict(marker).items() if k != "id"} == {
-                "org": ORG,
-                "namespace": "n",
-                "tbl": "memory",
-                "version": journal["version"],
-                "user_id": journal["user_id"],
-                "seq": key[2],
-                "committed_at": journal["committed_at"],
-                "actor": committer,
-            }
-            own = await pg_memory.own_unpublished(
-                ORG, ["n"], searched, actor=committer, marked=True
+            cleared = await _commit_as(f"cleared-{n}", ann, writer)
+            await pg_memory.complete_each(
+                [pg_memory.Clear(cleared, pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW)]
             )
-            assert own == pg_memory.Pending(
-                [pg_memory.Unpublished("n", key[2], marker["id"])], False
-            )
-            assert await pg_memory.own_unpublished(
-                ORG, ["n"], searched, actor=earlier, marked=True
-            ) == pg_memory.Pending([], False)
-        finally:
-            await pg.close_pool()
+        written = (
+            "SELECT 'delivery' AS kind, actor FROM loom.memory_deliveries WHERE org = $1 "
+            "UNION ALL SELECT 'marker', actor FROM loom.memory_unconfirmed WHERE org = $1"
+        )
+        stored = sorted((r["kind"], r["actor"]) for r in await pg.fetch(written, ORG))
+        assert stored == [
+            ("delivery", user),
+            ("delivery", other),
+            ("marker", user),
+            ("marker", other),
+        ]
+
+        residue = await steps_pg.pg_residue(ORG, "user_id", "u", spellings=[spelling])
+        assert {k: residue[k] for k in census} == dict.fromkeys(census, 1)
+        # The user wrote no head or journal row: the step counts the memory rows alone.
+        assert await steps_pg.scrub_pg_principals(ORG, [spelling]) == 0
+        stored = sorted((r["kind"], r["actor"]) for r in await pg.fetch(written, ORG))
+        erased = f"human:{ERASED}"
+        assert stored == sorted(
+            [("delivery", erased), ("delivery", other), ("marker", erased), ("marker", other)]
+        )
+        # The journal rows keep their writer.
+        journal = await pg.fetch("SELECT actor FROM loom.memory_journal WHERE org = $1", ORG)
+        assert {r["actor"] for r in journal} == {ann}
+        residue = await steps_pg.pg_residue(ORG, "user_id", "u", spellings=[spelling])
+        assert {k: residue[k] for k in census} == dict.fromkeys(census, 0)
 
 
 async def test_the_identity_dedup_reads_the_owed_deliveries_through_their_index(
