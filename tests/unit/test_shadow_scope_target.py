@@ -3,9 +3,10 @@ scope of the shadow's target, under which a shadow's row is kept only where the 
 its label set and the target's removals leave it in (`label_scope.admits`). The loader reads
 no label set of a reserved name and keys no removal by it, so a scope taken over the
 shadow's own name keeps every row the shadow holds. The document readers that judge a
-shadow's heads by address (`documents.label_hidden`, `revision_heads`, `known_uris`,
-`admitted_heads`) answer a head of a set the caller does not read as missing, and outside
-a request, where the scope is the plain filter of the target, every shadow head."""
+shadow's heads by address (`documents.label_hidden`, `label_judged`, `revision_heads`,
+`known_uris`, `admitted_heads`) answer a head of a set the caller does not read as
+missing, and outside a request, where the scope is the plain filter of the target, every
+shadow head."""
 
 from __future__ import annotations
 
@@ -114,6 +115,12 @@ async def _hidden() -> set[str]:
     return set(URIS) - await documents_repo.label_hidden(ORG, SHADOW, URIS)
 
 
+async def _judged() -> set[str]:
+    """The heads `label_judged` keeps, each with the label set its row carries."""
+    kept, _ = await documents_repo.label_judged(ORG, SHADOW, URIS)
+    return {uri for uri, row in kept.items() if row["label_set_id"]}
+
+
 async def _revision_heads() -> set[str]:
     return set(await documents_repo.revision_heads(ORG, SHADOW, URIS))
 
@@ -128,6 +135,7 @@ async def _admitted() -> set[str]:
 
 _READERS: dict[str, Callable[[], Awaitable[set[str]]]] = {
     "label_hidden": _hidden,
+    "label_judged": _judged,
     "revision_heads": _revision_heads,
     "known_uris": _known,
     "admitted_heads": _admitted,

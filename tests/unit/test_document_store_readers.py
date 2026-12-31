@@ -97,6 +97,7 @@ READS: dict[str, frozenset[str]] = {
             "item_addresses",
             "known_uris",
             "label_hidden",
+            "label_judged",
             "labels_of_versions",
             "label_split",
             "list_deleted",
@@ -384,6 +385,7 @@ APPLIES = frozenset(
         "knowledge.app.link_targets.newly_replaced",
         "knowledge.app.link_targets.readable",
         "knowledge.app.link_targets.readable_rows",
+        "knowledge.app.link_targets.reached_rows",
         "knowledge.app.links_read._dependants",
         "knowledge.app.links_read._judged_replacers",
         "knowledge.app.links_read._named",
@@ -618,7 +620,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.link_targets.document_heads": "writer",
     # the label check of a page's replacers, whose reach and withheld copies are checked
     # next for the replacers it keeps
-    "knowledge.app.links_read._label_hidden": (
+    "knowledge.app.links_read._label_judged": (
         "inner",
         "knowledge.app.links_read._judged_replacers",
     ),
