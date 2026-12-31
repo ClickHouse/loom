@@ -27,9 +27,14 @@ function releasedTip(n: number): string {
 }
 
 /** The badge an erasure whose documents wait on legal holds carries, with its tooltip;
- *  null when nothing waits. */
-export function holdBadge(waiting: readonly WaitingOnHold[] | undefined): { text: string; tip: string } | null {
+ *  null when nothing waits. `withheld`: the receipt's counts are withheld
+ *  (`counts_withheld`), so its waits name their holds alone. */
+export function holdBadge(
+  waiting: readonly WaitingOnHold[] | undefined,
+  withheld = false,
+): { text: string; tip: string } | null {
   if (!waiting?.length) return null;
+  if (withheld) return uncountedBadge(waiting);
   const held = waiting.filter((w) => w.hold_id !== null);
   const released = count(waiting) - count(held);
   const n = count(held);
@@ -44,6 +49,19 @@ export function holdBadge(waiting: readonly WaitingOnHold[] | undefined): { text
   return { text: `${n} on legal hold`, tip: released ? `${tip} ${releasedTip(released)}` : tip };
 }
 
+const RELEASED_UNCOUNTED = "Documents whose legal holds were released are erased on the release leg's next pass.";
+
+/** `holdBadge` of a receipt whose counts are withheld: its holds, without a count. */
+function uncountedBadge(waiting: readonly WaitingOnHold[]): { text: string; tip: string } {
+  const held = waiting.filter((w) => w.hold_id !== null);
+  const released = held.length < waiting.length;
+  if (!held.length) return { text: "Finishing", tip: RELEASED_UNCOUNTED };
+  const names = holdNames(held);
+  const several = names.length > 1;
+  const tip = `Documents on legal hold${several ? "s" : ""} ${holdList(names)} are not erased yet. They are erased when the ${several ? "holds are" : "hold is"} released.`;
+  return { text: "On legal hold", tip: released ? `${tip} ${RELEASED_UNCOUNTED}` : tip };
+}
+
 /** The label of an erasure's "Left behind" row: only the namespaces whose holds the caller
  *  reads are counted when the scope reaches others. */
 export function leftBehindLabel(partial: boolean | undefined): string {
@@ -51,8 +69,10 @@ export function leftBehindLabel(partial: boolean | undefined): string {
 }
 
 /** "1 document waits on", per hold, before its link; for documents whose hold was
- *  released, the whole phrase. */
-export function waitsOn(w: WaitingOnHold): string {
+ *  released, the whole phrase. `withheld`: the receipt's counts are withheld, so the
+ *  phrase names no count. */
+export function waitsOn(w: WaitingOnHold, withheld = false): string {
+  if (withheld) return w.hold_id === null ? "documents are erased on the release leg's next pass" : "documents wait on";
   if (w.hold_id === null)
     return `${documents(w.documents)} ${w.documents === 1 ? "is" : "are"} erased on the release leg's next pass`;
   return `${documents(w.documents)} wait${w.documents === 1 ? "s" : ""} on`;

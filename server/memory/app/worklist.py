@@ -597,8 +597,11 @@ LISTERS: dict[str, Lister] = {
 # `DECISION_OWNER_INACTIVE` counts and names only the decisions the caller's label
 # condition admits and those of a private item's list they review, `DISCUSSION_DECISION`
 # and `DECISION_OWNER_UNADMITTED` count the private decisions the caller's item lists
-# admit, `LABEL_ITEM_GONE` lists a person the rows kept for them, and
-# `KEPT_PERSON_INACTIVE` answers a bot's token nothing.
+# admit, `LABEL_ITEM_GONE` lists a person the rows kept for them,
+# `KEPT_PERSON_INACTIVE` answers a bot's token nothing, and `SKILL_EVIDENCE_CHANGED`
+# judges each memory a skill cites under the caller's label scope of the namespace it is
+# cited in, which the label scope of the worklist's namespace in the read's key does not
+# hold.
 ANY_CALLER: frozenset[str] = frozenset(
     {
         ACCOUNTABLE_PERSON_NEEDED,
@@ -618,7 +621,6 @@ ANY_CALLER: frozenset[str] = frozenset(
         "report",
         "review",
         "skill_draft",
-        SKILL_EVIDENCE_CHANGED,
         "suite_draft",
         "user_contradicted",
         STALE_SECTION,

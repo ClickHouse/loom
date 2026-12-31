@@ -36,6 +36,7 @@ from server.core.errors import SchemaPendingError
 from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR
 from server.core.schema.status import created_tables
 from server.settings import settings
+from tests._inner_run import run_inner
 from tests.unit.schema_ddl import columns, ddl, engine, schema_text, tables
 
 
@@ -2573,7 +2574,6 @@ def test_an_abandon_deletes_the_rows_on_a_loom_lite_store(tmp_path: Path) -> Non
     """On a chDB store, as Loom Lite's abandon runs it: the lightweight delete with its
     parameter and setting removes the moves named, and leaves the others. Run in a child,
     since one process holds one chDB engine."""
-    import subprocess
     import sys
     import textwrap
 
@@ -2605,14 +2605,7 @@ def test_an_abandon_deletes_the_rows_on_a_loom_lite_store(tmp_path: Path) -> Non
         "LOOM_CHDB_PATH": str(tmp_path / "lite"),
         "PYTHONPATH": os.pathsep.join(sys.path),
     }
-    done = subprocess.run(
-        [sys.executable, "-P", "-c", script, str(tmp_path / "lite")],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=300,
-        check=False,
-    )
+    done = run_inner([sys.executable, "-P", "-c", script, str(tmp_path / "lite")], env=env)
     assert done.returncode == 0, done.stderr[-2000:]
     assert done.stdout.strip().splitlines()[-1] == "['m2']"
 
