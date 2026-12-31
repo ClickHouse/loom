@@ -34868,6 +34868,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_get_marks_unserved_row.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1323. **A decision's memory row reads its record's confidence by the rule a decision read
+      serves it by** (no migration, setting or wire field; the memory row of a mined
+      decision whose current version a settle changes differs by build). A settle of a
+      mined decision's versions writes the key's memory row from the stored record of the
+      version it makes current. N reads that record's confidence as a decision read serves
+      it, a finite number as a float and none for any other stored value, and the row
+      stores that number when it is above zero and 1.0 otherwise. N-1 writes a stored
+      positive infinity to the row as stored, and raises on a stored positive integer past
+      a float's range, writing no row. The builds differ only for a record that stores one
+      of those two, which no decision write composes; for every other record both builds
+      write the same row. A row either build wrote stays as written until the next write
+      of the key's row, and a decision read takes the confidence from the record,
+      whichever build wrote the row. `tests/unit/test_decision_revision.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
 1323. **Work over a document its writer is not served runs apart from the request** (no
       migration, no setting, no wire field; `labels.unserved_apart`,
       `document_effects.end_left_behind`, `EndedLineage.take_back`,
