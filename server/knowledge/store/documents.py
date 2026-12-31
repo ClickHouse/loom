@@ -481,8 +481,8 @@ async def known_uris(
     and head is all it reads, and the label columns too while the label condition leaves
     rows of the namespace out, so a head it leaves out is unknown. A derived shadow's head
     is judged under its target's scope (`label_hidden`). The request's store figures are
-    held back by that scope first (`_judged_scope`)."""
-    scope = await _judged_scope(org, namespace)
+    held back by that scope first (`judged_scope`)."""
+    scope = await judged_scope(org, namespace)
     if not source_uris:
         return set()
     return set((await _by_label(org, namespace, source_uris, scope, ch))[0])
@@ -645,7 +645,7 @@ def held_addresses_sql(
     )
 
 
-async def _judged_scope(org: str, namespace: str) -> label_scope.LabelScope:
+async def judged_scope(org: str, namespace: str) -> label_scope.LabelScope:
     """The request's scope of `namespace`'s target, for a read that takes the target's heads
     by address, counted, whatever label columns they carry, and judges them by it after
     the read. The request holds its store figures back by the scope and the org first
@@ -670,8 +670,8 @@ async def admitted_heads(
     read that serves a head's existence, revision or labels without its text answers
     from. A derived shadow's head is judged under its target's scope with its entries too,
     which a capped shadow's head is judged by (`label_scope.admits`). The request's store
-    figures are held back by that scope first (`_judged_scope`)."""
-    scope = await _judged_scope(org, namespace)
+    figures are held back by that scope first (`judged_scope`)."""
+    scope = await judged_scope(org, namespace)
     if not source_uris:
         return {}
     entries = ("input_namespaces",) if is_shadow(namespace) else ()
@@ -711,11 +711,11 @@ async def label_hidden(
     `admitted_heads`: a worker that reads a shadow's heads does not call them.
     `own_write` is as in `get_many_by_uris`. `scope` is the request's scope of
     `namespace`'s target when the caller took it already. The request's store figures are
-    held back by that scope first (`_judged_scope`), whether or not the condition leaves a
+    held back by that scope first (`judged_scope`), whether or not the condition leaves a
     row of the namespace out: the caller reads the target's rows at these addresses,
     counted, before or after."""
     if scope is None:
-        scope = await _judged_scope(org, namespace)
+        scope = await judged_scope(org, namespace)
     else:
         await request_work.withhold_store_parts_under(org, scope)
     if not source_uris or not scope.leaves_out(namespace):
@@ -744,8 +744,8 @@ async def label_split(
     a label another reader of the namespace does not read. `own_write` is as in
     `get_many_by_uris`. The shadow's rows are read uncounted in a request (`_newest`), the
     target's counted, and the request's store figures are held back by the target's scope
-    first (`_judged_scope`)."""
-    scope = await _judged_scope(org, namespace)
+    first (`judged_scope`)."""
+    scope = await judged_scope(org, namespace)
     if not source_uris:
         return {}, set()
     return await _by_label(
@@ -1784,16 +1784,15 @@ async def revision_heads(
     `label_hidden` judges them by, their target's, is taken first, whatever the shadow
     holds: built inside the read, which takes it only for a live head, it would fill the
     request's memo of scopes only where the shadow holds one. A target's rows are read
-    counted and judged after the read by `label_hidden`, which holds the request's store
-    figures back whatever the read found, or by the caller's own `label_hidden`."""
+    counted and judged after the read, so with no `hidden` the request's store figures are
+    held back by that scope first (`judged_scope`), for a list of no address too; a caller
+    that passes `hidden` held them back with its own `label_hidden`."""
     from server.core import pg
 
+    scope = await judged_scope(org, namespace) if hidden is None else None
     if not source_uris:
         return {}
     shadow = is_shadow(namespace)
-    scope = (
-        await label_scope.scope(org, [target_of(namespace)]) if shadow and hidden is None else None
-    )
     ch = ch or _default_client()
     authority = pg.enabled()
     with uncounted_in_request(shadow):

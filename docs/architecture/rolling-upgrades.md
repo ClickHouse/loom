@@ -29514,15 +29514,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reads under such a scope: `knowledge.get`, `knowledge.outline`, `knowledge.synthesize`,
       `knowledge.bulk_add`, `knowledge.citations.check`, `memory.proposals`, `run.reliance`,
       and `knowledge.search` at a past time among them. So do the reads that judge a target's
-      document heads after the read, by the same rule (`documents.label_split`,
-      `label_hidden`, `admitted_heads`, `known_uris`, `revision_heads`,
-      `document_reads.document_heads`, `document_heads_split`, `document_state.stored_at`),
-      and, in an org that may hold a labelled row, a write's read of the documents it cites
-      (`document_reads.readable_heads`) and a links read's head read
+      documents or their heads after the read, by the same rule (`documents.judged_scope`:
+      `documents.label_split`, `label_hidden`, `admitted_heads`, `known_uris`,
+      `revision_heads`, `document_reads.document_heads`, `document_heads_split`,
+      `document_state.stored_at`, `knowledge.dataset_get`), and, in an org that may hold a
+      labelled row, a write's read of the documents it cites
+      (`document_reads.readable_heads`), a dictionary facet's read of live versions
+      (`facet_dictionaries.served_catalogs`) and a links read's head read
       (`item_links_read.head_rows`): `stewardship.assign`, `stewardship.review`,
       `knowledge.schema_checks.run`, the suites, `knowledge.source.held`,
-      `erasure.suppressions_list`, a write that cites a document and the drafts
-      `knowledge.get` and `knowledge.list` serve among them. Its
+      `knowledge.dataset_get`, `erasure.suppressions_list`, a source profile's dictionary
+      facet check, a write that cites a document and the drafts `knowledge.get` and
+      `knowledge.list` serve among them. Its
       `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
       `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so while
       both builds serve, the figures N-1 reports for such a request still grow with a document

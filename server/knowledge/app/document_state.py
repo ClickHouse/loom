@@ -9,7 +9,7 @@ from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
-from server.core import ch_params, label_scope, naming, request_work
+from server.core import ch_params
 from server.core.datetimes import as_aware_utc
 from server.knowledge.app import copy_freshness
 from server.knowledge.app.removal_audit import address_sha256
@@ -121,12 +121,11 @@ async def stored_at(org: str, namespace: str, address_sha256s: Iterable[str]) ->
     again until its commit is published to ClickHouse. Both reads count whatever label
     columns the rows carry, and the heads are read only where the first found an address,
     so the request holds its store figures back by the target's scope and the org before
-    the first (`request_work.withhold_store_parts_under`)."""
+    the first (`documents.judged_scope`)."""
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
-    scope = await label_scope.scope(org, [naming.target_of(namespace)])
-    await request_work.withhold_store_parts_under(org, scope)
+    await documents_repo.judged_scope(org, namespace)
     uris = await documents_repo.uris_at_address_sha256(org, namespace, list(address_sha256s))
     stored: set[str] = set()
     with own_write_reads():

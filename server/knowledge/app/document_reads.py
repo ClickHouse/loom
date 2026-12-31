@@ -321,11 +321,10 @@ async def document_heads(
     `source_claims.served_document_heads` instead. Every head is read counted before any
     label is judged (`served_heads`), so the request holds its store figures back by the
     scope of the namespace's target and the org before the read
-    (`request_work.withhold_store_parts_under`)."""
+    (`documents.judged_scope`)."""
     from server.knowledge.store import documents as documents_repo
 
-    scope = await label_scope.scope(org, [naming.target_of(namespace)])
-    await request_work.withhold_store_parts_under(org, scope)
+    scope = await documents_repo.judged_scope(org, namespace)
     heads = await served_heads(org, namespace, source_uris)
     hidden = await documents_repo.label_hidden(
         org, namespace, list(source_uris), own_write=True, scope=scope
@@ -348,12 +347,11 @@ async def document_heads_split(
     noted for the request's audit rows that name its address (`audit_label.note`), so the
     audit row is listed only to the readers of its label. Every head is read counted
     before any label is judged (`served_heads`), so the request holds its store figures
-    back by the target's scope and the org before the read
-    (`request_work.withhold_store_parts_under`), as `documents.label_split` does."""
+    back by the target's scope and the org before the read (`documents.judged_scope`),
+    as `documents.label_split` does."""
     from server.knowledge.store import documents as documents_repo
 
-    scope = await label_scope.scope(org, [naming.target_of(namespace)])
-    await request_work.withhold_store_parts_under(org, scope)
+    await documents_repo.judged_scope(org, namespace)
     heads = await served_heads(org, namespace, source_uris)
     uris = list(source_uris)
     kept, hidden = await documents_repo.label_split(org, namespace, uris, own_write=True)

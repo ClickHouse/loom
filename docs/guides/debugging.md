@@ -47,12 +47,13 @@ at the version they read), whose put-back of the chunks that version shares read
 caller may not be served. They are omitted too for a read by key, id or working-memory
 block, at a past time too, and for the read of the document `knowledge.get` serves at an
 address (in `knowledge.get`, `knowledge.outline`, `knowledge.synthesize`,
-`knowledge.bulk_add` or `knowledge.citations.check`, among others) or of document heads at
-addresses whose labels are judged after the read (in `stewardship.assign`,
-`stewardship.review`, `knowledge.schema_checks.run` or `knowledge.source.held`, among
-others), under a label scope that can leave a row there out, and, in an org that may hold a
-labelled row, for every such read, a write's read of a key's head or versions or of the
-documents it cites, and a links read's head read included, or a knowledge write by address:
+`knowledge.bulk_add` or `knowledge.citations.check`, among others) or of documents or their
+heads at addresses whose labels are judged after the read (in `stewardship.assign`,
+`stewardship.review`, `knowledge.schema_checks.run`, `knowledge.source.held` or
+`knowledge.dataset_get`, among others), under a label scope that can leave a row there out,
+and, in an org that may hold a labelled row, for every such read, a write's read of a key's
+head or versions or of the documents it cites, a dictionary facet's read of live versions
+and a links read's head read included, or a knowledge write by address:
 a namespace's rows share storage granules with the rows of the names sorted beside it, a
 labelled shadow's among them
 ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).

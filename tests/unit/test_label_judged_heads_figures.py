@@ -1,16 +1,17 @@
 """A knowledge read that takes a target's document heads by address, counted in the
 request, and judges their labels after the read holds the request's store figures back,
 decided before the read whatever it finds: `documents.label_split`, `label_hidden`,
-`admitted_heads` and `known_uris`, `revision_heads` through `label_hidden`,
-`document_reads.document_heads` and `document_heads_split` (which read every head through
-`document_reads.served_heads` first), `note_documents`, `readable_heads`,
-`document_state.stored_at` and `item_links_read.head_rows`. A read that judges by the
-request's scope of the target holds them back by that scope and the org
-(`request_work.withhold_store_parts_under`), for a list of no address too, since a caller
-may pass what its own read found; a read with no scope before it, a write's label read of
-the documents it cites, judged by a scope built from what it found, and a links read's
-head read, judged by its caller, holds them back where the org may hold a labelled row
-(`request_work.withhold_store_parts_in`).
+`admitted_heads`, `known_uris` and `revision_heads`, `document_reads.document_heads` and
+`document_heads_split` (which read every head through `document_reads.served_heads`
+first), `note_documents`, `readable_heads`, `document_state.stored_at`,
+`knowledge.dataset_get`, `facet_dictionaries.served_catalogs` and
+`item_links_read.head_rows`. A read that judges by the request's scope of the target holds
+them back by that scope and the org (`documents.judged_scope`), for a list of no address
+too, since a caller may pass what its own read found; a read with no scope before it, a
+write's label read of the documents it cites, judged by a scope built from what it found,
+the live versions a dictionary facet reads, whose condition leaves out a document that
+carries a removal entry, and a links read's head read, judged by its caller, holds them
+back where the org may hold a labelled row (`request_work.withhold_store_parts_in`).
 
 The target's read takes a head at an address whatever label columns it carries, so its
 rows and bytes, and under the Postgres authority its statements, would tell a document
@@ -34,10 +35,13 @@ import pytest
 from server.auth import namespace_labels
 from server.core import ch, label_scope, naming, pg, request_work
 from server.core.label_scope import LabelScope
+from server.knowledge.api.models_knowledge import KnowledgeDatasetGetInput
 from server.knowledge.app import (
     copy_freshness,
+    datasets,
     document_reads,
     document_state,
+    facet_dictionaries,
     item_links_read,
     source_access,
 )
@@ -109,6 +113,8 @@ class _CH:
         request_work.note_ch_summary(
             {"read_rows": len(found), "read_bytes": 100 * len(found), "elapsed_ns": 1_000_000}
         )
+        if "empty(reach_removed)" in sql:  # applied after the merge, once the row is read
+            found = [row for row in found if not row["reach_removed"]]
         return found
 
 
@@ -157,6 +163,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def served(org: str, namespace: str, uris: Any, **_: Any) -> list[str]:
         return list(dict.fromkeys(uris))
 
+    async def withheld(org: str, namespace: str, uri: str) -> bool:
+        return False
+
     async def scope_of(org: str, names: Any) -> LabelScope:
         assert list(names) == [NS]
         scope: LabelScope = state["scope"]
@@ -179,6 +188,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(pg_documents, "head_revisions", head_revisions)
     monkeypatch.setattr(document_removals, "purges", purges)
     monkeypatch.setattr(copy_freshness, "served", served)
+    monkeypatch.setattr(copy_freshness, "hidden", withheld)
     monkeypatch.setattr(label_scope, "scope", scope_of)
     monkeypatch.setattr(namespace_labels, "citing", citing)
     monkeypatch.setattr(source_access, "prepare", prepare)
@@ -214,6 +224,24 @@ async def _known_uris() -> Any:
     return sorted(await documents_repo.known_uris(ORG, NS, [URI, URI2]))
 
 
+async def _known_uris_of_none() -> Any:
+    return sorted(await documents_repo.known_uris(ORG, NS, []))
+
+
+async def _admitted_heads_of_none() -> Any:
+    return await documents_repo.admitted_heads(ORG, NS, [])
+
+
+async def _label_split_of_none() -> Any:
+    return await documents_repo.label_split(ORG, NS, [], own_write=True)
+
+
+async def _revision_heads_of_none() -> Any:
+    """`revision_heads` of no address: what a caller passes once a withhold left out every
+    address it asked."""
+    return await documents_repo.revision_heads(ORG, NS, [])
+
+
 async def _revision_heads_at_uri() -> Any:
     """`revision_heads` at `URI` alone, which finds nothing there where `URI` holds
     nothing, and judges what it found by `label_hidden`."""
@@ -224,6 +252,25 @@ async def _revision_heads_at_uri() -> Any:
 async def _stored_at() -> Any:
     stored = await document_state.stored_at(ORG, NS, [address_sha256(URI), address_sha256(URI2)])
     return sorted(stored)
+
+
+async def _stored_at_uri() -> Any:
+    """`stored_at` of `URI`'s hash alone, which its scan finds no address for where `URI`
+    holds nothing, so no head is read there."""
+    return sorted(await document_state.stored_at(ORG, NS, [address_sha256(URI)]))
+
+
+async def _dataset_get() -> Any:
+    out = await datasets.handle_knowledge_dataset_get(
+        KnowledgeDatasetGetInput(org=ORG, namespace=NS, source_uri=URI)
+    )
+    return out.found
+
+
+async def _served_catalogs() -> Any:
+    """The catalog a dictionary facet reads of a dataset of `URI`: none of a document that
+    carries a removal entry, as of no document."""
+    return await facet_dictionaries.served_catalogs(ORG, NS, [(URI, "d1")])
 
 
 async def _admitted_heads() -> Any:
@@ -276,8 +323,23 @@ _READERS: dict[str, _Reader] = {
         _label_hidden_of_none, [], [], plain_reads=False
     ),
     "documents.known_uris": _Reader(_known_uris, [URI2], [URI2]),
+    "documents.known_uris of no address": _Reader(_known_uris_of_none, [], [], plain_reads=False),
+    "documents.admitted_heads of no address": _Reader(
+        _admitted_heads_of_none, {}, {}, plain_reads=False
+    ),
+    "documents.label_split of no address": _Reader(
+        _label_split_of_none, ({}, set()), ({}, set()), plain_reads=False
+    ),
     "documents.revision_heads": _Reader(_revision_heads_at_uri, {}, {}),
+    "documents.revision_heads of no address": _Reader(
+        _revision_heads_of_none, {}, {}, plain_reads=False
+    ),
     "document_state.stored_at": _Reader(_stored_at, [address_sha256(URI2)], [address_sha256(URI2)]),
+    "document_state.stored_at at a hidden address": _Reader(_stored_at_uri, [], []),
+    "knowledge.dataset_get": _Reader(_dataset_get, False, False),
+    "facet_dictionaries.served_catalogs": _Reader(
+        _served_catalogs, {(URI, "d1"): None}, {(URI, "d1"): None}, by_org=True
+    ),
     "documents.admitted_heads": _Reader(_admitted_heads, {URI2: 1}, {URI2: 1}),
     "document_reads.document_heads": _Reader(_document_heads, {URI2: 1}, {URI2: 1}),
     "document_reads.document_heads_split": _Reader(
