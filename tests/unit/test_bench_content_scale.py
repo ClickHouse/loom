@@ -29,6 +29,7 @@ from bench import content_scale_fit as fits
 from bench import content_scale_gates as gates
 from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
+from bench import content_scale_rig as rig
 from bench import content_scale_run as run
 from server.core import pg
 from server.knowledge.domain.content_seal import doc_address
@@ -285,7 +286,13 @@ def test_rung_l_draws_from_the_rigs_generator_and_saves_after_each_row(tmp_path,
     assert seen == [(corpus.Spec(seed=3, topics=1024, doc_spread=0.4), [])]
     found = json.loads(out.read_text())
     assert found["documents"] == 10 and len(found["searches"]) == 2
-    assert found["drawn"] == {"documents": 10, "seed": 0, "queries": 5, "ingest_rate": 0.0}
+    assert found["drawn"] == {
+        "documents": 10,
+        "seed": 0,
+        "queries": 5,
+        "ingest_rate": 0.0,
+        "lexical_weight": rig.LEXICAL_WEIGHT,
+    }
     assert not (tmp_path / "l.json.part").exists()
     # A resumed run keeps the rows the earlier one saved.
     assert cli.main([*first, "--resume"]) == 0
@@ -297,6 +304,13 @@ def test_rung_l_draws_from_the_rigs_generator_and_saves_after_each_row(tmp_path,
     assert cli.main(["run", "--rig", other_rig, "--out", str(out), "--resume"]) == 2
     missing = str(tmp_path / "none.json")
     assert cli.main(["run", "--rig", rig_out, "--out", missing, "--resume"]) == 2
+    # A different or unrecorded weight makes the saved search rows incomparable.
+    found["drawn"]["lexical_weight"] = 1.0 if rig.LEXICAL_WEIGHT != 1.0 else 0.5
+    out.write_text(json.dumps(found))
+    assert cli.main([*first, "--resume"]) == 2
+    del found["drawn"]["lexical_weight"]
+    out.write_text(json.dumps(found))
+    assert cli.main([*first, "--resume"]) == 2
     assert len(seen) == 2
 
 

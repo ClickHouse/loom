@@ -418,6 +418,7 @@ def drawn(args: argparse.Namespace) -> dict[str, Any]:
         "seed": args.seed,
         "queries": args.queries,
         "ingest_rate": args.ingest_rate,
+        "lexical_weight": rig.LEXICAL_WEIGHT,
     }
 
 
