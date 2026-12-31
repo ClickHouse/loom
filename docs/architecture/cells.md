@@ -2905,11 +2905,13 @@ another org.
   with no receipt and changes nothing. A call once `delete_after` has passed moves the org
   to `deleting` instead, as the start below does, and keeps the first receipt. A platform
   admin's `immediate` with a `reason` moves the org to `deleting` at once, from `active`
-  too, and on a scheduled org keeps its first receipt; an org admin's is refused with 422,
-  and its grace is at least a day whatever `LOOM_ORG_DELETE_GRACE_DAYS` says, so the
-  operator can always cancel its deletion. A platform admin's call naming the org its own
-  token acts in is refused with 422, as its suspension is, since that token could not cancel
-  it, unless the token is also an org admin of the org: then it is that org admin's call.
+  too, and on a scheduled org keeps its first receipt; its `org_delete` audit row
+  (`org.delete` with no router) records the reason, before or after `delete_after`; an org
+  admin's is refused with 422, and its grace is at least a day whatever
+  `LOOM_ORG_DELETE_GRACE_DAYS` says, so the operator can always cancel its deletion. A
+  platform admin's call naming the org its own token acts in is refused with 422, as its
+  suspension is, since that token could not cancel it, unless the token is also an org
+  admin of the org: then it is that org admin's call.
 - **The cancel.** During the grace, `org.update state=active` reactivates the org and
   clears `delete_after`, the requester, the reason and the receipt hash; the org's tokens
   work again. A `deleting` org refuses it. A schedule is in force only on a suspended org,

@@ -17,6 +17,7 @@ from server.memory.app.search.named_memories import (
     copy_source_term,
     fill_terms,
     key_term,
+    latest_links_sql,
     link_names,
     memories_sql,
     memory_name,
@@ -53,6 +54,17 @@ def _served_sql(
 _SCANNED = "has(served, (namespace, memory_key, link_memory))"
 _SET = "(namespace, memory_key, link_memory) IN (SELECT arrayJoin(served))"
 
+# The columns of a link the count reads, and the links of the served memories' keys under
+# each name they can be stored in.
+_LINK_COLUMNS = (
+    "namespace, memory_key, memory_id AS link_memory, evidence_id,"
+    " tombstoned_at IS NOT NULL AS tombstoned"
+)
+_LINKS_OF_SERVED = (
+    "org = {org:String} AND namespace IN {linked:Array(String)}"
+    " AND (namespace, memory_key) IN (SELECT arrayJoin(arrayMap(link -> (link.1, link.2), served)))"
+)
+
 
 def _count_sql(served: Sequence[str], member: str = _SCANNED) -> str:
     """The count of the live links of the memories `served` selects as `(link_name,
@@ -60,12 +72,9 @@ def _count_sql(served: Sequence[str], member: str = _SCANNED) -> str:
     `member`. A key repeats across writers and versions and the link table has no identity
     or label column, so a link is followed by the memory's id, and a link of another row of
     a key counts for no memory `served` does not select. The link table keeps one row per
-    key and turn, so each link is judged by its latest row, as a merge keeps it: the memory
-    that row names, and whether that row is a tombstone, which ends the link, read over the
-    flag since `argMax` skips NULLs. `created_at` is whole seconds, and a tie goes to the
-    tombstone, which a merge keeps when it is written last: `stamp` orders by `created_at`
-    and then the flag in one integer, since a tuple key nearly doubles the aggregation's
-    memory on a key many rows link."""
+    key and turn, so each link is judged by its latest row, as a merge keeps it
+    (`named_memories.latest_links_sql`): the memory that row names, and whether that row is
+    a tombstone, which ends the link."""
     return f"""
         WITH (
             SELECT groupUniqArray((link_name, memory_key, mid))
@@ -73,20 +82,9 @@ def _count_sql(served: Sequence[str], member: str = _SCANNED) -> str:
             )
         ) AS served
         SELECT count() AS n
-        FROM (
-            SELECT namespace, memory_key, evidence_id,
-                   argMax(
-                       memory_id, toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL) AS stamp
-                   ) AS link_memory,
-                   argMax(tombstoned_at IS NOT NULL, stamp) AS deleted
-            FROM loom.memory_belief_sources
-            WHERE org = {{org:String}} AND namespace IN {{linked:Array(String)}}
-              AND (namespace, memory_key) IN (
-                SELECT arrayJoin(arrayMap(link -> (link.1, link.2), served))
-              )
-            GROUP BY namespace, memory_key, evidence_id
-            HAVING NOT deleted AND {member}
+        FROM ({latest_links_sql(_LINK_COLUMNS, _LINKS_OF_SERVED)}
         )
+        WHERE NOT tombstoned AND {member}
     """
 
 

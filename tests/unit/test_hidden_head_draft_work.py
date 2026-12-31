@@ -6,7 +6,10 @@ stored outdated by the write's counted work; and its stored dry run plans the pu
 over no parse record and no open mark, reading neither. The answer and the statements the
 request counts are those of the same write at an empty address. A bulk entry judged a
 draft over such a head has it removed with the batch's other such heads, as private
-work, and holds the same draft.
+work, and holds the same draft. The draft differs from an empty address's in one
+field: it records the version of the deleted row it left over the row its author was
+not served (`unserved_version`), which its publish decides over as none
+(`test_hidden_head_draft_publish`).
 
 The seam, the documents in memory and the counting are `test_hidden_head_write_work`'s.
 
@@ -71,6 +74,13 @@ from tests.unit.test_link_effects import HIDDEN, NS, ORG, _doc
 URI = HIDDEN[1]  # the address, under the target
 # The fields of a stored draft that differ between two writes of one text.
 _OWN = {"draft_id", "created_at", "updated_at", "version", "token_creator"}
+
+
+def _recorded(left: DocumentRow) -> dict[str, int]:
+    """What a draft over a head its author is not served records of its address for its
+    publish (`DraftRow.unserved_version`): the version of `left`, the deleted row there
+    once the write is done, where the same draft at an empty address records 0."""
+    return {"unserved_version": left.version}
 
 
 def _drafted(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
@@ -196,7 +206,7 @@ async def test_a_draft_over_a_hidden_head_removes_it_as_private_work(
     fresh = _mine(seam)
     assert head.superseded_at is not None
     assert _state(mine, head) == "open"
-    assert _stored(mine) == _stored(fresh)
+    assert _stored(mine) == _stored(fresh) | _recorded(head)
     assert _answer(out, mine) == _answer(first, fresh)
     assert _counted(over_hidden) == _counted(at_empty)
     assert ("store documents.insert_one", True) in over_hidden  # the removal's tombstone
@@ -354,7 +364,7 @@ async def test_a_bulk_draft_over_a_hidden_head_removes_it_and_holds_as_at_an_emp
     fresh = _mine(seam)
     assert head.superseded_at is not None
     assert _state(mine, head) == "open"
-    assert _stored(mine) == _stored(fresh)
+    assert _stored(mine) == _stored(fresh) | _recorded(head)
     assert [o.model_dump(exclude={"draft_id"}) for o in out.outcomes or ()] == [
         o.model_dump(exclude={"draft_id"}) for o in first.outcomes or ()
     ]
@@ -633,7 +643,7 @@ async def test_a_bulk_draft_over_a_hidden_head_deleted_before_holds_as_at_an_emp
     (fresh,) = _written(seam)
     assert after["state"] == "open"
     assert _state(mine, hidden) == "open"
-    assert _stored(mine) == _stored(fresh)
+    assert _stored(mine) == _stored(fresh) | _recorded(hidden)
     assert said == first
     assert not any(private for _, private in over_hidden)
     assert _counted(over_hidden) == _counted(at_empty)

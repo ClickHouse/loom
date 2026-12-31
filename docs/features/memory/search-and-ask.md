@@ -722,6 +722,17 @@ from the tags the search legs already read with each hit:
   ([labels](../../architecture/labels.md#every-rewrite-carries-them)). Under `unit` a record
   keeps the text the records leg renders from its own row, the text `full` serves: up to 12
   of its fields, with no length clip. It is not marked `body_truncated`.
+- Under `source`, a fact is served the turn of its oldest live link whose evidence row the
+  read's scope admits, with that link's span. `loom.memory_belief_sources` keeps one row
+  per namespace, key and turn, with no memory id in its key, so a later link of another
+  memory with the same key replaces a memory's link to that turn, and a later live link
+  ends a tombstone. A link is read by its latest row, the one a merge keeps, and dated by
+  it. A turn two memories of one key link in different seconds is the passage of the
+  memory of the later link alone, and a link written again in a later second than its
+  tombstone is open, merged or not. `created_at` is whole seconds and a tombstone wins a
+  tie, so a link written again in its tombstone's second is closed until a merge keeps the
+  row written last; of two live links of one second the read takes the first it meets until
+  a merge keeps the one written last.
 - Under `source`, a shared row other than a governed definition, and a record, are
   served the passage linked to their key, as a fact is; a governed definition keeps its
   whole value. A shared row's `next` there is the one the `unit` step named, which

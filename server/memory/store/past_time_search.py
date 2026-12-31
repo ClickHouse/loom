@@ -44,8 +44,10 @@ from server.memory.domain.search_types import SHARED_AGENT, SearchQuery
 from server.memory.store.past_time import (
     _COUNTED,
     _DELETE,
+    _EVER_HIGH,
     _IN_SHADOW,
     _KEY_COLS,
+    _NEVER_HIGH,
     _TURN_FLAGS,
     _UNFENCED,
     KeyId,
@@ -202,7 +204,7 @@ def as_of_set(
                    AS head_differs,
                countIf({_COUNTED}) AS counted_rows,
                maxIf(version, tombstoned_at IS NOT NULL) AS newest_delete,
-               max(sensitivity = 'high') AS ever_high,
+               {_EVER_HIGH},
                max(has(tags, 'consolidated')) AS ever_consolidated,
                maxIf(version, startsWith(redaction_reason, {{anonymized:String}}))
                    AS anonymized_through
@@ -212,7 +214,7 @@ def as_of_set(
             GROUP BY {_KEY_COLS}
             HAVING counted_rows > 0
                AND newest_delete < head_version AND anonymized_through < head_version
-               AND NOT ever_high AND NOT ever_consolidated
+               AND {_NEVER_HIGH} AND NOT ever_consolidated
                AND (head_differs OR head_passes)
         )
         """

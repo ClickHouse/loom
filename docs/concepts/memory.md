@@ -1009,8 +1009,11 @@ went, as a search does. A move does not show in any of these.
 `revise` judges a changed link once per edit, within a per-pass budget
 (`memory_code_links_revise_per_pass`). A memory labelled `high` sensitivity is never sent
 to the model. A memory a person pinned, locked (until the lock lapses) or verified, and
-one naming more code than the link cap, is only flagged. Links made for an earlier value
-of a memory (its text, files, repository or user) are ignored by every read until it is
+one naming more code than the link cap, is only flagged. A memory stored with labels takes
+its namespace's policy, and a read serves its `suggestion` beside a row the caller is
+served that holds its memory id and was linked from the same text, files, repository and
+user ([labels](../architecture/labels.md#derived-rows)). Links made for an earlier value of
+a memory (its text, files, repository or user) are ignored by every read until it is
 relinked.
 
 Links are kept against the trunk. On another branch, a lesson compares the branch's own
