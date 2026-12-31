@@ -307,11 +307,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         *,
         caller: Caller,
         kinds: list[str] | None,
+        count_only: bool = False,
     ) -> Waiting:
-        w.worklist_reads.append((caller, kinds, window_days, limit))
+        w.worklist_reads.append((caller, kinds, count_only, window_days, limit))
         # As the read answers it: a kind above the caller's role is not counted, and a
-        # read that names no empty list of kinds lists rows.
-        found = waiting_answer(listed=kinds != [])
+        # read that is not count-only lists rows.
+        found = waiting_answer(listed=not count_only)
         if caller.role != "admin":
             found.kinds.pop()
         return await report("worklist", namespace, found)
@@ -1149,13 +1150,14 @@ async def test_a_pass_stores_one_row_of_counts_for_its_namespace_and_day(
 @pytest.mark.asyncio
 async def test_the_stored_row_counts_every_kind_including_an_admin_kind(world: _World) -> None:
     """A worklist read below admin leaves out the kinds only an admin lists, and one
-    that names no kinds lists rows the pass has no use for: the stored count of an admin
-    kind would be absent, or the pass would read rows to count them."""
+    that is not count-only lists rows and sums the served reads, which the pass has no
+    use for: the stored count of an admin kind would be absent, or the pass would read
+    rows and the served sum to count kinds. The count-only read counts every kind."""
     world.modes = {"team": "findings"}
     await worker.run_pass()
     defaults = finding_counts.NamespaceWorklistInput.model_fields
     assert world.worklist_reads == [
-        (ADMIN, [], defaults["window_days"].default, defaults["limit"].default)
+        (ADMIN, None, True, defaults["window_days"].default, defaults["limit"].default)
     ]
     assert (defaults["window_days"].default, defaults["limit"].default) == (30, 10)
     (row,) = world.stored
