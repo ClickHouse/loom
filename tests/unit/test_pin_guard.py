@@ -961,16 +961,22 @@ async def test_a_labelled_write_is_held_by_the_pins_of_its_own_label_set_alone(
 
 
 class _PastTheGuard(Exception):
-    """Raised by the step a revision takes once its pin guard let it pass."""
+    """Raised by the step a revision takes once both calls of its pin guard let it pass."""
 
 
 def _updating(
-    pins: Any, monkeypatch: pytest.MonkeyPatch, head: MemoryRow, read: LabelSet
+    pins: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    head: MemoryRow,
+    read: LabelSet,
+    **sent: Any,
 ) -> MemoryUpdateByIdInput:
-    """memory.update_by_id of `head`, fetched by its id, to `_OTHER` by a caller whose
-    run's reads give the revision the label `read` (`update._label_revision`), which it
-    stores joined with the head's (`write.revised_label`, over a head whose set carries no
-    item): the call, which raises `_PastTheGuard` once its pin guard let it pass."""
+    """memory.update_by_id of `head`, fetched by its id, to `_OTHER` (or with `sent` in
+    place of a value) by a caller whose run's reads give the revision the label `read`
+    (`update._label_revision`), which it stores joined with the head's
+    (`write.revised_label`, over a head whose set carries no item): the call, unembedded,
+    which raises `_PastTheGuard` once its new text (`pin_guard.refuse_new_text`) and the
+    version row it builds (`pin_guard.refuse_beside_pin`) passed the guard."""
     import server.memory.store as memory_repo
     from server.memory.app import id_namespace
 
@@ -989,6 +995,9 @@ def _updating(
     async def no_items(*_: Any) -> tuple[int, tuple[ItemRef, ...]]:
         return 0, ()
 
+    async def level(row: MemoryRow, _value: str, tags: list[str], **_: Any) -> Any:
+        return row.sensitivity, tags
+
     async def past(*_: Any, **__: Any) -> Any:
         raise _PastTheGuard
 
@@ -999,8 +1008,10 @@ def _updating(
     monkeypatch.setattr(update_mod, "revision_label", reads)
     monkeypatch.setattr(labels, "items_of_set", no_items)
     monkeypatch.setattr(update_mod, "refuse_blacklisted", nothing)
-    monkeypatch.setattr(update_mod, "update_sensitivity", past)
-    return MemoryUpdateByIdInput(org="o", memory_id=head.memory_id, value=_OTHER)
+    monkeypatch.setattr(update_mod, "update_sensitivity", level)
+    monkeypatch.setattr(update_mod, "get_embedder", lambda: None)
+    monkeypatch.setattr(update_mod, "refuse_hidden_text", past)
+    return MemoryUpdateByIdInput(org="o", memory_id=head.memory_id, **(sent or {"value": _OTHER}))
 
 
 @pytest.mark.pinned_holders
@@ -1033,8 +1044,14 @@ async def test_an_updates_new_text_meets_the_pins_of_the_label_set_its_row_store
 @pytest.mark.pinned_holders
 @pytest.mark.parametrize(
     ("unchecked", "admits"),
-    [("none", True), ("past-bound", True), ("unverified", True), ("past-bound", False)],
-    ids=["none", "past-bound", "unverified", "past-bound-not-admitted"],
+    [
+        ("none", True),
+        ("past-bound", True),
+        ("unverified", True),
+        ("past-bound", False),
+        ("unverified", False),
+    ],
+    ids=["none", "past-bound", "unverified", "past-bound-not-admitted", "unverified-not-admitted"],
 )
 async def test_an_updates_joined_label_of_items_meets_the_pins_its_writers_check_reads(
     pins: Any, monkeypatch: pytest.MonkeyPatch, unchecked: str, admits: bool
@@ -1046,7 +1063,8 @@ async def test_an_updates_joined_label_of_items_meets_the_pins_its_writers_check
     settlement of its items reads the set's pins, as memory.set's does. Where every item
     admits the caller, another identity's pin of another text there refuses the update
     409, unnamed, and no 503 answers for the unverified check; where an item refuses the
-    caller, no pin of that set is read and the update passes its guard."""
+    caller, no pin of that set is read and the update passes its guard, with no 503
+    either."""
     per_item, fields = _UNCHECKED[unchecked]
     joined = (*_HELD, *_READ)
 
@@ -1058,6 +1076,41 @@ async def test_an_updates_joined_label_of_items_meets_the_pins_its_writers_check
     await _hold(pins, _pin_of(joined, items=_ITEMS))
     read = _computed(_READ, _ITEMS, names_items=admits)
     call = _updating(pins, monkeypatch, _labelled_head(), read)
+    with per_item_scope.bound(per_item):
+        if not admits:
+            with pytest.raises(_PastTheGuard):
+                await update_mod.handle_memory_update_by_id(call)
+            return
+        with pytest.raises(HTTPException) as refused:
+            await update_mod.handle_memory_update_by_id(call)
+    assert refused.value.status_code == 409
+    assert refused.value.detail["pinned_blocker_id"] == ""
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("admits", [True, False], ids=["admitted", "not-admitted"])
+async def test_an_updates_scope_move_under_a_joined_label_of_items_meets_its_sets_pins(
+    pins: Any, monkeypatch: pytest.MonkeyPatch, admits: bool
+) -> None:
+    """Fails when memory.update_by_id that keeps its row's text and moves it to another
+    scope by its tags, under its writer's label of items joined with the head's, judges
+    the version row it builds (`pin_guard.refuse_beside_pin`, after `refuse_new_text`
+    passed a text it keeps) as a label no check of the request answers: past a bound the
+    scope left the joined set out, and where every item admits the caller another
+    identity's pin of another text there, in the scope the row moves to, refuses it 409,
+    unnamed; where an item refuses the caller, the update passes its guard."""
+    per_item, fields = _UNCHECKED["past-bound"]
+    joined = (*_HELD, *_READ)
+    moved = ["scope:session", "lineage:l1"]
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, org=org, **_holding(pins, *joined), **fields)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    pin = _pinned_in(_SHADOW, 3, agent="pinner-3", tags=moved, **_set_columns(joined, _ITEMS))
+    await _hold(pins, pin)
+    read = _computed(_READ, _ITEMS, names_items=admits)
+    call = _updating(pins, monkeypatch, _labelled_head(), read, tags=moved)
     with per_item_scope.bound(per_item):
         if not admits:
             with pytest.raises(_PastTheGuard):

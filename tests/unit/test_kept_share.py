@@ -143,8 +143,8 @@ async def test_a_share_stores_the_row_without_its_kept_entry_and_replaces_the_sh
     assert prepared.label.entries == ("r1#0",) and prepared.label.items == (ITEM,)
     assert prepared.label.reach_removed == ("r9#1:bot",) and prepared.label.item_set_id == 70
     # The checks store nothing; the write stores the label set at the row's target right
-    # before the row, which takes its columns (`test_pin_guard`'s share of a pinned kept row
-    # checks both).
+    # before the row, which takes its columns (both checked by `test_pin_guard`'s
+    # `test_a_share_meets_the_pin_of_the_set_its_scope_left_out_past_a_bound[unpinned]`).
     assert world.recorded == []
     assert prepared.columns == {
         "input_namespaces": ["r1#0"],

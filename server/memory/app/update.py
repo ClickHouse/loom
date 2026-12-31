@@ -1873,18 +1873,18 @@ async def _revision_label(
     """The label a revision of `existing` stores in place of the head's, its columns in the
     row, and whether every item it carries admits the caller, as the request's settlement
     of them found, for the pin guard (`pin_guard.refuse_beside_pin`'s `items_read`). A
-    share's: `share.Share.label`, `columns` and `items_read`, with none for a row shared
-    already, which keeps its own. A caller's: the writer's (`_label`) joined with the
-    head's (`write.revised_label`, which refuses one the row cannot carry where it is, a
-    kind row by the revision's tags too), settled by the writer's check
-    (`pin_guard.written_label`). None for a revision that keeps the head's label: one that
-    computed none, or whose writer's label adds nothing to the head's. Its set is stored
-    right before the row, once every refusal of `_write_revision` has passed
+    share's: `share.Share.label`, `columns` and `items_read`; a share of a row shared
+    already keeps the row's label and passes the settlement of its items. A caller's: the
+    writer's (`_label`) joined with the head's (`write.revised_label`, which refuses one the
+    row cannot carry where it is, a kind row by the revision's tags too), settled by the
+    writer's check (`pin_guard.written_label`). No label for a revision that keeps the
+    head's: one that computed none, or whose writer's label adds nothing to the head's. Its
+    set is stored right before the row, once every refusal of `_write_revision` has passed
     (`_land_revision`), so a revision refused before then stores none; a head moved since
     the read (503 `ADMISSION_CONTENDED`) leaves the set stored, serving no row."""
     if shared is not None:
         if shared.columns is None:
-            return None, {}, None
+            return None, {}, shared.items_read
         return shared.label, shared.columns, shared.items_read
     if input._label is None:
         return None, {}, None
@@ -1931,9 +1931,9 @@ async def _write_revision(
     # Refuse a blacklisted value as memory.set does, so an edit cannot smuggle one in.
     policy = await refuse_blacklisted(input.org, existing.namespace, serialized_value)
     behind = await _standing_behind(existing, new_sha, pipeline=pipeline)
-    text_columns = {**behind.columns, **relabel}
+    revised_columns = {**behind.columns, **relabel}
     pin_asked = await pin_guard.refuse_new_text(
-        existing, new_value, new_sha, new_tags, text_columns, ch=ch, items_read=items_read
+        existing, new_value, new_sha, new_tags, revised_columns, ch=ch, items_read=items_read
     )
 
     # The new value meets memory.set's conflict check BEFORE the version is written, so a pinned
@@ -1996,7 +1996,7 @@ async def _write_revision(
         **({"confidence": float(new_confidence)} if new_confidence is not None else {}),
         **_said_of_old_value(input),
         **status_cols,
-        **text_columns,
+        **revised_columns,
     )
     if not pin_asked:
         await pin_guard.refuse_beside_pin(memory_row, ch=ch, head=existing, items_read=items_read)
