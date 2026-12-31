@@ -126,6 +126,7 @@ async def test_the_seed_reads_a_bounded_run_of_each_namespace_and_term() -> None
     assert "LIMIT {depth:UInt32}" in sql and "hidden = 0" in sql
     assert (params["pn0"], params["pn1"], params["seed_rows"], params["depth"]) == ("a", "b", 48, 3)
     assert sent_settings["optimize_read_in_order"] == 1
+    assert sent_settings["read_in_order_use_buffering"] == 0
 
 
 async def test_a_horizon_is_the_least_key_of_a_namespace_where_a_term_passes_the_cap() -> None:
@@ -142,7 +143,7 @@ async def test_a_horizon_is_the_least_key_of_a_namespace_where_a_term_passes_the
     assert "LIMIT {cap1:UInt32})" in sql and "GROUP BY namespace, term" in sql
     assert "max_block_size" not in sql
     assert params == {"org": "o", "cap1": 4, "t0": "fox", "t1": "owl", "pn0": "a", "pn1": "b"}
-    assert sent_settings == {"optimize_read_in_order": 1}
+    assert sent_settings == {"optimize_read_in_order": 1, "read_in_order_use_buffering": 0}
 
 
 async def test_the_tie_group_reads_under_the_rankings_candidates() -> None:

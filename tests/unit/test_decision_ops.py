@@ -1049,10 +1049,10 @@ def test_resting_documents_whose_field_classes_cannot_be_read_are_not_listed(
     async def supersede(input, *, new_key, new_row, follows):
         return SupersedeResult([old], [])
 
-    async def resting_pages(org, namespace, keys, *, limit, ch=None):
+    async def resting_pages(org, namespace, keys, *, limit, after=None, ch=None):
         return [page]
 
-    async def readable(org, targets, *, verified=False):
+    async def readable(org, targets):
         return set(targets)
 
     async def document_heads(org, targets, *, deleted=False):
@@ -1069,7 +1069,7 @@ def test_resting_documents_whose_field_classes_cannot_be_read_are_not_listed(
     monkeypatch.setattr(h, "supersede_keys", supersede)
     monkeypatch.setattr(h, "resting_documents", resting_documents)
     monkeypatch.setattr(document_links, "resting_pages", resting_pages)
-    monkeypatch.setattr(link_targets, "readable", readable)
+    monkeypatch.setattr(link_targets, "readable_rows", readable)
     monkeypatch.setattr(link_targets, "document_heads", document_heads)
     monkeypatch.setattr(documents, "page_documents", page_documents)
     monkeypatch.setattr(field_masking, "org_classes", unread)
@@ -1844,7 +1844,7 @@ def test_a_pinned_decision_peer_is_marked_conflicted_and_stays_pinned(monkeypatc
     async def mirror(versions, ch=None, **_):
         return None
 
-    monkeypatch.setattr(memory_repo, "heads_by_ids", heads_from(get_by_id))
+    monkeypatch.setattr(memory_repo, "own_heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(get_by_id))
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)

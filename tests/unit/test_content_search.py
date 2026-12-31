@@ -50,6 +50,7 @@ from server.core.errors import AuthInsufficientError, BackendUnavailableError
 from server.core.label_scope import LabelScope
 from server.core.single_flight import SingleFlight
 from server.insights.domain.analysis import LOG_TEXT_CUT
+from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import access_scope, content_bm25, recall_check, vector_leg
 from server.knowledge.app import content_search as app
 from server.knowledge.domain import content_postings as postings
@@ -90,6 +91,8 @@ from tests.unit.test_vector_leg import (
 needs_ch = pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs clickhouse")
 
 G_ANA, G_BOB = b"A" * 16, b"B" * 16
+# The lexical weight `knowledge.search` serves when its caller names none.
+LEXICAL = KnowledgeSearchInput.model_fields["lexical_weight"].default
 
 
 class SearchShard(Shard):
@@ -203,6 +206,25 @@ async def test_one_statement_returns_both_legs_each_namespaces_placement_and_its
     assert found.lexical[2].score == pytest.approx(score(1, 1.5), rel=1e-6)
     assert found.placed == {NS: Placed(ORG, NS, 1, "active", 3, "acme", "docs")}
     assert found.counted == {NS: (30, 30)}
+    # Of a namespace spread over shards, both legs keep the documents whose keys the shard
+    # owns: every code row here is of keys beginning with 8 zero bytes, outside 2 to 3.
+    sql, params, _ = store.candidate_sql(
+        ORG,
+        [NS],
+        slices,
+        queries,
+        _scope(ANA),
+        reads,
+        idfs,
+        10.0,
+        keep=10,
+        lexical=5,
+        coarse=64,
+        owned={NS: (2, 3)},
+    )
+    settings_ = store.candidate_settings(threads=32, min_rows=1000, query_id="q2")
+    found = await store.candidates(client, 1, ORG, sql, params, settings_)
+    assert found.vector == [] and [h.doc_key8 for h in found.lexical] == [2, 3]
 
 
 def test_the_statement_reads_no_table_by_key_but_postings_and_scans_codes_at_the_defaults() -> None:
@@ -1123,7 +1145,9 @@ async def test_a_search_times_each_stage_whole_under_its_class(
     monkeypatch.setattr(settings, "content_page_margin", 0)
     monkeypatch.setattr(settings, "content_refill_heads", 1)
     fakes.delays.update(rescore=0.05, page=0.05)
-    await app.search("acme", ["docs", "more"], "alpha beta", frozenset({ANA}), limit=1)
+    await app.search(
+        "acme", ["docs", "more"], "alpha beta", frozenset({ANA}), limit=1, lexical_weight=LEXICAL
+    )
     assert fakes.done.count(("rescore", 1)) == 2 and fakes.done.count(("page", 1)) == 2
     assert (_stage_p(app.SOME, app.Stage.RESCORING) or 0) >= 0.1
     assert (_stage_p(app.SOME, app.Stage.PAGE) or 0) >= 0.1
@@ -1261,7 +1285,7 @@ class _Search:
                 raise BackendUnavailableError(f"the {kind} statement failed")
             self.done.append((kind, shard))
 
-        async def documents_vector(text: str, model: str) -> list[float]:
+        async def documents_vector(text: str, model: str, *, reads: Any) -> list[float]:
             await act("embed")
             return [1.0] * DIM
 
@@ -1343,11 +1367,20 @@ class _Search:
         self, names: Sequence[str] | None = None, *, limit: int = 20, **kw: Any
     ) -> app.ContentAnswer:
         names = names if names is not None else [e.namespace for e in self.entries]
-        return await app.search("acme", names, "alpha beta", frozenset({ANA}), limit=limit, **kw)
+        return await app.search(
+            "acme", names, "alpha beta", frozenset({ANA}), limit=limit, lexical_weight=LEXICAL, **kw
+        )
 
 
 def _reasons(answer: app.ContentAnswer) -> list[tuple[str | None, str]]:
     return [(c.reason, c.state) for c in answer.coverage]
+
+
+def test_a_search_takes_its_lexical_weight_from_its_caller() -> None:
+    """No default of its own: a caller that leaves the weight out is refused, so no caller
+    fuses the lexical leg at another weight than the one it means."""
+    with pytest.raises(TypeError, match="lexical_weight"):
+        app.search("acme", ["docs"], "alpha beta", frozenset({ANA}), limit=20)
 
 
 async def test_a_search_sends_one_statement_a_shard_and_its_class_of_c(
@@ -1947,7 +1980,9 @@ async def test_a_query_of_no_terms_reads_no_term_statistics(
     else:
         fakes.delays["stats"] = 5.0
     assert content_bm25.query_terms("go") == []
-    answer = await app.search("acme", ["docs"], "go", frozenset({ANA}), limit=20)
+    answer = await app.search(
+        "acme", ["docs"], "go", frozenset({ANA}), limit=20, lexical_weight=LEXICAL
+    )
     [(_, params)] = fakes.sent
     assert "x_terms" not in params
     assert answer.answered == 1 and answer.coverage == []

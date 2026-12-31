@@ -153,6 +153,12 @@ A test can import the module or match a file or symbol name. For example,
 `request-queue.test.ts` can match `RequestQueue`. Neither link proves coverage.
 The map uses the indexed revision. Check local changes before editing.
 
+A root map with file counts and no summary text can also show a short example.
+Loom looks for a ranked JavaScript or TypeScript entry and a test linked by
+an indexed import. When both excerpts fit by shortening the count labels, the map keeps the
+file order and counts and shows numbered lines from each file. Check the
+arguments and assertions in the test before relying on its title.
+
 A coding client bound to a repository with `X-Loom-Code-Scope` can request
 `/mcp?toolset=coding&schema_profile=graph`. This profile lists one tool,
 `loom_op`. Use `{"op":"code.context_pack","arguments":{}}` for a tour.
@@ -819,9 +825,20 @@ benchmarks, lockfiles, CI workflows and documentation trees. A question that
 names a file or asks about one of those categories keeps its usual ranking.
 For a repository tour, search can lead with the source entry declared in the
 root `package.json` or a published workspace package. It favors a package whose
-directory matches the repository name. Path filters, exact symbol lookups and
+directory matches the repository name. A tour also ranks licenses, locale
+tables and scripts below implementation files. When a word of a prose question
+is the name of a source file that defines that word, search can lead with
+that file. The match ignores case, a class counts as a definition, and a generated
+file does not lead. Path filters, exact symbol lookups and
 a reranker's picks keep their order. If search finds no matches, it skips the
 package lookup.
+
+For a question about a named constructor, the default search can show its
+implementation where the class outline would appear. Both search methods
+must find the outline and the method in the same file. The index must place
+the method inside the class. This applies to Python `__init__` and JavaScript
+or TypeScript `constructor`. The file order stays the same. An ambiguous match,
+a question about the class itself or a file preview keeps the usual order.
 
 A client that still sees inline source can pass `delivered_ranges` to
 `code.search` through HTTP or the SDK. Send at most 16 ranges. Each has a
@@ -1089,8 +1106,8 @@ results. Use `bodies: "auto"` for the regular page and its cursor.
 
 Over MCP a `code.search` reply lists places unless the call passes
 `bodies: "auto"`, `bodies: "paths"` or `bodies: "preview"`.
-A place has `path`, `start_line`, `end_line`, `symbol`, `kind`, a `reason` and up to
-two matching `lines` of at most 120 characters:
+A place has `path`, `start_line`, `end_line`, `symbol`, `kind` and a `reason`.
+It normally shows up to two matching `lines` of at most 120 characters each.
 
 ```json
 {
@@ -1107,10 +1124,43 @@ two matching `lines` of at most 120 characters:
 - `reason` is the unit's rank in the lexical leg's pool (`words`) and the vector
   leg's (`meaning`), or the leg that proposed it: `exact name` for a symbol-table
   match, `named in the query` for a definition the query names.
-- `lines` are the lines that hold most of the query's words. Each has its line number
-  when the indexed body covers the span line for line; a class skeleton's lines have none.
+- `lines` are the lines that hold most of the query's words. A line has its file
+  number when the index can map it to source. A comment prepended to a function
+  has no number. The source after it keeps its file numbers. Class skeletons and
+  chunks marked with `… line continues` have no line numbers. A number locates
+  the matching text even when the index holds only the end of a long line.
 - The first place has `body` in place of `lines` when the source is at most 30 lines
-  and it is the only result or its score is at least twice the second's.
+  and it is the only result or its score is at least twice the second's. The body
+  must cover the source span line for line and fit alongside every place before
+  MCP adds matching lines.
+- A question about one function's behavior, such as `How does Account.apply_quota reject a request?`,
+  can use the space for matching lines to show more of that function. The name
+  must pick out one result and any written owner must match. A class name can
+  distinguish two methods. MCP keeps the locations in order and tries the
+  indexed source span first, up to 30 lines. A large definition can span chunks.
+  If the span does not fit, MCP can show up to 14 numbered `lines` around a matching branch,
+  assignment or return. A separate option or comment can bring its neighbors too.
+  The lines keep their indentation and source order. A jump in numbers means
+  lines were omitted. Use `code.read` for the surrounding code.
+- Caller questions keep the ordinary matches. For a behavior question, MCP
+  reserves matching lines in possible helpers before expanding the source.
+  Other results can still show matching lines that mention the function by name.
+  A mention alone does not establish a call.
+- A test can supply the inputs. For example, `In my test I await Queue.message().
+  What happens if the next item is an exception?` can show the method's
+  source. Asking which tests cover it keeps the ordinary matches.
+- When a short Python method takes its result from another method on `self`,
+  MCP can include that method's body too. It must already appear later in the
+  results under the same class and in the same file. Both bodies must fit.
+- For a Python spelling such as `client.message`, Loom can follow explicit
+  imports through up to two package initializers to a function already on the
+  page. It checks the package files and definition against the indexed commit
+  in the local mirror. This check needs a whole-repository index and an
+  unfiltered search. A wildcard, conflicting binding or unavailable source
+  leaves the ordinary matches in place.
+- This choice fits within the ordinary page's estimated cost. It applies only
+  with a finite budget, one namespace in the results and no `cursor` or `bodies`
+  option. `LOOM_CODE_SEARCH_PLACES_SOURCE_MAX_LINES` caps both forms of extra source.
 - A place also has `description` on the first three results when the index holds one,
   `lessons` when memories are linked to it, `lessons_unread` when the read of them did
   not finish, and `namespace` in a search across repositories. They count toward the
@@ -1120,8 +1170,8 @@ two matching `lines` of at most 120 characters:
 - The places fit 600 tokens by the server's estimate of four characters a token.
   Matching lines leave the last places first, then the last places leave and
   `has_more` is true. A call's `token_budget` replaces the 600; `0` is no limit.
-  The budget bounds the places alone: the op reads every body without one, so a place
-  that fits keeps its lines, and `LOOM_CODE_SEARCH_TOKEN_BUDGET` does not apply.
+  The budget bounds the places alone. The op reads every body without a budget,
+  and `LOOM_CODE_SEARCH_TOKEN_BUDGET` does not apply.
 - The reply has no `next_cursor` unless the call passes `cursor`, a fresh index is
   `as_of.commit` alone, and `abstain` and `matched_files` appear when set. A stale or
   lagging index keeps every `as_of` field.
@@ -1380,6 +1430,12 @@ missing one, and a role that could not be checked answers 503.
 | `code.examples`         | real call sites of a symbol                                                                                                                                                                                                            |
 | `code.setting_facts`    | what the tree says about one ClickHouse setting (declaration, change history, CI randomization); meaningful only for a ClickHouse source tree                                                                                          |
 | `code.rename_plan`      | rename a definition: a diff for `git apply`, and the references the plan could not bind                                                                                                                                                |
+
+In an MCP graph reply, read each edge from `from_symbol` to `to_symbol`.
+When every caller points to the same unambiguous seed, `code.callers` can
+name that destination once in `seed` and omit `to_symbol` on each edge.
+`code.callees` keeps the destination on the edge even for a single call.
+When different symbols share a name in the reply, their IDs distinguish them.
 
 `code.callers` / `code.callees` take `min_confidence` to drop parser-tier edges below a
 grade (compiler edges are always 1.0). `candidate_sites` lists apart from the edges the
@@ -2016,6 +2072,25 @@ most 12,000 effective over MCP.
 
 `code.ask` uses `code_ask_token_budget` when the request omits a budget; the setting
 defaults to `0`. An explicit request value of `0` overrides a finite deployment cap.
+The budget covers the estimated tokens in the code excerpts and their source labels,
+repository history and related memory. A prompt that fits and already contains
+source or history stays unchanged.
+
+If all the model would see is a list of pointers, the first result can supply
+its function body instead. The body must fit alongside its source label. A body
+larger than the pointer list must also contain the requested function name
+and another identifier from the question.
+
+When extra functions or records would take the prompt over budget, the answer
+model sees only the evidence that fits. If most search results are pointers,
+a function named in the question can replace the pointers. A short excerpt
+can start at a named identifier when a whole function would be too large.
+Its citation covers the lines shown. If no code or history fits, Loom abstains.
+
+`context_tokens` reports that estimate for a fresh synthesis. It is zero for a cache
+hit, an abstention or a call without synthesis. The question, fixed instructions and
+output are separate. A provider's tokenizer can count the same text differently.
+
 Attached file lessons use `code_result_lessons_tokens`, also unlimited by default. A
 `code.search` call's `token_budget` caps its lessons too: they take at most what its page
 leaves of it, or over MCP, for a call that lists places (no `bodies: "auto"`), what its

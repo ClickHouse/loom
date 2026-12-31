@@ -25,7 +25,7 @@ from ipaddress import IPv4Address, IPv6Address
 from typing import Any, Literal
 from uuid import UUID
 
-from server.core import leases
+from server.core import label_scope, leases, request_work
 from server.core.ch import get_client, query_tag_var, statement_timeout
 from server.core.ch_errors import (
     error_code,
@@ -44,6 +44,7 @@ from server.core.errors import (
     ValidationError,
     error_kind,
 )
+from server.core.label_scope import LabelScope
 from server.core.secrets_at_rest import root_names, seal, unseal
 from server.insights.api.models_analysis import (
     AnalysisColumn,
@@ -865,6 +866,8 @@ def _refusal(e: BaseException) -> ValidationError | None:
         return None
     cause, _ = shown_cause(e)
     if code in {158, 159, 241, 307, 396}:
+        # Caps count rows read before the WHERE, label-hidden rows included: near a cap
+        # this refusal tells a hidden row from none (docs/architecture/labels.md).
         return ValidationError(
             f"The report exceeds the row, time or memory cap ({cause}). "
             "Add a time or key filter, aggregate, or lower the limit."
@@ -922,16 +925,44 @@ async def handle_insights_query(input: InsightsQueryInput) -> InsightsQueryOutpu
             del _running[input.org]
 
 
+async def _label_scope(input: InsightsQueryInput, report: Report) -> LabelScope | None:
+    """The caller's label scope over the namespace's own rows, for a report over a table
+    whose rows a label can hide (`Table.labels`), with the request's store figures decided
+    under it before the statement runs (`request_work.withhold_store_parts_under`): held
+    back under a scope that leaves rows out, and under the plain filter where the org may
+    hold a labelled row, whose shadow rows a granule at the namespace's edge holds. A report
+    reads no derived shadow: the signed scope names the namespace alone. A table whose rows
+    are judged by another table's heads is refused to a caller whose scope leaves rows of
+    the namespace out, decided by the scope alone. None for any other report."""
+    table = report.table
+    if table is None or not table.labels:
+        return None
+    scope = label_scope.without_shadows(await label_scope.scope(input.org, [input.namespace]))
+    await request_work.withhold_store_parts_under(input.org, scope)
+    if table.labels == "judged" and scope.leaves_out(input.namespace):
+        raise ValidationError(
+            f"insights.query does not read {table.name} for a caller whose labels leave out "
+            "rows of the namespace: its rows are judged by rows a report cannot test. Count "
+            "memory or documents instead.",
+            reason="labels_leave_rows_out",
+            table=table.name,
+        )
+    return scope
+
+
 async def _run(input: InsightsQueryInput, report: Report) -> InsightsQueryOutput:
     limit = min(input.limit, int(settings.ch_analysis_max_result_rows))
     specs = doc_sets.checked(input, report)
     statement = doc_sets.statement_of(input.sql, specs)
+    label = await _label_scope(input, report)
     sets = None
     if specs:
         sets = await doc_sets.resolve(
             input.org, input.namespace, specs, form=_doc_set_form_for_call()
         )
-    query, params = reports.statement(report, store.target_database(), input.org, input.namespace)
+    query, params = reports.statement(
+        report, store.target_database(), input.org, input.namespace, label
+    )
     sql = boundary.wrap_statement(query, limit, ctes=sets.ctes if sets else ())
     extra = _scope_extra(input.org, [input.namespace])
     try:

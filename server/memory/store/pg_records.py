@@ -573,10 +573,12 @@ async def _hidden(org: str, namespace: str, args: list[Any]) -> str:
     key, so it is hidden when that row's head carries a removal the request's label scope
     leaves out (`label_scope.pg_namespaces`), whatever label it was published with. ''
     when the scope leaves out no row of the namespace."""
-    scope = await label_scope.scope(org, [namespace])
+    scope = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     if not scope.narrows:
         return ""
-    admits = label_scope.pg_namespaces(scope, label_scope.binder(args), alias="m")
+    admits = label_scope.pg_namespaces(
+        scope, label_scope.binder(args), alias="m", table="loom.memory"
+    )
     return _WRITER_HIDDEN.format(admits=admits)
 
 
@@ -1278,7 +1280,7 @@ async def head_labels(
 async def heads_by_ids(
     org: str, namespace: str, record_ids: Sequence[str]
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
-    """The heads of `record_ids` the request may read (`_served`), newest update first, as
+    """The heads of `record_ids` the request may read (`_served`), in no order, as
     memory.record.query hydrates them, and their field states by record id. An id no head
     holds, one whose writer's row the request's label scope leaves out, or one past its end
     (`record_kinds.current_record_sql`), is not answered: the scan judged the record by the
@@ -1291,10 +1293,10 @@ async def heads_by_ids(
     served = await _served(org, namespace, args)
     rows = await pg.fetch(
         "SELECT r.record_id::text AS rid, r.schema_name, r.memory_key, "
-        "r.memory_id::text AS mid, r.record_json, r.valid_at, r.valid_to, r.updated_at, "
+        "r.memory_id::text AS mid, r.record_json, r.valid_at, r.valid_to, "
         "r.version::text AS version, r.source_class FROM loom.records r "
         "WHERE r.org = $1 AND r.namespace = $2 AND r.record_id = ANY($3::uuid[]) "
-        f"AND {current_record_sql('r')}{served} ORDER BY r.updated_at DESC",
+        f"AND {current_record_sql('r')}{served}",
         *args,
     )
     states: dict[str, dict[str, str]] = {}

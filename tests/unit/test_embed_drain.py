@@ -37,6 +37,7 @@ import pytest
 from server.core import content_directory, embed_controls, leases, org_registry, pg, ttl_cache
 from server.core.content_directory import Entry, Resolution
 from server.core.errors import ProviderUnavailableError
+from server.core.vectors.prefix import CONTENT_DIMS
 from server.embedding import EmbedderInputTooLarge
 from server.embedding.prefix import PrefixEmbedder
 from server.knowledge.app import content_writer, embed_drain
@@ -57,6 +58,8 @@ from tests.unit.clock_fake import ManualClock
 SERVING = "prefix:4:m"
 NEW = "prefix:2:m"
 CANNOT = "prefix:4:other"
+# The content endpoint's model, which `_Endpoint` embeds.
+ENDPOINT = "endpoint-model"
 ACME, GLOBEX, INITECH = ("acme", 7), ("globex", 8), ("initech", 9)
 # The fake queue's key: (org_id, queued at in milliseconds, ns_id, doc_key, content_version,
 # chunk, model): a store `QueueRow` with its org and namespace added.
@@ -1238,3 +1241,252 @@ async def test_each_shards_drain_lease_lives_the_configured_seconds(
     monkeypatch.setattr(settings, "content_embed_drain_lease_ttl_seconds", 45)
     assert (await embed_drain.drain([1, 2])).landed == 1 and world.queue == {}
     assert sorted(taken) == [(f"{embed_drain.LEASE}:1", 45), (f"{embed_drain.LEASE}:2", 45)]
+
+
+# -- the route lane ----------------------------------------------------------------------
+
+
+@pytest.fixture
+def routed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """acme's chunks go to its route's lane, one chunk a request and one call at once; the
+    orgs whose lanes were asked for, in order."""
+    from server.llm import embedding_route
+    from tests.unit.test_embedding_route import _route
+
+    asked: list[str] = []
+
+    async def lane_of(org: str, namespace: str, role: str = "served") -> Any:
+        asked.append(org)
+        return _route(org="acme", concurrency=1) if org == "acme" else None
+
+    monkeypatch.setattr(embedding_route, "lane_of", lane_of)
+    monkeypatch.setattr(embed_drain, "route_inputs", lambda dim: 1)
+    return asked
+
+
+async def test_a_routed_orgs_chunks_land_through_its_lane_beside_the_others(
+    world: _World, base: _Base, routed: list[str]
+) -> None:
+    """Fails when a routed org's chunks go in parts bigger than one route request, or are
+    lost or sent twice on the way through the lane."""
+    world.place(ACME, "team", 11, SERVING)
+    world.place(GLOBEX, "wiki", 12, SERVING)
+    world.write("acme", "team", "doc://a", ["one", "two", "three"])
+    world.write("globex", "wiki", "doc://g", ["four five"])
+    result = await embed_drain.drain([1])
+    assert (result.embedded, result.landed) == (4, 4) and world.queue == {}
+    # acme's three chunks in a request each; globex's one in the deployment's batch.
+    assert [len(call) for call in base.calls] == [1, 1, 1, 1]
+    assert {"acme", "globex"} <= set(routed)
+
+
+async def test_a_route_that_fails_leaves_its_chunks_queued_and_never_stops_the_drain(
+    world: _World, base: _Base, routed: list[str], failures: list[str]
+) -> None:
+    """Fails when a route that did not answer ends the pass as a deployment outage does
+    (the next shard takes no turn), or settles the chunks it failed."""
+    world.place(ACME, "team", 11, SERVING)
+    world.place(GLOBEX, "wiki", 12, SERVING)
+    world.write("acme", "team", "doc://a", ["routed words"])
+    world.write("globex", "wiki", "doc://g", ["served words"])
+    base.down = "routed"
+    result = await embed_drain.drain([1, 2])
+    assert (result.embedded, result.landed) == (1, 1)
+    assert [k[0] for k in world.queue] == [7]  # acme's chunk waits
+    assert "content embedding route" in failures
+    # Shard 2 took its turn: it read acme from its newest row again.
+    assert [r["org"] for r in world.reads if r["above"] is None] == [7, 8, 7]
+
+
+async def test_a_lane_runs_each_routes_calls_and_the_processs_buffers_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a route's parts run more calls at once than its concurrency, one org's
+    two routes share one width, or the lane runs more than the process's reply buffers."""
+    import asyncio
+    import time
+
+    from tests.unit.test_embedding_route import _route
+
+    monkeypatch.setattr(embed_drain, "calls_at_once", lambda: 4)
+    lane = embed_drain._Lane(time.monotonic() + 30)
+    running: Counter[str] = Counter()
+    most: Counter[str] = Counter()
+    gate = asyncio.Event()
+
+    def part(name: str) -> Any:
+        async def run() -> None:
+            running[name] += 1
+            running["*"] += 1
+            most[name] = max(most[name], running[name])
+            most["*"] = max(most["*"], running["*"])
+            await gate.wait()
+            running[name] -= 1
+            running["*"] -= 1
+
+        return run
+
+    served, content = _route(org="a", concurrency=1), _route(org="a", concurrency=2, role="content")
+    for _ in range(4):
+        lane.start(served, part("served"))
+        lane.start(content, part("content"))
+        lane.start(_route(org="b", concurrency=3), part("b"))
+    assert lane.full("a", ["served"]) and lane.full("a", ["content"]) and lane.blocked()
+    # b has no content route in the lane: nothing of it waits for one.
+    assert lane.full("b", ["served"]) and not lane.full("b", ["content"])
+    await asyncio.sleep(0)
+    gate.set()
+    await lane.finish(cut=False)
+    assert (most["served"], most["content"], most["*"]) == (1, 2, 4)
+    assert not lane.blocked() and lane.freed.is_set()
+
+
+class _Endpoint(_Base):
+    """The content endpoint's embedder, which an org's `content` route stands in for."""
+
+    model_name = ENDPOINT
+    dim = CONTENT_DIMS
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        self.calls.append(list(texts))
+        return [[float(len(t))] + [1.0] * (self.dim - 1) for t in texts]
+
+
+@pytest.fixture
+def endpoint(monkeypatch: pytest.MonkeyPatch, world: _World) -> _Endpoint:
+    """ENDPOINT is the content endpoint's model, embedded through `_Endpoint`; every other
+    model embeds as `world` embeds it."""
+    monkeypatch.setattr(settings, "content_embedding_provider", "compatible")
+    monkeypatch.setattr(settings, "content_embedding_model", ENDPOINT)
+    monkeypatch.setattr(settings, "content_embedding_base_url", "https://embedder.example/v1")
+    found = _Endpoint()
+    others = embed_drain.content_embedder
+    monkeypatch.setattr(
+        embed_drain, "content_embedder", lambda m: found if m == ENDPOINT else others(m)
+    )
+    return found
+
+
+async def test_a_two_role_orgs_chunks_go_to_each_route_in_its_own_parts(
+    world: _World, base: _Base, endpoint: _Endpoint, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a group whose chunks need a call of each of the org's two routes goes to
+    the lane as one, under the first route found: its other route's calls then run beside
+    that route's width and in parts sized for that route."""
+    from server.llm import embedding_route
+    from tests.unit.test_embedding_route import _route
+
+    async def lane_of(org: str, namespace: str, role: str = "served") -> Any:
+        return _route(org=org, role=role, concurrency=1 if role == "served" else 2)
+
+    handed: list[tuple[str, int]] = []
+    start = embed_drain._Lane.start
+
+    def recorded(lane: embed_drain._Lane, route: Any, part: Any) -> None:
+        handed.append((route.role, len(part.args[1])))
+        start(lane, route, part)
+
+    monkeypatch.setattr(embedding_route, "lane_of", lane_of)
+    # A request of the served width carries one input, one of the endpoint's two.
+    monkeypatch.setattr(embed_drain, "route_inputs", lambda dim: 1 if dim == _Base.dim else 2)
+    monkeypatch.setattr(embed_drain._Lane, "start", recorded)
+    world.place(ACME, "team", 11, SERVING, ENDPOINT)  # a switch to the endpoint's model
+    world.write("acme", "team", "doc://a", ["one", "two", "three"])
+    result = await embed_drain.drain([1])
+    assert sorted(handed) == [("content", 1), ("content", 2), *[("served", 1)] * 3]
+    assert [len(call) for call in base.calls] == [1, 1, 1]
+    assert sorted(len(call) for call in endpoint.calls) == [1, 2]
+    assert result.landed == 6 and world.queue == {}
+
+
+async def test_an_org_waits_only_for_the_route_its_next_chunk_goes_to(
+    world: _World, endpoint: _Endpoint
+) -> None:
+    """Fails when an org is passed over while one of its routes has no call free, though its
+    next chunk goes to its other route, which has one; or when it is picked once that route
+    has none."""
+    import asyncio
+    import time
+
+    from tests.unit.test_embedding_route import _route
+
+    world.place(ACME, "team", 11, ENDPOINT)
+    world.write("acme", "team", "doc://a", ["one"])
+    lane = embed_drain._Lane(time.monotonic() + 30)
+    content = _route(org="acme", concurrency=2, role="content")
+    lane.start(_route(org="acme", concurrency=1), asyncio.Event().wait)
+    lane.start(content, asyncio.Event().wait)
+    client = await content_directory.writer_client(1)
+    turn = embed_drain._Turn(client, Fair(), 1000.0, [], lane)
+    assert [q.org for q in await embed_drain._pick(turn)] == ["acme"]
+    world.write("acme", "team", "doc://b", ["two"])
+    lane.start(content, asyncio.Event().wait)
+    turn = embed_drain._Turn(client, Fair(), 1000.0, [], lane)
+    assert await embed_drain._pick(turn) == []
+    await lane.finish(cut=True)
+
+
+async def test_an_org_waits_for_its_full_route_whatever_model_filled_it(world: _World) -> None:
+    """Fails when the turn knows a model's route only from the parts it was handed: a chunk
+    queued under another prefix of the served embedder, whose calls go through the same
+    full route, is picked."""
+    import asyncio
+    import time
+
+    from tests.unit.test_embedding_route import _route
+
+    world.place(ACME, "team", 11, NEW)
+    world.write("acme", "team", "doc://a", ["one"])
+    lane = embed_drain._Lane(time.monotonic() + 30)
+    lane.start(_route(org="acme", concurrency=1), asyncio.Event().wait)
+    turn = embed_drain._Turn(await content_directory.writer_client(1), Fair(), 1000.0, [], lane)
+    assert await embed_drain._pick(turn) == []
+    await lane.finish(cut=True)
+
+
+async def test_a_lane_raises_a_parts_error_however_early_the_part_failed() -> None:
+    """Fails when a part that failed before the turn waits on the lane is forgotten, so the
+    turn reports success, or when a cut lane waits on its parts."""
+    import asyncio
+    import time
+
+    from tests.unit.test_embedding_route import _route
+
+    async def broken() -> None:
+        raise RuntimeError("the landing failed")
+
+    lane = embed_drain._Lane(time.monotonic() + 30)
+    lane.start(_route(org="a"), broken)
+    for _ in range(3):
+        await asyncio.sleep(0)  # the part fails and is done before `finish`
+    assert all(task.done() for task in lane.tasks)
+    with pytest.raises(RuntimeError, match="landing failed"):
+        await lane.finish(cut=False)
+    cut = embed_drain._Lane(time.monotonic() + 30)
+    cut.start(_route(org="a"), asyncio.Event().wait)
+    await cut.finish(cut=True)  # cut at once, not waited on
+
+
+async def test_a_route_part_past_the_turns_end_lands_what_its_call_brought_back(
+    world: _World, base: _Base, routed: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the turn's end cuts a part after its route call returned, so the chunk
+    stays queued with its tokens metered and charged, to be embedded and charged again."""
+    import asyncio
+    import time
+
+    world.place(ACME, "team", 11, SERVING)
+    world.write("acme", "team", "doc://a", ["routed words"])
+    metered = world.meter
+
+    async def slow_meter(client: Any, rows: Sequence[dict[str, Any]]) -> None:
+        if any(r["metric"] == store.tokens_metric("m") for r in rows):
+            await asyncio.sleep(0.3)  # past the turn's end
+        await metered(client, rows)
+
+    monkeypatch.setattr(store, "meter", slow_meter)
+    result = embed_drain.Result()
+    await embed_drain._turn(1, time.monotonic() + 0.1, [], embed_drain._Pace(), result)
+    assert (result.embedded, result.landed) == (1, 1) and world.queue == {}
+    tokens = [r for r in world.metering if r["metric"] == store.tokens_metric("m")]
+    assert len(tokens) == 1
