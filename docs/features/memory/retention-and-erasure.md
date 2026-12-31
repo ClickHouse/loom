@@ -1595,11 +1595,28 @@ says whether any row was left, and a failure reason kept whole that names the bu
 missing noncurrent-version expiry (above), rather than `verify.residue:
 ErasureResidueError`, says the bucket's earlier versions were the only rows left.
 
+An org admin is still told a completed namespace or namespace-list erasure's counts of the
+erased namespaces' own rows where nothing there could be hidden from them: its run
+recorded, before its steps and again as it completed, that the org held no labelled row,
+read from the store each time, and the admin, on their own token with no narrowed
+audience, still reads each restricted namespace, collection, repository or namespace
+under a default label it erased. `erasure.status` and `erasure.request` then keep the rows
+and residue of the steps and stores that hold only rows of the erased namespaces an org
+admin is served, the held documents and the owner notices' documents, and for an admin who
+also wields `platform_admin` the instance transfers. Every other step reads
+`rows_affected` 0 and the note `withheld`, every other store reached no `residue` or
+`rows`, `census` and `derived_outside_scope` stay null, and `counts_withheld` stays true.
+The conversation turns, threads and turn embeddings stay withheld: an org admin reads
+another writer's turns only within its session reach. The erasure's `erasure.list` row
+keeps its counts and answers `counts_withheld` false. A saga an older build registered or
+completed records none of that, and its counts stay withheld
+([erasure receipts](../../architecture/labels.md#erasure-receipts)).
+
 The request that runs the saga holds its store figures back whenever its caller is withheld
-the counts: its `Server-Timing` carries no `ch` or `pg` part and its ledger row no statement
-figures. That covers `erasure.request` and each op that runs one of these sagas:
-`collection.delete`, `person.remove` (its namespace erasure, and its user erasure with
-`erase_rows`) and `conversation.delete`. A user erasure's `memories_written_left`, a live
+the counts, an org admin told some of them included: its `Server-Timing` carries no `ch` or
+`pg` part and its ledger row no statement figures. That covers `erasure.request` and each
+op that runs one of these sagas: `collection.delete`, `person.remove` (its namespace
+erasure, and its user erasure with `erase_rows`) and `conversation.delete`. A user erasure's `memories_written_left`, a live
 read, counts for a caller with a principal only the rows its label scope admits, since a
 lapsed removal hides a row from its caller. Each owner notice tells a source's owner how
 many of its copies the erasure reached, by webhook or mail: that count is of the source's
@@ -1608,9 +1625,10 @@ own records, which its owner holds, so it tells the owner of no row they cannot 
 With auth off no reader is hidden a row, so the counts stay, as they do for the host's own
 commands. A mirror's receipt is codes only for every reader and sets `counts_withheld` too.
 `loom erasure status` and `loom erasure request` print a `Counts: withheld` line for such a
-receipt. The dashboard's erasure details show each store reached as "withheld", say what
-an erasure left behind only once it completed, and show "Counts withheld" for one that
-failed after its census.
+receipt, and name a hold's waiting documents without a count unless the receipt tells
+`held_skipped`. The dashboard's erasure details show each store reached without its count
+as "withheld", say what an erasure left behind only once it completed, and show "Counts
+withheld" for one that failed after its census.
 
 The audit rows (`erasure.completed`, `erasure.failed`, `erasure.abandoned`) are written
 whole, a session erasure's and a mirror's apart, and cut as they are read: `audit.list`,

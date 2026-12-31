@@ -3868,7 +3868,10 @@ record rather than the earlier run's. A caller with a principal reads a namespac
 namespace-list or user erasure's receipt without these counts, and every reader a session
 erasure's (`receipts.counts_withheld`, [counts
 withheld](../features/memory/retention-and-erasure.md#counts-withheld)): they count rows
-not every reader is served. An abandoned row keeps its last run's record,
+not every reader is served. A completed namespace or namespace-list erasure still tells an
+org admin the counts of the erased namespaces' own rows where the state its run recorded
+shows none of them could be hidden from the admin ([erasure
+receipts](labels.md#erasure-receipts)). An abandoned row keeps its last run's record,
 restamped, when the record carries that run's end; a record a build N-1 run kept is
 dropped. A resumed saga re-runs the owning step of any table the last census found rows
 in, and always re-runs `verify.residue` and, for a user, `document_people.scrub`, which

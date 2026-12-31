@@ -515,7 +515,7 @@ async def _org_reads(ch: OrgReadsCH) -> list[tuple[str, set[str], tuple[tuple[st
         ORG, "nobody", [WRITER], shown=exports.Shown(), ch=ch
     )
     reads.append(("erasure's writes left", {ns for ns, _ in written}, (("memory",),)))
-    owned = await decision_owners.count_by_owner(ORG, None, {OWNER_TAG: 1}, ch=ch)
+    owned = await decision_owners.count_by_owner(ORG, None, {OWNER_TAG: 1}, with_high=True, ch=ch)
     reads.append(("decision owners' counts", {c.namespace for c in owned}, (("memory",),)))
     found = await records.decision_namespaces(ORG, ch=ch)
     reads.append(("decision namespaces", set(found), (("memory_records",),)))
@@ -675,7 +675,9 @@ def test_a_memory_read_that_skips_reserved_names_under_final_reads_each_keys_new
     async def reads() -> dict[str, list[Any]]:
         scope = await auth_context.every_namespace_scope(ORG, labelled=True)
         owners = await owner_report.owner_report(org=ORG, user_id=USER, scope=scope, ch=ch)
-        owned = await decision_owners.count_by_owner(ORG, None, {OWNER_TAG: 1}, ch=ch)
+        owned = await decision_owners.count_by_owner(
+            ORG, None, {OWNER_TAG: 1}, with_high=True, ch=ch
+        )
         return {**owners, "decision owners": owned}
 
     assert asyncio.run(reads()) == {"rows": [], "reads": [], "usage": [], "decision owners": []}

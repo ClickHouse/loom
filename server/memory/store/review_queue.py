@@ -7,11 +7,11 @@ S-Q1 lists each decision once with every review kind it holds (`review_state.REV
 the mined decisions no person stands behind (`unconfirmed`, the CTEs `n`, `e`, `m`, `k`),
 and the decisions with a pending proposed revision, an active version a narrowing stated
 again from the collection's sources that no person confirmed since, an owner or decision
-maker no person confirmed, an open decision whose owner left, or a per-item decision whose
-owner its item's list does not admit (`x`, `xe`, `xm`, `xk`). Each kind's arm applies its
-own window: an unconfirmed decision by its item's time, a proposed revision by when it was
-said, a people lead by its record's time, and a version stated again and an owner who left
-or is not admitted at every date.
+maker no person confirmed, an open decision whose owner left and whose sensitivity is not
+`high`, or a per-item decision whose owner its item's list does not admit (`x`, `xe`, `xm`,
+`xk`). Each kind's arm applies its own window: an unconfirmed decision by its item's time, a
+proposed revision by when it was said, a people lead by its record's time, and a version
+stated again and an owner who left or is not admitted at every date.
 A mined decision with no live edge of a listed origin is left out; any other decision with
 none is listed as `recorded`. The kinds are grouped by decision (`g`), which takes its edge,
 origin and time from its first kind, and whether it is the caller's: they took part in its
@@ -143,7 +143,9 @@ def _recorded(where: str, narrow: str) -> str:
 # The decisions with a steward's request for evidence on record.
 _NEEDS_EVIDENCE: Final = "action = 'needs_evidence'"
 _EVIDENCE: Final = _recorded(_NEEDS_EVIDENCE, _NEEDS_EVIDENCE)
-# A decision row whose people tags name the caller as its owner or decision maker.
+# A decision row whose people tags name the caller as its owner or decision maker, a
+# `high` one too: the tags bound are those of the caller's own identity, never a value of
+# the call, so the mark tells a caller only that a decision names them.
 _TAGGED: Final = "hasAny(tags, {people_tags:Array(String)}) AS tagged"
 # An edge whose outcome quote the caller said.
 _SPOKE: Final = "hasAny(speaker_keys, {person_keys:Array(String)}) AS spoke"
@@ -191,11 +193,12 @@ def _rank(column: str) -> str:
 
 # Each kind of `x`: the identities of the decisions holding it in its window, and its
 # time. A pending proposal by when it was said; a lead by its record's time; a version a
-# narrowing stated again and a departed owner's decision at every date; a per-item
-# decision whose owner its item's list does not admit, which the handler names by id
-# (`unadmitted`), at every date. A kind read from a decision row names that row (`mid`),
-# the one `xk` pairs it with, since the namespace and its derived shadow may each hold a
-# live row of one identity; a kind read elsewhere names none ('') and pairs with each.
+# narrowing stated again at every date, and so a departed owner's decision that is not
+# `high`; a per-item decision whose owner its item's list does not admit, which the
+# handler names by id (`unadmitted`), at every date. A kind read from a decision row names
+# that row (`mid`), the one `xk` pairs it with, since the namespace and its derived shadow
+# may each hold a live row of one identity; a kind read elsewhere names none ('') and
+# pairs with each.
 _X_ARMS: Final = {
     "proposed_revision": f"""SELECT agent, user_id, session_id, memory_key, '' AS mid,
            'proposed_revision' AS kind, max(said_at) AS at
@@ -455,9 +458,11 @@ def queue_keys_sql(
     record counted for the row stored under its name, with the cursor condition when
     `after`, and for the `owner_inactive` kind the
     open decisions whose tags hold one of `owner_tags`, the departed owners' (none matches
-    no decision), bound in `params`. The `owner_unadmitted` kind lists the decisions whose
-    ids `params` binds as `unadmitted`. The decisions the caller confirmed are theirs when
-    `params` names a caller."""
+    no decision), bound in `params`, none of them `high`: the kind tells its reader that
+    a decision's owner left, and a review queue row serves no people of a `high`
+    decision. The `owner_unadmitted` kind lists the decisions whose ids `params` binds as
+    `unadmitted`. The decisions the caller confirmed are theirs when `params` names a
+    caller."""
     params = {} if params is None else params
     narrow = (_URI if f.source_uri else "") + (_KEY if f.memory_key else "")
     flags = {None: "", True: " AND has_flags", False: " AND NOT has_flags"}
@@ -488,7 +493,7 @@ def queue_keys_sql(
     ctes.append("u AS (\n    " + "\n    UNION ALL\n    ".join(arms) + "\n)")
     ctes.append(_g(confirmed="caller" in params, evidence=f.needs_evidence))
     if "owner_inactive" in others:
-        owned = open_owned_sql(params, owner_tags)
+        owned = open_owned_sql(params, owner_tags, with_high=False)
         ctes = [c.replace("/*owned*/", owned) for c in ctes]
     columns = "memory_key, mid, agent, doc_namespace, source_uri, origin, item_time, has_flags"
     sql = f"""WITH {",\n".join(ctes)}

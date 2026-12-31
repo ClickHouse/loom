@@ -1245,7 +1245,9 @@ lets in and with the request's own rows of a set it reads on those alone: the cr
 served day of a row the request's labels hide, such as another person's kept version,
 neither lists an id, counts toward the read's bound nor decides whether the namespace labels
 usage. A kept version's harm reports count for its own person, who reads it, summed with the
-shared row's on the id.
+shared row's on the id. A scheduled pass, which reads under the target's plain filter, counts
+no credit or served day of the shadow. The harm, served-day and usage-label reads hold the
+request's store figures back by their scope, as the reads at ids below do.
 A retraction reads the namespace's labels under both names and cancels each under the name
 it was recorded under. A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target
@@ -7687,7 +7689,13 @@ are built from, so no selection finds a labelled row there
 (`server/memory/store/declassify.py`,
 `NOT_REWRITTEN`). A row whose label carries [per-item entries](#per-item-entries) is
 never selected: a narrowed label holds entries alone, so it would serve the row to
-readers its items refuse.
+readers its items refuse. A `filter` whose `tags` name a people tag of a decision
+(`decision:owner:<key>`, `decision:maker:<key>`) selects no memory whose sensitivity is
+`high`, on the dry run and on the confirm alike and under either memory authority, and its
+answer leaves the statements counted and the bytes read out of its `Server-Timing`: a
+selection answers a count and titles, with none of a `high` decision's people
+([filtering decisions](decision-lineage.md#filtering-decisions)). `items` select such a
+memory.
 
 Every call is first a dry run (`dry_run` defaults to true). It answers the count, the
 title of each row the caller's own label scope admits (at most 50), a document's as a read
@@ -8482,7 +8490,10 @@ erasure's, decided by the scope and the caller before any count is read
 `counts_withheld`, the request that runs the saga holds its store figures back, and the
 audit rows of those scopes are cut as such a caller reads them ([counts
 withheld](../features/memory/retention-and-erasure.md#counts-withheld)). With auth off no
-reader is hidden a row, and the counts stay.
+reader is hidden a row, and the counts stay. An org admin is still told a completed
+namespace or namespace-list erasure's counts of the erased namespaces' own rows where the
+state its run recorded shows that no row of them could be hidden from the admin
+([erasure receipts](#erasure-receipts)).
 
 `namespace.delete`, which keeps the data for a restore, moves no incarnation. A user
 erasure deletes the label sets that hold a person entry of the user, plain, kept or in a
@@ -8512,6 +8523,68 @@ deletes the shadow's requests before its label sets), and with the user erasure 
 they name as their person or as a holder, under any spelling the directory ties to the user
 that their account alone holds, in both stores; the residue census counts both. A request
 holds no row content: it names a version by its id, label set and content hash.
+
+### Erasure receipts
+
+A completed namespace or namespace-list erasure tells an org admin the counts of its steps
+and stores that hold only rows of the erased namespaces the admin is served, decided from
+the caller's scope and the state the request recorded before its steps, never from a row
+(`server/erasure/domain/count_readers.py`). Before any step, the request records a
+`count_state` in its ledger row's `detail` (`count_state.with_recorded`): whether the org
+may hold a labelled row, and the erased names an org admin's own reach does not open by
+itself, which are restricted namespaces and restricted code namespaces, collections,
+repositories and namespaces under a default label. The label state is read from the store
+each time, the org's removal entries and then its label sets, each a sequential decision
+read (`namespace_labels.may_hold_labelled_rows_now`), never as a process keeps it: a
+process with no label scope loader, the workers child that runs `namespace_gc` and the
+recovery worker or the CLI, answers `label_scope.may_hold_labelled_rows` as holding none,
+and a cached answer can lag a label set another replica stored. The repository registry is
+read once for all the names (`repositories_read_once`). The run that completes the saga
+records the state again over the first, a yes of either staying a yes and the names of
+both kept, and stamps it with its completion time (`count_state.recorded_again`). A state
+that cannot be read is not recorded or stamped, and the receipt then tells no count. A
+saga that reached a mirror needs no word in the state: it marks its row before the step
+that reaches the mirror, and a marked row answers codes alone.
+
+The caller is told counts only when each of these holds (`count_readers.cut_for`):
+
+- the saga completed and its state's stamp is the row's `completed_at`, so a saga a build
+  N-1 registered, or that a run of one completed, tells none;
+- the state names no labelled row: a label keeps a shadow's row, or one carrying a
+  removal, from a reader, and the count of every store such a row fed follows it;
+- the caller is an org admin of the row's org on its own token, with no narrowed audience
+  (`authz.org_reach`, `reach.narrowed`);
+- each recorded name is still such a name now, and the caller reads it: a collection
+  among its readable collections, any other name that its org-wide read shows
+  (`auth_context.org_wide_read_shows`). A name that is no longer one, such as a namespace
+  whose default label the erasure removed, is one the caller cannot be shown to read, and
+  a directory or grant read that fails tells nothing either.
+
+The receipt then tells the steps of `NAMESPACE_STEPS` and the census keys and stores of
+`NAMESPACE_STORES` of reach `scope`: each step deletes by the erased names' namespace
+column alone, rows an org admin reads, and each census key counts by the namespace
+predicate alone, owned by a step of the same reach. A caller that also wields
+`platform_admin` is told those of reach `platform`, the instance transfers, whose bundles
+`instance.transfer.list` serves a platform admin alone. Every other step reads
+`rows_affected` 0 and the note `withheld`, every other store no `residue` and `rows`, and
+`census` and `derived_outside_scope` stay null: the idempotency cache of every caller, rows
+of other namespaces that quote or link the scope's or carry its label, the conversation
+step and its turns, threads and turn embeddings, and any step or store the tables do not
+name. An org admin reads another writer's turns only within its session reach
+([session reach](security.md#session-reach)), so a count of the erased turns could follow
+turns it is not served. The held documents and the owner notices' documents, which lie in
+the erased namespaces, are told, and `counts_withheld` stays true on a receipt that leaves
+any count out; the dashboard and the `loom` CLI count a hold's documents where the receipt
+tells `held_skipped`. An `erasure.list` row holds only counts of the erased namespaces, so
+it answers them and `counts_withheld` false where `erasure.status` tells them.
+`tests/unit/test_erasure_count_readers.py` checks each table entry against the saga's
+steps and census, the stores counted under the Postgres authority alone included, and that
+a step or store the tables do not name is left out.
+
+A user erasure takes the user's rows in every namespace, their own personal collection
+among them, which no admin reads, so it tells no principal its counts, and a session
+erasure tells no reader. The audit rows and the request's store figures stay cut for every
+caller with a principal.
 
 ## Rolling upgrades
 

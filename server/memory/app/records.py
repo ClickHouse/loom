@@ -1305,6 +1305,9 @@ async def _write_in_postgres(
         # it, with the removals the caller adds.
         label = _with_removals(own, removals)
         _refuse_unheld_removals(label, label_removals)
+        # Built before the fold, as on ClickHouse: a value its field refuses raises here,
+        # before the fold reads it.
+        rows = _record_field_rows(given, field_map, record_id=record_id, version=version, now=now)
         fold = _fold_onto_active_record(
             given,
             memory_key,
@@ -1316,7 +1319,6 @@ async def _write_in_postgres(
             label=label,
             restated=_foreign_label(prior, input),
         )
-        rows = _record_field_rows(given, field_map, record_id=record_id, version=version, now=now)
         if prior is not None and fold.filled_fields:
             carried = [f for f in prior.fields if f["field_name"] in fold.filled_fields]
             rows = _with_carried(
@@ -1501,6 +1503,9 @@ async def write_closed_record(
     record_id = str(uuid.uuid4())
     now = naive_utc_now()
     version = next_version()
+    # Built before the record's row and its insert: a value its field refuses raises
+    # here, before the row's text is written from it, so a refused version stores nothing.
+    rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
     record_json = {name: field.value for name, field in input.fields.items()}
     row = _record_row(
         input,
@@ -1513,9 +1518,6 @@ async def write_closed_record(
         now=now,
         source_class=_record_class(input),
     )
-    # Built before the record's insert: a value its field refuses raises here, so a
-    # refused version stores nothing.
-    rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
     if before is not None:
         await before()
     removed = {"reach_removed": list(removals)} if removals else {}
@@ -1583,6 +1585,17 @@ class _Rewritten(NamedTuple):
     kept: dict[str, record_rewrites.StoredField]
 
 
+def _as_stated(held: record_rewrites.StoredField | None) -> RecordFieldInput | None:
+    """The input that writes a field row stored `unknown` or `rejected` again as stored:
+    that state and its evidence id, with no value. None for any other row."""
+    if held is None or held.value_state not in ("unknown", "rejected"):
+        return None
+    state: Literal["unknown", "rejected"] = (
+        "unknown" if held.value_state == "unknown" else "rejected"
+    )
+    return RecordFieldInput(state=state, evidence_id=held.evidence_id)
+
+
 def _restamped_fields(
     record_json: Mapping[str, Any],
     stored: Mapping[str, record_rewrites.StoredField],
@@ -1592,20 +1605,24 @@ def _restamped_fields(
     was: Mapping[str, Any],
 ) -> _Rewritten:
     """A rewritten record: its JSON and one field input for each schema field the new JSON
-    or the stored rows hold. An empty value is `absent`, or `unknown` or `rejected` as
-    stored; a value whose stored row holds it keeps its evidence id; a value that is not a
-    scalar, as no record stores one, is refused. Without `scrub`, emptying a required field
-    the record holds a value of is refused. A value its field refuses is refused as a
-    write's when the change brings it. One the stored record's JSON `was` holds is not the
-    change's to refuse: the field's stored `value` row is written again as stored (`kept`),
-    and with no such row, which a stored write leaves for every value it takes, the value
-    is written `absent` and null in the JSON."""
+    or the stored rows hold. An empty value is `absent`. A field stored `unknown` or
+    `rejected` keeps that state and its evidence id (`_as_stated`) while its value is
+    empty or the one the JSON `was` holds, which its writer sent beside the state; a
+    value the change brings to it is a value. A value whose stored row holds it keeps its
+    evidence id; a value that is not a scalar, as no record stores one, is refused.
+    Without `scrub`, emptying a required field the record holds a value of is refused. A
+    value its field refuses is refused as a write's when the change brings it. One the
+    stored record's JSON `was` holds is not the change's to refuse: the field's stored
+    `value` row is written again as stored (`kept`), and with no such row, which a stored
+    write leaves for every value it takes, the value is written `absent` and null in the
+    JSON."""
     written = dict(record_json)
     fields: dict[str, RecordFieldInput] = {}
     kept: dict[str, record_rewrites.StoredField] = {}
     for name in sorted((set(record_json) | set(stored)) & set(field_map)):
         value, held, spec = record_json.get(name), stored.get(name), field_map[name]
         valued = held if held is not None and held.value_state == "value" else None
+        stated = _as_stated(held)
         stored_as = ""
         if not _empty(value):
             if not isinstance(value, (str, int, float)):
@@ -1627,10 +1644,7 @@ def _restamped_fields(
                     continue
                 written[name] = value = None
         if _empty(value):
-            state: Literal["absent", "unknown", "rejected"] = "absent"
-            if held is not None and held.value_state in ("unknown", "rejected"):
-                state = "unknown" if held.value_state == "unknown" else "rejected"
-            elif not scrub and spec.get("required") and valued is not None:
+            if not scrub and spec.get("required") and valued is not None:
                 raise HTTPException(
                     status_code=400,
                     detail={
@@ -1639,7 +1653,10 @@ def _restamped_fields(
                         "fields": [name],
                     },
                 )
-            fields[name] = RecordFieldInput(state=state)
+            fields[name] = stated if stated is not None else RecordFieldInput(state="absent")
+            continue
+        if stated is not None and name in was and same_value(value, was[name]):
+            fields[name] = stated
             continue
         evidence = valued.evidence_id if valued and valued.value_string == stored_as else None
         fields[name] = RecordFieldInput(value=value, evidence_id=evidence)
@@ -1694,12 +1711,14 @@ async def restamp_records(
     one the stored record already holds that its field refuses is carried, not refused: a
     field row that holds it is written again as stored, and with no field row the value is
     written `absent` and null in the JSON (`_restamped_fields`), so one such value never
-    leaves a key unwritten. A change that makes a record active while another record of the key
-    stays active is refused (`SecondActiveRecordError`). Under the Postgres authority the
-    key's held head and the pending `record.publish` rows of the records are rewritten
-    first, under the key's record lock, and a record the authority holds at another
-    version than the one read, or made active while the head is a record the call leaves,
-    is left (`pg_records.restamp_heads`). In the erasure form a pending publish of a
+    leaves a key unwritten. A field stored `unknown` or `rejected` is written again in
+    that state, with its evidence id, while the change leaves its value. A change that
+    makes a record active while another record of the key stays active is refused
+    (`SecondActiveRecordError`). Under the Postgres authority the key's held head and
+    the pending `record.publish` rows of the records are rewritten first, under the
+    key's record lock, and a record the authority holds at another version than the one
+    read, or made active while the head is a record the call leaves, is left
+    (`pg_records.restamp_heads`). In the erasure form a pending publish of a
     rewritten record loses the conflict rows the ClickHouse deletes remove, so no resend
     inserts them again. Answers the records rewritten: one stored at a version other than
     its change's `read_version`, or moved during the call, is left and logged, so its
