@@ -1842,8 +1842,9 @@ async def test_an_address_idna_refuses_leaves_the_others_told(
 async def test_a_join_request_whose_admin_addresses_idna_refuses_reads_no_limit(
     world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No limit is read for an address the limits cannot fold, so the request keeps the
-    base budget."""
+    """No limit is read for an address the limits cannot fold. The request is held to the
+    `mail` budget all the same, noted before the addresses were read, so its budget tells
+    nothing of the admins' addresses."""
 
     async def login_emails(org: str, subjects: list[str], **_: Any) -> list[str]:
         return ["ann@corp_lab.example"]
@@ -1853,7 +1854,7 @@ async def test_a_join_request_whose_admin_addresses_idna_refuses_reads_no_limit(
         "o", "team", kind="memory", requester="pat", role="writer", admins=["ann"], restricted=False
     )
     assert admins == [] and world.mail_asked == []
-    assert current_budget_shape() == ""
+    assert current_budget_shape() == "mail"
 
 
 @pytest.mark.asyncio
@@ -1886,7 +1887,8 @@ async def test_a_join_request_emails_no_admin_past_a_limit_or_with_no_mail(
     )
     assert world.login_reads == [] and world.mail_asked == []
     assert current_budget_shape() == ""  # no mail work done
-    # Admins with no account email (an agent's) leave nothing to ask: the base budget.
+    # Admins with no account email (an agent's) leave nothing to ask, and the request is
+    # held to the `mail` budget all the same: which admins hold an address is theirs.
     world.can_send = True
     await mod.tell_admins(
         "o",
@@ -1898,7 +1900,7 @@ async def test_a_join_request_emails_no_admin_past_a_limit_or_with_no_mail(
         restricted=False,
     )
     assert world.login_reads == ["ci-bot"] and world.mail_asked == []
-    assert current_budget_shape() == ""
+    assert current_budget_shape() == "mail"
     world.may_mail = False
     await mod.tell_admins(
         "o", "team", kind="memory", requester="pat", role="writer", admins=["ann"], restricted=False

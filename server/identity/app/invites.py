@@ -47,7 +47,7 @@ from server.auth.grant_claims import invite_change
 from server.auth.revocation import is_revoked
 from server.auth.sharing import is_collection, is_personal
 from server.core import org_admins
-from server.core.ch import own_write_reads
+from server.core.ch import own_write_reads, uncounted_in_request
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import (
     BackendUnavailableError,
@@ -110,12 +110,14 @@ log = logging.getLogger(__name__)
 # namespace admin or a requester (whom any sign-up can make): per org, which more sign-ups
 # do not multiply, per sender, and per mailbox. Past any of them the invitation is still
 # made, and its link is the inviter's to pass on; a grant is made without its notice, and
-# a request waits in the dashboard.
-_mail_by_org = Attempts("invite.mail.org", 100, 3600)
+# a request waits in the dashboard. A request counts none of their reads (`counts_apart`):
+# they count the attempts of every request that mailed the org or the mailbox, other orgs'
+# included.
+_mail_by_org = Attempts("invite.mail.org", 100, 3600, counts_apart=True)
 # Each row stores its kind, so builds N-1 and N must name this one alike to count one
 # sender together.
-_mail_by_sender = Attempts("invite.mail.inviter", 20, 3600)
-_mail_by_address = Attempts("invite.mail.address", 3, 86400)
+_mail_by_sender = Attempts("invite.mail.inviter", 20, 3600, counts_apart=True)
+_mail_by_address = Attempts("invite.mail.address", 3, 86400, counts_apart=True)
 # The most mailboxes one join request asks: one send per mail thread, so none queues
 # behind another of the request, and a bounded share of the org's hourly mail.
 _MAILBOXES_ASKED = mail.THREADS
@@ -320,14 +322,20 @@ async def tell_admins(
     is admin (a repository's maintainer) decides it. The limits count the person behind
     the request (`mail_maker`), so tokens they delegate do not multiply theirs, and a
     request with no token has nobody to count them against, so it emails nobody. The
-    request is on file, so nothing here fails the join."""
+    request is on file, so nothing here fails the join.
+
+    The admins' addresses and the limits' state are theirs and other requests': the join
+    counts none of what finding whom to mail reads or writes (`ch.uncounted_in_request`),
+    the attempts it records under the limits included, so its figures are the same
+    whatever the other admins hold."""
     maker = mail_maker(org)
     if not admins or not maker or not mail.can_send():
         return
     url = mail.link_base() + _opens(namespace, kind)
     name, word = _shown_name(requester), role_word(kind, role)
     restricted_admin = role_word(kind, "admin") if restricted else None
-    admitted = await admins_to_mail(org, maker, admins, what="join request mail")
+    with uncounted_in_request():
+        admitted = await admins_to_mail(org, maker, admins, what="join request mail")
     # Side by side, a thread each: the join waits for the slowest send, not for each in turn.
     # A failed send is logged in `_deliver`.
     await asyncio.gather(
@@ -349,7 +357,9 @@ async def admins_to_mail(org: str, maker: str, admins: list[str], *, what: str) 
     """The login emails of `admins` that may be mailed, the first `_MAILBOXES_ASKED`
     mailboxes in address order, each admitted by the mail limits counted against `maker`.
     A failed read or limit admits nobody more and is logged under `what`: what the email
-    tells is on file, so nothing here raises."""
+    tells is on file, so nothing here raises. The request is noted as mail work before
+    the addresses are read, so its budget does not tell whether any admin holds one."""
+    note_budget_shape("mail")  # the addresses' and the limits' reads, and any send
     try:
         emails = await namespaces_repo.login_emails(org, admins)
     except Exception as e:  # noqa: BLE001 — what the email tells is on file; it must not fail
@@ -368,7 +378,6 @@ async def admins_to_mail(org: str, maker: str, admins: list[str], *, what: str) 
             if box in seen:
                 continue
             seen.add(box)
-            note_budget_shape("mail")  # the limits' reads, and any send, are mail work
             if await _may_mail(org, maker, to):
                 admitted.append(to)
         except Exception as e:  # noqa: BLE001 — what the email tells is on file; it must not fail
@@ -505,7 +514,9 @@ def _mailbox(email: str) -> str:
 async def _may_mail(org: str, maker: str, email: str) -> bool:
     """Whether an invitation, notice or join request may be emailed on a server that sends
     mail: neither the org, the sender (keyed by subject, not by the name the mail shows)
-    nor the mailbox is past its limit."""
+    nor the mailbox is past its limit. The limits' reads are private work inside a request
+    (`counts_apart`); the attempts recorded stay counted, unless the caller runs this as
+    private work too."""
     mailbox = _mailbox(email)
     # A mailbox or org at its limit is refused before the sender's attempt is counted,
     # and each limit before the next one's is.

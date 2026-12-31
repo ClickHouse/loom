@@ -141,8 +141,11 @@ async def removed(email: str, org: str) -> None:
 
 async def named(org: str, email: str) -> bool:
     """Whether an active account of `org` names `email`, as the router keys an address
-    (`hashing.index_email`), read past every write that landed."""
-    from server.core.ch import get_client, own_write_reads
+    (`hashing.index_email`), read past every write that landed. The read is pruned to the
+    org but takes in every account of it, which a namespace admin's revoke of an email
+    grant cannot read, so inside a request it is private work (`ch.uncounted_in_request`),
+    as the account registry's other reads are. A failure still raises."""
+    from server.core.ch import get_client, own_write_reads, uncounted_in_request
 
     if pg.enabled():
         # Compared here, as the router keys an address: Postgres's lower() folds by the
@@ -156,9 +159,10 @@ async def named(org: str, email: str) -> bool:
             address = pg_registry.folded("normalize(contact_email, NFKC)")
             where += f" AND strpos({address}, $2) > 0"
             args.append(key)
-        rows = await pg_registry.select(("contact_email",), where, *args)
+        with uncounted_in_request():
+            rows = await pg_registry.select(("contact_email",), where, *args)
         return any(index_email(str(r["contact_email"])) == key for r in rows)
-    with own_write_reads():
+    with own_write_reads(), uncounted_in_request():
         row = await get_client().query_one(
             "SELECT 1 AS x FROM loom.namespaces FINAL WHERE org = {org:String} "
             "AND lowerUTF8(trimBoth(normalizeUTF8NFKC(contact_email))) = {email:String} "

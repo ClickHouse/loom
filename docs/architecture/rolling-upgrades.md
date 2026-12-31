@@ -29528,6 +29528,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_account_reads_apart.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1136. **The mail limits' counts, a join's and a source removal's search for the admins to
+      mail, and a release's reads of the revocations, the bots and the org's accounts
+      count in no request's work** (no migration, no setting, no wire field; no stored row
+      changes shape). Inside an HTTP request, N runs as private work
+      (`ch.uncounted_in_request`) the mail limits' counts (`Attempts.counts_apart`) and,
+      under the Postgres authority, their takes of new-key admissions; all of what
+      `namespace.join` and a source's removal do to find the admins to mail
+      (`invites.tell_admins`, `admin_mail.tell_source_admins`), the attempts they record
+      included; under ClickHouse-only the reads by key of `loom.revoked_tokens`
+      (`revocation.stored`, `revocation._next_version`, `revocation.cutoffs`) and of
+      `loom.machine_identities` (`machines._stored`, `machines._save`) and the read of the
+      bots that name a namespace (`machines.naming`); the identity index's read of the
+      org's accounts at an address (`identity_index.named`); and, under ClickHouse-only,
+      a revoke's read of the org's grants under an email (`grants._invitation_gone`). N
+      also holds a join whose admins it reads to the `mail` budget whether or not any of
+      them holds an address. N-1 counts every one of those reads and writes in the
+      request, and holds such a join to `mail` only once an address passed. While both
+      serve, a request's figures, its compute CPU and a join's `budget_ms` follow the
+      build that served it; the answers, the statements and the mail sent are the same on
+      both. A rollback needs no step. `tests/unit/test_join_mail_reads_apart.py` and
+      `tests/unit/test_release_reads_apart.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

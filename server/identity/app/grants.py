@@ -1032,9 +1032,13 @@ async def _revoke_preview(input: GrantsRevokeInput, *, held: bool) -> GrantsRevo
 async def _invitation_gone(org: str, email: str) -> None:
     """After a grant stored under `email` was revoked: its row of the router's
     email-to-org index goes, unless an active account of the org names the email or another
-    live grant of the org is stored under it (best effort)."""
+    live grant of the org is stored under it (best effort). Under ClickHouse-only the read
+    of those grants takes in every grant of the org, the table sorting by namespace after
+    org, which the namespace admin who revoked cannot read: inside the request it is private
+    work (`ch.uncounted_in_request`), as the accounts' read is (`identity_index.named`).
+    Postgres reads the email's grants by its index."""
     from server.auth import identity_index
-    from server.core.ch import get_client, own_write_reads
+    from server.core.ch import get_client, own_write_reads, uncounted_in_request
     from server.core.grant_sql import LIVE_GRANT
 
     if not identity_index.on():
@@ -1045,7 +1049,7 @@ async def _invitation_gone(org: str, email: str) -> None:
                 f"org = $1 AND lower(subject) = $2 AND {LIVE_GRANT}", org, email.strip().lower()
             )
         else:
-            with own_write_reads():
+            with own_write_reads(), uncounted_in_request():
                 grant = await get_client().query_one(
                     "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
                     f"AND lower(subject) = {{email:String}} AND {LIVE_GRANT} LIMIT 1",
