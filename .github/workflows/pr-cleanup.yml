@@ -14,6 +14,54 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Each called workflow takes a PR concurrency group without starting a runner.
+  # ci-pr-closed.yml already covers ci. A rerun must leave a reopened PR alone.
+  retire:
+    if: github.event_name == 'pull_request_target' && github.run_attempt == '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        prefix:
+          - Dashboard browser smoke
+          - Chat app
+          - clickhouse-nightly
+          - CodeQL extended security
+          - codeql
+          - contributor-lab
+          - Crawl native privacy
+          - dependency review
+          - Dify plugin
+          - docker-smoke
+          - docs site
+          - External documentation links
+          - fault-gate
+          - Go SDK API compatibility
+          - http-contract
+          - endpoint-identity-endpoint identity probes
+          - Langflow extension package
+          - lite
+          - Maven dependency graph
+          - mcp-conformance
+          - MCP source worker deployment smoke
+          - MCP source worker qualification
+          - Coding-agent memory evaluation
+          - n8n community nodes
+          - plugin platforms
+          - plugin scanner
+          - Rust dependency advisories
+          - Rust SDK API compatibility
+          - Rust dependency graph
+          - Rust file path validation
+          - native-sdk-native SDK packages
+          - stable contracts
+          - Report tooling failures
+          - TypeScript API report
+          - workflow lint
+          - workflow security findings
+    uses: ./.github/workflows/pr-retire.yml
+    with:
+      prefix: ${{ matrix.prefix }}
+
   cleanup:
     if: github.repository == 'ClickHouse/loom'
     runs-on: ubuntu-24.04-arm

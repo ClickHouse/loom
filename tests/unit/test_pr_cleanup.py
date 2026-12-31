@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from http.client import HTTPMessage
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
@@ -11,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 import yaml
 
 from scripts.ops import pr_cleanup
+from tests.unit.workflow_expressions import expression_value
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -157,3 +160,53 @@ def test_cleanup_runs_only_the_trusted_script() -> None:
         "persist-credentials": "false",
     }
     assert execute["run"] == "python3 -I scripts/ops/pr_cleanup.py"
+
+
+def _concurrency_group(workflow: dict[str, Any], event: str, prefix: str = "") -> str:
+    values = {
+        "github.workflow": workflow["name"],
+        "github.event": SimpleNamespace(number=42),
+        "github.event_name": event,
+        "github.ref": "refs/pull/42/merge" if event == "pull_request" else "refs/heads/main",
+        "github.sha": "abc",
+        "github.run_attempt": "1",
+        "inputs.prefix": prefix,
+        "inputs.dry_run": False,
+        "inputs.release": False,
+    }
+
+    def render(match: re.Match[str]) -> str:
+        return str(expression_value(match[1], {"N": None, "C": values.__getitem__}))
+
+    return re.sub(r"\${{(.*?)}}", render, workflow["concurrency"]["group"])
+
+
+def test_close_takes_every_pull_request_group_without_running_code() -> None:
+    directory = ROOT / ".github/workflows"
+    workflows = {
+        path.name: yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+        for path in directory.glob("*.yml")
+    }
+    job = workflows["pr-cleanup.yml"]["jobs"]["retire"]
+    assert job["uses"] == "./.github/workflows/pr-retire.yml"
+    assert job["with"] == {"prefix": "${{ matrix.prefix }}"}
+    assert job["if"] == "github.event_name == 'pull_request_target' && github.run_attempt == '1'"
+    assert job["strategy"]["fail-fast"] == "false"
+    called = workflows["pr-retire.yml"]
+    assert set(called["on"]) == {"workflow_call"}
+    assert called["concurrency"]["cancel-in-progress"] == "true"
+    assert called["permissions"] == {}
+    assert list(called["jobs"]) == ["retire"]
+    assert called["jobs"]["retire"]["if"] == "github.event.action != 'closed'"
+    assert called["jobs"]["retire"]["steps"] == [{"run": "exit 1"}]
+    groups = [
+        _concurrency_group(called, "pull_request_target", prefix)
+        for prefix in job["strategy"]["matrix"]["prefix"]
+    ]
+    groups.append(_concurrency_group(workflows["ci-pr-closed.yml"], "pull_request_target"))
+    assert sorted(groups) == sorted(
+        _concurrency_group(w, "pull_request")
+        for w in workflows.values()
+        if "pull_request" in w["on"]
+    )
+    assert all("-refs/pull/42/merge" in group for group in groups)
