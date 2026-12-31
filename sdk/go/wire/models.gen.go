@@ -25625,6 +25625,8 @@ type OrgEmbeddingEndpointOutput struct {
 	HasKey               *bool              `json:"has_key,omitempty"`
 	FallbackToDeployment *bool              `json:"fallback_to_deployment,omitempty"`
 	Concurrency          *int64             `json:"concurrency,omitempty"`
+	Model                *string            `json:"model,omitempty"`
+	Dims                 *int64             `json:"dims,omitempty"`
 	Spaces               *[]VerifiedSpace   `json:"spaces,omitempty"`
 	State                *string            `json:"state,omitempty"`
 	LastError            *string            `json:"last_error,omitempty"`

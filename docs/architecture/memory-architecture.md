@@ -3331,10 +3331,11 @@ carries no label that names a namespace, and so is the row it is written with.
 kind's row refuses one stored apart (`label_too_wide`, `detail.cause` `record`) before
 anything is stored: a `memory.set` path (`memory.set`, `memory.pin`, `memory.bulk_set`'s
 labelled entries, the kind and decision ops, `decision.review`'s corrections and accepted
-revisions, an accepted user correction's write, a curated document's import), each of which
-sets `MemorySetInput._kind_row` (judged again by the type a classify hook gives), whose
-label, joined with that of the version of the key it is served, is stored apart
-(`write._set_fetch_existing`), and again by its final type and tags when a held
+revisions, an accepted user correction's write, a curated document's import, a
+`memory.move` whose written row is one, or whose source is one while it keeps a redirect),
+each of which sets `MemorySetInput._kind_row` (judged again by the type a classify hook
+gives), whose label, joined with that of the version of the key it is served, is stored
+apart (`write._set_fetch_existing`), and again by its final type and tags when a held
 restatement keeps the held head's type (`_as_held`), and a revision
 (`memory.update_by_id`, `memory.update`, `memory.apply_everywhere`, an accepted change
 request, a pipeline's) or a restore (`memory.restore`, an Undo) of such a row stored in the
@@ -3345,14 +3346,13 @@ the namespace's versions. A copy (`memory.copy_to`, `memory.cross_promote`, a co
 run) keeps its source's type and tags, and a copy of a kind's row whose own label is stored
 apart is refused the same way, naming the label's namespaces (`labels.label_for_copy`),
 judged by the source row the caller is served and the copy's label before the destination
-is read; a copy rule's run reports the row `refused` with `kind_row_apart`. `memory.move`,
-a correction plan's item, a disclosure's copy of a kept row and `namespace.restore` judge
-no kind's row and still store one in the shadow when its label is stored apart, and an
-in-process copy of a stored row (a touch, a tombstone) keeps it where it is. Such a row
-pairs with no record: a move's source records stay at the old key, retired when the move deletes the source, and paired with that key's versions
-under the target; and the destination key's records stay paired with its target versions,
-so a redaction of the target version a record was written with purges the record even
-while the row in the shadow states its text. A rename of a row of another type, or a
+is read; a copy rule's run reports the row `refused` with `kind_row_apart`. A correction
+plan's item, a disclosure's copy of a kept row and `namespace.restore` judge no kind's row
+and still store one in the shadow when its label is stored apart, and an in-process copy
+of a stored row (a touch, a tombstone) keeps it where it is. Such a row pairs with no
+record: the destination key's records stay paired with its target versions, so a
+redaction of the target version a record was written with purges the record even while
+the row in the shadow states its text. A rename of a row of another type, or a
 labelled `memory.set` of another type over a kind's key, stores that row in the shadow,
 where it pairs with no record, and the target's records stay paired with the target's
 versions. So a record is paired with the key's versions under the target alone. One call
