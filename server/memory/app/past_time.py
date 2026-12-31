@@ -1296,10 +1296,11 @@ async def rows_today(org: str, namespace: str, ids: Sequence[KeyId]) -> dict[Key
 
 async def version_ladder(
     org: str, namespace: str, memory_keys: Sequence[str]
-) -> tuple[dict[str, list[tuple[KeyId, int, str]]], dict[str, int]]:
+) -> tuple[dict[str, list[tuple[KeyId, int, str, bool]]], dict[str, int]]:
     """The versions the history holds of each key inside the caller's scope, newest
-    first, as identity, version stamp and content hash, with no text
-    (`store.ladder`), and the lowest version listed of each key whose list is cut.
+    first, as identity, version stamp, content hash and whether the caller may read it,
+    with no text (`store.ladder`), and the lowest version listed of each key whose list
+    of the versions the caller may read is cut.
     Under the Postgres authority the read first waits at the barrier a read by key
     waits at, or answers 503 PROJECTION_BEHIND; `read_versions` in the same request
     then passes `admitted=True`."""

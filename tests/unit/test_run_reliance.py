@@ -283,6 +283,10 @@ _W2 = ("writer-b", "-", "-")
         (Revision(H1, (V2,)), [Held(_W1, V2, H2), Held(_W1, V1, H1)], ("hash", V1)),
         # 2. version: no hash on the receipt, or a hash the history does not hold
         (Revision("", (V2,)), [Held(_W1, V2, H2), Held(_W1, V1, H1)], ("version", V2)),
+        # a writer's hidden row at the version under the other name: one version, readable
+        (Revision("", (V2,)), [Held(_W1, V2, "", False), Held(_W1, V2, H2)], ("version", V2)),
+        # a version the caller may not read alone: never the version below it
+        (Revision("", (V2,)), [Held(_W1, V2, "", False), Held(_W1, V1, H1)], ("version", V2)),
         (Revision("c" * 64, (V2,)), [Held(_W1, V2, H2)], ("version", V2)),
         # 3. nearest_version: the newest at or below, under one identity
         (Revision("", (V3,)), [Held(_W1, V2, H2), Held(_W1, V1, H1)], ("nearest_version", V2)),
@@ -300,10 +304,16 @@ def test_resolve_takes_the_first_rung_that_holds(
     revision: Revision, held: list[Held], expected: tuple[str, int | None]
 ) -> None:
     """Fails when a rung is skipped, when a hash held under several versions answers
-    with another than the receipt's, or when `nearest_version` is given for a key two
-    writers hold."""
+    with another than the receipt's, when `nearest_version` is given for a key two
+    writers hold, or when a writer's hidden row at the version named hides its readable
+    row there."""
     found = resolve(revision, held)
     assert (found.match, found.held.version if found.held else None) == expected
+    assert (
+        found.held is None
+        or found.held.readable
+        or not any(h.readable and h.version == found.held.version for h in held)
+    )
 
 
 def test_resolve_reads_the_shared_copy_at_the_receipts_version() -> None:
@@ -459,7 +469,7 @@ def _memory_content(monkeypatch: pytest.MonkeyPatch, admit: Any) -> tuple[Any, l
         sent.append("barrier")
         await admit()
 
-    held = {"k": [(("writer-a", "-", "-", "k"), V1, H1)]}
+    held = {"k": [(("writer-a", "-", "-", "k"), V1, H1, True)]}
     monkeypatch.setattr(pg_validation, "admit", barrier)
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(store, "ladder", statement("ladder", (held, {})))
@@ -499,7 +509,7 @@ async def test_a_fenced_shared_copy_is_not_answered_by_another_version(
     async def admitted(*_a: Any, **_k: Any) -> None:
         return None
 
-    mine = [(("writer-a", "-", "-", "k"), V1, H1)]
+    mine = [(("writer-a", "-", "-", "k"), V1, H1, True)]
     monkeypatch.setattr(past_time, "_admit", admitted)
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(store, "ladder", statement("ladder", ({"k": mine}, {})))
@@ -560,8 +570,8 @@ async def test_a_version_below_a_cut_list_is_not_answered_by_a_neighbour(
         named.extend(whole)
         return {}
 
-    mine = (("writer-a", "-", "-", "k"), V1, H1)
-    theirs = (("writer-b", "-", "-", "k"), V3, H2)
+    mine = (("writer-a", "-", "-", "k"), V1, H1, True)
+    theirs = (("writer-b", "-", "-", "k"), V3, H2, True)
     if cut_list == "memory":
         ladder: Any = ({"k": [theirs, mine]}, {"k": V3})
         shared: Any = ({}, {})
@@ -663,7 +673,7 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(past_time.settings, "retention_memory_days", 0)
     monkeypatch.setattr(
-        store, "ladder", statement(({"k": [(holder, V3, H2), (holder, V2, H1)]}, {}))
+        store, "ladder", statement(({"k": [(holder, V3, H2, True), (holder, V2, H1, True)]}, {}))
     )
     monkeypatch.setattr(store, "shared_ladder", statement(({}, {})))
     monkeypatch.setattr(store, "versions_naming", versions_naming)

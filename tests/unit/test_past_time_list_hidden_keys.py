@@ -10,8 +10,10 @@ counts, their parameters, the answer and its coverage are those of a namespace w
 that key. A key whose hidden head does not decide, above a version the reader reads, is
 still named and listed. The heads the history holds no readable row of are read by the
 real statement (`store.heads_behind`). A read by key and `memory.history` beside a hidden
-version answer as without it too, and a hidden version takes none of the places of the
-versions one read walks of a key."""
+version answer as without it too, a hidden version takes none of the places of the
+versions one read walks of a key, and one the walk passes over changes no answer. The
+content `run.reliance` reads of a run's receipts answers as without a key's hidden
+versions, which take none of the places of the versions its ladder lists."""
 
 from __future__ import annotations
 
@@ -28,13 +30,17 @@ from server.core import label_scope, pg, request_work
 from server.core.diagnostics import codes_only
 from server.core.errors import ValidationError
 from server.core.label_scope import LabelScope
-from server.core.past_time import record_bound_ns, resolve_instants
+from server.core.past_time import bound_time, record_bound_ns, resolve_instants
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryListInput
 from server.memory.app import past_time, past_time_list
 from server.memory.domain.past_time import list_served_statuses
+from server.memory.domain.read_receipts import MEMORY
 from server.memory.store import Identity, history
 from server.settings import settings
+from server.tasks.app import run_as_served
+from server.tasks.domain.reliance import Served, reliance
+from server.tasks.store import runs as runs_store
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.clock_fake import ManualClock
 
@@ -62,7 +68,7 @@ _AFTER_2106 = datetime(2106, 3, 1, tzinfo=UTC)
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_type, value, version,"
     " label_set_id, input_namespaces, reach_removed, created_at, updated_at, memory_id,"
-    " valid_at, valid_to, expires_at, tombstoned_at, source_trace, status, tags"
+    " valid_at, valid_to, expires_at, tombstoned_at, source_trace, status, tags, temporal_anchor"
 )
 
 
@@ -86,19 +92,22 @@ def _values(
     version: int | None = None,
     first: datetime = _WRITTEN,
     tags: tuple[str, ...] = (),
+    anchor: datetime | None = None,
+    agent: str = "a",
 ) -> str:
-    """A version of `key` in `namespace` recorded at `at`, stamped `version` when given,
-    of a life first written at `first`, under an id of its key's own, stated to hold
-    from `valid_at` until `valid_to` and to expire at `expires_at`, a delete when
-    `deleted`, written from `trace`, in `status`, with `tags`."""
+    """A version of `key` in `namespace` written by `agent`, recorded at `at`, stamped
+    `version` when given, of a life first written at `first`, under an id of its key's
+    own, stated to hold from `valid_at` until `valid_to` and to expire at `expires_at`, a
+    delete when `deleted`, written from `trace`, in `status`, with `tags`, its text
+    anchored at `anchor`."""
     set_id, entries = label
     stamp = record_bound_ns(at) if version is None else version
     return (
-        f"('{ORG}', '{namespace}', 'a', '-', '-', '{key}', 'semantic', 'v',"
+        f"('{ORG}', '{namespace}', '{agent}', '-', '-', '{key}', 'semantic', 'v',"
         f" {stamp}, {set_id}, {list(entries)}, {list(removed)},"
         f" {_at(first)}, {_at(at)}, '{uuid.uuid5(uuid.NAMESPACE_URL, key)}',"
         f" {_at(valid_at)}, {_at(valid_to)}, {_at(expires_at)}, {_at(at if deleted else None)},"
-        f" '{trace}', '{status}', {list(tags)})"
+        f" '{trace}', '{status}', {list(tags)}, {_at(anchor)})"
     )
 
 
@@ -1461,3 +1470,331 @@ async def test_a_hidden_version_comes_without_its_text_and_content(
     assert len(hidden) == len(readable) == 2
     assert hidden == [empty, empty]
     assert all(r[1] == "v" and r[3:6] == [["Ada"], ["ledger"], ["notes.md"]] for r in readable)
+
+
+# ------------------------------------------------------------- the run receipts' ladder
+
+
+def _receipts_db(versions: tuple[tuple[str, str], ...]) -> list[str]:
+    """A namespace whose history holds `versions`, each a version as `_values` renders it
+    with its content hash, whose heads are those versions (each name's newest of an
+    identity), and whose history of shared copies is empty."""
+    rows = ", ".join(f"{row[:-1]}, '{sha}')" for row, sha in versions)
+    heads = ", ".join(row for row, _ in versions)
+    return [
+        ddl("memory"),
+        ddl("memory_versions"),
+        ddl("namespaces"),
+        ddl("org_retention"),
+        ddl("shared_versions"),
+        f"INSERT INTO loom.memory_versions ({_COLUMNS}, content_sha256) VALUES {rows}",
+        f"INSERT INTO loom.memory ({_COLUMNS}) VALUES {heads}",
+    ]
+
+
+@pytest.fixture
+def receipts(clickhouse: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """`receipts(versions, seen)`: what `run.reliance` with `include_content` reads of a
+    run whose receipts of the key `m` are `seen`, each a content hash and a version, over
+    a namespace whose history holds `versions` (`_receipts_db`): the lowest version
+    listed of each key whose ladder is cut, every field of the item's revisions and of
+    its `now`, the gaps of the answer's coverage and whether a revision was matched by
+    the nearest version; and the statements the request counted."""
+    monkeypatch.setattr(run_as_served, "utc_now", lambda: _NOW)
+
+    async def read(
+        versions: tuple[tuple[str, str], ...], seen: tuple[tuple[str, int], ...]
+    ) -> tuple[Any, list[tuple[str, dict[str, Any]]]]:
+        ch = clickhouse(_receipts_db(versions))
+        triples = [(sha, version, False) for sha, version in seen]
+        items = reliance([Served(NS, MEMORY, "m", triples, _ASKED)], [], NS)
+        label = runs_store.run_label("r", (_WRITTEN, _LATER))
+        with request_work.http_owner({}):
+            _, floors = await past_time.version_ladder(ORG, NS, ["m"])
+            ch.sent.clear()
+            content = await run_as_served.read_content(
+                ORG, NS, items, label, None, started_s=int(_NOW.timestamp())
+            )
+        coverage = run_as_served.reliance_coverage(
+            NS, items, kept=True, truncated=False, content=content
+        )
+        item = (MEMORY, "m")
+        return (
+            floors,
+            [revision.model_dump() for revision in content.revisions[item]],
+            content.now[item].model_dump(),
+            [(gap.kind, gap.reason, gap.count) for gap in coverage.gaps],
+            content.nearest,
+        ), ch.counted()
+
+    return read
+
+
+# A content hash a readable version and a hidden one above it share.
+_SAME = "c" * 64
+# The stamps of a microsecond, the precision a version's time is told at (`bound_time`).
+_MICROSECOND = 1_000
+
+
+def _ladder_shape(
+    way: str, shape: str
+) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str], ...], tuple[tuple[str, int], ...]]:
+    """The readable versions of `m`, the hidden ones in `way`, and the receipts of a run,
+    for `shape`: a served version below as many hidden versions as the ladder lists of an
+    identity (`above`), or below one more hidden version of another identity
+    (`another_identity`); a served version with a hidden row of its identity at its
+    version under the other name (`tied`); a served version below a hidden one and a
+    readable one above that (`between`); a receipt that names a readable version's hash, which a hidden
+    version above it shares, under a version the history does not hold (`same_hash`); and
+    a receipt of a version below every version held, beside a hidden version above the
+    readable one of its identity (`guard`) or of another identity (`holder`)."""
+    served = _LONG_FROM
+    readable: tuple[tuple[str, str], ...] = ((_readable(way, version=served), ""),)
+    seen: tuple[tuple[str, int], ...] = (("", served),)
+    ladder = past_time.store.LADDER_VERSIONS
+    if shape == "above":
+        hidden = tuple((_hidden(way, version=served + (i + 1) * _STEP), "") for i in range(ladder))
+    elif shape == "another_identity":
+        hidden = tuple(
+            (_hidden(way, version=served + (i + 1) * _STEP, agent="b"), "")
+            for i in range(ladder + 1)
+        )
+    elif shape == "tied":
+        hidden = ((_hidden(way, version=served), ""),)
+    elif shape == "between":
+        readable += ((_readable(way, version=served + 2 * _MICROSECOND), ""),)
+        hidden = ((_hidden(way, version=served + _MICROSECOND), ""),)
+    elif shape == "same_hash":
+        readable = ((_readable(way, version=served), _SAME),)
+        hidden = ((_hidden(way, version=served + 2 * _STEP), _SAME),)
+        seen = ((_SAME, served + _STEP),)
+    else:
+        agent = "a" if shape == "guard" else "b"
+        hidden = ((_hidden(way, version=served + _STEP, agent=agent), ""),)
+        seen = (("", served - _STEP),)
+    return readable, hidden, seen
+
+
+@pytest.mark.parametrize(
+    "shape", ["above", "another_identity", "tied", "between", "same_hash", "guard", "holder"]
+)
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_run_s_receipts_read_as_without_the_hidden_versions_of_their_key(
+    receipts: Any, way: str, shape: str
+) -> None:
+    """`run.reliance` with `include_content` over a key with versions the caller may not
+    read answers every field of the item, the floor of each cut ladder, the gaps and the
+    statements the request counts, with their parameters, as in the namespace without
+    them (`_ladder_shape`): with the served version and no `cut`, its `superseded_at` the
+    next readable version's, the readable version that holds the receipt's hash, and the
+    key's version of today for a receipt the history holds no version of. Fails when the
+    ladder counts hidden versions toward the versions it lists of an identity: the
+    served version is left out and named below the floor, so it answers `none` with a
+    `cut` gap and a read of the shared copies. Fails too when a hidden version dates the
+    served version's `superseded_at`, gives its hash to the receipt, takes the place of
+    the readable row of its version, or counts toward the identities that hold the key
+    or the newest version its `now` is judged at."""
+    readable, hidden, seen = _ladder_shape(way, shape)
+    with_hidden = await receipts((*readable, *hidden), seen)
+    without = await receipts(readable, seen)
+    (floors, revisions, now, gaps, _), _ = without
+    [revision] = revisions
+    assert floors == {} and ("memory", "cut", None) not in gaps
+    if shape in ("guard", "holder"):
+        assert revision["match"] == "none" and now["found"] is True
+    else:
+        assert revision["match"] == ("hash" if shape == "same_hash" else "version")
+        assert revision["served"]["version"] == str(_LONG_FROM)
+    if shape == "between":
+        assert revision["served"]["superseded_at"] == bound_time(_LONG_FROM + 2 * _MICROSECOND)
+    assert with_hidden == without
+
+
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_ladder_lists_an_identity_down_to_its_last_readable_version(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """With two versions a ladder lists of an identity, a key of three readable versions,
+    a hidden version above each of the two lowest and a hidden row at the version of the
+    second, all of one content, lists the two newest readable versions with their hash
+    and the hidden version between them with none, and names the second as the floor of
+    its cut list. Fails when the ladder counts a hidden version toward the versions it
+    lists, when it lists a hidden version or row below the last readable one it lists,
+    which the floor already says may be left out, or when it gives a hidden version its
+    hash."""
+    monkeypatch.setattr(past_time.store, "LADDER_VERSIONS", 2)
+    r1, r2, r3 = (_LONG_FROM + i * 10 * _STEP for i in range(3))
+    versions = (
+        (_readable(way, version=r1), _SAME),
+        (_hidden(way, version=r1 + _STEP), _SAME),
+        (_readable(way, version=r2), _SAME),
+        (_hidden(way, version=r2), _SAME),
+        (_hidden(way, version=r2 + _STEP), _SAME),
+        (_readable(way, version=r3), _SAME),
+    )
+    clickhouse(_receipts_db(versions))
+    with request_work.http_owner({}):
+        listed, floors = await past_time.version_ladder(ORG, NS, ["m"])
+    assert [(version, sha, readable) for _, version, sha, readable in listed["m"]] == [
+        (r3, _SAME, True),
+        (r2 + _STEP, "", False),
+        (r2, _SAME, True),
+    ]
+    assert floors == {"m": r2}
+
+
+def _ladder_rows(count: int, hidden: int, *, key: str = "m") -> tuple[tuple[str, str], ...]:
+    """`_key_of` with no content hash, as `_receipts_db` takes it."""
+    return tuple((row, "") for row in _key_of(count, hidden, key=key))
+
+
+async def _ladder(clickhouse: Any, versions: tuple[tuple[str, str], ...], keys: list[str]) -> Any:
+    """The ladder of `keys` over a namespace whose history holds `versions`: the versions
+    of each key it lists, and the floor of each key whose list is cut."""
+    clickhouse(_receipts_db(versions))
+    with request_work.http_owner({}):
+        listed, floors = await past_time.version_ladder(ORG, NS, keys)
+    return {key: [v for _, v, _, _ in rows] for key, rows in listed.items()}, floors
+
+
+async def test_a_ladder_past_its_rows_is_refused_as_too_broad(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ladder whose versions, with the hidden ones above the lowest readable one of each
+    list, pass the most rows a ladder returns is refused with the 422 of a request too
+    broad, and answers at that many rows. Fails when the ladder returns them all, or when
+    its overflow surfaces as a server fault."""
+    monkeypatch.setattr(past_time.store, "LADDER_ROWS_MAX", 4)
+    listed, _ = await _ladder(clickhouse, _ladder_rows(1, 3), ["m"])
+    assert len(listed["m"]) == 4
+    monkeypatch.setattr(past_time.store, "LADDER_ROWS_MAX", 3)
+    with pytest.raises(ValidationError, match=r"narrow it \(fewer keys\)"):
+        await _ladder(clickhouse, _ladder_rows(1, 3), ["m"])
+
+
+async def test_the_statements_of_a_ladder_share_its_rows(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ladder of two keys sent as one statement a key, each returning three rows,
+    answers under a ladder of six rows and is refused under one of five, which each
+    statement alone fits. Fails when each statement is bounded alone."""
+    monkeypatch.setattr(past_time.store, "chunks", lambda values: ([v] for v in values))
+    versions = (*_ladder_rows(1, 2, key="m1"), *_ladder_rows(1, 2, key="m2"))
+    monkeypatch.setattr(past_time.store, "LADDER_ROWS_MAX", 6)
+    listed, _ = await _ladder(clickhouse, versions, ["m1", "m2"])
+    assert [len(listed[key]) for key in ("m1", "m2")] == [3, 3]
+    monkeypatch.setattr(past_time.store, "LADDER_ROWS_MAX", 5)
+    with pytest.raises(ValidationError, match=r"narrow it \(fewer keys\)"):
+        await _ladder(clickhouse, versions, ["m1", "m2"])
+
+
+async def test_a_ladder_has_a_budget_that_grows_with_its_keys(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a budget of three rows for each key, a ladder of two keys, each a readable
+    version under two hidden ones, answers: six rows, under the budget of two keys.
+    Fails when a ladder's budget does not grow with its keys: three rows refuse it."""
+    monkeypatch.setattr(past_time.store, "WALK_KEYS_MAX", 1)
+    monkeypatch.setattr(past_time.store, "LADDER_ROWS_MAX", 3)
+    versions = (*_ladder_rows(1, 2, key="m1"), *_ladder_rows(1, 2, key="m2"))
+    listed, floors = await _ladder(clickhouse, versions, ["m1", "m2"])
+    assert [len(listed[key]) for key in ("m1", "m2")] == [3, 3] and floors == {}
+
+
+async def test_a_ladder_with_nothing_to_leave_out_sends_the_plain_statement(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under a scope with nothing to leave out every version is one the request may
+    read: the ladder sends the plain statement, with no window and no row budget, and
+    lists each version as readable. Fails when it counts with the window or sends a
+    budget there, which would refuse three rows under a budget of one."""
+
+    async def plain(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", plain)
+    monkeypatch.setattr(past_time.store, "LADDER_ROWS_MAX", 1)
+    stamps = [_LONG_FROM + i * _STEP for i in range(3)]
+    versions = tuple((_values(NS, "m", _SHARED, version=v), "") for v in stamps)
+    ch = clickhouse(_receipts_db(versions))
+    sent: list[tuple[str, dict[str, Any]]] = []
+    query_all = ch.query_all
+
+    async def keeping(sql: str, params: Any = None, **kw: Any) -> Any:
+        sent.append((sql, kw))
+        return await query_all(sql, params, **kw)
+
+    ch.query_all = keeping  # type: ignore[method-assign]
+    with request_work.http_owner({}):
+        listed, floors = await past_time.version_ladder(ORG, NS, ["m"])
+    assert [(v, readable) for _, v, _, readable in listed["m"]] == [
+        (v, True) for v in reversed(stamps)
+    ]
+    assert floors == {}
+    [(sql, kw)] = sent
+    assert "OVER" not in sql and "settings" not in kw
+
+
+# ------------------------------------------------------- what a walk's hidden rows decide
+
+# A world time between the first write of a key's readable version and the hidden
+# versions above it, and a time before that first write.
+_HALF_DAY = datetime(2026, 1, 1, 12, tzinfo=UTC)
+_EARLIER = datetime(2025, 12, 31, tzinfo=UTC)
+
+
+def _passed_over(way: str, shape: str) -> str:
+    """A hidden version of `m` the rule passes over about `_HALF_DAY`, above the readable
+    version written at `_WRITTEN` that decides there, by the part of its stop test
+    `shape` names: a start taken from its text's anchor (`anchored_after`) or from its
+    first write (`first_written_after`) after the world time; a bounded correction whose
+    span the world time is outside (`correction_elsewhere`); a start after the world time
+    with an expiry before the record time, which the rule tests on the head alone
+    (`expired_under_the_head`); and a delete below the version that decides
+    (`delete_below`)."""
+    if shape == "anchored_after":
+        return _hidden(way, at=_BETWEEN, anchor=_BETWEEN)
+    if shape == "first_written_after":
+        return _hidden(way, at=_BETWEEN, first=_BETWEEN)
+    if shape == "correction_elsewhere":
+        span = {
+            "valid_at": datetime(2026, 1, 10, tzinfo=UTC),
+            "valid_to": datetime(2026, 1, 20, tzinfo=UTC),
+        }
+        return _hidden(way, at=_BETWEEN, trace="amend:span", **span)
+    if shape == "expired_under_the_head":
+        return _hidden(way, at=_BETWEEN, valid_at=_BETWEEN, expires_at=_ASKED)
+    return _hidden(way, at=_EARLIER, first=_EARLIER, deleted=True)
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "anchored_after",
+        "first_written_after",
+        "correction_elsewhere",
+        "expired_under_the_head",
+        "delete_below",
+    ],
+)
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_hidden_version_the_rule_passes_over_changes_no_answer(
+    clickhouse: Any, way: str, shape: str
+) -> None:
+    """About a world time, a read by key whose walk reads a hidden version that decides
+    nothing there (`_passed_over`), between a readable version that decides and today's
+    head, which starts after the world time, answers every field and sends the statements
+    the request counts, with their parameters, as the namespace without the hidden
+    version: with the readable version. Fails when the rule takes a stand-in start, a correction's
+    span, an expiry or a delete of a hidden version that the walk passes over as one
+    that decides, or lets it move the start or the date of a readable version."""
+    readable = _readable(way)
+    today = _readable(way, at=_LATER, valid_at=_LATER)
+    hidden = _passed_over(way, shape)
+    at = _LATER + timedelta(hours=2)
+    with_hidden = await _read_key(
+        clickhouse, (readable, hidden, today), (today, hidden), at, _HALF_DAY
+    )
+    without = await _read_key(clickhouse, (readable, today), (today,), at, _HALF_DAY)
+    assert without[0][:2] == ("value", record_bound_ns(_WRITTEN))
+    assert with_hidden == without

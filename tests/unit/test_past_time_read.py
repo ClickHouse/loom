@@ -3529,6 +3529,7 @@ async def test_a_cut_ladder_names_the_lowest_version_it_lists(
             "memory_key": key,
             "version": stamp,
             "sha256": "",
+            "readable": 1,
         }
 
     monkeypatch.setattr(store, "LADDER_VERSIONS", 2)
@@ -3543,13 +3544,13 @@ async def test_a_cut_ladder_names_the_lowest_version_it_lists(
         version("a", "other", 4),
     ]
     held, cut = await store.ladder("o", "ns", ["k", "other"], scope=WHOLE_NAMESPACE, ch=_Rows(rows))
-    assert [(key[0], stamp) for key, stamp, _ in held["k"]] == [
+    assert [(key[0], stamp) for key, stamp, _, _ in held["k"]] == [
         ("a", 9),
         ("a", 8),
         ("b", 7),
         ("b", 5),
     ]
-    assert [stamp for _, stamp, _ in held["other"]] == [4]
+    assert [stamp for _, stamp, _, _ in held["other"]] == [4]
     assert cut == {"k": 8}
 
     copies = [

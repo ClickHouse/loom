@@ -3124,11 +3124,12 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
   report turn usage. They count only the turns made while the run was open.
 - `run.reliance` takes at most 100 names in `namespaces`, and its 500 items and 32 pairs
   an item cover every named namespace together. With `include_content` it keeps 200
-  items, 32 passages a document and 512 versions a key, and takes at most 200 `keys`.
-  A document with more passages, or a key with more versions, lists `cut` under its
-  kind in `coverage` and leaves `truncated` false: the list holds the item, and `keys`
-  reaches no more of it. A revision that names a version older than those 512 answers
-  `match: "none"` unless the history holds its content hash. The 32 passages are those
+  items, 32 passages a document and 512 versions a key under each writer, those the
+  caller's labels let it read, and takes at most 200 `keys`. A document with more
+  passages, or a key with more versions, lists `cut` under its kind in `coverage` and
+  leaves `truncated` false: the list holds the item, and `keys` reaches no more of it. A
+  revision that names a version older than those 512 answers `match: "none"` unless a
+  version the caller may read holds its content hash. The 32 passages are those
   of the newest ingestions the run read, and a revision whose passages all fall past
   them answers `match: "none"`.
 - `run.list` with `served_key` reads the newest 1,000 runs that were served the item,

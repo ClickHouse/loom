@@ -172,11 +172,13 @@ Match = Literal["hash", "version", "nearest_version", "none"]
 
 class Held(NamedTuple):
     """One version the history holds of a key, without its text: the identity tuple it
-    is written under, its version stamp and its stored content hash."""
+    is written under, its version stamp, its stored content hash (empty for a version
+    the caller may not read) and whether the caller may read it."""
 
     identity: tuple[str, str, str]
     version: int
     sha256: str
+    readable: bool = True
 
 
 class Resolved(NamedTuple):
@@ -211,7 +213,13 @@ def resolve(
     only when the history never held the version named. `floor` is the lowest version
     listed of a list of the key that holds more versions than it lists (0 when none
     does). A version named below it may be one the list left out, so below it only
-    rung 1 answers: a hash names the text whichever version holds it."""
+    rung 1 answers: a hash names the text whichever version holds it.
+
+    A version the caller may not read carries no hash, so rung 1 never names it, and a
+    readable row of its identity at its version stands for that version. It still holds
+    its version and its identity: a revision that names it exactly answers `none`, and a
+    revision named at or above it is given no nearest version of another identity, since
+    the run may have been served it."""
     if revision.sha256:
         same = [h for h in held if h.sha256 == revision.sha256]
         if same:
@@ -220,7 +228,10 @@ def resolve(
     version = max(revision.versions, default=0)
     if not version or version < floor:
         return Resolved("none")
-    exact = [h for h in held if h.version == version]
+    # The rows of one identity at one version, under the namespace's two names, are one
+    # version: the one the caller may read.
+    tied = sorted((h for h in held if h.version == version), key=lambda h: h.readable)
+    exact = list({h.identity: h for h in tied}.values())
     if len(exact) == 1:
         return Resolved("version", exact[0])
     if not exact and version in shared:

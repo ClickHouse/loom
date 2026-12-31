@@ -15,12 +15,14 @@ at the bound and the two versions a change compares are judged where the stateme
 resolves them, and a version read whole after the caller decided it on its own row. A
 statement that only names keys or versions, or reads a fact of a key's whole history
 (whether any version is `high`, the newest version an expiry anonymized), reads the
-names alone. The bounds a key is judged by beside those (its newest version, newest
-delete, next version above the bound, newest content and status, and first write) are
-those of the versions the request may read, under the whole condition on each version
-in the same statement (`bounds_and_heads`). Where the namespace's history starts, which
-a read reports, is read under the whole condition on each version (`oldest_version`,
-`before_retained_history`).
+names alone. The ladder of the keys a run was served (`ladder`) names versions by the
+names alone too, and tests the whole condition on each to count only the readable ones
+toward the versions it lists of an identity. The bounds a key is judged by beside those
+(its newest version, newest delete, next version above the bound, newest content and
+status, and first write) are those of the versions the request may read, under the
+whole condition on each version in the same statement (`bounds_and_heads`). Where the
+namespace's history starts, which a read reports, is read under the whole condition on
+each version (`oldest_version`, `before_retained_history`).
 
 A list names its keys with one more statement (`scope_reduction`): one row a key of the
 scope, in key order after a cursor, holding the head the history had at the record
@@ -189,7 +191,7 @@ WALK_ROWS_MAX = 2 * VERSION_ROWS_MAX
 class RowBudget:
     """The rows the reads of the versions of one walk may still return under a label
     scope: a read by key, a list's walk, a search and a read of named versions each take
-    one (`of`)."""
+    one (`of`), and a ladder of a run's served keys one of its own (`of_ladder`)."""
 
     left: int
 
@@ -199,6 +201,12 @@ class RowBudget:
         versions the request may read: `WALK_ROWS_MAX` for each `WALK_KEYS_MAX` of them
         begun, so at least twice the readable versions the walk returns."""
         return cls(WALK_ROWS_MAX * max(1, math.ceil(lists / WALK_KEYS_MAX)))
+
+    @classmethod
+    def of_ladder(cls, keys: int) -> RowBudget:
+        """The budget of a ladder of `keys` keys (`ladder`): `LADDER_ROWS_MAX` for each
+        `WALK_KEYS_MAX` of them begun, twice the rows of a full list a key."""
+        return cls(LADDER_ROWS_MAX * max(1, math.ceil(keys / WALK_KEYS_MAX)))
 
 
 # For a read of named versions: the lowest version asked of the row's key at or above
@@ -600,6 +608,12 @@ async def version_rows(
 # not a setting: the most versions of one key under one identity a ladder names; a key
 # with more is reported as cut
 LADDER_VERSIONS = 512
+# not a setting: the most rows a ladder's statements return under a label scope, all of
+# them together, for each `WALK_KEYS_MAX` keys begun (`RowBudget.of_ladder`): twice the
+# rows of a full list a key, so only more hidden versions than the readable ones it
+# lists take it past the bound, which is refused as too broad rather than load them into
+# this process
+LADDER_ROWS_MAX = 2 * WALK_KEYS_MAX * (LADDER_VERSIONS + 1)
 
 # Every version of each key, under every identity that holds it, with no value column.
 # A receipt names a key and no identity, so the inner read names the identities that
@@ -607,12 +621,11 @@ LADDER_VERSIONS = 512
 # reads each key's range. It runs without FINAL, which no projection serves, and only
 # names identities: every version comes from the outer read, a primary-key range an
 # identity and key, as every other read of the history reads it. Both read the
-# namespace by its names alone: the ladder only names versions, and each one a receipt
-# matches is read again and judged by its own label columns (`app.past_time.
-# read_versions`), so a hidden version is never stood in for by the one below it.
-_LADDER_SQL = """
-        SELECT agent, user_id, session_id, memory_key, version,
-               toStringCutToZero(content_sha256) AS sha256
+# namespace by its names alone, so a version the request may not read is listed too: a
+# receipt that names it answers as no version, never as the version below it, and each
+# version a receipt matches is read again and judged by its own label columns
+# (`app.past_time.read_versions`).
+_LADDER_FROM = """
         FROM loom.memory_versions FINAL
         PREWHERE org = {org:String} AND /*key*/
           AND (agent, user_id, session_id, memory_key) IN (
@@ -620,9 +633,40 @@ _LADDER_SQL = """
               FROM loom.memory_versions
               WHERE org = {org:String} AND /*key*/
                 AND memory_key IN {keys:Array(String)}/*scope*/
-          )/*scope*/
+          )/*scope*/"""
+
+# Under a scope with nothing to leave out, every version is one the request may read:
+# each identity's newest `per` versions of a key.
+_LADDER_SQL = f"""
+        SELECT agent, user_id, session_id, memory_key, version,
+               toStringCutToZero(content_sha256) AS sha256, 1 AS readable{_LADDER_FROM}
         ORDER BY memory_key, version DESC
-        LIMIT {per:UInt32} BY agent, user_id, session_id, memory_key
+        LIMIT {{per:UInt32}} BY agent, user_id, session_id, memory_key
+        """
+
+# Under a label scope, each identity's versions of a key down to its `per`-th one the
+# label condition admits, and the hidden ones above the one before it: `readable_above`
+# counts the admitted rows of the identity and key above each row, newest first and, of
+# rows that share a version, an admitted one first. A hidden version thus neither takes
+# the place of a readable one nor fills a list, and the `per`-th readable one, which says
+# the list is cut, comes without the hidden ones above it. A hidden version comes with no
+# content hash, so no receipt's hash names it. The statements are sent the rows left of
+# the ladder's budget as `max_result_rows` (`_read_within`).
+_READABLE_LADDER_SQL = f"""
+        SELECT * EXCEPT (readable_above)
+        FROM (
+        SELECT agent, user_id, session_id, memory_key, version,
+               if(readable, toStringCutToZero(content_sha256), '') AS sha256,
+               /*label*/ AS readable,
+               countIf(readable) OVER (
+                   PARTITION BY agent, user_id, session_id, memory_key
+                   ORDER BY version DESC, readable DESC
+                   ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+               ) AS readable_above{_LADDER_FROM}
+        )
+        WHERE readable_above < {{per:UInt32}}
+          AND (readable OR readable_above + 1 < {{per:UInt32}})
+        ORDER BY memory_key, version DESC, readable DESC
         """
 
 # Today's row of each key, a live one, whole: a primary-key range a key.
@@ -644,34 +688,41 @@ async def ladder(
     *,
     scope: ReadFilters,
     ch: _CHClient | None = None,
-) -> tuple[dict[str, list[tuple[KeyId, int, str]]], dict[str, int]]:
+) -> tuple[dict[str, list[tuple[KeyId, int, str, bool]]], dict[str, int]]:
     """The versions the history holds of each of `memory_keys`, newest first, each as
-    its identity, its version stamp and its stored content hash, with no text; and, for
-    each key an identity holds more than `LADDER_VERSIONS` versions of, the lowest
-    version its list names (the highest such, when several identities' lists of the key
-    are cut): a version below it may be held and not listed. A key the history holds no
-    version of is absent. A version the request may not read is listed too: the caller
-    reads the versions it serves under the label condition."""
+    its identity, its version stamp, its stored content hash and whether the request may
+    read it, with no text; and, for each key an identity holds more than
+    `LADDER_VERSIONS` versions the request may read of, the lowest version its list
+    names (the highest such, when several identities' lists of the key are cut): a
+    version below it may be held and not listed. A key the history holds no version of
+    is absent. A version the request may not read is listed when it is above the lowest
+    readable version listed of its identity, with an empty hash: the caller reads the
+    versions it serves under the label condition. Under a label scope the statements
+    take their rows from a budget sized by the keys (`RowBudget.of_ladder`), and a
+    ladder past it is refused with the 422 of a request too broad."""
     if not memory_keys:
         return {}, {}
     ch = ch or _default_client()
-    params: dict[str, Any] = {
-        "org": org,
-        "keys": list(memory_keys),
-        "per": LADDER_VERSIONS + 1,
-    }
-    sql = await scope_filled(_LADDER_SQL, scope, params, org=org, namespace=namespace)
-    out: dict[str, list[tuple[KeyId, int, str]]] = {}
-    listed: dict[KeyId, list[int]] = {}
+    params: dict[str, Any] = {"org": org, "per": LADDER_VERSIONS + 1}
+    sql, labelled = await _versions_filled(
+        (_LADDER_SQL, _READABLE_LADDER_SQL), scope, params, org, namespace
+    )
+    held = RowBudget.of_ladder(len(memory_keys)) if labelled else None
+    out: dict[str, list[tuple[KeyId, int, str, bool]]] = {}
+    # The readable versions listed of each identity's key, and the lowest of them.
+    counted: dict[KeyId, int] = {}
+    lowest: dict[KeyId, int] = {}
     cut: dict[str, int] = {}
-    for r in await query_all_sliced(ch, sql, params, "keys"):
-        key_id = _key_id(r)
-        versions = listed.setdefault(key_id, [])
-        if len(versions) >= LADDER_VERSIONS:
-            cut[key_id[3]] = max(cut.get(key_id[3], 0), versions[-1])
-            continue
-        versions.append(int(r["version"]))
-        out.setdefault(key_id[3], []).append((key_id, versions[-1], str(r["sha256"])))
+    for part in chunks(list(memory_keys)):
+        for r in await _read_within(ch, sql, params | {"keys": part}, held):
+            key_id, version, readable = _key_id(r), int(r["version"]), bool(r["readable"])
+            if readable:
+                if counted.get(key_id, 0) >= LADDER_VERSIONS:
+                    cut[key_id[3]] = max(cut.get(key_id[3], 0), lowest[key_id])
+                    continue
+                counted[key_id] = counted.get(key_id, 0) + 1
+                lowest[key_id] = version
+            out.setdefault(key_id[3], []).append((key_id, version, str(r["sha256"]), readable))
     return out, cut
 
 

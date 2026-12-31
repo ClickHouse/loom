@@ -137,14 +137,17 @@ def _live(head: Any, now: datetime) -> bool:
     return head is not None and head.tombstoned_at is None and not _expired(head.expires_at, now)
 
 
-def _held(ladder: dict[str, list[tuple[KeyId, int, str]]], key: str) -> list[Held]:
+def _held(ladder: dict[str, list[tuple[KeyId, int, str, bool]]], key: str) -> list[Held]:
     """The versions the memory history holds of `key`, as `resolve` takes them."""
-    return [Held(key_id[:3], version, sha) for key_id, version, sha in ladder.get(key, [])]
+    return [
+        Held(key_id[:3], version, sha, readable)
+        for key_id, version, sha, readable in ladder.get(key, [])
+    ]
 
 
 def _ladder_matches(
     items: Sequence[Reliance],
-    ladder: dict[str, list[tuple[KeyId, int, str]]],
+    ladder: dict[str, list[tuple[KeyId, int, str, bool]]],
     shared: Mapping[str, Collection[int]],
     floors: Mapping[str, int],
 ) -> tuple[
@@ -154,9 +157,11 @@ def _ladder_matches(
     of shared copies holds of the key (`resolve`), by key, with the lowest version
     listed of each key a list of which is cut (`floors`); the identity each item's
     `now` is judged under (that of its newest matched revision, else the one identity
-    that holds the key); the (identity, version) pairs to read; and those read for
-    the guards of their key alone: the newest version of a key no revision matched,
-    so its `now` is judged over the key's versions, as a read by key judges it."""
+    that holds a version of the key the caller may read); the (identity, version) pairs
+    to read; and those read for the guards of their key alone: the newest version the
+    caller may read of a key no revision matched, so its `now` is judged over the key's
+    versions, as a read by key judges it. A version the caller may not read is neither
+    a holder nor that newest version, as where it was never written."""
     resolved: dict[str, list[Resolved]] = {}
     identity: dict[str, KeyId] = {}
     asked: list[tuple[KeyId, int]] = []
@@ -168,12 +173,13 @@ def _ladder_matches(
         matches = [resolve(revision, held, copies, floor) for revision in item.revisions]
         resolved[item.key] = matches
         found = [(*m.held.identity, item.key) for m in matches if m.held is not None]
-        holders = {h.identity for h in held}
+        readable = [h for h in held if h.readable]
+        holders = {h.identity for h in readable}
         if found:
             identity[item.key] = found[0]
         elif len(holders) == 1 and not any(m.shared for m in matches):
             identity[item.key] = (*next(iter(holders)), item.key)
-            guards.append((identity[item.key], max(h.version for h in held)))
+            guards.append((identity[item.key], max(h.version for h in readable)))
         asked += [((*m.held.identity, item.key), m.held.version) for m in matches if m.held]
     return resolved, identity, asked, guards
 
@@ -252,11 +258,13 @@ def _item_revisions(
     matches: list[Resolved],
     read: VersionsRead,
     shared: SharedVersions,
-    held: list[tuple[KeyId, int, str]],
+    held: list[tuple[KeyId, int, str, bool]],
     content: Content,
     now: datetime,
 ) -> str | None:
-    """Fill the item's revisions in `content`; the `since` of its newest served one."""
+    """Fill the item's revisions in `content`; the `since` of its newest served one. A
+    served version's `superseded_at` is the next version above it that the caller may
+    read, as a read by key dates it."""
     out: list[RunRelianceRevision] = []
     newest_since: str | None = None
     for revision, match in zip(item.revisions, matches, strict=True):
@@ -283,7 +291,7 @@ def _item_revisions(
             answer,
             since=since,
             anonymized_at=bounds.anonymized_at if bounds else None,
-            above=[v for k, v, _ in held if k == key_id and v > version],
+            above=[v for k, v, _, readable in held if k == key_id and v > version and readable],
         )
         out.append(_stamped(revision, match.match, served))
     content.revisions[(MEMORY, item.key)] = out

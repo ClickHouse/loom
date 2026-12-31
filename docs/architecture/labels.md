@@ -1391,6 +1391,41 @@ The other labelled tables follow the same placement:
   too broad. Only more hidden versions in its lists than the readable ones it may return,
   at least 1,048,576, take a walk past its budget, so the refusal depends on hidden
   versions as the ceiling on rows read does.
+  A hidden version the walk reads and that decides nothing at the time asked changes no
+  answer: the rule passes it by its own start, stated or taken from its text's anchor or
+  its first write, by its correction's span, or by lying below the version that decides,
+  and it takes the version below each readable one, which dates a status and whose
+  correction lifts a start, among the readable versions alone (`domain.past_time.decide`).
+  Of the hidden versions a walk reads, only one that would decide, a delete the walk
+  reaches, a head past its expiry or end, and, while a user erasure is unfinished, one a
+  consolidation wrote change an answer, as described above, beside the facts of a key's
+  whole history the bounds read (a `high` version, the newest version an expiry
+  anonymized). Every other hidden version a walk reads changes only the rows its statements
+  read and return, and with them `Server-Timing` and the memory the server holds, within
+  the walk's budget, and past it the refusal. Bounding those rows without the refusal would
+  take the rule's stop test into SQL: the start stand-ins, a correction's span and the
+  readable correction below that lifts a start, the newest delete, and the head's expiry
+  and end.
+  The ladder of the keys a run was served (`past_time.ladder`, which `run.reliance` with
+  `include_content` reads) lists each identity's versions of a key, under both of the
+  namespace's names, down to its 512th version the condition admits (`LADDER_VERSIONS`),
+  with every hidden version above it and none below, and reports a key's list as cut only
+  past 512 readable versions. A hidden version thus neither takes the place of a readable
+  one nor raises the floor below which a receipt's version answers `none`. A hidden version
+  comes with no content hash, so a receipt's hash names a readable version alone, and a
+  hidden row of an identity at a version that identity also holds a readable row of, under
+  the other name, leaves the receipt of that version to the readable row. It does not date
+  a served version's `superseded_at`, which is the next readable version's, and it counts
+  toward neither the identities that hold a key nor the newest version a key's `now` is
+  judged at. It keeps its version and its identity: a receipt that names it exactly answers
+  `none`, never the version below it, and a receipt of a version at or above another
+  identity's hidden version gets no `nearest_version`, since the run may have been served
+  that version. Under a label scope whose condition reads label columns the ladder's
+  statement counts the readable versions above each one with a window function, and its
+  statements return at most 4,202,496 rows together for each 4,096 keys begun
+  (`LADDER_ROWS_MAX`), twice the rows of a full list a key. A call past that is refused
+  with the 422 of a request too broad, which takes more hidden versions than the readable
+  ones the ladder lists.
   A read by key at a past time widens past the caller's own identity when that
   identity's newest version at the bound under each of the namespace's names is one the
   condition leaves out (`past_time._holds`), as `past_time.holders_at` judges every other

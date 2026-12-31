@@ -201,7 +201,11 @@ least twice what it returns with nothing hidden. A read by key counts two lists 
 or a search one a key, and a read of named versions one a version asked. A read past
 that, which takes more than 1,048,576 hidden versions, is refused with a 422
 ([limits](#limits)). A read of named versions reads each version once, however many of
-the versions asked it lies under.
+the versions asked it lies under. A version the caller may not read that the read passes
+over, one that starts after the world time, by a stated start or by its text's anchor or
+first write, a bounded correction whose span the world time is outside, or a delete below
+the version that answers, changes no field of the answer, no gap and no statement the
+read sends: only the rows its statements read and return grow with such versions.
 
 A gap of a list carries `count`, the number of the page's keys it applies to. A list
 counts a key under `below_precision` when the two rows differ in status, delete stamp
@@ -1172,15 +1176,17 @@ A past-time read is a caller-shaped read: each statement runs under the deployme
 ceilings for one request, and a read that passes one is refused with a 422, never
 answered in part ([configuration](../../reference/configuration.md)).
 
-| Limit                                               | Setting or bound                                                                               | Default       |
-| --------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ------------- |
-| Rows one statement may read                         | `LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`                                                       | 500,000,000   |
-| Seconds one statement may run                       | `LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S`                                                        | 30            |
-| Bytes of memory one statement may use               | `LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`                                                       | 4,000,000,000 |
-| Versions of one key the rule walks                  | the newest 256 the caller may read at or below the record time, and the hidden ones above them | fixed         |
-| Versions one read of keys returns                   | under a label scope that reads label columns, 2,097,152 for each 4,096 lists of 256            | fixed         |
-| Keys one list page judges without listing them      | 1,000                                                                                          | fixed         |
-| Rows with no version in the history one read counts | 1,000                                                                                          | fixed         |
+| Limit                                                | Setting or bound                                                                               | Default       |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ------------- |
+| Rows one statement may read                          | `LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`                                                       | 500,000,000   |
+| Seconds one statement may run                        | `LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S`                                                        | 30            |
+| Bytes of memory one statement may use                | `LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`                                                       | 4,000,000,000 |
+| Versions of one key the rule walks                   | the newest 256 the caller may read at or below the record time, and the hidden ones above them | fixed         |
+| Versions one read of keys returns                    | under a label scope that reads label columns, 2,097,152 for each 4,096 lists of 256            | fixed         |
+| Versions of one key a run's revisions are matched on | under each writer, the newest 512 the caller may read, and the hidden ones above them          | fixed         |
+| Versions those matches read                          | under a label scope that reads label columns, 4,202,496 for each 4,096 keys asked              | fixed         |
+| Keys one list page judges without listing them       | 1,000                                                                                          | fixed         |
+| Rows with no version in the history one read counts  | 1,000                                                                                          | fixed         |
 
 A setting of 0 leaves that ceiling to the ClickHouse profile of the user the reads run
 as.
@@ -1283,6 +1289,20 @@ when no gap is listed. The removal rules above apply to each text: an erased key
 answers as one the history never held, a redacted version is its marker, and a `high`
 key's text is read by key alone. `run.list` with `served_key` carries the `receipts`
 kind.
+
+A memory revision is matched on the versions of its key under each writer: the newest
+512 the caller may read, and the versions it may not read above the lowest of them.
+`cut` is listed under memory for a key one writer holds more than 512 readable versions
+of, and a revision named below the lowest of them answers `match: "none"` unless a
+readable version holds its content hash. A version the caller may not read takes none of
+the 512 places, holds no content hash a receipt can match, does not date a served
+version's `superseded_at`, and makes no writer hold the key whose version of today `now`
+shows. A revision that names such a version exactly answers `match: "none"`, and one
+named at or above another writer's such version gets no `nearest_version`: the run may
+have been served it. Under a label scope that reads label columns, the versions this read
+returns, hidden ones included, are at most 4,202,496 for each 4,096 keys asked, twice
+the rows of one writer's full list a key; past that the call is refused with a 422 that
+asks for fewer `keys` ([limits](#limits)).
 
 ## A client checks the coverage
 
