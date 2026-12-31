@@ -695,6 +695,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "knowledge.app.source_claims.served_document_heads",
     ),
     "knowledge.app.source_governance._purge_owed": "retirement and sync",
+    # the label check of the addresses a request's exclusion names: an address whose newest
+    # row its scope leaves out answers as one with no copy
+    "knowledge.app.source_retirements._label_hidden": "bound",
     "knowledge.app.source_retirements._owed": "retirement and sync",
     "knowledge.app.source_retirements.copies_at": "retirement and sync",
     "knowledge.app.source_retirements.holding_at": "count",
