@@ -1175,10 +1175,33 @@ row in its shadow, and only for the hits the legs' condition admitted. So do the
 rank or explain a hit: the pin, lock or attestation that holds its boost
 (`reads.fetch_holds`, the newest version of the row in the namespace it is stored in, never
 a row of the same identity under the other name) and its `entity_via`
-(`output._fill_entity_via`). A procedure's key vector comes from the newest row of its key
-that holds one and that the whole condition admits within the request's read scope, named
-by the target (`procedure._load_key_embeddings`). Under the Postgres authority the chunk
-leg reads a chunk's parent head in the namespace the chunk is stored in
+(`output._fill_entity_via`). `loom.memory_reinforcement` holds one row an agent, user and
+key of a namespace, with no session and no label column, the values of the memory the fold
+wrote last. So a row of the derived shadow takes no folded count: not in the fact leg's rank
+(`reinforcement.takes_fold`), the score order of `memory.list` and of the stack's recent
+section (`usage_counters.folded_join`), the instructions plan's order of a namespace's rules
+(`instructions_plan._read_helped`), nor a hit's `reinforcement_count` under `include_usage`.
+It ranks and is served by its write-time base, the same whether or not a copy its reader is
+not served was folded since. A kept version, which keeps the shared row's id, takes none of
+the shared row's either. In the fact leg a row of the namespace takes the folded row written
+for the memory it holds, which the holds read names beside its hold, so a copy in another
+session lends it no count. A hit's `reinforcement_count` under `include_usage` is its key's:
+the largest folded count written for any copy of the key the read serves, so two hits of one
+key in two sessions show the same count. A folded row that names no memory, as a build
+before the fold stamped the id wrote it, may hold any copy's use, a hidden one's too, so it
+counts for no row in any of these reads ([rolling upgrades](rolling-upgrades.md), the rule
+that a folded usage count boosts only the memory it was folded for). A known gap: the table
+is keyed by identity and not by memory, so a fold of another copy of a served row's
+identity, a hidden copy included, replaces the row's own, and the row then ranks by its
+write-time base. A served row's rank thus depends on whether a hidden copy of its identity
+was folded after it, and no read of the table can tell; closing that takes a change of the
+table's key. Under the Postgres authority the counters a page of `memory.list`'s score order
+serves come from `loom.memory_usage_counters`, one row a memory, keyed by its namespace and
+id (`pg_memory._counted`), so a row of the shadow shows its own counts there, and the page
+keeps the folded score's order. A procedure's key vector comes from the newest row of its
+key that holds one and that the whole condition admits within the request's read scope,
+named by the target (`procedure._load_key_embeddings`). Under the Postgres authority
+the chunk leg reads a chunk's parent head in the namespace the chunk is stored in
 (`pg_memory.parent_heads`) and drops the chunk when that head is not served, as ClickHouse's
 `NOT IN loom.memory FINAL` keyed by the chunk's namespace does. A hit's usage counters
 (`include_usage`) are its own copy's: a ledger credit counts for the row of its id stored
@@ -1202,10 +1225,20 @@ reject leaves it and answers that nothing was quarantined. A credit recorded und
 target's name for a row of its shadow counts for no row of the shadow. The check that a
 report sent again labels nothing twice reads a row's labels under its name, and a kept
 version's under its target's name too, where a build that recorded every label under the
-namespace's name put them. The curator's harm and use reads count a memory id's credits
-under both names, so a kept version's credit counts there for the id it shares with the
-shared row. A retraction reads the namespace's labels under both names and cancels each
-under the name it was recorded under. A `bodies="source"`
+namespace's name put them. The curator's harm, use and served-day reads (`curator.harmed`,
+`curator.usage_labelled`, `curator.served_days`) count a credit or a served day for the live
+row the request reads under the name it was recorded under: the harm and served-day reads
+through `curator._read_rows`, and the probe through its own read of `loom.memory` with
+`FINAL` (`curator._USAGE_LABELLED_SQL`). `curator.used_since` and `curator.served_days_of`
+read a pin's labels and a candidate's days under the name `curator.pinned_rows` or
+`curator.unpinned_ids` returned for it, each with no version an open publication request
+lets in and with the request's own rows of a set it reads on those alone: the credit or
+served day of a row the request's labels hide, such as another person's kept version,
+neither lists an id, counts toward the read's bound nor decides whether the namespace labels
+usage. A kept version's harm reports count for its own person, who reads it, summed with the
+shared row's on the id.
+A retraction reads the namespace's labels under both names and cancels each under the name
+it was recorded under. A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target
 (`payload._source_passages`), which admits only the label sets the request holds there. A
 parked page is served to whoever sends its handle, so its next read tests each row against
@@ -1803,7 +1836,12 @@ item left out. A page still short after its scan budget refuses rather than answ
 Each list of links of `memory.backlinks`, newest first, reads on the same way
 (`filled_pages.filled`), so it holds `limit` links while the caller reads that many, and
 so does the list of the newest 50 links `memory.provenance` serves beside a key, both ways
-(`operator_edges.touching_rows`). A link is stored under the namespace its call names, so
+(`operator_edges.touching_rows`). The pages `knowledge.inspect` lists as built from a
+document and the documents resting on a decision also read on past the labelled pages of
+the derived shadow they leave out, and their checks keep what they note only for the rows
+read up to the last one the answer stands on (`link_targets.notes_held`, [the end
+read](links.md#the-end-read)): a labelled page that made a read go on leaves no recorded
+check, audit row or audience cut. A link is stored under the namespace its call names, so
 these reads find a labelled row's links under its target, and judge each by its other end.
 `memory.provenance` answers a request bound below the namespace, which the other two
 refuse. The label checks that follow judge a key by every writer's rows, so such a
@@ -2575,9 +2613,11 @@ The label is gathered from:
   elsewhere the person's own reach stands in for them, and nothing of the run is looked
   up. In such a target a run that lost reads, continues one or cites one in
   `derived_from_run` refuses the write 503 `derivation_pending` until the person writes
-  from a new run that neither continues nor cites such a run, and a personal agent's write
-  that names no run of its own and sends no `derived_from_run`, `derived_from` or `labels`
-  is refused 422 `derivation_required` with `setting: label_person_writes`, on every op;
+  from a new run that neither continues nor cites such a run (a source's upload is refused
+  422 `derivation_required` with `cause: run_incomplete` instead, as that one document,
+  [ingest writes](#ingest-writes)), and a personal agent's write that names no run of its
+  own and sends no `derived_from_run`, `derived_from` or `labels` is refused 422
+  `derivation_required` with `setting: label_person_writes`, on every op;
 - the run the write cites in `derived_from_run`, once the writer may cite it: a run of its
   own family, or of a bot that names the writer its companion writer, begun within
   `LOOM_RUN_READS_RETENTION_DAYS`. That bot's run must hold a read, in it or a run it
@@ -2691,11 +2731,11 @@ or `org_readable` for org-readable code).
 The first refusal that applies answers, 422 `VALIDATION_FAILED` with its `reason` and the
 `namespaces` it names, at most 64 of them, its message counting the rest:
 
-| Reason                | When                                                                                                                                                                                                                                                                                                 |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `derived_from_mirror` | The label of an op that stores no content (a copy, a source's upload) would name an access mirror, whose items each have their own readers; an op that stores content takes the items instead ([outcomes](#outcomes)), and per-item reads refuse a source's upload ([ingest writes](#ingest-writes)) |
-| `label_too_wide`      | More than `LOOM_WRITE_LABEL_MAX_NAMESPACES` (16) namespaces remain after the removals, or in the union with the version a write revises (`cause: width`), a run's record holds more reads than one label reads (`reads`), or the label names more than one person (`persons`, `limit` 1)             |
-| `derivation_required` | A bot's write declares nothing and its runs recorded no read, or declares `labels: []` after reading other namespaces, which the body names; a personal agent's undeclared write into a target that labels people's writes (`setting: label_person_writes`)                                          |
+| Reason                | When                                                                                                                                                                                                                                                                                                                                                                                               |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `derived_from_mirror` | The label of an op that stores no content (a copy, a source's upload) would name an access mirror, whose items each have their own readers; an op that stores content takes the items instead ([outcomes](#outcomes)), and per-item reads refuse a source's upload ([ingest writes](#ingest-writes))                                                                                               |
+| `label_too_wide`      | More than `LOOM_WRITE_LABEL_MAX_NAMESPACES` (16) namespaces remain after the removals, or in the union with the version a write revises (`cause: width`), a run's record holds more reads than one label reads (`reads`), or the label names more than one person (`persons`, `limit` 1)                                                                                                           |
+| `derivation_required` | A bot's write declares nothing and its runs recorded no read, or declares `labels: []` after reading other namespaces, which the body names; a personal agent's undeclared write into a target that labels people's writes (`setting: label_person_writes`); a source's upload under the person rules there whose run, a run it continues or the run it cites lost reads (`cause: run_incomplete`) |
 
 A bot's write that declares nothing and read nothing is refused on every op, stable or
 not, and stores nothing; every stored write a label was computed for answers
@@ -2708,7 +2748,9 @@ A record, label state, grant or item that cannot be read refuses the write 503
 `BACKEND_UNAVAILABLE` with reason `derivation_pending`, retryable after 5 seconds. A
 person's run that lost reads, or that continues or cites a run that did, refuses it with
 the same reason, but only a new run that neither continues nor cites such a run passes
-it: it sends no `Retry-After` and is classed `configuration`, so no SDK resends it.
+it: it sends no `Retry-After` and is classed `configuration`, so no SDK resends it. A
+source's upload is refused 422 `derivation_required` with `cause: run_incomplete` for it
+instead, so its worker counts that one document failed and goes on.
 
 For a bot, the label reads one statement for each level of its run's chain and one for its
 token run, without incomplete markers, and the run's begin row, which names its family,
@@ -2939,11 +2981,18 @@ no entry of the mirror, so only those items say what the upload drew on. Item re
 a run, a run it continues, the cited run or the MCP session's run lost, which hold a
 content write for good, refuse the upload 422 `derived_from_mirror`
 (`labels.COPY_ITEMS_LOST_TEXT`): no resend of that document passes, so the worker counts
-it failed and its turn goes on. Lost item reads of the writer identity hold every upload
-of that writer 503 `derivation_pending`, retryable after the time until they leave
-`labels_token_run_window_s`, as they hold its content writes. Each copy a put
-stores leaves one audit row with the label's fields, the implicit declaration's
-included, and the sha256 of the copy's address, never the address. A `put_batch` call
+it failed and its turn goes on. Its `next_step` is to upload from a new run that neither
+continues nor cites such a run (`labels.UPLOAD_RUN_LOST_NEXT_STEP`), in place of the
+reason's step, since a `knowledge.upsert` from the same run is held too. An upload under
+the person rules, which a service account's token that names a person credential kind
+makes, into a target that labels people's writes, whose run, a run it continues or the
+run it cites lost reads, is refused the same way, as that one document: 422
+`derivation_required` with `cause: run_incomplete` (`labels.COPY_RUN_LOST_TEXT`) and the
+same `next_step`, where a content write is held 503. Lost item reads of the writer
+identity hold every upload of that writer 503 `derivation_pending`, retryable after the
+time until they leave `labels_token_run_window_s`, as they hold its content writes. Each
+copy a put stores leaves one audit row with the label's fields, the implicit
+declaration's included, and the sha256 of the copy's address, never the address. A `put_batch` call
 leaves one audit row for the call: the source, the number of copies it stored, the
 writer rule, and, by the sha256 of each address, the label fields of each of the first
 200 stored copies whose label is not computed from the writer's reads alone
@@ -4509,10 +4558,11 @@ target row, and a follow-up call that names the target reads the same row.
 
 A read beside a served row reads under the namespace that row is stored in, or under its
 target for what only the target holds. A search's reinforcement, `include_usage` and the
-instructions' order read the use counts the usage fold wrote under each row's own namespace
-(`reinforcement.fetch_reinforcement`), so a shadow row and a target row of one key and
-writer each keep their own count, and `include_usage` takes a fold only when it was written
-for a memory the rows read serves, so another label set's writer of the key raises no hit.
+instructions' order key each folded row by the namespace the usage fold wrote it under
+(`reinforcement.fetch_reinforcement`) and read none under a shadow's name: a row of the
+derived shadow takes no folded count (`reinforcement.takes_fold`, above), and a row of the
+target takes only a count written under the target for a memory the read serves, never a
+shadow row's, so another label set's writer of the key raises no hit.
 `with_entity_types` types a shadow row from the target's vote under the request's scope
 (`handlers._read_entity_types`): the shadow registers no type.
 
@@ -6580,7 +6630,14 @@ tombstoned one included.
   `label_split`, `readable_heads`, `head_rows` and the other reads that judge a target's
   heads after the read hold the request's store figures back by the scope and the org, or
   by the org alone where no scope is taken before the read
-  ([reading labelled rows](#reading-labelled-rows)).
+  ([reading labelled rows](#reading-labelled-rows)). Under the Postgres authority it
+  counts its read of heads and its first statement alone: every statement past them,
+  which confirms a head owed, unbacked or headless, runs uncounted in a request whatever
+  the head is (`documents._confirm`, and the read again of `document_heads`), so a
+  target's head the caller is not served adds no counted statement either
+  ([storage authority](storage-authority.md#knowledge-documents)). Those statements leave
+  no span or metric for a served head too, such as the text read of the caller's own head
+  still owed right after its write.
   A worker pass reads for no caller, and counts its reads of a shadow
   where it counts its work. `knowledge.upsert` unions the label of the document its
   caller is served, read before the address's claim since the label decides where the
@@ -6699,10 +6756,10 @@ tombstoned one included.
   newest privacy record filed under the target, which holds no label; the shadow's records
   are not read for it. Nothing is restored, and a newer tombstone there over an older one
   the caller reads answers so too. The audit row of a call that names a labelled row carries
-  its label. The target's read's bytes, and under the Postgres authority the statements its
-  head takes, would tell such a row from none, so the request holds its store figures back
-  where the org may hold a labelled row (`request_work.withhold_store_parts_in`), decided
-  before the read; the shadow's read runs uncounted. A head that a writer taking no claim
+  its label. The target's read's bytes would tell such a row from none, so the request
+  holds its store figures back where the org may hold a labelled row
+  (`request_work.withhold_store_parts_in`), decided before the read; the shadow's read runs
+  uncounted. A head that a writer taking no claim
   stored at the address since the call read it is answered as none, as a deleted one is,
   when the caller is not served it: in the conflict of a guarded
   `knowledge.delete` or `knowledge.bulk_add` entry refused at commit, in a re-delete's
@@ -6807,12 +6864,11 @@ tombstoned one included.
   a draft's memory citation or memory.get_by_id a correction plan's target, and a reply
   that notes no row of its own, as the structured check and `memory.proposals`, still
   records every set its label scopes admit. A head the request is not served there answers
-  as an address that holds nothing and costs, as in `knowledge.get`, the statements such an
-  address costs under the ClickHouse authority, and under the Postgres authority the
-  confirm and purge reads sent for a head in its state. A document write's prior and
-  compare read the head under the name the write lands in, under the claim: that head also
-  carries the document's sticky columns, original, marks and reusable chunks, which a write
-  under the other name does not inherit. A head there the caller is not served is written
+  as an address that holds nothing and counts, as in `knowledge.get`, the statements such
+  an address counts. A document write's prior and compare read the head under the name
+  the write lands in, under the claim: that head also carries the document's sticky
+  columns, original, marks and reusable chunks, which a write under the other name does
+  not inherit. A head there the caller is not served is written
   over as none: the write settles, is judged, inherits and answers as over no document.
   Under the claim, a head it read that names a person is read whole again as private work
   (`source_claims.heads_under_claim`), and the head is removed unserved before the row is
@@ -6998,8 +7054,7 @@ tombstoned one included.
   read the record as none and key every section anew. The count of the chunks the write
   supersedes is read as at any address and answered as none. So, for a write that stores
   its row, the statements the request counts are those of a write at an address that
-  holds nothing, but for the confirm reads the Postgres authority sends for a head in its
-  state. In an org that may hold a labelled row, the `Server-Timing` of every
+  holds nothing. In an org that may hold a labelled row, the `Server-Timing` of every
   `knowledge.add`, `knowledge.upsert` and `knowledge.bulk_add` carries no store part,
   decided by the org alone (`request_work.withhold_store_parts_in`): the bytes their
   reads read follow the documents at the address, read before any refusal. Their ledger

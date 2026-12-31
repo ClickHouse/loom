@@ -17,7 +17,7 @@ from annotated_types import Le
 from server.auth import context as auth_context
 from server.auth import machines
 from server.auth.bot_flags import BotFlags
-from server.auth.jwt import AuthInfo
+from server.auth.jwt import AuthInfo, mint_token, verify_token
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets
 from server.core import instances, label_scope, naming, pg
 from server.core.errors import (
@@ -757,7 +757,9 @@ async def test_an_upload_whose_run_lost_item_reads_is_refused_as_its_document(
     content write is: no resend passes such a hold, so a source's sync would stop at the
     document for as long as the run's record lives. It is refused 422
     `derived_from_mirror` as that one document, which the worker counts failed while its
-    turn goes on, and counted as a refused write."""
+    turn goes on, and counted as a refused write. Its `next_step` is the message's own, to
+    upload from a new run, and not the reason's step to write with an op that stores
+    content, which the same run's reads would hold too."""
 
     async def cited(org: str, run_id: str, p: Any, *, marked: bool = False) -> RunReads:
         run = f"run:{run_id}"
@@ -766,10 +768,110 @@ async def test_an_upload_whose_run_lost_item_reads_is_refused_as_its_document(
     monkeypatch.setattr(run_reads, "cited", cited)
     with pytest.raises(DerivedFromMirrorError) as e:
         await labels.label_for_write(_ctx(BOT, op), labels.Declared(derived_from_run="c1"))
-    detail = e.value.to_detail()
+    detail = classified(e.value.to_detail(), e.value.status_code)
     assert (e.value.status_code, detail["reason"]) == (422, "derived_from_mirror")
     assert detail["message"] == labels.COPY_ITEMS_LOST_TEXT
+    assert detail["next_step"].startswith("Upload from a new run")
+    assert labels.COPY_ITEMS_LOST_TEXT.endswith(detail["next_step"])
     assert world.counted == [("refused", "service_account")]
+
+
+# A service account's token that names the person credential kind and does not read as its
+# creator, as a gateway in LOOM_JWT_PUBLIC_KEYS_JSON may sign one: the source worker ops take
+# it, and its writes follow the person rules. Signed here with a test secret.
+GATEWAY_SECRET = "g7" * 16
+
+
+def _gateway_person() -> AuthInfo:
+    token = mint_token(
+        "sa:gateway-sync",
+        ORG,
+        ["team"],
+        ["writer"],
+        credential_kind="person",
+        secret=GATEWAY_SECRET,
+    )
+    return verify_token(token, secret=GATEWAY_SECRET)
+
+
+def _person_run_lost(monkeypatch: pytest.MonkeyPatch, world: World, route: str) -> str:
+    """A target that labels people's writes, and a run that lost reads by `route`: the run
+    the write cites, or the request's own run. The `derived_from_run` to send."""
+
+    async def person_writes(org: str, namespace: str) -> bool:
+        return True
+
+    monkeypatch.setattr(labels.namespace_labels, "label_person_writes", person_writes)
+    if route == "cited":
+
+        async def cited(org: str, run_id: str, p: Any, *, marked: bool = False) -> RunReads:
+            run = _record(f"run:{run_id}", entries=("team",))
+            return dataclasses.replace(run, incomplete=True)
+
+        monkeypatch.setattr(run_reads, "cited", cited)
+        return "c1"
+    family = run_reads.principal(_gateway_person()).family
+
+    async def begun(org: str, run_id: str, *, fresh: bool = False) -> BeginRow:
+        return BeginRow(family, SINCE)
+
+    monkeypatch.setattr(run_reads, "family_of_run", begun)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "r1")
+    world.records["run:r1"] = dataclasses.replace(
+        _record("run:r1", entries=("team",)), incomplete=True
+    )
+    return ""
+
+
+@pytest.mark.parametrize("route", ["cited", "own"])
+@pytest.mark.parametrize("op", UPLOADS)
+async def test_an_upload_under_the_person_rules_whose_run_lost_reads_is_refused_as_its_document(
+    world: World, monkeypatch: pytest.MonkeyPatch, op: str, route: str
+) -> None:
+    """Fails when an upload under the person rules into a target that labels people's
+    writes, whose run or cited run lost reads, is stored, or held 503 as a person's content
+    write is: no resend of the document passes, so a source worker would end each turn at
+    it for as long as the run's record lives. It is refused 422 `derivation_required` with
+    cause `run_incomplete` as that one document, which the worker counts failed while its
+    turn goes on, with the step to upload from a new run. Not counted as a write drawn
+    from a mirror or as a bot's undeclared write."""
+    auth = _gateway_person()
+    assert run_reads.principal(auth).rule == "person"
+    cites = _person_run_lost(monkeypatch, world, route)
+    missing: list[str] = []
+    monkeypatch.setattr(labels.metrics, "count_write_derivation_missing", missing.append)
+    with pytest.raises(DerivationRequiredError) as e:
+        await labels.label_for_write(_ctx(auth, op), labels.Declared(derived_from_run=cites))
+    detail = classified(e.value.to_detail(), e.value.status_code)
+    assert (e.value.status_code, detail["reason"], detail["cause"]) == (
+        422,
+        "derivation_required",
+        "run_incomplete",
+    )
+    assert (detail["category"], detail["retryable"]) == ("input", False)
+    assert detail["message"] == labels.COPY_RUN_LOST_TEXT and detail["namespaces"] == []
+    assert detail["next_step"].startswith("Upload from a new run")
+    assert labels.COPY_RUN_LOST_TEXT.endswith(detail["next_step"])
+    assert world.counted == [] and missing == []
+
+
+@pytest.mark.parametrize("route", ["cited", "own"])
+@pytest.mark.parametrize("op", ["memory.set", "knowledge.upsert"])
+async def test_a_content_write_under_the_person_rules_whose_run_lost_reads_is_still_held(
+    world: World, monkeypatch: pytest.MonkeyPatch, op: str, route: str
+) -> None:
+    """Fails when the same write on an op that is no upload stops answering 503
+    `derivation_pending`, not retryable, classed `configuration`, with the step to write
+    from a new run: its caller is shown the remedy at once and no SDK resends it."""
+    cites = _person_run_lost(monkeypatch, world, route)
+    with pytest.raises(DerivationPendingError) as e:
+        await labels.label_for_write(
+            _ctx(_gateway_person(), op), labels.Declared(derived_from_run=cites)
+        )
+    detail = _classified(e.value)
+    assert (e.value.status_code, detail["reason"]) == (503, "derivation_pending")
+    assert (detail["category"], detail["retryable"]) == ("configuration", False)
+    assert detail["message"] == labels.RUN_INCOMPLETE_TEXT
 
 
 @pytest.mark.parametrize("op", UPLOADS)
