@@ -296,8 +296,9 @@ async def test_the_links_read_counts_in_no_figure_of_the_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The read of a file's links takes those of every memory namespace linked to it: its
-    statement counts in none of the request's figures, and it holds back none of the other
-    reads' figures, in any org."""
+    statement counts in none of the request's figures, in any org. The request holds the
+    other reads' figures back by the scope of the namespaces and the org alone, for the
+    heads read after it: only where labels may be."""
     scope_of(_plain)
     org_labels(possible)
     ch = _linked_repository(_links_elsewhere(3), monkeypatch)
@@ -305,7 +306,7 @@ async def test_the_links_read_counts_in_no_figure_of_the_request(
         assert await mff._linked(_input(), PATH, [NS]) == {}
     assert ch.asked == [(NS,)]
     assert (work.ch_statements, work.ch_read_rows, work.ch_read_bytes) == (0, 0, 0)
-    assert not work.store_parts_withheld
+    assert work.store_parts_withheld is possible
 
 
 @contextmanager
@@ -461,8 +462,9 @@ async def test_a_file_the_callers_own_rows_link_to_holds_its_figures_where_label
     reads: the head of the memory the link is made from, at its identity, and the row it
     reaches, under the plain filter of the namespace, whose granules can hold a derived
     shadow's rows. In an org that may hold a labelled row the request holds its figures
-    back, as the reads of `loom.memory` beside the links read decide (`_held_terms`); in
-    one that holds none it keeps the figures of both, and of no read of the links."""
+    back, as `_linked` and the reads of `loom.memory` beside it decide by their scope and
+    the org; in one that holds none it keeps the figures of both, and of no read of the
+    links."""
     from server.memory.app import code_link_reads
 
     monkeypatch.setattr(pg, "enabled", lambda: postgres)

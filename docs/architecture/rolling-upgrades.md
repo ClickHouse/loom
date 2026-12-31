@@ -30556,15 +30556,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `memory.for_file` and for a code answer that lists its files' rows through it
       (`for_file.listing_rows`), as private work, in any org and under either memory
       authority: the statement counts in no `ch` part of `Server-Timing`, no `out_ch_*`
-      column of the ledger row and no compute the cost summary joins by request id, and it
-      holds none of the other reads' figures back. The read takes the links of every memory
-      namespace linked to the file, so in an org with no labelled row the rows and bytes N-1
-      reports for a `memory.for_file`, which count it, grow with the links of namespaces the
-      caller cannot read, where N reports the same figures with and without them. N reports
-      one statement fewer than N-1 for each links read, one or two a request. Both builds
-      answer the same body and write the same rows. A rollback needs no step.
-      `tests/unit/test_for_file_store_figures.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      column of the ledger row and no compute the cost summary joins by request id. The
+      read takes the links of every memory namespace linked to the file, so in an org with
+      no labelled row the rows and bytes N-1 reports for a `memory.for_file`, which count
+      it, grow with the links of namespaces the caller cannot read, where N reports the same
+      figures with and without them. N reports one statement fewer than N-1 for each links
+      read, one or two a request. Both builds answer the same body and write the same rows.
+      A rollback needs no step. `tests/unit/test_for_file_store_figures.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
+1167. **The memory heads read at their identities beside a code answer, a search hit's code
+      links and the out-of-date marks, and the link and ref reads that find their memories,
+      hold the request's store figures back where a row they read may be one its caller is
+      not served** (no migration, no setting, no stored form, no wire field;
+      `code_links.heads_by_identity`, `served_heads` and `path_hint_heads`,
+      `code_plane_reads.lesson_names`, `for_file._linked` and
+      `event_ref_reads.marked_memories` call `request_work.withhold_store_parts_under`). N
+      holds back the statement count, rows and bytes read of a request that reads one of
+      them under a scope whose condition reads a label column, or under the plain filter in
+      an org that may hold a labelled row: `code.symbol`, `code.read`, `memory.for_file`,
+      `memory.search` with a hit that holds a code link, `namespace.validate`,
+      `memory.health`, `context.pack` and `memory.instructions_plan` among them. Its
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
+      while both builds serve, the figures N-1 reports for such a request still grow with a
+      link, a ref or a head of a memory the caller is not served, and its statement count
+      with whether a heads read ran for one. Both builds answer the same body and write the
+      same rows. A rollback needs no step. `tests/unit/test_code_link_heads_store_figures.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

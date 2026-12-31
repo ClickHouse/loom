@@ -1,0 +1,404 @@
+"""The memory heads read at their stored identities beside a code answer, a search hit's
+code links and the out-of-date marks (`code_links.heads_by_identity`, `served_heads`,
+`path_hint_heads`) are read under the request's label scope of the targets of the names
+they are stored under, which applies the condition after the merge, so the rows and bytes
+such a read takes grow with a row at an identity its caller is not served: a version of
+another label set in the derived shadow. `Server-Timing` and the request's ledger row would
+tell that row from no row. So each read holds the request's store figures back by its scope
+and the org (`request_work.withhold_store_parts_under`), before the read, whatever it finds.
+
+The reads that pick those memories from the links or refs they find (a symbol's lessons and
+a code answer's path hints through `code_plane_reads.lesson_names`, `memory.for_file`'s
+links, `event_ref_reads.marked_memories`) decide the same way before their first statement:
+a link or ref of a hidden memory is read too, and whether the heads read runs after it would
+otherwise tell that memory from none.
+
+A defect these fail on: a heads read, or a caller path to one, whose `Server-Timing` or
+ledger row differs between two worlds that differ by one memory its caller is not served,
+under a scope that reads a label set of the shadow or under the plain filter in an org that
+may hold a labelled row; and one that holds the figures back in an org that holds none.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import tempfile
+import time
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.core import label_scope, request_work
+from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.app import (
+    code_link_reads,
+    code_plane_reads,
+    event_ref_reads,
+    for_file,
+    path_lessons,
+)
+from server.memory.domain.event_refs import ItemState
+from server.memory.store import code_links
+from server.memory.store import event_refs as ref_store
+from server.observability.event_args import request_work_columns
+from server.transport.http import server_timing_header
+from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read
+
+ORG, NS = "acme", "team"
+SHADOW = shadow_of(NS)
+MID = "00000000-0000-0000-0000-000000000001"
+CODE_NS = "code-widgets"
+PATH = "src/app.py"
+COMMIT = "c" * 40
+# The shadow memory the worlds differ by, of a label set the caller does not read.
+LINKED = (SHADOW, "a", "-", "-", "k", MID)
+
+# The scopes a reader of NS may hold: its shadow's label set 1, and neither.
+READS_A_SET = LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, org=ORG)
+PLAIN = LabelScope(targets=(NS,))
+
+Read = Callable[[], Awaitable[Any]]
+
+
+@pytest.fixture
+def scope_of(monkeypatch: pytest.MonkeyPatch) -> Callable[[LabelScope], None]:
+    """Install a loader whose scope of NS is the one given, on the targets asked."""
+
+    def install(found: LabelScope) -> None:
+        async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+            return dataclasses.replace(found, targets=targets)
+
+        monkeypatch.setattr(label_scope, "_loader", load)
+
+    return install
+
+
+@pytest.fixture
+def org_labels(monkeypatch: pytest.MonkeyPatch) -> Callable[[bool], list[str]]:
+    """Install the check of whether an org may hold a labelled row, answering `possible`;
+    the orgs it was asked about."""
+    asked: list[str] = []
+
+    def install(possible: bool) -> list[str]:
+        async def check(org: str) -> bool:
+            asked.append(org)
+            return possible
+
+        monkeypatch.setattr(label_scope, "_labels_possible", check)
+        return asked
+
+    return install
+
+
+def _note(rows: int) -> None:
+    """Fold one statement that read `rows` rows into the request, as the client does."""
+    request_work.note_ch_summary(
+        {"read_rows": rows + 1, "read_bytes": 4096 * (rows + 1), "elapsed_ns": 1_000_000}
+    )
+
+
+class _HeadsCH:
+    """A ClickHouse client over loom.memory at the asked identities: no row, or the hidden
+    head, which the read's label condition drops after the merge. Each statement's rows and
+    bytes read grow with the rows at the identities."""
+
+    def __init__(self, hidden: bool) -> None:
+        self.hidden = hidden
+        self.statements = 0
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        self.statements += 1
+        _note(int(self.hidden))
+        return []
+
+
+async def _figures(read: Read) -> tuple[Any, str, dict[str, str]]:
+    """The answer of `read` in an HTTP request of its own, its `Server-Timing` and the store
+    figures of its ledger row (`out_ch_*`, `out_pg_*`)."""
+    bag = request_work.RequestWork()
+    with request_work.http_owner({}), request_work.bind(bag):
+        answer = await read()
+        timing = server_timing_header(1, narrowed=False)
+    ledger = {
+        k: v for k, v in request_work_columns(bag).items() if k.startswith(("out_ch_", "out_pg_"))
+    }
+    return answer, timing, ledger
+
+
+# Each heads read, asked the shadow memory at its stored identity.
+HEADS: dict[str, Read] = {
+    "heads_by_identity": lambda: code_links.heads_by_identity(ORG, [LINKED], scope=WHOLE_NAMESPACE),
+    "served_heads": lambda: code_links.served_heads(ORG, [LINKED[:5]], scope=WHOLE_NAMESPACE),
+    "path_hint_heads": lambda: code_links.path_hint_heads(
+        ORG, [(SHADOW, MID)], until=time.monotonic() + 60
+    ),
+}
+
+
+def _world(monkeypatch: pytest.MonkeyPatch, hidden: bool) -> _HeadsCH:
+    ch = _HeadsCH(hidden)
+    monkeypatch.setattr(code_links, "_default_client", lambda: ch)
+    return ch
+
+
+@pytest.mark.parametrize("name", sorted(HEADS))
+@pytest.mark.parametrize(
+    ("scope", "possible"),
+    [(READS_A_SET, False), (PLAIN, True)],
+    ids=["a scope that reads a set", "the plain filter where labels may be"],
+)
+async def test_a_hidden_head_at_an_asked_identity_leaves_the_figures_as_no_head(
+    name: str,
+    scope: LabelScope,
+    possible: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """A scope that reads a set of the shadow holds the figures back whatever this
+    replica's check of the org says; the plain filter names no shadow, but a granule at the
+    edge of the target's rows can hold rows of a shadow sorted beside it, so it holds them
+    back where the org may hold a labelled row."""
+    scope_of(scope)
+    org_labels(possible)
+    figures = {}
+    for hidden in (False, True):
+        ch = _world(monkeypatch, hidden)
+        figures[hidden] = await _figures(HEADS[name])
+        assert ch.statements == 1
+    assert figures[False] == figures[True] == ([], "app;dur=1", {})
+
+
+@pytest.mark.parametrize("name", sorted(HEADS))
+async def test_in_an_org_that_holds_no_labelled_row_a_heads_read_keeps_its_figures(
+    name: str,
+    monkeypatch: pytest.MonkeyPatch,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """No row there is hidden from any reader, so the read keeps its `ch` part."""
+    scope_of(PLAIN)
+    asked = org_labels(False)
+    _world(monkeypatch, False)
+    _, timing, ledger = await _figures(HEADS[name])
+    assert "ch;" in timing and ledger["out_ch_statements"] == "1"
+    assert set(asked) == {ORG}
+
+
+# The link of the shadow memory to code in PATH, as a link read finds it.
+_LINK = code_links.link_row(
+    namespace=SHADOW,
+    agent="a",
+    memory_key="k",
+    memory_id=MID,
+    code_namespace=CODE_NS,
+    path=PATH,
+    qualified_name="app.f",
+    checked_commit=COMMIT,
+    start_line=1,
+    end_line=5,
+)
+
+
+def _link_read(hidden: bool) -> Callable[..., Awaitable[list[Any]]]:
+    """A link read that finds the shadow memory's link, or none."""
+
+    async def read(*_: Any, **__: Any) -> list[Any]:
+        _note(int(hidden))
+        return [dict(_LINK)] if hidden else []
+
+    return read
+
+
+def _symbol_lessons(monkeypatch: pytest.MonkeyPatch, hidden: bool) -> Read:
+    """A symbol's lessons: its links on PATH, then the heads they name."""
+    from server.code.app import memory_links
+
+    async def indexed_head(*_: Any) -> str:
+        return COMMIT
+
+    monkeypatch.setattr(memory_links, "trunk_namespace", lambda *_: CODE_NS)
+    monkeypatch.setattr(memory_links, "indexed_head", indexed_head)
+    monkeypatch.setattr(code_links, "for_paths", _link_read(hidden))
+    return lambda: code_plane_reads.lessons_for_symbol(
+        ORG, CODE_NS, qualified_name="app.f", paths=[PATH], namespaces=[NS]
+    )
+
+
+def _path_hints(monkeypatch: pytest.MonkeyPatch, hidden: bool) -> Read:
+    """A code answer's path hints: the links at the returned source, then their heads."""
+    hinted = _link_read(hidden)
+
+    async def links(*args: Any, **kwargs: Any) -> list[Any]:
+        return [
+            {**a, "mid": a["memory_id"], "checked_commit": COMMIT}
+            for a in await hinted(*args, **kwargs)
+        ]
+
+    monkeypatch.setattr(code_links, "path_hint_links", links)
+    source = path_lessons.SourceSpans(
+        unscoped={}, revisions={PATH: {COMMIT}}, windows={PATH: [(1, 10)]}
+    )
+    return lambda: path_lessons.paths_with_matched_links(
+        ORG, [NS], CODE_NS, [PATH], {PATH: {"g"}}, source, timeout_s=60
+    )
+
+
+async def _readable(org: str, namespaces: set[str]) -> set[str]:
+    return set(namespaces)
+
+
+def _for_file_links(monkeypatch: pytest.MonkeyPatch, hidden: bool) -> Read:
+    """`memory.for_file`'s links to code in PATH, then the heads they name."""
+    monkeypatch.setattr(for_file, "_request_trunks", lambda _: [CODE_NS])
+    monkeypatch.setattr(code_links, "for_paths", _link_read(hidden))
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", _readable)
+    request = SimpleNamespace(org=ORG, namespace=NS)
+    return lambda: for_file._linked(request, PATH, [NS])  # type: ignore[arg-type]
+
+
+_WRITTEN = datetime(2026, 12, 1, tzinfo=UTC)
+# A ref of a memory of NS whose PR merged after its text was written; a removal the caller
+# does not hold hides the memory.
+_REF = ref_store.ref_row(
+    org=ORG,
+    namespace=NS,
+    memory_id=MID,
+    agent="a",
+    memory_key="k",
+    code_namespace=CODE_NS,
+    ref="7",
+    cue="in_progress",
+    cue_version=1,
+    written_at=_WRITTEN,
+)
+_MERGED = ItemState(
+    "pr",
+    "merged",
+    opened_at=datetime(2026, 11, 1, tzinfo=UTC),
+    event_at=datetime(2026, 12, 5, tzinfo=UTC),
+)
+
+
+def _marked(monkeypatch: pytest.MonkeyPatch, hidden: bool) -> Read:
+    """The namespace's out-of-date memories: its cued refs, then the heads they name."""
+
+    async def cued(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        _note(int(hidden))
+        return [dict(_REF)] if hidden else []
+
+    async def items(org: str, refs: Any) -> dict[tuple[str, str], ItemState]:
+        return {(CODE_NS, "7"): _MERGED} if refs else {}
+
+    monkeypatch.setattr(ref_store, "cued_in_namespace", cued)
+    monkeypatch.setattr(event_ref_reads, "readable_namespaces", _readable)
+    monkeypatch.setattr(event_ref_reads, "item_states_of", items)
+    return lambda: event_ref_reads.marked_memories(ORG, NS)
+
+
+# Each read that finds memories by their links or refs and then reads their heads, built
+# over a link or ref read that finds the hidden memory's row or none, and the answer it
+# gives in both worlds.
+CALLERS: dict[str, tuple[Callable[[pytest.MonkeyPatch, bool], Read], Any]] = {
+    "symbol lessons": (_symbol_lessons, []),
+    "path hints": (_path_hints, set()),
+    "memory.for_file links": (_for_file_links, {}),
+    "out-of-date marks": (_marked, ([], False)),
+}
+
+
+@pytest.mark.parametrize("name", sorted(CALLERS))
+@pytest.mark.parametrize(
+    ("scope", "possible"),
+    [(READS_A_SET, False), (PLAIN, True)],
+    ids=["a scope that reads a set", "the plain filter where labels may be"],
+)
+async def test_a_link_or_ref_of_a_hidden_memory_leaves_the_figures_as_none(
+    name: str,
+    scope: LabelScope,
+    possible: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """The link or ref read finds the hidden memory's row in one world and nothing in the
+    other, and the heads read runs only in the first: the request decides its figures by
+    the scope and the org before the link or ref read, so both worlds answer the same
+    `Server-Timing` and ledger row, with no store figures."""
+    scope_of(scope)
+    org_labels(possible)
+    make, answer = CALLERS[name]
+    figures = {}
+    for hidden in (False, True):
+        ch = _world(monkeypatch, hidden)
+        figures[hidden] = await _figures(make(monkeypatch, hidden))
+        assert ch.statements == int(hidden), hidden
+    assert figures[False] == figures[True] == (answer, "app;dur=1", {})
+
+
+@pytest.mark.parametrize("name", sorted(CALLERS))
+async def test_in_an_org_that_holds_no_labelled_row_a_caller_keeps_its_figures(
+    name: str,
+    monkeypatch: pytest.MonkeyPatch,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """No row there is hidden from any reader, so a link or ref read that finds a row and
+    the heads read after it, which finds none, both count. `memory.for_file`'s links read
+    takes the links of every memory namespace linked to the file, so it counts in no figure
+    of the request in any org (`ch.uncounted_in_request`): only its heads read counts."""
+    scope_of(PLAIN)
+    asked = org_labels(False)
+    make, answer = CALLERS[name]
+    _world(monkeypatch, False)
+    found, timing, ledger = await _figures(make(monkeypatch, True))
+    assert found == answer
+    counted = "1" if name == "memory.for_file links" else "2"
+    assert "ch;" in timing and ledger["out_ch_statements"] == counted
+    assert set(asked) == {ORG}
+
+
+# Other keys of the namespace and its shadow, a part each, as a namespace written over time
+# holds them, and the shadow's head at the asked identity, of label set 2.
+_OTHER_KEYS = [
+    "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+    "memory_id, value, version, label_set_id, status, actor) SELECT "
+    f"'{ORG}', if(number % 2 = 0, '{NS}', '{SHADOW}'), 'b', '-', '-', "
+    f"concat('f', toString(number * 4 + {part})), generateUUIDv4(), repeat('x', 300), 1, "
+    "number % 2, 'active', 'human:bo' FROM numbers(2000)"
+    for part in range(4)
+]
+_HIDDEN = (
+    "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+    "memory_id, value, version, label_set_id, input_namespaces, status, actor) VALUES "
+    f"('{ORG}', '{SHADOW}', 'a', '-', '-', 'k', '{MID}', '{'h' * 4000}', 2, 2, ['{NS}'], "
+    "'active', 'human:ana')"
+)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_hidden_head_at_an_asked_identity_grows_the_rows_the_statement_reads(
+    scope_of: Callable[[LabelScope], None],
+) -> None:
+    """Why the figures are held back: `heads_by_identity`'s statement, run on
+    clickhouse-local over the production table under a scope that reads set 1 of the
+    shadow, answers no row either way, and reads more rows with the shadow's head of set 2
+    at the asked identity, a part of its own, than with no row there."""
+    scope_of(READS_A_SET)
+    ch = RecordingCH(strict=False)
+    await code_links.heads_by_identity(ORG, [LINKED], scope=WHOLE_NAMESPACE, ch=ch)  # type: ignore[arg-type]
+    (call,) = ch.calls
+    read = {}
+    for case, rows in {"no row": [], "a hidden row": [_HIDDEN]}.items():
+        with tempfile.TemporaryDirectory() as path:
+            setup = [ddl("memory"), *_OTHER_KEYS, *rows]
+            answer, read[case] = rows_read(call.sql, call.params, path=Path(path), setup=setup)
+        assert answer == [], case
+    assert read["a hidden row"] > read["no row"], read
