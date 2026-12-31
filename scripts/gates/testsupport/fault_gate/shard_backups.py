@@ -21,12 +21,11 @@ from typing import Any, Final
 
 from scripts.gates.testsupport.fault_gate.oracle import Report
 
-# How long the looks may take; then how long the shards are read, side by side, before the
-# last read starts, which may take CALL_S as each read may: under 300 s in all. A backup of the few
-# rows the cases write takes seconds. The reads' time starts once the looks end, so a backup
-# the last look started late has all of it.
+# How long the looks may take, then how long the shards are read, side by side. A read that
+# starts at the last moment and the one after it may each take CALL_S: under 300 s in all. The
+# reads' time starts once the looks end, so a backup the last look started has all of it.
 LOOK_S: Final = 120.0
-READ_S: Final = 145.0
+READ_S: Final = 115.0
 CALL_S: Final = 30.0
 _POLL_S: Final = 2.0
 # A shard keeps this table in memory, so it lists the backups since its container started,
