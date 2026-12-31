@@ -2167,11 +2167,11 @@ class OrgExistsError(LoomServerError):
     wrote or a `backfill` row the host's `loom org admin add` wrote, whose owner claim
     `org.update reissue_owner_claim` issues. Or the org was placed before the directory
     registered it, a placed org has the name under another spelling, or with no router a
-    sign-up names an org in use. Any create or sign-up, and the host's command, also refuse
-    an org that an absorb begun here and not landed brings
-    (docs/architecture/deployment-moves.md). Nothing was written: `org.get` reads an org the
-    directory holds, though not one an absorb brings until it lands; or create the org under
-    another name."""
+    sign-up names an org in use. Any create or sign-up, the host's command and, with no
+    router, an org admin grant also refuse an org that an absorb begun here and not landed
+    brings (docs/architecture/deployment-moves.md). Nothing was written: `org.get` reads an
+    org the directory holds, though not one an absorb brings until it lands; or create the
+    org under another name."""
 
     code = "ORG_EXISTS"
     status_code = 409
@@ -3141,20 +3141,21 @@ RUN_INCOMPLETE_NEXT_STEP = (
 class DerivationPendingError(BackendUnavailableError):
     """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: what the write's label is
     built from could not be read (the record of the run's reads, the label state of a
-    namespace the write read, an item it names, a grant to everyone, a personal
-    collection's owner or the writer's reach on a namespace), so the write's label is
-    unknown and nothing was stored. Retryable after `retry_after_s`, but not when reads a
-    run lost hold it (`run_incomplete`): any content write, a bot's too, whose run, a run
-    it continues, the run it cites or its MCP session's run lost item reads, or read a
-    mirror while items may have gone unrecorded; and a person's write, into a namespace
-    that labels people's writes, whose run, a run it continues or the run it cites lost
-    reads. That one passes only from a new run that neither continues nor cites such a
+    namespace the write read, an item it names, a grant to everyone, a personal collection's
+    owner or the writer's reach on a namespace), so the write's label is unknown and nothing
+    was stored. Retryable after `retry_after_s`, but not when reads a run lost hold it
+    (`run_incomplete`): any content write, a bot's too, whose run, a run it continues, the
+    run it cites or its MCP session's run lost item reads, or read a mirror while items may
+    have gone unrecorded (a source's upload is refused as that one document instead, 422
+    `derived_from_mirror`, so its source's sync goes on); and a person's write, into a
+    namespace that labels people's writes, whose run, a run it continues or the run it cites
+    lost reads. That one passes only from a new run that neither continues nor cites such a
     run, and from a new MCP session when the session's own run lost them (its `next_step`,
-    `RUN_INCOMPLETE_NEXT_STEP`), so it carries no retry hint and is classed
-    `configuration`, which no SDK resends. A write held by its writer's reads within
-    `labels_token_run_window_s` that were not all recorded passes, from any run, only once
-    they have left that window: its retry hint is how long that may take (`held_s`), and
-    its `next_step` says so."""
+    `RUN_INCOMPLETE_NEXT_STEP`), so it carries no retry hint and is classed `configuration`,
+    which no SDK resends. A write, a source's upload among them, held by its writer's reads
+    within `labels_token_run_window_s` that were not all recorded passes, from any run, only
+    once they have left that window: its retry hint is how long that may take (`held_s`),
+    and its `next_step` says so."""
 
     def __init__(
         self, message: str, *, run_incomplete: bool = False, held_s: int | None = None
