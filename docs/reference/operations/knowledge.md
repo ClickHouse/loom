@@ -2534,7 +2534,7 @@ Set, preview or cancel one source's retention: a partial update.
 | `retention_scope` | `Literal['discussions', 'all'] \| None` | `None` | discussions or all; unset leaves it. |
 | `cancel_pending` | `str` | `''` | The id of the source's pending retention change to cancel; nothing else may be sent with it; default none. |
 | `dry_run` | `bool` | `False` | Answer would_delete and a preview_sha256, and write nothing. |
-| `confirm` | `str` | `''` | The source's name; needed when the change deletes at least one document or older messages of a chat thread. |
+| `confirm` | `str` | `''` | The source's name; needed when the change deletes at least one document or older messages of a chat thread, and for every change that may delete when the caller's labels may hide a document of the namespace. |
 | `preview_sha256` | `str` | `''` | The hash of an unexpired dry run of the same values. |
 | `follow_store` | `bool \| None` | `None` | Recording sources: delete copies of transcripts Zoom deleted; turning it on needs a finished store check; unset leaves it. |
 | `start_store_check` | `bool` | `False` | Recording sources: start a store check, or answer the one running; writes nothing else; default false. |
@@ -2572,7 +2572,7 @@ Add, preview, remove or cancel one source's exclusion rules.
 | `add` | `list[RuleInput]` | *(computed)* | Rules to add, at most 20; default none. |
 | `remove` | `list[str]` | *(computed)* | Ids of rules to remove, at most 20; default none. |
 | `dry_run` | `bool` | `False` | Answer previews, would_delete, returns_now and a preview_sha256, and write nothing. |
-| `confirm` | `str` | `''` | The source's name; needed to remove a rule or to add one that deletes stored items. |
+| `confirm` | `str` | `''` | The source's name; needed to remove a rule, to add one that deletes stored items, and to add any rule when the caller's labels may hide a document of the namespace. |
 | `preview_sha256` | `str` | `''` | The hash of an unexpired dry run of the same call. |
 | `cancel_pending` | `str` | `''` | The id of a rule's pending change: removes that rule and deletes nothing; send it alone. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
@@ -2584,8 +2584,8 @@ Add, preview, remove or cancel one source's exclusion rules.
 | `rules` | `list[RuleOut]` | The source's active rules after the call. |
 | `previews` | `list[RulePreview]` | One entry per added rule, then one per removed rule: a dry run's counts and samples; on a call that wrote, each added rule's id. |
 | `would_delete` | `WouldDelete \| None` | A dry run's counts over every added rule; on a call that added a document rule, what it deleted at once, without a hash; null otherwise. |
-| `returns_now` | `int` | Items a removed rule excluded that the store still lists inside retention, read again at the next sync pass. |
-| `returns_now_exact` | `bool` | False when a removed rule excluded more items than Loom records per rule (500): returns_now is then a lower bound. |
+| `returns_now` | `int \| None` | Items a removed rule excluded that the store still lists inside retention, read again at the next sync pass; null when the caller's labels may hide a document of the namespace. |
+| `returns_now_exact` | `bool` | False when a removed rule excluded more items than Loom records per rule (500): returns_now is then a lower bound; true when returns_now is null. |
 | `pending_changes` | `list[PendingChange]` | The changes this call opened. |
 | `removed` | `str` | What a removal or a cancel did, as a sentence. |
 | `changed` | `bool` | Whether the call wrote anything. |

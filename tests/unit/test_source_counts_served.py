@@ -750,3 +750,104 @@ def test_a_partial_readers_removal_of_an_assigned_source_says_nothing_of_its_cop
     out = assigned._remove()
     assert (out.documents_pending, out.documents_on_hold) == (None, None)
     assert (out.copies, out.documents_withheld) == ("retiring", True)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "may"),
+    [
+        ((30, "all"), (10, "all"), True),  # shorter
+        ((0, "all"), (30, "all"), True),  # a retention where none was
+        ((30, "discussions"), (30, "all"), True),  # over more item types
+        ((30, "discussions"), (10, "all"), True),
+        ((30, "all"), (90, "all"), False),  # longer
+        ((30, "all"), (0, "all"), False),  # cleared
+        ((0, "all"), (0, "all"), False),
+        ((30, "all"), (30, "discussions"), False),  # over fewer item types
+        ((30, "all"), (90, "discussions"), False),
+        ((30, "all"), (30, "all"), False),
+    ],
+)
+def test_whether_a_retention_change_may_delete_is_told_by_its_values(
+    before: tuple[int, str], after: tuple[int, str], may: bool
+) -> None:
+    """Fails when a change that reaches a document the retention in force keeps reads as
+    one that cannot delete, which a caller whose labels may hide a copy then applies at
+    once with no confirm and no hour, or when one that reaches nothing new is gated."""
+    from server.knowledge.domain.source_controls import Controls, may_delete
+
+    def controls(days: int, scope: str) -> Controls:
+        return Controls(source_id=retention.SID, retention_days=days, retention_scope=scope)
+
+    assert may_delete(controls(*before), controls(*after), "gdrive") is may
+
+
+def test_a_partial_readers_wider_retention_takes_its_confirm_and_its_hour(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when retention over more item types at the same days, asked by a caller
+    whose labels may hide a copy, is in force at once: it may delete documents the
+    retention in force keeps."""
+    world.src = replace(world.src, kind="gdrive")
+    assert _retention(retention_days=30, retention_scope="discussions").retention_days == 30
+    _install(monkeypatch, partial=True)
+    would = _retention(retention_scope="all", dry_run=True).would_delete
+    assert would is not None and would.counts_withheld
+    with pytest.raises(ValidationError) as e:
+        _retention(retention_scope="all")
+    assert e.value.extra["code"] == "CONFIRM_REQUIRED"
+    out = _retention(
+        retention_scope="all", confirm=retention.NAME, preview_sha256=would.preview_sha256
+    )
+    assert out.changed and out.pending_change is not None
+    assert out.retention_scope == "discussions"  # in force once its hour is over
+
+
+def test_a_partial_reader_is_refused_follow_the_store_without_the_checks_counts(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the refusal of follow-the-store for want of a finished check counts, to
+    a caller whose labels may hide a copy, the transcripts a running check has asked
+    about."""
+    _install(monkeypatch, partial=True)
+    retention._transcripts(world, 45)
+    _retention(start_store_check=True)
+    refused = _refusal(follow_store=True)
+    assert refused["reason"] == "store_check_required"
+    shown = refused["store_check"]
+    assert (shown["checked"], shown["total"], shown["missing_at_store"]) == (None, None, None)
+
+
+def test_a_partial_readers_rule_confirm_with_a_wrong_name_or_hash_scans_nothing(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a rule's confirm by a caller whose labels may hide a copy scans the
+    stored items before its name and hash are checked: the refusal would cost every read,
+    and one could differ with what the scan found."""
+    from server.knowledge.app import source_rules
+
+    _install(monkeypatch, partial=True)
+    _rules_fresh(w, hidden=True)
+    monkeypatch.setattr(source_rules, "stored_matches", _raising)
+    rule = rules._title("salary")
+    assert _rule_refusal(add=[rule], confirm="another-name")["code"] == "CONFIRM_REQUIRED"
+    stale = _rule_refusal(add=[rule], confirm=rules.NAME, preview_sha256="0" * 64)
+    assert stale["reason"] == "preview_stale"
+
+
+def test_a_partial_readers_rule_removal_answers_no_count_of_what_returns(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the removal preview of a rule, to a caller whose labels may hide a copy,
+    counts what the rule kept out of the store's listing: the gate keeps out an item Loom
+    stores under a label too, so the count gives back the rule's withheld tally."""
+    _install(monkeypatch, partial=True)
+    seen = []
+    for hidden in (False, True):
+        _rules_fresh(w, hidden=hidden)
+        src = w.sources[0]
+        rule_id = w.rule(src, "title_contains", {"text": "salary"})
+        kept = {f"f{n}": "2026-12-01T00:00:00Z" for n in range(3 if hidden else 2)}
+        w.sync[(retention.ORG, "legal", rules.NAME)] = {"kept_out": {rule_id: kept}}
+        dry = rules.call(remove=[rule_id], dry_run=True)
+        seen.append((dry.returns_now, dry.returns_now_exact))
+    assert seen == [(None, True), (None, True)]

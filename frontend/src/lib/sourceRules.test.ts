@@ -227,6 +227,9 @@ describe("the Exclusion rules section's words", () => {
     expect(returnsNowLine(1, true, "gdrive")).toBe("1 that Drive still has comes back now.");
     expect(returnsAtNextSync(1, true)).toBe("1 item these rules excluded comes back at the next sync.");
     expect(returnsAtNextSync(3, false)).toBe("At least 3 items these rules excluded come back at the next sync.");
+    // A count the server withholds: the caller's labels may hide an item a rule kept out.
+    expect(returnsNowLine(null, true, "gdrive")).toBe("What it excluded that Drive still has comes back now.");
+    expect(returnsAtNextSync(null, true)).toBe("What these rules excluded comes back at the next sync.");
   });
 
   // Fails when one message's day is worded as theirs.

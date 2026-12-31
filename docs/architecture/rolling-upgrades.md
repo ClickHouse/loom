@@ -30321,8 +30321,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no stored form; wire fields `counts_withheld` on `would_delete` and on a rule
       preview, every count of both nullable; `documents` and `by_type` of a pending
       change, `checked`, `total` and `missing_at_store` of a Zoom check, `removed`,
-      `excluded` and `unchecked` of a rule, and `documents_pending` and
-      `documents_on_hold` of `knowledge.source.remove` nullable;
+      `excluded` and `unchecked` of a rule, `returns_now` of `knowledge.source.set_rules`,
+      and `documents_pending` and `documents_on_hold` of `knowledge.source.remove`
+      nullable;
       `label_scope.keeps_every_row`). For a caller whose label scope may hide a row of the
       namespace or of its derived shadow, N answers `knowledge.source.remove` with both
       counts null, `documents_withheld: true`, and a worker source's `copies` as
@@ -30340,8 +30341,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       pending change; N-1 previews and gates by what the change finds, and applies at once
       a change that deletes nothing. N's answers to such a caller, and its
       `change_pending` refusal, carry each pending change with `documents` and `by_type`
-      null, each listed rule's tallies null and the Zoom check's counts null; N-1 counts
-      them. A dry run on one build and its confirm on the other is therefore 409
+      null, each listed rule's tallies null, the Zoom check's counts null and a rule
+      removal's `returns_now` null with `returns_now_exact` true; N-1 counts them. A dry run on one build and its confirm on the other is therefore 409
       `preview_stale` for such a caller, who previews again. In an org that may hold a
       labelled row, or whose label state cannot be read
       (`label_scope.may_hold_labelled_rows`), N records these ops' audit counts as null

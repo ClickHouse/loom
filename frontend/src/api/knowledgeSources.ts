@@ -755,8 +755,9 @@ export interface SetRulesResult {
   previews: RulePreview[];
   /** A dry run's counts when an added rule deletes stored items; null otherwise. */
   would_delete: WouldDelete | null;
-  /** Items a removed rule excluded that the store still lists, read again at the next sync. */
-  returns_now: number;
+  /** Items a removed rule excluded that the store still lists, read again at the next sync;
+   *  null when the caller's labels may hide a document of the namespace. */
+  returns_now: number | null;
   returns_now_exact: boolean;
   pending_changes: PendingChange[];
   /** What a removal or a cancel did, as a sentence. */

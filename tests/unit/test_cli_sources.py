@@ -1506,6 +1506,15 @@ def test_what_a_removal_brings_back_agrees_with_its_count(n: int, exact: bool, l
     assert cli_source_rules.returns_line(answer, "gdrive") == line
 
 
+def test_a_removal_whose_count_is_withheld_says_what_comes_back_without_one() -> None:
+    """Fails when a removal preview whose count the server withholds prints as 0 items
+    coming back."""
+    answer = {"returns_now": None, "returns_now_exact": True}
+    assert cli_source_rules.returns_line(answer, "gdrive") == (
+        "what it excluded that Drive still has comes back at the next sync."
+    )
+
+
 def test_a_recording_removal_names_the_days_its_source_lists_back() -> None:
     answer = {"returns_now": 2, "returns_now_exact": True}
     assert "that Zoom still lists (last 90 days)" in cli_source_rules.returns_line(

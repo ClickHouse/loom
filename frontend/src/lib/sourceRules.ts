@@ -398,10 +398,11 @@ export function ruleRemovalLine(rule: RuleOut, sourceKind: string, backfillDays?
 }
 
 /** "2 that Zoom still lists (last 30 days) come back now.": a removal's `returns_now`; ""
- *  for none. */
-export function returnsNowLine(n: number, exact: boolean, sourceKind: string, backfillDays?: number): string {
-  if (n <= 0) return "";
+ *  for none; with no count when the server withholds it (null). */
+export function returnsNowLine(n: number | null, exact: boolean, sourceKind: string, backfillDays?: number): string {
   const that = storeStill(sourceKind, backfillDays).that;
+  if (n === null) return `What it excluded ${that} comes back now.`;
+  if (n <= 0) return "";
   return `${exact ? n : `At least ${n}`} ${that} ${n === 1 ? "comes" : "come"} back now.`;
 }
 
@@ -427,7 +428,8 @@ export function removeRuleLine(rule: RuleOut, sourceKind: string): string {
 
 /** "N items these rules excluded come back at the next sync.": the removal of the rules
  *  Loom couldn't read. */
-export function returnsAtNextSync(n: number, exact: boolean): string {
+export function returnsAtNextSync(n: number | null, exact: boolean): string {
+  if (n === null) return "What these rules excluded comes back at the next sync.";
   const count = exact ? `${n}` : `At least ${n}`;
   const one = n === 1;
   return `${count} ${one ? "item" : "items"} these rules excluded ${one ? "comes" : "come"} back at the next sync.`;

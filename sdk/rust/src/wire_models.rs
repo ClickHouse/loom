@@ -86342,7 +86342,7 @@ pub struct KnowledgeSourceSetRulesOutput {
     #[serde(default = "default_knowledge_source_set_rules_output_would_delete")]
     pub would_delete: Option<WouldDelete>,
     #[serde(default = "default_knowledge_source_set_rules_output_returns_now")]
-    pub returns_now: Integer,
+    pub returns_now: Option<Integer>,
     #[serde(default = "default_knowledge_source_set_rules_output_returns_now_exact")]
     pub returns_now_exact: bool,
     #[serde(default = "default_knowledge_source_set_rules_output_pending_changes")]

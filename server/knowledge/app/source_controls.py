@@ -22,7 +22,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any, Final, NamedTuple, TypeVar
+from typing import Any, NamedTuple, TypeVar
 
 from server.auth import authz, machines, reach
 from server.core import ch, ch_params
@@ -625,18 +625,25 @@ def effective_retention(
 
 
 def pending_view(change: Change, *, admin: bool, withheld: bool = False) -> PendingChange:
-    """`change` on the wire; with no count or types for a `withheld` caller, whose labels
-    may hide a document it deletes."""
-    return PendingChange(
+    """`change` on the wire; with no count or types for a `withheld` caller
+    (`uncounted`)."""
+    shown = PendingChange(
         id=change.change_id,
         cause=change.wire_cause(admin=admin),
         deletes_at=change.deletes_at,
-        documents=None if withheld else change.documents,
-        by_type=None if withheld else RetentionByType(**change.by_type),
+        documents=change.documents,
+        by_type=RetentionByType(**change.by_type),
         previous=dict(change.previous) if admin else None,
         next=dict(change.next) if admin else None,
         confirmed_by=change.confirmed_by if admin else None,
     )
+    return uncounted(shown) if withheld else shown
+
+
+def uncounted(shown: PendingChange) -> PendingChange:
+    """A pending change as a caller whose labels may hide a document it deletes reads it:
+    its count and types are of every document, so neither is answered."""
+    return shown.model_copy(update={"documents": None, "by_type": None})
 
 
 @dataclass(slots=True)
@@ -924,14 +931,10 @@ def withheld_view(out: KnowledgeSourceSetRetentionOutput) -> KnowledgeSourceSetR
     return out.model_copy(
         update={
             "would_delete": would,
-            "pending_change": change.model_copy(update=_UNCOUNTED) if change is not None else None,
+            "pending_change": uncounted(change) if change is not None else None,
             "store_check": check_view(out.store_check) if out.store_check is not None else None,
         }
     )
-
-
-# A pending change's counts, as a caller whose labels may hide a document is answered them.
-_UNCOUNTED: Final = {"documents": None, "by_type": None}
 
 
 def check_view(shown: StoreCheck) -> StoreCheck:
@@ -1393,8 +1396,8 @@ async def _follow_on(
     hide those addresses from the follow sweeps, so the check id goes into `unsettled`
     under the lease and its candidates are cancelled after it. A `withheld` caller is
     previewed no count, with a hash of the values and the check id alone, both checked
-    before anything is read, and its confirm always opens the pending change, which
-    deletes what the check found when its hour is over (`_withheld_change`)."""
+    before anything is read (`_withheld_confirmed`), and its confirm always opens the
+    pending change, which deletes what the check found when its hour is over."""
     before = stored.controls
     after = replace(before, follow_store=True)
     current = await store_check.read_check(src)
@@ -1419,7 +1422,7 @@ async def _follow_on(
         would.store_check = shown
         return await _answer(src, before, changed=False, would_delete=would, store_check=shown)
     opens = withheld or bool(plan.items)
-    if opens and not withheld:
+    if plan.items and not withheld:
         await _confirmed(src, input, plan, as_of, held)
     change: Change | None = None
     async with source_ops.sources_lease(input.org, input.namespace):  # re-read, compare, write

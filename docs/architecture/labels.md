@@ -3668,25 +3668,35 @@ caller counts every row.
   and its `preview_sha256` binds the change's values alone
   (`source_controls.withheld_sha256`; follow-the-store's binds the check too), so a
   confirm is stale only when its bucket left the hour or the source's state moved. The
-  name and the hash are checked before anything is read.
+  name and the hash are checked before any stored item is scanned or planned.
 - Every such change that may delete, and every rule such a caller adds but a `document`
-  rule, takes the confirm and opens a pending change, whatever it matches. So the
-  answer's shape, the confirm and its refusals do not tell what the namespace holds. The
-  pending change deletes what it reaches when its hour is over: the governance pass
-  applies the change's values, not its list of candidates.
+  rule, takes the confirm and opens a pending change, whatever it matches. So for a
+  change such a caller opens, the answer's shape, the confirm and its refusals do not
+  tell what the namespace holds. The pending change deletes what it reaches when its
+  hour is over: the governance pass applies the change's values, not its list of
+  candidates.
 - Every answer to such a caller withholds the counts of the pending changes it carries
   (`documents` and `by_type` null), in the `set_retention` and `set_rules` answers and in
   the `change_pending` refusal; the tallies of each rule a `set_rules` answer lists
   (`removed`, `excluded` and `unchecked` null); and the Zoom check's counts in a
   `set_retention` answer (`checked`, `total` and `missing_at_store` null), the one that
-  starts a check included.
+  starts a check included. A rule removal's `returns_now` is null too, with
+  `returns_now_exact` true: the gate keeps an item out of the store's listing even where
+  Loom stores a copy of it under a label, so the count of what returns gives back the
+  rule's tally.
 - One refusal still depends on documents such a caller is not served: a confirm whose
   plan passes 200,000 rows answers `SCOPE_TOO_LARGE`. The withheld hash costs no read, so
   a caller can probe that bound by varying `retention_days`. The bound stays as the limit
   on one request's work.
 - Still open: `knowledge.source.inspect` and `knowledge.source.list` answer such a caller
   the counts of `pending_changes[]`, of `rules[]` and of the Zoom check as they answer any
-  caller, and a `document` rule's add still tells whether its document is stored.
+  caller, and a `document` rule's add still tells whether its document is stored. A
+  change another admin opened is decided by what that admin reads: a retention change of
+  a caller who reads every copy opens a pending change only when its plan finds a
+  document, and its rule only when the rule matches one. Such a caller sees that change
+  in the `change_pending` refusal, in the `pending_change` of an answer that changed
+  nothing, and in `rules[].pending_change`, so where every document it reaches is hidden
+  from them, its presence tells them hidden documents exist.
 - An audit row of these ops records its counts only in an org that may hold no labelled
   row (`served_counts.recorded`), and none for any caller elsewhere: every reader of the
   namespace's audit lists the row, and a reader's scope at read time cannot vouch for

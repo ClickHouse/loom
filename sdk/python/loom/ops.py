@@ -31683,7 +31683,7 @@ class EffectiveRetention(TypedDict, total=False):
 
 
 class PendingChange(TypedDict, total=False):
-    "A confirmed change that deletes a source's documents when its hour has passed. In"
+    "A confirmed change that deletes a source's documents when its hour has passed."
 
     id: Required[str]
     cause: Required[str]
@@ -32669,7 +32669,7 @@ class KnowledgeSourceSetRulesOutput(TypedDict, total=False):
     rules: NotRequired[list["RuleOut"]]
     previews: NotRequired[list["RulePreview"]]
     would_delete: NotRequired[Optional["WouldDelete"]]
-    returns_now: NotRequired[int]
+    returns_now: NotRequired[Optional[int]]
     returns_now_exact: NotRequired[bool]
     pending_changes: NotRequired[list["PendingChange"]]
     removed: NotRequired[str]

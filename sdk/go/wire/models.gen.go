@@ -16120,7 +16120,7 @@ type KnowledgeSourceSetRulesOutput struct {
 	Rules           *[]RuleOut            `json:"rules,omitempty"`
 	Previews        *[]RulePreview        `json:"previews,omitempty"`
 	WouldDelete     Optional[WouldDelete] `json:"would_delete,omitempty"`
-	ReturnsNow      *int64                `json:"returns_now,omitempty"`
+	ReturnsNow      Optional[int64]       `json:"returns_now,omitempty"`
 	ReturnsNowExact *bool                 `json:"returns_now_exact,omitempty"`
 	PendingChanges  *[]PendingChange      `json:"pending_changes,omitempty"`
 	Removed         *string               `json:"removed,omitempty"`

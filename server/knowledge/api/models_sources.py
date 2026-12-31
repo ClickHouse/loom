@@ -175,9 +175,9 @@ class RetentionByType(BaseModel):
 
 class StoreCheck(BaseModel):
     """A recording source's Zoom check: Loom asked Zoom about each transcript it holds, the
-    evidence follow-the-store is turned on against. Its counts are null in an answer to a
-    caller whose labels may hide a document of the namespace: they count every
-    transcript."""
+    evidence follow-the-store is turned on against. Its counts are null in a
+    `knowledge.source.set_retention` answer to a caller whose labels may hide a document of
+    the namespace: they count every transcript."""
 
     state: Literal["none", "running", "done", "failed", "stale"] = Field(
         ...,
@@ -283,8 +283,8 @@ class WouldDelete(BaseModel):
 
 
 class PendingChange(BaseModel):
-    """A confirmed change that deletes a source's documents when its hour has passed. In
-    an answer of `knowledge.source.set_retention` or `knowledge.source.set_rules` to a
+    """A confirmed change that deletes a source's documents when its hour has passed.
+    In an answer of `knowledge.source.set_retention` or `knowledge.source.set_rules` to a
     caller whose labels may hide a document of the namespace, its count and types are
     null: it deletes every document it reaches."""
 
@@ -386,7 +386,8 @@ class KnowledgeSourceSetRetentionInput(BaseModel):
         "",
         max_length=64,
         description="The source's name; needed when the change deletes at least one document "
-        "or older messages of a chat thread.",
+        "or older messages of a chat thread, and for every change that may delete when the "
+        "caller's labels may hide a document of the namespace.",
     )
     preview_sha256: str = Field(
         "", max_length=64, description="The hash of an unexpired dry run of the same values."
@@ -1052,8 +1053,9 @@ class KnowledgeSourceSetRulesInput(PerItemInput, AudienceInput):
     confirm: str = Field(
         default="",
         max_length=64,
-        description="The source's name; needed to remove a rule or to add one that deletes "
-        "stored items.",
+        description="The source's name; needed to remove a rule, to add one that deletes "
+        "stored items, and to add any rule when the caller's labels may hide a document of "
+        "the namespace.",
     )
     preview_sha256: str = Field(
         default="", max_length=64, description="The hash of an unexpired dry run of the same call."
@@ -1081,15 +1083,16 @@ class KnowledgeSourceSetRulesOutput(AudienceEcho):
         description="A dry run's counts over every added rule; on a call that added a "
         "document rule, what it deleted at once, without a hash; null otherwise.",
     )
-    returns_now: int = Field(
+    returns_now: int | None = Field(
         default=0,
         description="Items a removed rule excluded that the store still lists inside "
-        "retention, read again at the next sync pass.",
+        "retention, read again at the next sync pass; null when the caller's labels may "
+        "hide a document of the namespace.",
     )
     returns_now_exact: bool = Field(
         default=True,
         description="False when a removed rule excluded more items than Loom records per "
-        "rule (500): returns_now is then a lower bound.",
+        "rule (500): returns_now is then a lower bound; true when returns_now is null.",
     )
     pending_changes: list[PendingChange] = Field(
         default_factory=list, description="The changes this call opened."

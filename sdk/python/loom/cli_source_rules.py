@@ -574,8 +574,12 @@ BACKFILL_DAYS: Final = 30
 
 
 def returns_line(answer: Mapping[str, Any], kind: str, backfill_days: int = BACKFILL_DAYS) -> str:
-    n = int(answer.get("returns_now") or 0)
+    """What a removal reads again at the next sync; with no count when the server withholds
+    it (null): the caller's labels may hide an item the rule kept out."""
     store = STORE_STILL.get(kind, "that the store still has").format(days=backfill_days)
+    if answer.get("returns_now", 0) is None:
+        return f"what it excluded {store} comes back at the next sync."
+    n = int(answer.get("returns_now") or 0)
     least = "at least " if answer.get("returns_now_exact") is False else ""
     come = "comes" if n == 1 else "come"
     return f"{least}{n} {store} {come} back at the next sync."

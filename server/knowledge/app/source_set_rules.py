@@ -137,16 +137,15 @@ async def handle_knowledge_source_set_rules(
 
 def withheld_view(out: KnowledgeSourceSetRulesOutput) -> KnowledgeSourceSetRulesOutput:
     """An answer to a caller whose labels may hide a document of the namespace: each
-    rule's tallies and each opened change's count and types are of every stored item, so
-    none is answered."""
+    rule's tallies, each opened change's count and types, and what a removed rule's
+    exclusions give back are of every stored item, so none is answered."""
     tally = {"removed": None, "excluded": None, "unchecked": None}
     return out.model_copy(
         update={
             "rules": [r.model_copy(update=tally) for r in out.rules],
-            "pending_changes": [
-                c.model_copy(update={"documents": None, "by_type": None})
-                for c in out.pending_changes
-            ],
+            "pending_changes": [source_controls.uncounted(c) for c in out.pending_changes],
+            "returns_now": None,
+            "returns_now_exact": True,
         }
     )
 
@@ -185,7 +184,8 @@ async def _rules_call(
     matches = await source_rules.stored_matches(src, scanned) if scans else StoredMatches()
     matches = matches.with_documents(docs, copies, kind=src.kind)
     hashed = _hashed(matches)
-    returns_now, returns_exact = await _returns_now(src, state, removed)
+    # A withheld caller is answered no count of what a removed rule kept out.
+    returns_now, returns_exact = (0, True) if withheld else await _returns_now(src, state, removed)
     values = {
         "op": "set_rules",
         "source_id": src.source_id,

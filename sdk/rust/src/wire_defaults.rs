@@ -15738,7 +15738,7 @@ fn default_knowledge_source_set_rules_output_previews() -> Vec<RulePreview> {
 fn default_knowledge_source_set_rules_output_would_delete() -> Option<WouldDelete> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_source_set_rules_output_returns_now() -> Integer {
+fn default_knowledge_source_set_rules_output_returns_now() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_source_set_rules_output_returns_now_exact() -> bool {

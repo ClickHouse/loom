@@ -17043,7 +17043,7 @@ export interface KnowledgeSourceSetRetentionInput {
   cancel_pending?: string;
   /** Answer would_delete and a preview_sha256, and write nothing. */
   dry_run?: boolean;
-  /** The source's name; needed when the change deletes at least one document or older messages of a chat thread. */
+  /** The source's name; needed when the change deletes at least one document or older messages of a chat thread, and for every change that may delete when the… */
   confirm?: string;
   /** The hash of an unexpired dry run of the same values. */
   preview_sha256?: string;
@@ -17141,7 +17141,7 @@ export interface KnowledgeSourceSetRulesInput {
   remove?: string[];
   /** Answer previews, would_delete, returns_now and a preview_sha256, and write nothing. */
   dry_run?: boolean;
-  /** The source's name; needed to remove a rule or to add one that deletes stored items. */
+  /** The source's name; needed to remove a rule, to add one that deletes stored items, and to add any rule when the caller's labels may hide a document of the… */
   confirm?: string;
   /** The hash of an unexpired dry run of the same call. */
   preview_sha256?: string;
@@ -17203,9 +17203,9 @@ export interface KnowledgeSourceSetRulesOutput {
   previews?: RulePreview[];
   /** A dry run's counts over every added rule; on a call that added a document rule, what it deleted at once, without a hash; null otherwise. */
   would_delete?: WouldDelete | null;
-  /** Items a removed rule excluded that the store still lists inside retention, read again at the next sync pass. */
-  returns_now?: number;
-  /** False when a removed rule excluded more items than Loom records per rule (500): returns_now is then a lower bound. */
+  /** Items a removed rule excluded that the store still lists inside retention, read again at the next sync pass; null when the caller's labels may hide a document… */
+  returns_now?: number | null;
+  /** False when a removed rule excluded more items than Loom records per rule (500): returns_now is then a lower bound; true when returns_now is null. */
   returns_now_exact?: boolean;
   /** The changes this call opened. */
   pending_changes?: PendingChange[];
