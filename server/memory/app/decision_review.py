@@ -1187,10 +1187,10 @@ def _check_offered(
 async def _head_reads(
     memory_id: str, row: MemoryRow, collection: str
 ) -> tuple[_ReviewReads, MemoryRow]:
-    """The reads a review of `row` decides on, made under the lease, and the head they
-    hold. The records, edges and source rights belong to the row selected before the
-    lease, so a head that is gone or sits under another name of the namespace's key (it
-    is another row) answers as a missing decision."""
+    """The reads a review of `row` decides on, made under the lease but for a correction's
+    dry run, and the head they hold. The records, edges and source rights belong to the
+    row selected before the lease, so a head that is gone or sits under another name of
+    the namespace's key (it is another row) answers as a missing decision."""
     reads = await _review_reads(row, collection)
     head = reads.head
     if head is None or _row_key(head) != _row_key(row):
