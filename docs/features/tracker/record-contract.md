@@ -504,6 +504,9 @@ string in the same `Org/repo` spelling as the namespace's `repos` list. A source
 holds runs of just one repository can project a constant in its view or use
 `"repo": {"lit": "acme/widgets"}` in the table's column mapping. A shared table must
 identify the repository on each row. Keep only public runs in `version_history`.
+Add `repo` to a saved mapping or a Loom `store_spec` only after every replica supports
+it. Remove that entry before rolling back to a build that rejects it. See
+[tracker build history during upgrades](../../operations/upgrades.md#tracker-build-history).
 
 `core_incidents`, `support_cases`, `slack_threads`, `slack_incidents` and the instance
 table are read only through a restricted namespace. `qa_bugs` is one view of

@@ -1369,6 +1369,20 @@ live replica runs migration 500 ([rolling upgrades](../architecture/rolling-upgr
 rule 1009). Before a rollback below it, give each such binding a spec without a link table
 with `tracker.source.set_mapping`.
 
+## Tracker build history
+
+[`code.first_build`](../features/code-index/history-and-prs.md#first-build) reads
+`repo` from the tracker's build history. A physical view can expose the column before
+the upgrade. Older replicas ignore it and still read the whole view. Wait for every
+replica to upgrade before relying on repository filtering.
+
+An older replica rejects the whole source if its mapping or Loom `store_spec` names
+`repo` on a build table. Add the entry only after every replica supports it. Until
+then, upgraded replicas answer `tracker_unavailable` for build lookups that need it.
+Before rolling back, remove the entry from the source configuration or use
+`tracker.source.set_mapping` on an upgraded replica to save the mapping or spec
+without it. The physical column can stay.
+
 ## Tracker store switching
 
 `tracker.source.set_mapping` switches the store a tracker binding reads, with `store`,
