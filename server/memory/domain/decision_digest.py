@@ -26,8 +26,12 @@ def normalize(text: Any) -> str:
 
 
 def _digest(value: object) -> str:
+    """32 hex of the sha256 of `value`'s compact JSON as UTF-8, over any text: half of a
+    surrogate pair is encoded as the three bytes of its code point. Nothing else is
+    encoded another way, so the digest of every other text is what strict UTF-8 gives, and
+    no text UTF-8 encodes produces those bytes, so no other text has the half's digest."""
     body = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:DIGEST_HEX]
+    return hashlib.sha256(body.encode("utf-8", "surrogatepass")).hexdigest()[:DIGEST_HEX]
 
 
 def claims_digest(record: Mapping[str, Any]) -> str:

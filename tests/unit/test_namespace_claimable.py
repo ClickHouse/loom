@@ -59,7 +59,7 @@ def test_a_namespace_is_claimable_only_when_free_or_taken_back_by_its_admin(
     monkeypatch.setattr("server.auth.authz.grant_role_for", _role)
     monkeypatch.setattr("server.auth.authz.row_reach", _in_scope)
     monkeypatch.setattr(IdentityDirectory, "in_use", _in_use)
-    monkeypatch.setattr("server.auth.context.current_caller", lambda: (subject, None))
+    monkeypatch.setattr("server.auth.context.caller_in", lambda org: subject)
     monkeypatch.setattr("server.auth.default_namespace.auth_off_subject", lambda: "")
     taken_back = registration.namespace_claimable("acme", "code-x", kinds=("code",))
     assert asyncio.run(taken_back) is claimable
@@ -202,6 +202,6 @@ async def test_an_add_takes_back_only_a_row_of_its_own_kind(
 
     monkeypatch.setattr(registration, "namespace_row", _row)
     monkeypatch.setattr("server.auth.authz.grant_role_for", _admin)
-    monkeypatch.setattr("server.auth.context.current_caller", lambda: ("alice", None))
+    monkeypatch.setattr("server.auth.context.caller_in", lambda org: "alice")
     assert await repo_admin._namespace_taken("acme", "code-x") is (kind != "code")
     assert await sources._namespace_taken("acme", "tracker-x") is (kind not in ("tracker", "qa"))

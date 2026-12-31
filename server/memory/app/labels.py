@@ -2,19 +2,20 @@
 (docs/architecture/labels.md).
 
 Every op marked `stores_content` or `ingest` computes it in its wire handler, before any
-lock or retry (`label_for_write`), one entry at a time on a bulk op, where the request's
-run evidence is read once for all entries (`one_call`). An ingest op declares an implicit
-`labels: []`, used only when neither the request's run nor its token's run recorded a
-read; a source that carries content built from Loom reads refuses an entry that declares
-nothing (`source_entry_declaration`). The evidence is the request's run and the runs it
-continues; for a bot, the run of its token for the write's delegator and audience, used
-only when the run recorded nothing; the run the write cites (`derived_from_run`), once the
-writer may cite it; the items `derived_from` names that the writer reads; and the
-namespaces `labels` declares, with `@me` read as the writer's personal collection. The
-pure rules (`server.memory.domain.labels.compute`) drop what every reader of the target
-reaches anyway, and refuse a label that names an access mirror or more namespaces than
-`write_label_max_namespaces`, and a bot's write that declares no derivation after reading
-nothing, on every op.
+lock or retry (`label_for_write`), one entry at a time on a bulk op, where the request's run
+evidence is read once for all entries (`one_call`). An ingest op declares an implicit
+`labels: []`, used only when neither the request's run nor its token's run recorded a read;
+a source that carries content built from Loom reads refuses an entry that declares nothing
+(`source_entry_declaration`), and an entry that per-item reads attribute is refused, since a
+source's copy carries no item (`_refuse_upload_items`). The evidence is the request's run
+and the runs it continues; for a bot, the run of its token for the write's delegator and
+audience, used only when the run recorded nothing; the run the write cites
+(`derived_from_run`), once the writer may cite it; the items `derived_from` names that the
+writer reads; and the namespaces `labels` declares, with `@me` read as the writer's personal
+collection. The pure rules (`server.memory.domain.labels.compute`) drop what every reader of
+the target reaches anyway, and refuse a label that names an access mirror or more namespaces
+than `write_label_max_namespaces`, and a bot's write that declares no derivation after
+reading nothing, on every op.
 
 A write whose label names a namespace is stored in its target's derived shadow
 (`store_namespace`) with the label columns (`label_columns`), once every live build stores
@@ -221,6 +222,36 @@ DECISION_FROM_ITEMS_TEXT: Final = (
     "admit, or send it from a run that read none once this writer's reads of them have left "
     "labels_token_run_window_s."
 )
+# A source's copy drawn from per-item reads (`_refuse_upload_items`): a copy is stored in
+# its home alone and carries no item.
+COPY_FROM_ITEMS_TEXT: Final = (
+    "This upload draws on restricted documents this writer read, each served through its "
+    "own access list, and a source's copy is stored with no label of them; nothing was "
+    "stored. Write content derived from Loom reads with knowledge.upsert, which serves it "
+    "only to readers those documents admit, or upload from a run that read none once this "
+    "writer's reads of them have left labels_token_run_window_s."
+)
+# What an upload refused for reads a run lost does next, its body's `next_step`, which
+# replaces its reason's: a write of the same text from the same run is held as well.
+UPLOAD_RUN_LOST_NEXT_STEP: Final = (
+    "Upload from a new run that neither continues nor cites a run that lost reads, and from "
+    "a new MCP session when the MCP session's own run lost them."
+)
+# The same for an upload whose run's item reads were not all recorded, which no resend of
+# it passes: refused as the one document, so its source's sync goes on.
+COPY_ITEMS_LOST_TEXT: Final = (
+    "This run, a run it continues, the run the upload cites or the MCP session's run read "
+    "restricted documents whose reads were not all recorded, so what this upload draws on "
+    "is unknown; nothing was stored. " + UPLOAD_RUN_LOST_NEXT_STEP
+)
+# An upload under the person rules into a target that labels people's writes, whose run, a
+# run it continues or the run it cites lost reads (`_read_label`): refused as the one
+# document, as no resend of it passes.
+COPY_RUN_LOST_TEXT: Final = (
+    "This namespace labels people's writes, and this run, a run it continues or the run the "
+    "upload cites lost reads while their record could not be stored, so what this upload "
+    "draws on is unknown; nothing was stored. " + UPLOAD_RUN_LOST_NEXT_STEP
+)
 # The same for a decision stored in an access mirror (`refuse_drawn_from_other_items`),
 # read through its own document's list alone: refused for text drawn from any other.
 DECISION_FROM_OTHER_ITEMS_TEXT: Final = (
@@ -306,6 +337,15 @@ CARRIED_OUTCOME_TEXT: Final = (
     "This move was refused: the version at the new key carries document items, and the "
     "moved row stored over it would reach other readers than the row it renames does. "
     "Nothing was stored; move it to another key."
+)
+# The reason of memory.move's refusal of a value its row's readers would not all read.
+RENAMED_READERS: Final = "renamed_readers"
+RENAMED_READERS_TEXT: Final = (
+    "This move was refused: with its value, tags or entities, the moved row would be read "
+    "by other readers than the row it renames, which the move retires: kept for one person "
+    "or withheld for its writer where that row is not, shared where that row is kept, or "
+    "filed under another user. Nothing was stored; save the content with memory.set, or "
+    "move the row without a value, tags or entities."
 )
 KEPT_BESIDE_SHARED_TEXT: Final = (
     "This write would be stored where another version of the key is kept apart from it: "
@@ -462,7 +502,8 @@ class Declared:
 
     @classmethod
     def implicit_empty(cls) -> Declared:
-        """An ingest op's declaration: `labels: []` while its runs recorded no read."""
+        """An ingest op's declaration, and memory.move's for a `value`, which takes no
+        declaration field: `labels: []` while its runs recorded no read."""
         return cls(labels=(), implicit=True)
 
 
@@ -585,24 +626,29 @@ async def label_for_write(
     """The write's label, or its refusal: 422 `label_shadow`, `label_person` or
     `label_alias` for a declaration that names a derived shadow, a person's entry as an
     item's namespace or in a person's `labels`, or `@me` without a personal collection,
-    `declares_derivation_required` for `derived_from_complete` from a writer not
-    registered to declare, `derivation_unknown` for a run it may not cite,
-    `derived_from_mirror` for an op that stores no content, `label_too_wide` and
+    `declares_derivation_required` for `derived_from_complete` from a writer not registered
+    to declare, `derivation_unknown` for a run it may not cite, `derived_from_mirror` for an
+    op that stores no content, and for an ingest op's write that per-item reads attribute or
+    whose run lost item reads (`_refuse_upload_items`), `label_too_wide` and
     `derivation_required`, which a bot's write that declares nothing after reading nothing
     gets on every op, as does a personal agent's undeclared write into a namespace that
-    labels people's writes; 503 `derivation_pending` when a record, label state, grant or
-    item it needs could not be read, or when a person's run, a run it continues or the run
-    it cites lost reads there. Last, a label that names a namespace waits for every live
-    build to store labelled rows, and one that drops a namespace for every reader of the
-    target for every build to apply removals: 503 `rollout_incomplete` until then. An op
-    that stores content then takes the per-item reads that attribute the write
-    (`resolve_outcome`): its label carries their items, and the write may be kept, withheld
-    or refused (422 `per_item_label_over_limit`). An op whose rows take no label from its
-    writer's reads (`per_item_only`) takes those per-item reads alone, and refuses only as
-    they do. `replaced`: the label of the version the write revises, when that version is
-    served to the writer, which the answer keeps (`labels.union`), refused
-    `label_too_wide` as a computed label is where the union widens past the limit
-    (`held_to_width`). The writer rule and kind go on the call's ledger row."""
+    labels people's writes, and an ingest op's write there under the person rules whose run,
+    a run it continues or the run it cites lost reads (cause `run_incomplete`); 503
+    `derivation_pending` when a record, label state, grant or item it needs could not be
+    read, when a person's run, a run it continues or the run it cites lost reads there, on
+    any other op, or, for an ingest op's write, while its writer identity's item reads
+    within `labels_token_run_window_s` are not all recorded (`_hold`). Last, a label that
+    names a namespace waits for every live build to store labelled rows, and one that drops
+    a namespace for every reader of the target for every build to apply removals: 503
+    `rollout_incomplete` until then. An op that stores content then takes the per-item reads
+    that attribute the write (`resolve_outcome`): its label carries their items, and the
+    write may be kept, withheld or refused (422 `per_item_label_over_limit`). An op whose
+    rows take no label from its writer's reads (`per_item_only`) takes those per-item reads
+    alone, and refuses only as they do. `replaced`: the label of the version the write
+    revises, when that version is served to the writer, which the answer keeps
+    (`labels.union`), refused `label_too_wide` as a computed label is where the union widens
+    past the limit (`held_to_width`). The writer rule and kind go on the call's ledger
+    row."""
     label = await _computed(ctx, declared)
     if replaced is not None:
         label = revised(replaced, label)
@@ -629,7 +675,8 @@ def held_to_width(label: LabelSet, *over: RowLabel) -> LabelSet:
 async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
     """`label_for_write`'s label from the write's own evidence and declarations; for an op
     whose rows take no label from its writer's reads (`per_item_only`), from the per-item
-    reads that attribute the write alone."""
+    reads that attribute the write alone. An ingest op's write that per-item reads
+    attribute is refused (`_refuse_upload_items`)."""
     p = ctx.principal
     if p is None:
         # Auth off: the one user reads every namespace, so no write is labelled.
@@ -638,19 +685,44 @@ async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
         return await _items_label(ctx, p)
     per_item = ctx.op.stores_content
     label, found = await _read_label(ctx, p, declared, per_item=per_item)
-    return await _attributed(ctx, label, found) if per_item else label
+    if per_item:
+        return await _attributed(ctx, label, found)
+    if ctx.op.ingest:
+        await _refuse_upload_items(ctx, found)
+    return label
+
+
+async def _refuse_upload_items(ctx: WriteContext, found: rules.ItemEvidence) -> None:
+    """Refuse an ingest op's write that the per-item reads `found` attribute, or may: a
+    source's copy is stored in its home alone, never in a derived shadow, and carries no
+    item, so no item's list would decide who reads it. 422 `label_too_wide` (cause `reads`)
+    for more reads than one read holds; 422 `derived_from_mirror` for reads a run lost,
+    which hold a content write for good (`_lost_for_good`): no resend of the document
+    passes, so it is refused as that one document, which a source worker counts failed while
+    its turn goes on, with the step to upload from a new run (`UPLOAD_RUN_LOST_NEXT_STEP`)
+    in place of the reason's; 503 `derivation_pending` while its writer identity's lost
+    reads stay within `labels_token_run_window_s`, which every upload of that writer waits
+    out (`_hold`); then 422 `derived_from_mirror` for reads that attribute it. Each
+    `derived_from_mirror` is counted as a refused write (`_refuse_drawn`)."""
+    if found.truncated:
+        raise _too_many_reads()
+    if _lost_for_good(found):
+        _refuse_drawn(ctx, COPY_ITEMS_LOST_TEXT, next_step=UPLOAD_RUN_LOST_NEXT_STEP)
+    await _hold(ctx, found)
+    if found.entries:
+        _refuse_drawn(ctx, COPY_FROM_ITEMS_TEXT)
 
 
 async def _read_label(
     ctx: WriteContext, p: Principal, declared: Declared, *, per_item: bool
 ) -> tuple[LabelSet, rules.ItemEvidence]:
     """`_computed`'s label before the per-item reads that attribute the write settle it,
-    and those reads, for a write that stores content (`per_item`)."""
+    and those reads, for a write that stores content (`per_item`) or ingests it."""
     declared = _named(ctx, declared, p.rule)
     if declared.complete and not await declares_derivation(ctx, p):
         raise ValidationError(DECLARES_DERIVATION_TEXT, reason="declares_derivation_required")
     try:
-        ev, facts, found = await _evidence(ctx, p, declared, items=per_item)
+        ev, facts, found = await _evidence(ctx, p, declared, items=per_item or ctx.op.ingest)
     except LabelSetsPastBound:
         raise  # the same write meets it again: no derivation is pending
     except (run_reads.RunReadsUnavailable, LabelStateUnavailable) as e:
@@ -675,6 +747,12 @@ async def _read_label(
             # records them: the write waits for that, as for the fleet gate.
             raise machines.rollout_refusal()
         if out.reason == "derivation_pending":
+            if ctx.op.ingest:
+                # No resend of the upload passes, and a source worker ends its turn at a
+                # 503: refused as that one document, so the source's sync goes on.
+                raise DerivationRequiredError(
+                    COPY_RUN_LOST_TEXT, cause="run_incomplete", next_step=UPLOAD_RUN_LOST_NEXT_STEP
+                )
             raise DerivationPendingError(RUN_INCOMPLETE_TEXT, run_incomplete=True)
         if out.reason == "derivation_required":
             if not out.namespaces and p.rule == "bot" and not declared.complete:
@@ -950,11 +1028,18 @@ async def _hold(ctx: WriteContext, ev: rules.ItemEvidence) -> None:
     of a run, or of the run it cites, for good, so only a write from a new run passes
     (`run_incomplete`); the writer identity's until they leave `labels_token_run_window_s`
     (`held_s`, `_identity_held_s`)."""
-    if ev.incomplete or ev.mirror_without_items:
+    if _lost_for_good(ev):
         raise DerivationPendingError(RUN_ITEMS_LOST_TEXT, run_incomplete=True)
     if ev.identity_incomplete or ev.token_unrecorded:
         held_s = await _identity_held_s(ctx, ev)
         raise DerivationPendingError(IDENTITY_ITEMS_LOST_TEXT, held_s=held_s)
+
+
+def _lost_for_good(ev: rules.ItemEvidence) -> bool:
+    """Whether reads a write may draw on were lost for good (`_hold`): item reads a run, a
+    run it continues, the run it cites or its MCP session's run lost, or a mirror read with
+    no item entry under its run, which only a write from a new run passes."""
+    return bool(ev.incomplete or ev.mirror_without_items)
 
 
 async def refuse_drawn_from_items(ctx: WriteContext, text: str = DECISION_FROM_ITEMS_TEXT) -> None:
@@ -993,14 +1078,19 @@ async def refuse_drawn_from_other_items(
 
 
 def _refuse_drawn(
-    ctx: WriteContext, text: str, *, items: tuple[Sequence[str], int] | None = None
+    ctx: WriteContext,
+    text: str,
+    *,
+    items: tuple[Sequence[str], int] | None = None,
+    next_step: str = "",
 ) -> NoReturn:
     """422 `derived_from_mirror` with `text` and, for a caller who may be told, `items`:
-    the items named and the count of them all. Counted as a refused write drawn from a
-    mirror unless it is a dry run, which stores nothing."""
+    the items named and the count of them all; `next_step` in place of the reason's step,
+    when given. Counted as a refused write drawn from a mirror unless it is a dry run, which
+    stores nothing."""
     if not ctx.dry_run:
         metrics.count_write_derived_from_mirror("refused", cast(Principal, ctx.principal).kind)
-    raise DerivedFromMirrorError(text, namespaces=(), items=items)
+    raise DerivedFromMirrorError(text, namespaces=(), items=items, next_step=next_step)
 
 
 async def _identity_held_s(ctx: WriteContext, ev: rules.ItemEvidence) -> int:
@@ -1762,14 +1852,47 @@ async def _carried_over(
     items = {*label.items, *revising.items}
     resolved = await _resolve(ctx, items, carried.person, requested, revising)
     settled = await _settled_label(ctx, label, resolved, counted=False)
-    if _kept_entries(settled) != _kept_entries(carried):
+    if _kept_entries(settled.entries) != _kept_entries(carried.entries):
         raise ValidationError(CARRIED_OUTCOME_TEXT)
     return settled
 
 
-def _kept_entries(label: LabelSet) -> frozenset[str]:
-    """The kept entries of `label`: its person's or its writer identity's."""
-    return frozenset(e for e in label.entries if label_scope.is_kept_entry(e))
+def refuse_renamed_readers(
+    label: LabelSet | None, user_id: str, renamed: RowLabel, renamed_user: str
+) -> None:
+    """Refuse memory.move's new text, stored with `label` under `user_id`, where it is not
+    read as the row it renames, labelled `renamed` under `renamed_user`: stored under
+    another user (a person's entry files it under that person), or with other kept entries
+    (kept for its person or withheld for its writer, or shared where that row is kept).
+    memory.set stores a kept row beside the version every other reader reads, never in
+    place of it, and a row of another user is another identity's, while the move retires
+    the renamed row for it, so every other reader would lose the fact at both keys. A
+    person entry alone changes neither: a row under that person's user that gains one,
+    as a bot reading for them labels it, is stored in place of the row as memory.set over
+    its key stores it. 422 `renamed_readers` (`RENAMED_READERS_TEXT`), as a move without a
+    value is refused another outcome than its row's (`_carried_over`); nothing is stored."""
+    if not same_readers(label, user_id, renamed, renamed_user):
+        raise ValidationError(RENAMED_READERS_TEXT, reason=RENAMED_READERS)
+
+
+def same_readers(
+    label: LabelSet | None, user_id: str, renamed: RowLabel, renamed_user: str
+) -> bool:
+    """Whether a row stored with `label` under `user_id`, in place of the row labelled
+    `renamed` under `renamed_user` (a move's, a revision's), keeps that row's side: the
+    user it is filed under and its kept entries, a person's or a writer identity's, which
+    decide whether it is kept for someone or read as the shared version. The rest of
+    `label` is not compared: the namespace entries, the items and a person entry
+    (`user:<person>/<family>`) joined to it only narrow who among those readers is served
+    it, as any label does, and a person entry alone changes neither the user nor the kept
+    entries under that person's user (`refuse_renamed_readers`)."""
+    entries = label.entries if label is not None else ()
+    return user_id == renamed_user and _kept_entries(entries) == _kept_entries(renamed[0])
+
+
+def _kept_entries(entries: Iterable[str]) -> frozenset[str]:
+    """The kept entries of `entries`: a person's or a writer identity's."""
+    return frozenset(e for e in entries if label_scope.is_kept_entry(e))
 
 
 def is_kept(label: LabelSet | None) -> bool:
@@ -1912,14 +2035,16 @@ def per_item_applied(labels: Iterable[LabelSet | None]) -> list[Applied] | None:
     return None
 
 
-async def person_user(ctx: WriteContext, label: LabelSet, requested: str) -> str:
+async def person_user(
+    ctx: WriteContext, label: LabelSet, requested: str, *, text: str = PERSON_ENTRY_USER_TEXT
+) -> str:
     """The user a write of `label` stores: the person of its person entry, by their login
     handle as the directory spells it, so a user erasure under that handle reaches the row;
-    '' when it holds none. Raises 422 `person_entry_user` when the request named another
-    concrete user, compared in any case; an address is read as the handle the directory
-    ties it to. Raises 503 when the directory cannot be read, or its read of the person's
-    handle ended at its bound with none (`_stored_handle`): the row is stored under no
-    other spelling."""
+    '' when it holds none. Raises 422 `person_entry_user` (`text`) when the request named
+    another concrete user, compared in any case; an address is read as the handle the
+    directory ties it to. Raises 503 when the directory cannot be read, or its read of the
+    person's handle ended at its bound with none (`_stored_handle`): the row is stored
+    under no other spelling."""
     person = label.person
     if not person:
         return ""
@@ -1930,7 +2055,7 @@ async def person_user(ctx: WriteContext, label: LabelSet, requested: str) -> str
         handle.lower()
     ):
         return handle
-    raise ValidationError(PERSON_ENTRY_USER_TEXT, reason="person_entry_user")
+    raise ValidationError(text, reason="person_entry_user")
 
 
 async def _stored_handle(ctx: WriteContext, person: str) -> str:
@@ -1992,7 +2117,8 @@ def _refused(out: Refusal, limit: int) -> ValidationError:
 
 
 # Why a kind's or a decision's row is never stored apart, the first sentence of each
-# refusal of one (`write._KIND_ROW_APART`, `KIND_ROW_SHADOW_TEXT`, `KIND_COPY_APART_TEXT`).
+# refusal of one (`write._KIND_ROW_APART`, its held forms and its move form,
+# `KIND_ROW_SHADOW_TEXT`, `KIND_COPY_APART_TEXT`, `KIND_COPY_OVER_TEXT`).
 KIND_ROW_STORED: Final = (
     "A decision's, requirement's, hypothesis's or experiment's row is stored in its "
     "namespace, beside the typed record written with it, which a redaction pairs with the "
@@ -2005,14 +2131,32 @@ KIND_ROW_SHADOW_TEXT: Final = (
     KIND_ROW_STORED + " This row is stored apart from the namespace, under a label, so a "
     "version {op} wrote from it would be stored apart too. Nothing was written. Write the "
     "content again from a call that reads none of the label and is served no labelled "
-    "version of the key, or save it with memory.set under another type."
+    "version of the key, or save it with memory.set under a type of no kind and without the "
+    "`decision` tag."
+)
+# memory.amend of such a row: it corrects a past span and keeps the current text, so the
+# way out is the current text written where a record pairs with it, then amended there.
+KIND_ROW_AMEND_TEXT: Final = (
+    KIND_ROW_STORED + " This row is stored apart from the namespace, under a label, so a "
+    "correction memory.amend wrote of it would be stored apart too. Nothing was written. "
+    "Write the key's current text again from a call that reads none of the label and is "
+    "served no labelled version of the key, then amend that."
 )
 # A copy of a kind's or a decision's row whose label stores it apart
 # (`_copied_kind_row`).
 KIND_COPY_APART_TEXT: Final = (
     KIND_ROW_STORED + " A copy keeps its source's type and tags, and this copy's label "
     "names namespaces or a person not every reader of the destination reads: {names}. "
-    "Nothing was copied. Save the content there with memory.set under another type."
+    "Nothing was copied. Save the content there with memory.set under a type of no kind "
+    "and without the `decision` tag."
+)
+# A copy whose label stores it apart over such a row of the destination at its key
+# (`retires_kind_row`).
+KIND_COPY_OVER_TEXT: Final = (
+    KIND_ROW_STORED + " Such a row holds this copy's key in the destination, and this "
+    "copy's label names namespaces or a person not every reader there reads: {names}, so "
+    "the copy would be stored apart and supersede that row. Nothing was copied. Copy it "
+    "under another target_key, one that holds no such row."
 )
 
 
@@ -2022,16 +2166,46 @@ def is_kind_row(memory_type: str, tags: Collection[str]) -> bool:
     return memory_type in KIND_TYPES or is_decision(memory_type, tags)
 
 
+def kind_row_apart(label: LabelSet, memory_type: str, tags: Collection[str]) -> bool:
+    """Whether a row of `memory_type` and `tags` written with `label` would be a kind's or
+    a decision's row (`is_kind_row`) in its target's derived shadow (`stored_apart`),
+    beside no typed record: a copy refuses it (`_copied_kind_row`) and a namespace.restore
+    leaves it out (`snapshot_rows.restore_plan`)."""
+    return label.stored_apart and is_kind_row(memory_type, tags)
+
+
+def retires_kind_row(pair: Pair[Any], stored_in: str, label: LabelSet) -> bool:
+    """Whether a keyed write of `label` whose row lands in `stored_in` supersedes a kind row
+    of the namespace itself (`is_kind_row`) that the request reads: when `label` stores the
+    row apart, one of the key's versions under the target that go with it (`Pair.others`,
+    which a memory.set and a copy tombstone once the row is in), whatever type and tags
+    the row has. That row's record would stay paired with a version no reader is served.
+    A kept row supersedes none, and a version the request does not read is never judged,
+    as it is never compared: it is superseded as any such version is."""
+    if not label.stored_apart:
+        return False
+    retired = pair.admitted(pair.others(stored_in, kept=is_kept(label)))
+    return any(
+        is_kind_row(str(rules.column(r, "memory_type", "")), rules.column(r, "tags") or ())
+        for r in retired
+    )
+
+
 def refuse_kind_row_in_shadow(
-    op: str, namespace: str, memory_type: str, tags: Collection[str]
+    op: str,
+    namespace: str,
+    memory_type: str,
+    tags: Collection[str],
+    *,
+    text: str = KIND_ROW_SHADOW_TEXT,
 ) -> None:
-    """Refuse 422 `label_too_wide`, cause `record`, a revision or a restore of a kind's or
-    a decision's row stored in a derived shadow (`naming.is_shadow`): one a previous build
-    stored there, or memory.move, a correction plan's item, a disclosure's copy of a kept
-    row or namespace.restore, which judge no kind's row. The refusal names none of its
+    """Refuse 422 `label_too_wide`, cause `record`, a revision, an amend or a restore of a
+    kind's or a decision's row stored in a derived shadow (`naming.is_shadow`): one a
+    previous build stored there, or a memory.consolidate summary, which judges no kind's
+    row, in `text` (`KIND_ROW_AMEND_TEXT` for an amend). The refusal names none of its
     label, which the caller may not read."""
     if naming.is_shadow(namespace) and is_kind_row(memory_type, tags):
-        raise not_carried(KIND_ROW_SHADOW_TEXT.replace("{op}", op), (), cause="record")
+        raise not_carried(text.replace("{op}", op), (), cause="record")
 
 
 def _copied_kind_row(src: Any, label: LabelSet) -> LabelSet:
@@ -2042,7 +2216,7 @@ def _copied_kind_row(src: Any, label: LabelSet) -> LabelSet:
     by the source row the caller is served and the label its copy computes, whose
     namespaces the refusal names, before the destination is read, so it says nothing of a
     row the caller is not served."""
-    if label.stored_apart and is_kind_row(src.memory_type, src.tags):
+    if kind_row_apart(label, src.memory_type, src.tags):
         raise not_carried(KIND_COPY_APART_TEXT, label.names, cause="record")
     return label
 
@@ -2087,13 +2261,13 @@ def _listed(names: Sequence[str]) -> tuple[tuple[str, ...], str]:
 async def _evidence(
     ctx: WriteContext, p: Principal, declared: Declared, *, items: bool
 ) -> tuple[Evidence, TargetFacts, rules.ItemEvidence]:
-    """The write's evidence, what holds for its target over the namespaces it names, and
-    the per-item reads that attribute it, for an op that stores content (`items`); for
-    another op, the items its `derived_from` cites alone, which refuse it. For a person's
-    write, whether the target labels people's writes is read first, from the org's cached
-    settings (`namespace_labels.label_person_writes`). The run records, the items, the
-    writer's reach on the declared namespaces and the declared person entries are read at
-    once, the first failure cancelling the rest; then the label state of the declared
+    """The write's evidence, what holds for its target over the namespaces it names, and the
+    per-item reads that attribute it, for an op that stores content or ingests it (`items`);
+    for another op, the items its `derived_from` cites alone, which refuse it. For a
+    person's write, whether the target labels people's writes is read first, from the org's
+    cached settings (`namespace_labels.label_person_writes`). The run records, the items,
+    the writer's reach on the declared namespaces and the declared person entries are read
+    at once, the first failure cancelling the rest; then the label state of the declared
     namespaces and of the items' targets in one read (`run_reads.label_state`), and the
     target's facts (`target_facts`). Inside `one_call` the setting and the run records are
     read once for every entry of the call. An ingest op's implicit `labels: []` stands only
@@ -2101,7 +2275,7 @@ async def _evidence(
     reads label the write."""
     person_reads = p.rule == "person" and await _labels_person_writes(ctx)
     # A person's run labels a write only where the target labels people's writes; an op
-    # that stores content reads it for the items it read wherever it writes.
+    # that stores or ingests content reads it for the items it read wherever it writes.
     labels_run = p.rule == "bot" or person_reads
     rid, cites = run_reads.request_run(), declared.derived_from_run
     # Tasks awaited together, so each result keeps its own type.
@@ -2785,14 +2959,17 @@ async def pair_versions[R](
 
 
 async def served_by[K, R](
-    org: str, groups: Mapping[K, Sequence[R]], scope: LabelScope
+    org: str, groups: Mapping[K, Sequence[R]], scope: LabelScope, *, table: str = ""
 ) -> dict[K, R | None]:
     """The version of each of `groups`, one key's or address's live versions, that the
     request is served, as `key_pair` serves one (a person's kept version to that person
     alone, never under the per-item mode `none`), or None: for a read that compares
-    against it and removes nothing. A capped shadow's unknown sets take one read for every
-    group (`_split_all`)."""
-    return {k: pair.served for k, pair in (await _split_all(org, groups, scope)).items()}
+    against it and removes nothing. Versions of `table`, a table that names its writer
+    (`label_scope.OWN_ACTOR_COLUMNS`), carry it, and the request is served its own of a set
+    it reads on its own rows alone (`LabelScope.own_only`), as `key_pairs` serves them. A
+    capped shadow's unknown sets take one read for every group (`_split_all`)."""
+    split = await _split_all(org, groups, scope, table=table)
+    return {k: pair.served for k, pair in split.items()}
 
 
 async def serves(org: str, row: Any) -> bool:
@@ -3853,6 +4030,8 @@ async def view_of(
             int(rules.column(row, "label_set_id", 0) or 0),
             str(rules.column(row, "memory_id", "") or ""),
             hash_text(rules.column(row, "content_sha256", "")),
+            memory_type=str(rules.column(row, "memory_type", "") or ""),
+            tags=list(rules.column(row, "tags", ()) or ()),
         )
         if disclosable
         else disclosure.NO_FACTS

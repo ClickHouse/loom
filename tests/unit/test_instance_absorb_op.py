@@ -14,7 +14,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from typing import Any, get_args
 
@@ -45,7 +45,7 @@ from server.identity.store import instance_transfers as transfers_store
 from server.identity.store import pg_transfers
 from server.operations.base import Role
 from server.settings import settings
-from tests.unit._absorb_client import FakeClient, opening
+from tests.unit._absorb_client import FakeClient, Runner, absorb_runner, opening
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.principals import acting_as, principal
 from tests.unit.test_instance_transfers import _pass, _Store, ledger  # noqa: F401 — the fixture
@@ -960,9 +960,9 @@ async def test_a_pass_or_abandon_that_applies_runs_alone_and_a_plan_beside_one(
     fleet: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A worker runs a pass or an abandon that applies holding the absorb lease
-    (`instance_absorb.ABSORB_LEASE`); while a CLI run or another replica's worker holds it,
-    the run is refused, as two requests on two replicas may both pass the queue's check. A
-    plan takes no lease, and runs beside one."""
+    (`instance_absorb.ABSORB_LEASE`), its thread finding the loop that holds it; while a CLI
+    run or another replica's worker holds it, the run is refused, as two requests on two
+    replicas may both pass the queue's check. A plan takes no lease, and runs beside one."""
     from server.core import leases
 
     async def begun(ch: Any) -> list[absorbs_here.Unlanded]:
@@ -983,8 +983,11 @@ async def test_a_pass_or_abandon_that_applies_runs_alone_and_a_plan_beside_one(
 
     def abandon(key: str, *, dry_run: bool, say: Any) -> ia.Outcome:
         ran.append(("abandon", dry_run))
+        runner = ia._RUNNER.get()
+        recorded.append((dry_run, runner is not None and runner[0].is_running()))
         return ia.Outcome(["acme"])
 
+    recorded: list[tuple[bool, bool]] = []
     monkeypatch.setattr(absorbs_here, "begun", begun)
     monkeypatch.setattr(leases, "take", taking)
     monkeypatch.setattr(ia, "absorb", absorb)
@@ -1011,6 +1014,7 @@ async def test_a_pass_or_abandon_that_applies_runs_alone_and_a_plan_beside_one(
     t = await h.handle_absorb(InstanceAbsorbInput(abandon="absorb:d:*", apply=True))
     assert await _pass() == 1
     assert ran == [("abandon", False)] and taken.count(ia.ABSORB_LEASE) == 2
+    assert recorded == [(True, False), (False, True)]
     assert (await h.handle_get(TransferGetInput(transfer_id=t.id))).status == "done"
 
 
@@ -2033,7 +2037,8 @@ def test_a_cli_run_that_applies_holds_the_absorb_lease_while_it_works(
     monkeypatch: pytest.MonkeyPatch, fails: str | None
 ) -> None:
     """`loom instance absorb` runs a pass or an abandon that applies in a thread, holding
-    `ABSORB_LEASE` on this deployment's stores until the thread ends. A lease another run
+    `ABSORB_LEASE` on this deployment's stores until the thread ends; the thread finds the
+    loop and the client that hold it. A lease another run
     holds, a lease store that does not answer and a lease lost each end the command with
     what to do, not a traceback. A pass that fails, which may have deleted an org's
     directory row, still gives the configured orgs theirs back before its refusal."""
@@ -2062,7 +2067,7 @@ def test_a_cli_run_that_applies_holds_the_absorb_lease_while_it_works(
 
     monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
     monkeypatch.setattr(_ch, "run_control_connected", connected)
-    seen: list[tuple[bool, bool, bool]] = []
+    seen: list[tuple[bool, bool, bool, Any]] = []
     given_back: list[tuple[bool, int]] = []
 
     async def give_rows_back(say: Any) -> None:
@@ -2072,7 +2077,9 @@ def test_a_cli_run_that_applies_holds_the_absorb_lease_while_it_works(
     monkeypatch.setattr(ia, "give_rows_back", give_rows_back)
 
     def work(stop: Any) -> str:
-        seen.append((bool(held), threading.current_thread() is threading.main_thread(), stop()))
+        runner = ia._RUNNER.get()
+        main = threading.current_thread() is threading.main_thread()
+        seen.append((bool(held), main, stop(), runner and (runner[0].is_running(), runner[1])))
         if fails == "work":
             raise ia.AbsorbRefused("the source went away; run it again to resume")
         return "done"
@@ -2090,7 +2097,8 @@ def test_a_cli_run_that_applies_holds_the_absorb_lease_while_it_works(
     else:
         with pytest.raises(ia.AbsorbRefused, match=f"^{re.escape(refusals[fails])}$"):
             ia._run_alone(work, why="copies")
-    assert seen == ([] if fails in ("busy", "unavailable") else [(True, False, False)])
+    ran = [(True, False, False, (True, "stores"))]
+    assert seen == ([] if fails in ("busy", "unavailable") else ran)
     # Once the work ended, still under the lease: the configured orgs' rows come back.
     assert given_back == ([] if fails in ("busy", "unavailable") else [(True, 1)])
     assert held == []
@@ -2164,6 +2172,15 @@ _WINDOW = {
 }
 
 
+@pytest.fixture
+def runner(monkeypatch: pytest.MonkeyPatch) -> Iterator[Runner]:
+    """A pass the test drives finds the run holding the absorb's lease, the take and release
+    of each org's lease in `runner.steps`."""
+    with absorb_runner(monkeypatch, []) as held:
+        yield held
+
+
+@pytest.mark.usefixtures("runner")
 @pytest.mark.parametrize("since", _WINDOW)
 @pytest.mark.parametrize("resuming", [False, True])
 def test_a_pass_checks_its_new_orgs_again_once_claimed_and_puts_its_claim_back(
@@ -2182,7 +2199,7 @@ def test_a_pass_checks_its_new_orgs_again_once_claimed_and_puts_its_claim_back(
         records.begin("absorb:d:sandbox", ["sandbox"])
     held = {"sandbox"} if since == "rows this deployment's ClickHouse holds" else set()
     monkeypatch.setattr(cc, "held_orgs", lambda c, db, orgs: {o: 1 for o in orgs if o in held})
-    monkeypatch.setattr(cc, "held_rows", lambda c, db, orgs, but_started=False: {})
+    monkeypatch.setattr(cc, "held_rows", lambda c, db, orgs, **_: {})
     side = _HeldSide({"sandbox"}) if "Postgres" in since else None
     checked = _checked(side, held=("acme", "sandbox"))
     landing = ia._Landing(checked, ["acme", "sandbox"], own, None, None)  # type: ignore[arg-type]
@@ -2210,18 +2227,44 @@ def test_a_pass_checks_its_new_orgs_again_once_claimed_and_puts_its_claim_back(
     assert records.dropped == [["sandbox"] if resuming else ["acme", "sandbox"]]
 
 
+def _second_read(
+    monkeypatch: pytest.MonkeyPatch, records: _Records, steps: list[str], found: dict[str, Any]
+) -> None:
+    """The pass's checks find no row of its orgs here; its read again of their directory and
+    admin rows finds `found` (table -> org -> rows). That read and the deletion of a start's
+    rows are logged in `steps`."""
+
+    def held_rows(c: Any, db: str, orgs: Any, *, tables: Any = None, **_: Any) -> Any:
+        if tables is None:
+            return {}
+        steps.append(f"read {', '.join(tables)} of {', '.join(orgs)}")
+        return found
+
+    drop = records.drop_started
+
+    def drop_started(dst: Any, database: str, orgs: list[str]) -> list[str]:
+        steps.append(f"delete the start's rows of {', '.join(orgs)}")
+        return drop(dst, database, orgs)
+
+    monkeypatch.setattr(cc, "held_orgs", lambda c, db, orgs: {})
+    monkeypatch.setattr(cc, "held_rows", held_rows)
+    monkeypatch.setattr(cc, "drop_started", drop_started)
+
+
 @pytest.mark.parametrize("postgres", [False, True])
 def test_a_pass_deletes_a_starts_rows_of_its_new_orgs_under_clickhouse_alone(
-    monkeypatch: pytest.MonkeyPatch, postgres: bool
+    monkeypatch: pytest.MonkeyPatch, runner: Runner, postgres: bool
 ) -> None:
     """A start writes an org a directory row under the ClickHouse authority alone
     (`local_orgs.configure`): a pass under the Postgres authority deletes none, and reads
-    nothing for it. The pass names the orgs whose row it deleted."""
+    nothing and takes no lease for it. Under the ClickHouse authority the pass holds each
+    new org's lease, which every write of an org's directory and admin rows takes, while it
+    reads those rows again and deletes the start's, so none written meanwhile is missed.
+    The pass names the orgs whose row it deleted."""
     own = "absorb:d:*"
     records = _Records(monkeypatch)
     records.start_rows = {"acme"}
-    monkeypatch.setattr(cc, "held_orgs", lambda c, db, orgs: {})
-    monkeypatch.setattr(cc, "held_rows", lambda c, db, orgs, but_started=False: {})
+    _second_read(monkeypatch, records, runner.steps, {})
     side = _HeldSide(set()) if postgres else None
     checked = _checked(side, held=("acme", "globex"))
     landing = ia._Landing(checked, ["acme", "globex"], own, None, None)  # type: ignore[arg-type]
@@ -2234,8 +2277,149 @@ def test_a_pass_deletes_a_starts_rows_of_its_new_orgs_under_clickhouse_alone(
         "refuse them until the absorb lands them or lets them go"
     )
     assert lines == ([] if postgres else [said])
+    assert runner.steps == (
+        []
+        if postgres
+        else [
+            "take org-directory:acme",
+            "take org-directory:globex",
+            "read org_admins, org_directory of acme, globex",
+            "delete the start's rows of acme, globex",
+            "release org-directory:acme",
+            "release org-directory:globex",
+        ]
+    )
 
 
+_WRITTEN_MEANWHILE = {
+    "an org.update's row": {"org_directory": {"sandbox": 1}},
+    "an admin row": {"org_admins": {"sandbox": 1}},
+    "a change holding the lease": {},
+}
+
+
+@pytest.mark.parametrize("meanwhile", _WRITTEN_MEANWHILE)
+@pytest.mark.parametrize("resuming", [False, True])
+def test_a_row_written_between_the_check_and_the_orgs_lease_refuses_the_pass(
+    monkeypatch: pytest.MonkeyPatch, runner: Runner, meanwhile: str, resuming: bool
+) -> None:
+    """An org.update or the host's `loom org admin add` read sandbox's row before the pass
+    claimed it and wrote after its check. Its write holds sandbox's lease, so it landed
+    before the pass reads the org's directory and admin rows again under that lease, which
+    refuses sandbox, or it still holds the lease, which the pass waits for and then refuses.
+    The pass deletes no row, and puts its claim back as it was. Fails when the pass deletes
+    a start's row with no lease and no second read: the row would land beside the claim,
+    and the absorb's next pass would delete it as its own copy."""
+    own = "absorb:d:*"
+    records = _Records(monkeypatch)
+    if resuming:
+        records.begin(own, ["acme"])
+    _second_read(monkeypatch, records, runner.steps, _WRITTEN_MEANWHILE[meanwhile])
+    if meanwhile == "a change holding the lease":
+        runner.busy.add("org-directory:sandbox")
+    checked = _checked(None, held=("acme", "sandbox"))
+    landing = ia._Landing(checked, ["acme", "sandbox"], own, None, None)  # type: ignore[arg-type]
+    before = dict(records.orgs), dict(records.claims)
+    with pytest.raises(ia.AbsorbRefused) as refused:
+        landing._track_orgs(records.recorded(None, "loom", own), False, lambda line: None)
+    assert (records.orgs, records.claims, records.dropped) == (*before, [])
+    new = "sandbox" if resuming else "acme, sandbox"
+    if meanwhile == "a change holding the lease":
+        which = "org 'sandbox'" if resuming else "orgs 'acme', 'sandbox'"
+        assert str(refused.value) == f"another change of {which} is running: run the pass again"
+        assert not any(step.startswith("read") for step in runner.steps)
+    else:
+        table = next(iter(_WRITTEN_MEANWHILE[meanwhile]))
+        assert str(refused.value).startswith(
+            f"this deployment's ClickHouse holds rows of sandbox ({table} 1), though no "
+            "account, namespace or memory"
+        )
+        leased = new.split(", ")
+        assert runner.steps == [
+            *(f"take org-directory:{o}" for o in leased),
+            f"read org_admins, org_directory of {new}",
+            *(f"release org-directory:{o}" for o in leased),
+        ]
+
+
+_LEASE_FAILURES = {
+    "a lease store that does not answer": (
+        "the leases of orgs 'acme', 'sandbox' were not taken (the lease store did not answer"
+    ),
+    "a step past its share of the leases": (
+        "reading and deleting the start's rows of orgs 'acme', 'sandbox' ran past its share "
+        "of their leases, and may have deleted them: run the pass again"
+    ),
+}
+
+
+@pytest.mark.parametrize("failure", _LEASE_FAILURES)
+def test_a_pass_whose_step_under_the_orgs_leases_fails_puts_its_claim_back(
+    monkeypatch: pytest.MonkeyPatch, runner: Runner, failure: str
+) -> None:
+    """The pass refuses, saying what happened, and puts its claim back as it was, so no
+    record names the orgs and the next pass checks them again. A step past its share of the
+    leases was waited for, and deleted the start's rows: the run that ends the pass gives a
+    configured org its row back (`give_rows_back`)."""
+    from server.core import org_admins
+
+    own = "absorb:d:*"
+    records = _Records(monkeypatch)
+    _second_read(monkeypatch, records, runner.steps, {})
+    late = failure == "a step past its share of the leases"
+    if late:
+        monkeypatch.setattr(org_admins, "LEASE_TTL_S", 1.0)  # 0.4 s for the step
+        drop = cc.drop_started
+
+        def slow_drop(dst: Any, database: str, orgs: list[str]) -> list[str]:
+            time.sleep(0.8)
+            return drop(dst, database, orgs)
+
+        monkeypatch.setattr(cc, "drop_started", slow_drop)
+    else:
+        runner.unavailable.add("org-directory:sandbox")
+    checked = _checked(None, held=("acme", "sandbox"))
+    landing = ia._Landing(checked, ["acme", "sandbox"], own, None, None)  # type: ignore[arg-type]
+    with pytest.raises(ia.AbsorbRefused) as refused:
+        landing._track_orgs({}, False, lambda line: None)
+    assert str(refused.value).startswith(_LEASE_FAILURES[failure])
+    assert records.claims == records.orgs == {}
+    assert records.dropped == ([["acme", "sandbox"]] if late else [])
+    if late:
+        assert runner.steps == [
+            "take org-directory:acme",
+            "take org-directory:sandbox",
+            "read org_admins, org_directory of acme, sandbox",
+            "delete the start's rows of acme, sandbox",
+            "release org-directory:acme",
+            "release org-directory:sandbox",
+        ]
+    else:  # acme's lease, taken before sandbox's failed, is given back
+        assert runner.steps == ["take org-directory:acme", "release org-directory:acme"]
+
+
+def test_the_leased_steps_refusal_lists_its_orgs_together_or_counts_them() -> None:
+    """A refusal lists names together or not at all (`quoted_names`): orgs past the bound
+    on a listed name are counted, never cut to the leading ones."""
+    assert ia._orgs_named(["acme"]) == "org 'acme'"
+    assert ia._orgs_named(["acme", "it's"]) == "orgs 'acme', 'it\\x27s'"
+    assert ia._orgs_named([f"org-{i:03d}-{'x' * 40}" for i in range(100)]) == "100 orgs"
+
+
+def test_a_pass_outside_the_absorbs_lease_fails_before_it_claims(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The step under the orgs' leases runs on the loop of the run holding the absorb's
+    lease (`alone`), which every runner holds: a pass with none recorded claims nothing."""
+    records = _Records(monkeypatch)
+    checked = _checked(None, held=("acme",))
+    landing = ia._Landing(checked, ["acme"], "absorb:d:acme", None, None)  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="runs outside the absorb's lease"):
+        landing._track_orgs({}, False, lambda line: None)
+    assert records.claims == records.orgs == {}
+
+
+@pytest.mark.usefixtures("runner")
 @pytest.mark.parametrize("resuming", [False, True])
 def test_a_check_that_fails_after_the_claim_puts_the_claim_back(
     monkeypatch: pytest.MonkeyPatch, resuming: bool
@@ -2261,6 +2445,7 @@ def test_a_check_that_fails_after_the_claim_puts_the_claim_back(
     assert (records.orgs, records.claims) == before
 
 
+@pytest.mark.usefixtures("runner")
 @pytest.mark.parametrize("resuming", [False, True])
 def test_a_claim_left_naming_unchecked_orgs_lets_no_pass_take_them_unchecked(
     monkeypatch: pytest.MonkeyPatch, resuming: bool
@@ -2275,7 +2460,7 @@ def test_a_claim_left_naming_unchecked_orgs_lets_no_pass_take_them_unchecked(
         records.begin(own, ["acme"])
     held = {"sandbox"}
     monkeypatch.setattr(cc, "held_orgs", lambda c, db, orgs: {o: 1 for o in orgs if o in held})
-    monkeypatch.setattr(cc, "held_rows", lambda c, db, orgs, but_started=False: {})
+    monkeypatch.setattr(cc, "held_rows", lambda c, db, orgs, **_: {})
     landing = ia._Landing(  # type: ignore[arg-type]
         _checked(None, held=("acme", "sandbox")), ["acme", "sandbox"], own, None, None
     )

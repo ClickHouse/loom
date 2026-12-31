@@ -134,6 +134,7 @@ from server.observability.metrics import record_extractor_matches
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from server.knowledge.app.item_links_read import LinkScope
     from server.knowledge.app.item_links_write import Owned
 
 log = logging.getLogger("loom.knowledge.source_profile")
@@ -142,8 +143,11 @@ AUDIT_EVENT: Final = "knowledge.source.profile_changed"
 # The refusal of a profile change, on an add or an update, to a caller who is no
 # namespace admin.
 ADMIN_REASON: Final = "a namespace administrator changes a source's profile"
-# not a setting: the readable stored items one preview reads, from twice as many drawn
+# not a setting: the readable stored items one preview reads; its draw keeps twice as many
 PREVIEW_ITEMS: Final = 200
+# not a setting: the slices of twice PREVIEW_ITEMS addresses one draw of a source's items
+# holds, for the checks to read on past the items the caller may not read (`_sampled`)
+PREVIEW_DRAW_SLICES: Final = 5
 # not a setting: the items one read and one plan of a preview take
 _PREVIEW_CHUNK: Final = 20
 # not a setting: the items a preview answer lists
@@ -1636,18 +1640,18 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
     """What storing `sent` merged over the source's profile would do, with nothing
     written: the rule ids it adds, removes and changes, and the links it would add,
     rewrite (a new authority, trust entry or attributes) and remove on up to
-    PREVIEW_ITEMS stored items the caller may read (`_readable`): of a mirrored source
-    the copies the caller's listing of it selects first (`_listed`), of any other source
-    items drawn in a stable order from twice as many (`sample_source_uris`). Each comes
-    with its extractor matches, their spans and a little context either side, the keys a
-    write under the change would give its chunks, by the write path's matcher
-    (`key_outputs.key_spans`), the facet values it would add, remove and keep, with the
-    values its facet rules drop, what its strip rules would remove, the machine blocks
-    its block rules read, and whether only a fetch makes the item whole under it. All of
-    it is planned over the text a read serves
-    (`_as_served`), spans being offsets into that text: a passage a read leaves out gives
-    no match, link, key, facet value, strip, block or count. Its links and facet values
-    are those a write's derive gives, which reads the same text
+    PREVIEW_ITEMS stored items the caller may read (`_readable`): of a mirrored or
+    observed source the copies the caller's listing of it selects first (`_listed`), of
+    any other source items drawn in a stable order from the first twice as many the
+    caller reads (`_sampled`). Each comes with its extractor matches, their spans and a
+    little context either side, the keys a write under the change would give its
+    chunks, by the write path's matcher (`key_outputs.key_spans`), the facet values it
+    would add, remove and keep, with the values its facet rules drop, what its strip
+    rules would remove, the machine blocks its block rules read, and whether only a
+    fetch makes the item whole under it. All of it is planned over the text a read
+    serves (`_as_served`), spans being offsets into that text: a passage a read leaves
+    out gives no match, link, key, facet value, strip, block or count. Its links and
+    facet values are those a write's derive gives, which reads the same text
     (`item_links_write.served_text`), and its keys those a write gives, read over that
     text with no passage shown (`key_outputs.key_text`). The write reads machine blocks
     over the stored text, which keeps a block written as an HTML comment though no read
@@ -1724,8 +1728,8 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
         namespace = await item_links_write.home_of(src)
         checked = await _readable(src, namespace) if namespace else {}
         # A range check reads the highest number of the items `_readable` keeps, of a
-        # mirrored source the selected copies, never the store's, which counts the items
-        # hidden from the caller.
+        # mirrored or observed source the selected copies, never the store's, which counts
+        # the items hidden from the caller.
         known = (
             extraction.highest_numbers(
                 loaded.container, map(item_links_write.owner_address, checked)
@@ -1810,45 +1814,84 @@ async def _backfill(
 
 async def _readable(src: KnowledgeSource, namespace: str) -> dict[str, int]:
     """The sampled stored items of the source the caller may read, in the sample's
-    order, each with the version of the row that was checked. Of a mirrored source, the
-    copies the caller's listing of it selects first (`_listed`). Of any other, those a
-    read of the namespace serves (`copy_freshness.served`) among twice PREVIEW_ITEMS
+    order, each with the version of the row that was checked. Of a mirrored or observed
+    source, whose copies live in the mirror, the copies the caller's listing of it
+    selects first (`_listed`). Of any other, the first twice PREVIEW_ITEMS of the
     addresses drawn in a stable order under the caller's label scope
-    (`sample_source_uris`), by the one visibility check of a links read
-    (`item_links_read.visible`) over the heads it selects (`item_links_read.head_rows`):
-    the caller's reach and the labels of the head row. None of them is a mirrored copy,
-    so an item that check admits as one is not kept, and no proof is retained."""
-    if src.access == domain.MIRRORED_ACCESS:
+    (`sample_source_uris`, `_sampled`) that a read of the namespace serves
+    (`copy_freshness.kept`) and the one visibility check of a links read
+    (`item_links_read.visible`) admits over the heads it selects
+    (`item_links_read.head_rows`): the caller's reach and the labels of the head row.
+    None of them is a mirrored copy, so an item that check admits as one is not kept,
+    and no proof is retained. The caller's link scope and what a read of the namespace
+    withholds (`copy_freshness.withheld`, its stamps included) are read first, whether
+    or not the sample holds an item, so the mark of a request whose plan binds a mirror
+    and what those reads note as degraded never follow the sample; the draw and its
+    checks run as private work (`_sampled`)."""
+    if src.access in domain.MIRROR_ACCESS:
         return await _listed(src, namespace)
     # Imported here: the links read reaches the source access module, whose write path
     # imports this one.
     from server.knowledge.app import item_links_read
 
-    uris = await copy_freshness.served(
-        src.org,
-        namespace,
-        await sources_store.sample_source_uris(
-            src.org, namespace, domain.copy_tag(src), 2 * PREVIEW_ITEMS
-        ),
-    )
-    if not uris:
-        return {}
     scope = await item_links_read.scope_for(src.org, src.namespace)
-    heads = await item_links_read.head_rows(src.org, [(namespace, u) for u in uris])
-    seen = await item_links_read.visible(src.org, scope, heads.values())
-    return {
-        u: int(heads[namespace, u]["version"])
-        for u in uris
-        if (namespace, u) in seen and seen[namespace, u] is None
-    }
+    held = await copy_freshness.withheld(src.org, [namespace])
+    return await item_links_read.uncounted(_sampled(src, namespace, scope, held))
+
+
+async def _sampled(
+    src: KnowledgeSource, namespace: str, scope: LinkScope, held: copy_freshness.Withheld
+) -> dict[str, int]:
+    """`_readable` of a source whose items live in its namespace, under the caller's link
+    scope `scope` and what a read of the namespace withholds, `held`: the first twice
+    PREVIEW_ITEMS items in hash order those checks keep. One statement draws
+    PREVIEW_DRAW_SLICES times that many addresses (`sample_source_uris`), which reads the
+    source's live rows as a draw of twice PREVIEW_ITEMS does, since no index serves the
+    order. The withhold is applied to the whole draw at once (`copy_freshness.kept`),
+    and the head read and the visibility check take what is left twice PREVIEW_ITEMS
+    addresses at a time, until that many items are kept or the draw ends. So an item the
+    checks drop takes no place among those kept, and within the draw where the sample
+    stops does not follow how many such items hash ahead of the ones kept. The draw is
+    the bound and the trade-off: a dry run reads the source's live rows once and checks
+    at most PREVIEW_DRAW_SLICES times twice PREVIEW_ITEMS addresses, so a sample may stop
+    short only where more than PREVIEW_DRAW_SLICES - 1 slices of items the checks drop
+    hash ahead of the last item it would keep without them. Only an item every check
+    admitted is kept, and a read that fails fails the dry run. Run as private work
+    (`item_links_read.uncounted`): the draw, the tags reads of a native withhold, the
+    head reads and the reach checks take items the caller may not read, before the
+    checks drop them, so none of their statements counts in the request's
+    `Server-Timing` or ledger row, which within the bound are the same whether or not
+    such an item is drawn; only the request's time grows with them. A check inside that
+    could not verify still marks the answer the server's. A tags read runs only while a
+    native withhold applies and the addresses it judges hold one that is no copy address,
+    so a failure of one, noted `source_withhold_unread`, still follows the draw and the
+    slices checked."""
+    # Imported here, as in `_readable`.
+    from server.knowledge.app import item_links_read
+
+    want = 2 * PREVIEW_ITEMS
+    drawn = await sources_store.sample_source_uris(
+        src.org, namespace, domain.copy_tag(src), PREVIEW_DRAW_SLICES * want
+    )
+    kept: dict[str, int] = {}
+    for part in batched(await copy_freshness.kept(held, src.org, namespace, drawn), want):
+        heads = await item_links_read.head_rows(src.org, [(namespace, u) for u in part])
+        seen = await item_links_read.visible(src.org, scope, heads.values())
+        for u in part:
+            if (namespace, u) in seen and seen[namespace, u] is None:
+                kept[u] = int(heads[namespace, u]["version"])
+                if len(kept) == want:
+                    return kept
+    return kept
 
 
 async def _listed(src: KnowledgeSource, namespace: str) -> dict[str, int]:
-    """The first PREVIEW_ITEMS copies of the mirrored source `src` its caller's listing
-    of that source selects (`source_listing.select`: the default order, newest written
-    first), those stored in `namespace`, the source's home, in that order, each with the
-    version of the row the selection checked. The selection's own admission decides: a
-    copy is kept when the plan's check of its access list admits the caller, search and
+    """The first PREVIEW_ITEMS copies of the mirrored or observed source `src` its
+    caller's listing of that source selects (`source_listing.select`: the default order,
+    newest written first), those stored in `namespace`, the source's home, in that order,
+    each with the version of the row the selection checked. The selection's own
+    admission decides: a copy is kept when the plan's check admits the caller (a mirrored
+    copy's access list, an observed copy the caller's own listing presents), search and
     listing show it to them and its source confirms it where a recheck is due. None when
     the plan binds no source for the caller, failed or could not be read. The answer may
     rest on every copy returned, listed or not (with an extractor a range check reads

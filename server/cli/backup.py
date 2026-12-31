@@ -60,7 +60,7 @@ from server.core.backup_groups import (
 )
 from server.core.backup_points import Attempt, PointRow, PointStatus
 from server.core.ch import query_tag, set_query_tag
-from server.core.ch_names import database
+from server.core.ch_names import database, names_schema, quote, telemetry_database
 from server.core.datetimes import iso_utc_ms
 from server.core.past_time import CLOCK_MARGIN_S
 from server.core.patch_parts import Mutation
@@ -988,10 +988,11 @@ def _read_plan(restore: Restore, read: list[Group], table: str) -> str:
 
 def _target_refusal() -> int:
     """What `--apply` checks before its first migrate: the server holds the destination
-    the backups were written to, and the database is fresh. Read, as the migrate's
-    preflight reads, on a client with no database selected: a session whose database does
-    not exist fails every statement, and an absent database is a fresh target, which the
-    migrate creates. A refusal leaves the server as it was."""
+    the backups were written to, the database is fresh, and no materialized view of another
+    database works on it. Read, as the migrate's preflight reads, on a client with no
+    database selected: a session whose database does not exist fails every statement, and an
+    absent database is a fresh target, which the migrate creates. A refusal leaves the
+    server as it was."""
     from server.core.schema import preflight
 
     db = database()
@@ -1011,6 +1012,7 @@ def _target_refusal() -> int:
                 settings=tag,
             ).result_rows[0][0]
         )
+        named, unsure = _foreign_views(ch, tag)
     finally:
         ch.close()
     if not found:
@@ -1030,7 +1032,60 @@ def _target_refusal() -> int:
             file=sys.stderr,
         )
         return 2
+    if named or unsure:
+        print(f"loom backup restore: {_foreign_refusal(db, named, unsure)}", file=sys.stderr)
+        return 2
     return 0
+
+
+def _foreign_views(ch: Any, tag: dict[str, str]) -> tuple[list[str], list[str]]:
+    """The materialized views of other databases whose `TO` table or query names the
+    restored database, as SQL spells them, and those whose DDL does not tell. ClickHouse
+    keeps the names a view was created with when its database is renamed, so the views of a
+    renamed copy are among them. The telemetry database is the deployment's own: its views
+    read the schema by design."""
+
+    def has_column(db: str, table: str, column: str) -> bool:
+        found = ch.query(
+            "SELECT count() FROM system.columns WHERE database = {db:String}"
+            " AND table = {table:String} AND name = {column:String}",
+            parameters={"db": db, "table": table, "column": column},
+            settings=tag,
+        )
+        return bool(int(found.result_rows[0][0]))
+
+    rows = ch.query(
+        "SELECT database, name, create_table_query FROM system.tables"
+        " WHERE engine = 'MaterializedView' AND database NOT IN ({db:String}, {telemetry:String})"
+        " ORDER BY database, name",
+        parameters={"db": database(), "telemetry": telemetry_database()},
+        settings=tag,
+    ).result_rows
+    views: dict[bool | None, list[str]] = {True: [], None: [], False: []}
+    for db, name, ddl in rows:
+        views[names_schema(ddl, has_column)].append(f"{quote(db)}.{quote(name)}")
+    return views[True], views[None]
+
+
+def _foreign_refusal(db: str, named: list[str], unsure: list[str]) -> str:
+    parts = []
+    if named:
+        drops = "\n".join(f"  {view}: DROP TABLE {view} SYNC" for view in named)
+        parts.append(
+            f"materialized views of other databases name tables of {db}. They would run on the "
+            "restored tables, and the restore does not stop them. Drop each, then run the "
+            f"restore again:\n{drops}"
+        )
+    if unsure:
+        reads = "\n".join(f"  {view}: SHOW CREATE TABLE {view}" for view in unsure)
+        parts.append(
+            f"materialized views of other databases use {db} as a name of their own, and an IN "
+            f"({db}.x) in them reads a table of {db} where that name has no column x. The "
+            "restore cannot tell which it is. Check the query of each, give that name another "
+            "spelling in it with ALTER TABLE ... MODIFY QUERY, then run the restore again:\n"
+            f"{reads}"
+        )
+    return "\n".join(parts)
 
 
 async def _restore_tables(ch: Any, parsed: dict[Group, BackupPath]) -> int:

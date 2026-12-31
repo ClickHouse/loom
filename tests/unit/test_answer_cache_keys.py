@@ -38,13 +38,12 @@ from server.memory.domain.graph_quality import MAX_ENTITY_CHARS
 from server.observability import genai
 
 LONG, SHORT = 100_000, 10
-# The time a listing reads: its count key ends in the UTC day.
-NOON = datetime(2031, 5, 1, 12)
 
 
 @pytest.fixture
-def counts(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[dict[str, Any]]]:
-    """The reads of a listing stood in, at `NOON`; the arguments of each count read."""
+def counts(monkeypatch: pytest.MonkeyPatch, list_counts_day: datetime) -> list[dict[str, Any]]:
+    """The reads of a listing stood in, on one UTC day (`list_counts_day`); the arguments
+    of each count read."""
     seen: list[dict[str, Any]] = []
 
     async def namespace_version(org: str, ns: str, **kw: Any) -> int:
@@ -60,10 +59,7 @@ def counts(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[dict[str, Any]]]:
     monkeypatch.setattr(memory_repo, "namespace_version", namespace_version)
     monkeypatch.setattr(memory_repo, "list_by_namespace", list_by_namespace)
     monkeypatch.setattr(memory_repo, "count_by_namespace", count_by_namespace)
-    monkeypatch.setattr(query, "naive_utc_now", lambda: NOON)
-    query.reset_list_counts_cache()
-    yield seen
-    query.reset_list_counts_cache()
+    return seen
 
 
 @pytest.fixture
@@ -338,7 +334,7 @@ async def test_two_queries_that_differ_keep_separate_triples(completions: list[s
 
 @pytest.mark.asyncio
 async def test_a_key_names_its_org_and_namespace_as_text(
-    counts: list[dict[str, Any]], completions: list[str]
+    counts: list[dict[str, Any]], completions: list[str], list_counts_day: datetime
 ) -> None:
     await _counted(_list(**_LIST_BASE))
     (count_key,) = query._list_counts_cache._items
@@ -347,7 +343,7 @@ async def test_a_key_names_its_org_and_namespace_as_text(
     # for a list that reads no row of the shadow) and the UTC day
     org, namespace, digest, *versions, day = count_key
     assert (org, namespace, versions) == ("acme", "team", [4200, 0, 0])
-    assert len(digest) == 32 and day == NOON.date().isoformat()
+    assert len(digest) == 32 and day == list_counts_day.date().isoformat()
     walk_key = facts._traverse_key(_walk(), follow=None, rmap=IDENTITY)
     assert walk_key[:2] == ("acme", "team")
     # the triples are kept per org: the org leads the key

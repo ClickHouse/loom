@@ -424,12 +424,28 @@ async def read_correction(
     """One correction for its opener or an admin of the namespace; anyone else is answered
     as for an id that does not exist. The opener reads each reference as stored. Any other
     reader is served one they cannot read now with its kind and state alone."""
-    row = await corrections_store.latest(org, namespace, correction_id)
-    if row is None or not _reads(row, caller):
+    row = await _readable(org, namespace, correction_id, caller)
+    if row is None:
         return KnowledgeCorrectionsGetOutput(found=False)
     return KnowledgeCorrectionsGetOutput(
         found=True, correction=await served_to(row, caller, written=False)
     )
+
+
+async def _readable(
+    org: str, namespace: str, correction_id: str, caller: Caller
+) -> dict[str, Any] | None:
+    """The correction as stored now, None when it does not exist or `caller` may not read
+    it: the first read of every call addressed by a correction's id. `caller`, and whether
+    they administer the namespace, are resolved before it and counted. For a caller who is
+    no admin the read is private work (`ch.uncounted_in_request`): only its row says
+    whether they opened the correction, and its rows and bytes would tell another person's
+    correction from none in `Server-Timing` and the ledger row. The block holds that one
+    read and no check of the caller. An admin, who reads every correction, keeps it
+    counted."""
+    with ch.uncounted_in_request(not caller.admin):
+        row = await corrections_store.latest(org, namespace, correction_id)
+    return row if row is not None and _reads(row, caller) else None
 
 
 def _reads(row: dict[str, Any], caller: Caller) -> bool:
@@ -653,8 +669,7 @@ async def cancel_correction(
     and its plan's. A caller who may not read the correction is answered as for a
     missing id before any claim is taken."""
     started_s = int(time.time())
-    row = await corrections_store.latest(org, namespace, correction_id)
-    if row is None or not _reads(row, caller):
+    if await _readable(org, namespace, correction_id, caller) is None:
         raise absent()
     async with _claimed(org, namespace, correction_id) as row:
         if row["state"] != "cancelled" and row["plan_state"] != plan_rules.REJECTED:
@@ -680,8 +695,8 @@ async def _own(
     """Pass the opener of the correction and answer it as stored now. A caller who may
     not read it is answered as for a missing id, and an admin who did not open it with
     `refusal`: a host's steps are the opener's alone."""
-    row = await corrections_store.latest(org, namespace, correction_id)
-    if row is None or not _reads(row, caller):
+    row = await _readable(org, namespace, correction_id, caller)
+    if row is None:
         raise absent()
     if not _opened(row, caller):
         raise AuthInsufficientError(refusal)

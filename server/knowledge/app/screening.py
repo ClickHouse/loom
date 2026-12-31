@@ -27,6 +27,7 @@ from server.core.ch import op_named
 from server.core.diagnostics import private_work
 from server.core.errors import OverloadedError, SecretRefusedError
 from server.core.hashing import as_valid_unicode
+from server.core.label_scope import LabelScope
 from server.core.naming import target_of
 from server.core.sealed_keys import SealedKey
 from server.core.secrets_at_rest import seal
@@ -244,17 +245,20 @@ async def screen_text(
     title: str,
     description: str,
     policy: ScreenPolicy | None = None,
+    scope: LabelScope | None = None,
 ) -> Screened:
     """The write's text screened under `policy` (the deployment default when None): its
     title and description masked, never held (they are not chunked). The document's
-    decisions and the hold key are read only when the detector finds a value. A detector
-    failure holds the whole text once every replica reads held spans, and before that
-    refuses it with a retry (`_unscreened`): nothing is stored unscreened. A refuse policy
-    that meets a value raises SecretRefusedError."""
+    decisions and the hold key are read only when the detector finds a value; `scope`: the
+    label scope the write decides over the document at the address with, whose rows alone
+    decide (`_screened`; None, a write that decides over it as read, reads every row). A
+    detector failure holds the whole text once every replica reads held spans, and before
+    that refuses it with a retry (`_unscreened`): nothing is stored unscreened. A refuse
+    policy that meets a value raises SecretRefusedError."""
     open_ = await screen_open()
     pol = policy or policy_for(None)
     (r,), (title, description) = await _screened(
-        org, namespace, [_Text(source_uri, content)], pol, open_, (title, description)
+        org, namespace, [_Text(source_uri, content)], pol, open_, scope, (title, description)
     )
     _refuse(r)
     return replace(_result(r, content, pol), title=title, description=description)
@@ -265,27 +269,35 @@ async def screen_texts(
     namespace: str,
     texts: Sequence[tuple[str, str, str, str]],
     policy: ScreenPolicy | None = None,
+    scope: LabelScope | None = None,
 ) -> list[Screened]:
     """Each document of a bulk write screened as `screen_text` screens one, each a
     (source_uri, content, title, description): the detector run over all of them off
     the event loop at once, and the decisions of every document it found a value in read
-    in one statement. A refuse policy that meets a value refuses the whole call
-    (SecretRefusedError naming the entry)."""
-    screens, refused = await screen_until_refused(org, namespace, texts, policy)
-    if refused is not None:
-        raise refused
+    in one statement, under `scope` as `screen_text` reads them. A refuse policy that
+    meets a value refuses the whole call (SecretRefusedError naming the entry)."""
+    screens: list[Screened] = []
+    for each in await screen_each(org, namespace, texts, policy, scope):
+        if isinstance(each, SecretRefusedError):
+            raise each
+        screens.append(each)
     return screens
 
 
-async def screen_until_refused(
+async def screen_each(
     org: str,
     namespace: str,
     texts: Sequence[tuple[str, str, str, str]],
     policy: ScreenPolicy | None = None,
-) -> tuple[list[Screened], SecretRefusedError | None]:
-    """`screen_texts` that stops at the first text a refuse policy meets a value in: the
-    screens of the texts before it, and its refusal (naming the entry), or every screen
-    and None. A source worker's batch writes the documents before the refused one."""
+    scope: LabelScope | None = None,
+    *,
+    stop: bool = True,
+) -> list[Screened | SecretRefusedError]:
+    """`screen_texts` for a source worker's batch: each text's screen, or, for a text a
+    refuse policy meets a value in, its refusal (naming the entry), counted. With `stop`
+    the list ends at the first refusal, and the batch writes the documents before it;
+    without, every text is answered, each refused one by its own refusal, and the others
+    screened as they would be alone."""
     open_ = await screen_open()
     pol = policy or policy_for(None)
     found, heads = await _screened(
@@ -294,18 +306,22 @@ async def screen_until_refused(
         [_Text(uri, content) for uri, content, _, _ in texts],
         pol,
         open_,
+        scope,
         [head for _, _, title, description in texts for head in (title, description)],
     )
-    screens: list[Screened] = []
+    out: list[Screened | SecretRefusedError] = []
     for i, (r, (_, content, _, _)) in enumerate(zip(found, texts, strict=True)):
         try:
             _refuse(r, entry=i)
         except SecretRefusedError as refused:
-            return screens, refused
-        screens.append(
+            out.append(refused)
+            if stop:
+                break
+            continue
+        out.append(
             replace(_result(r, content, pol), title=heads[2 * i], description=heads[2 * i + 1])
         )
-    return screens, None
+    return out
 
 
 @dataclass(frozen=True)
@@ -326,14 +342,20 @@ async def _screened(
     texts: Sequence[_Text],
     pol: ScreenPolicy,
     open_: bool,
+    scope: LabelScope | None,
     heads: Sequence[str] = (),
 ) -> tuple[list[screen.ScreenResult], list[str]]:
     """Each text screened off the event loop, and each of `heads` (a title, a description,
     a heading in a section path) masked in the same thread call (`masked`); the decisions
-    of the documents the detector found a value in read in one statement, and the hold key
-    once, only when it found a value or failed. A detector failure holds that text
-    (`screen.held_on_error`); a read of the decisions or the key that fails raises as it
-    is."""
+    of the documents the detector found a value in read in one statement, those of the
+    held rows `scope`, the label scope the write decides over the document at the address
+    with, admits (`held_items.decisions_for`; every row with none), and the hold key once,
+    only when it found a value or failed. So a decision on a document at the same address
+    the writer cannot read (another label's in the derived shadow, or one that carries a
+    removal the writer lacks), or on one no row can say the writer reads, is none, and
+    the answer, the stored text and the screen's statements are those of an address that
+    holds none. A detector failure holds that text (`screen.held_on_error`); a read of
+    the decisions or the key that fails raises as it is."""
     found, masked_heads = await asyncio.to_thread(
         _detect_all, [t.text for t in texts], heads, pol.allow
     )
@@ -344,7 +366,7 @@ async def _screened(
             raise _unscreened()
         key = await hold_key()
         if uris := {t.source_uri for t, f in zip(texts, found, strict=True) if f and f.spans}:
-            decisions = await held_items.decisions_for(org, namespace, sorted(uris))
+            decisions = await held_items.decisions_for(org, namespace, sorted(uris), scope=scope)
     documents = [screen.document_key(org, namespace, t.source_uri) for t in texts]
     out = await asyncio.to_thread(_screen_all, found, texts, documents, pol, decisions, open_, key)
     if any(r is None for r in out):
@@ -472,16 +494,23 @@ async def held_rows(
     author: Mapping[str, str],
     actor: str,
     at: datetime,
+    label: Mapping[str, Any],
+    scope: LabelScope | None,
     carried: bool = True,
 ) -> list[dict[str, Any]]:
     """The held rows a write's stored text describes at `revision`, inserted before its
     row lands: each value this screen held, sealed, and each value an earlier write held
     whose placeholder the text keeps (a speaker erasure's or a rechunk's text, a draft's
-    publish), read and placed again, its preview cut from this text. `chunk_of`: the
-    chunk that holds a place. Not `carried`, for a write over a document its writer is
-    not served: the rows are read as at an address that holds none, and none of them is
-    placed again, so neither the sealed value of a text its writer never read nor who
-    held it carries into the new document."""
+    publish), read and placed again, its preview cut from this text: a row `scope`, the
+    label scope the write decides over the document at the address with, reads
+    (`held_items.held_by_ref`; every row with none, so a rewrite with no caller carries
+    each), and a placeholder of any other is text. `chunk_of`: the chunk that holds a
+    place. Every row takes `label`, the label of the version the write stores
+    (`held_items.label_of` its row), whose readers alone read its decisions. Not
+    `carried`, for a write over a document its writer is not served: the rows are read as
+    at an address that holds none, and none of them is placed again, so neither the
+    sealed value of a text its writer never read nor who held it carries into the new
+    document."""
     if s is None:
         return []
     rows = held_items.held_rows(
@@ -498,15 +527,16 @@ async def held_rows(
         actor=actor,
         source_name=s.source_name,
         at=at,
+        label=label,
     )
     places = screen.placeholders(s.content)
     for sp in s.held:
         places.pop(sp.ref, None)
     if places:
-        kept = await held_items.held_by_ref(org, namespace, source_uri, places)
+        kept = await held_items.held_by_ref(org, namespace, source_uri, places, scope=scope)
         if carried:
             rows += held_items.placed_again(
-                kept, places, text=s.content, revision=revision, chunk_of=chunk_of
+                kept, places, text=s.content, revision=revision, chunk_of=chunk_of, label=label
             )
     return rows
 
@@ -567,21 +597,28 @@ async def _retire_absent(
             await held_items.retire_absent(org, namespace, kept)
 
 
-async def retire_unserved(org: str, namespace: str, s: Screened | None, head: Any) -> None:
-    """Once a write's row is in over `head`, a deleted document at its address that its
-    writer is not served: `retire_dropped` of `head` with the new text holding only the
-    values its own screen (`s`) held, since none of `head`'s rows was placed again in it
-    (`held_rows`' `carried`), so each of `head`'s held rows goes but one of a value the
-    screen held again, which the write's own row replaced. As private work, logged under
-    the retirement's query tag (`ch.op_named`): the request's counted statements, spans
-    and metrics show nothing of a document its caller cannot read. Never raises, as
-    `after_stored`."""
-    if s is None:
+async def retire_unserved(
+    org: str, namespace: str, left: Mapping[str, tuple[Screened | None, Any]]
+) -> None:
+    """Once the writes' rows are in, by source_uri (the screen of each write's text and
+    the head it went over, a deleted document at its address that its writer is not
+    served): `retire_dropped` of each head with the new text holding only the values its
+    own screen held, since none of the head's rows was placed again in it (`held_rows`'
+    `carried`), so each of the head's held rows goes but one of a value the screen held
+    again, which the write's own row replaced; in one statement, none when no head held
+    a placeholder. As private work, logged under the retirement's query tag
+    (`ch.op_named`): the request's counted statements, spans and metrics show nothing of
+    a document its caller cannot read. Never raises, as `after_stored`."""
+    held = {
+        uri: (head, tuple(span.ref for span in s.held))
+        for uri, (s, head) in left.items()
+        if s is not None
+    }
+    if not held:
         return
-    own = tuple(span.ref for span in s.held)
     try:
         with private_work(logs_after=True), op_named():
-            await _retire_absent(org, namespace, {head.source_uri: (head, own)})
+            await _retire_absent(org, namespace, held)
     except Exception as e:  # noqa: BLE001 — a published row's effects must run
         log.warning(
             "screen: the held rows of a document a write replaced stay until its purge: %s",
@@ -686,7 +723,7 @@ async def screen_artifact(
         for b in artifact.blocks
     ]
     paths = sorted({h for b in artifact.blocks for h in b.section_path})
-    results, masked_paths = await _screened(org, namespace, texts, pol, open_, paths)
+    results, masked_paths = await _screened(org, namespace, texts, pol, open_, None, paths)
     for r in results:
         _refuse(r)
     path_of = dict(zip(paths, masked_paths, strict=True))
@@ -801,10 +838,10 @@ __all__ = [
     "require_open",
     "retire_dropped",
     "screen_artifact",
+    "screen_each",
     "screen_open",
     "screen_text",
     "screen_texts",
-    "screen_until_refused",
     "sync_turn",
     "turn_policy",
 ]

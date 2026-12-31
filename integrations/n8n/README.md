@@ -101,15 +101,29 @@ history. No model provider is called.
 The repository's `n8n-publish.yml` workflow checks pull requests and publishes on an
 `n8n-vX.Y.Z` tag matching this package's stable version, independently of a Loom release.
 For version `0.1.0`, push `n8n-v0.1.0` on the reviewed commit after its CI checks pass.
-Stable Loom release tags also publish the current package version if it is not already
-published. Candidate tags do not publish.
+On a final Loom release, `release.yml` calls this workflow after the installer and
+signature checks pass. It skips versions already on npm. Candidates do not publish.
 
-npm authentication uses GitHub OIDC and provenance, with no registry token in the
-repository. An npm organization administrator registers the trusted publisher for
-`@clickhouse/n8n-nodes-loom`, repository `ClickHouse/loom`, workflow filename
-`n8n-publish.yml`, environment `npm-n8n`, with direct `npm publish` allowed. npm requires
-the package to exist before configuring trust; its initial registration may require an
-administrator. Verify the published version and provenance before submitting it for a
+npm requires the package to exist before configuring trusted publishing.
+
+The package requires [npm provenance](https://docs.npmjs.com/generating-provenance-statements/#provenance-limitations)
+from its first version. Before tagging, an npm organization administrator must arrange
+a first upload from a GitHub-hosted Actions runner in this repository with
+`id-token: write` and permission to create the package on npm. On the checked tag,
+download the `n8n-package` artifact from the tag's run and run
+`npm publish ./package.tgz --provenance --access public` on the runner.
+A local dry run skips provenance generation. Once the upload succeeds, re-run the
+failed job to confirm the version. That check skips publication and cannot validate
+a new trusted publisher.
+
+For subsequent versions, use GitHub OIDC. Within 48 hours before a workflow first
+publishes a new version, an npm organization administrator registers that workflow
+for `@clickhouse/n8n-nodes-loom`, repository `ClickHouse/loom`, environment
+`npm-n8n`, with direct `npm publish` allowed. Register `release.yml` for a Loom
+release and `n8n-publish.yml` for a standalone tag, each when it has a new version
+to publish. An [unvalidated registration expires after 48 hours](https://docs.npmjs.com/trusted-publishers/#trusted-publisher-configuration-expiry).
+
+Verify the published version and provenance before submitting it for a
 community listing. Publication does not establish n8n Cloud verification.
 
 Source and issues: [ClickHouse/loom](https://github.com/ClickHouse/loom).

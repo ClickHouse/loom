@@ -360,8 +360,8 @@ async def test_twelve_then_thirty_eight_labels_promote_and_settle(
         strong_after = await _extractor_links(org)
     assert (first[-1].labels, first[-1].serving, first[-1].labels_to_promote) == (12, "lead", 38)
     [entry] = due
-    assert (entry.ref, entry.state) == ("tickets/ticket_refs@1", "too_few_labels")
-    assert entry.label.endswith("38 more correct labels to promote")
+    assert (entry.ref, entry.state) == ("tickets/ticket_refs@1", "undecided")
+    assert entry.label.endswith("undecided; label samples to decide it")
     assert all(not a for a in strong_before.values())
     assert set().union(*every_before.values()) == {"lead"}
     bounds = [a.lower_bound or 0.0 for a in [*first, *rest]]
@@ -436,7 +436,7 @@ async def test_a_shipped_rule_below_the_floor_reads_lead_until_a_new_version(
     ]
     assert counted >= 1
     assert set().union(*every_v2.values()) == {"lead"} and all(not a for a in strong_v2.values())
-    assert [(e.ref, e.state) for e in due_v2] == [("tickets/url_references@2", "too_few_labels")]
+    assert [(e.ref, e.state) for e in due_v2] == [("tickets/url_references@2", "undecided")]
     assert backfilled == {"2"}
     assert (promoted[-1].version, promoted[-1].origin, promoted[-1].verdict) == (
         2,

@@ -13,11 +13,11 @@ from pydantic import ValidationError
 from server.auth import authz, fail_closed
 from server.auth.jwt import AuthInfo
 from server.auth.service_accounts import RegistryUnreadable
-from server.core import leases, request_work
+from server.core import label_scope, leases, request_work
 from server.core.errors import AuthInsufficientError, NotFoundError, OverloadedError
 from server.core.pg import PostgresUnavailableError
 from server.erasure.app import handlers as erasure_handlers
-from server.erasure.app import ledger_reads, saga
+from server.erasure.app import ledger_reads, saga, saga_steps
 from server.knowledge.api.models_conversations import ConversationDeleteInput
 from server.knowledge.app import conversations
 from server.knowledge.app import session_reach as reach_app
@@ -161,6 +161,70 @@ async def test_writer_deletes_own_session(_world: dict[str, Any]) -> None:
     # per saga step; the residue check deletes nothing and is left out
     assert out.rows_affected == {"conversations.tombstone": 4, "raw_evidence.delete": 2}
     assert out.total == 6
+
+
+@pytest.mark.parametrize("admin", [False, True], ids=["the session's writer", "an admin"])
+@pytest.mark.parametrize(
+    ("possible", "counted"),
+    [(True, False), (False, True)],
+    ids=["an org that may hold a labelled row", "an org that holds none"],
+)
+async def test_the_answer_counts_only_where_no_step_counts_a_row_a_label_hides(
+    _world: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    admin: bool,
+    possible: bool,
+    counted: bool,
+) -> None:
+    """Fails when a delete in an org that may hold a labelled row answers its steps'
+    counts: the erasure deletes the turns of every label set in the namespace's derived
+    shadow, and the evidence turns and chunks a capture stored there, which its caller may
+    not be served, so a count would tell them how many such rows the session held. In an
+    org that holds no labelled row no reader is kept from a row a step counts, and the
+    counts are answered."""
+    asked: list[str] = []
+
+    async def check(org: str) -> bool:
+        asked.append(org)
+        return possible
+
+    monkeypatch.setattr(label_scope, "_labels_possible", check)
+    _world["admin"] = admin
+    out = await _delete(_signed_in())
+    assert (out.erasure_id, out.status, out.deleted_at) == ("e-new", "completed", DONE)
+    counts = {"conversations.tombstone": 4, "raw_evidence.delete": 2} if counted else {}
+    assert (out.rows_affected, out.total) == (counts, sum(counts.values()))
+    assert asked == [ORG]
+
+
+@pytest.mark.parametrize("admin", [False, True], ids=["the session's writer", "an admin"])
+async def test_the_answer_never_counts_the_org_s_transfer_bundles(
+    _world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, admin: bool
+) -> None:
+    """Fails when the answer counts what `instance_transfers.drop` dropped: the step drops
+    every transfer bundle of the org, which only a platform admin reads, so its count would
+    tell the session's writer or a namespace's admin how many the org held. The session's
+    own steps are counted, in an org that holds no labelled row."""
+
+    async def erase_session(org: str, ns: str, sid: str, *, requester: str) -> Any:
+        return erasure_handlers.ErasureRequestOutput(
+            erasure_id="e-new",
+            status="completed",
+            steps=[
+                {"step": "conversations.tombstone", "rows_affected": 4},
+                {"step": "instance_transfers.drop", "rows_affected": 3},
+                {"step": "verify.residue", "rows_affected": 0},
+            ],
+            requested_at=DONE,
+            completed_at=DONE,
+        )
+
+    # The name the saga runs the step under, so the answer cannot miss it after a rename.
+    assert "instance_transfers.drop" in {name for name, _ in saga_steps.SESSION_STEPS}
+    monkeypatch.setattr(erasure_handlers, "erase_session", erase_session)
+    _world["admin"] = admin
+    out = await _delete(_signed_in())
+    assert (out.rows_affected, out.total) == ({"conversations.tombstone": 4}, 4)
 
 
 async def test_admin_deletes_any_session(_world: dict[str, Any]) -> None:

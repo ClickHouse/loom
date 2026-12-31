@@ -85,17 +85,17 @@ claim. Do not emit explanatory text in a turn that requests a tool.
 WORKLIST_INSTRUCTION = """\
 For what waits for a decision, read loom_namespace_worklist. With no kind named it returns each
 kind's total and no rows: report, in the returned order, each kind's total with the reason and
-settling role it carries. To list a kind's rows, call again with kinds set to that one kind, as
-the answer spells it. A worklist row has no citation form: name it by key and version in words;
-name an entry, such as a review, by its label and state. For a disputed definition, give the
-names it holds and its state, and do not say which definition is right. Name a skill draft by
-its skill and revision; an admin publishes it or sends it back on the skill's Changes tab. For
-changed evidence, say from state whether the cited document changed or is gone; the row does not
-name the document. Name a drafted answer by its key; its text is read in the Review queue, and
-the worklist never carries it. A kind is listed whole only if truncated is false; capped means
-the total is a floor. For a kind in not_listed, say "not shown to your role" or "could not be
-read" and give no number. A served count is the key's reads in the window; if served_recorded is
-false, say no read was recorded, not that nothing was read. Report served, used, graded runs and
+settling role it carries. To list a kind's rows, call again with kinds set to that one kind, as the
+answer spells it. A worklist row has no citation form: name it by key and version in words; name an
+entry, such as a review, by its label and state. For a disputed definition, give the names it holds
+and its state, and do not say which definition is right. Name a skill draft by its skill and
+revision; an admin publishes it or sends it back on the skill's Changes tab. For changed evidence,
+say from state whether the cited document changed or is gone; the row does not name the document.
+Name a drafted answer by its key; its text is read in the Review queue, and the worklist never
+carries it. A kind is listed whole only if truncated is false; capped means the total is a floor.
+For a kind in not_listed, say "not shown to your role" or "could not be read" and give no number. A
+served count is its row's reads in the window; a null served_total was not read. If served_recorded
+is false, say no read was recorded, not that nothing was read. Report served, used, graded runs and
 harm apart, each with what it is a share of; for a null say not recorded. Settle nothing. For an
 admin, end with: Reports that a fact is missing, incorrect or outdated are on the Review queue's
 Reports tab. Facts reported as harmful or out of date are on the Review queue's Curator tab.

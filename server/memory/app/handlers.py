@@ -18,7 +18,7 @@ from typing import Any, Final, NamedTuple
 from fastapi import HTTPException
 
 from server.auth import machines
-from server.auth.context import current_auth
+from server.auth.context import caller_in, current_auth
 from server.code.app.member_writes import assert_own_row
 from server.core import (
     audit_label,
@@ -56,7 +56,6 @@ from server.core.hashing import served_content_sha256, sha256_value_json
 from server.core.naming import SENTINEL, named
 from server.core.past_time import Instants
 from server.core.per_item_scope import OwnKept
-from server.core.principals import subject_in
 from server.core.read_envelope import Coverage
 from server.embedding import get_embedder
 from server.identity.app.per_item_facts import caller_own_kept
@@ -1328,11 +1327,15 @@ async def _read_entity_types(
     out: MemoryGetOutput | MemoryGetByIdOutput, org: str, row: MemoryRow, *, op: str
 ) -> None:
     """`out.entity_types`: the served type of each entity of `row.entities` that has one,
-    in the namespace that holds the row, from one vote (`facts.memory_entity_types`)."""
+    in the namespace that holds the row, from one vote (`facts.memory_entity_types`). A
+    labelled row's is its target: its derived shadow registers no type, and a vote there
+    would read the shadow's rows past the request's label scope."""
     from server.memory.app.facts import memory_entity_types
 
     entities = public_entities(row.entities)
-    out.entity_types = await memory_entity_types(org, row.namespace, entities, op=op)
+    out.entity_types = await memory_entity_types(
+        org, naming.target_of(row.namespace), entities, op=op
+    )
     out._entity_types_read = True
 
 
@@ -2282,12 +2285,11 @@ async def _audit_deferred(input: MemoryDeleteVersionInput) -> None:
     from server.core.logging_config import request_id_var
     from server.observability import audit
 
-    auth = current_auth()
     await audit.emit(
         "memory.delete_version",
         org=input.org,
         namespace=input.namespace,
-        actor=subject_in(auth, input.org) if auth is not None else "anonymous",
+        actor=caller_in(input.org) or "anonymous",
         subject={**audit.input_subject(input), "outcome": "deferred"},
         request_id=request_id_var.get() or "",
     )
@@ -3146,6 +3148,15 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
     UI-dropdown accidents).
 
     Same tombstone semantics as `memory.delete`.
+
+    The clear tombstones every live head of its filter, and leaves the locked and protected
+    ones, whatever the caller is served. It reads only rows stored under the namespace's own
+    name, never a derived shadow's, so a head it counts is kept from its caller only by a
+    removal they do not hold. The answer counts them only where the caller's label scope
+    leaves out no row of the namespace (`LabelScope.leaves_out`, decided before the clear,
+    which also holds where the removals could not be read): elsewhere `rows_affected` is
+    `{}` and every count 0, since a count would tell the caller of a head they are not
+    served.
     """
     import server.memory.store as memory_repo
 
@@ -3185,6 +3196,8 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
     async def announce_page(rows: list[dict[str, Any]]) -> None:
         await webhooks.announce([("memory.tombstoned", row) for row in rows])
 
+    scope = await label_scope.scope(input.org, [input.namespace])
+    counted = not scope.leaves_out(input.namespace)
     # The tombstoned rows are read back only for a namespace with a webhook that takes them.
     subscribed = await webhooks.subscribers(input.org, input.namespace, "memory.tombstoned")
     # The record names the filter, not the rows: the clear tombstones what it finds. An
@@ -3218,6 +3231,8 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
         )
     locked_skipped = int(counts.pop("locked_skipped", 0) or 0)
     skipped_protected = int(counts.pop("skipped_protected", 0) or 0)
+    if not counted:
+        counts, locked_skipped, skipped_protected = {}, 0, 0
     return MemoryClearOutput(
         cleared_at=naive_utc_now(),
         rows_affected=counts,

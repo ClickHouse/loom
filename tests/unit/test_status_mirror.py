@@ -106,6 +106,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, ch: _CH, existing: Any) -> None:
         base = {
             "org": row.org,
             "namespace": row.namespace,
+            "memory_id": row.memory_id,
             "agent": row.agent,
             "user_id": row.user_id,
             "session_id": row.session_id,
