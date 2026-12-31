@@ -7588,7 +7588,11 @@ the census. No reader holds its label, and it stays until
 `loom erasure-re-verify --completed-since` counts it for the completed erasure and, with
 `--resume`, runs the step again under the request's plan
 ([maintenance](../operations/maintenance.md#erasure)), or a later erasure of the name
-erases it.
+erases it. A plan that names the label sets it admits fixes them when the erasure is
+requested (`labels.reach_plan`), so a late row stored under a set first stored after the
+request is outside it: the step, its census and the re-verify leave the row, which
+`derived_outside_scope`, counted by the step before it landed, does not count either, and
+it stays until an erasure whose plan admits its set.
 
 A document a content shard holds is reached by neither the step nor its census, though
 its head carries the label (`content.heads`, `label_scope.CONTENT_HEAD_TABLES`): the

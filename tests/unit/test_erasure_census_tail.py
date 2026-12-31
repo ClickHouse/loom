@@ -1120,6 +1120,54 @@ async def test_re_verify_run_counts_the_rows_a_failed_namespace_sagas_names_reac
     assert 'residue now: 2 {"label_reached:loom.memory": 2}' in capsys.readouterr().out
 
 
+async def test_re_verify_run_reports_an_unread_reached_row_count_and_lists_the_next_saga(
+    monkeypatch, capsys
+) -> None:
+    """A failed namespace saga whose reached rows cannot be counted, as when the Postgres
+    authority is unreachable, is reported as unread and exits 1, and the sagas after it
+    are still listed."""
+    from server.cli import hygiene
+    from server.erasure.app import label_reach
+
+    detail = json.dumps({label_reach.PLAN_KEY: "org"})
+
+    async def fake_list(*, org=None, ch=None):
+        return [_ledger_row(attempts=5, detail=detail), _ledger_row(id="e10", detail=detail)]
+
+    async def no_tables(org, st, sv, *, ch=None, spellings=(), named=None, contact_keys=()):
+        return {"loom.memory": 0}
+
+    async def unreachable(org: str, namespace: Any, row: Any) -> dict[str, int]:
+        if row["id"] == "e9":
+            raise ConnectionError("the authority is unreachable")
+        return {}
+
+    async def fake_counts(*, ch=None):
+        return {"orphan_entity_vectors": 0, "orphan_graph_namespaces": 0}
+
+    monkeypatch.setattr(erasure_ledger, "list_failed_requests", fake_list)
+    monkeypatch.setattr(erasure_census, "table_residue", no_tables)
+    monkeypatch.setattr(label_reach, "residue", unreachable)
+    monkeypatch.setattr(erasure_health, "integrity_counts", fake_counts)
+    args = argparse.Namespace(
+        org="o",
+        id=None,
+        resume=False,
+        skip_external=False,
+        orphan_graph=False,
+        erase=False,
+        batch=200,
+        show=20,
+        requester="t",
+        purge=False,
+        completed_since=None,
+    )
+    assert await hygiene._re_verify_run(object(), args) == 1
+    out = capsys.readouterr().out
+    assert "label_reached: could not be read (ConnectionError" in out
+    assert "  e10 o/namespace_list" in out
+
+
 async def test_re_verify_orphan_graph_lists_and_erases_in_loom_only_sagas(
     monkeypatch, capsys
 ) -> None:

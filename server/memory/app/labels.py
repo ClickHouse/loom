@@ -122,6 +122,7 @@ from server.core.logging_config import log_value
 from server.core.per_item_scope import Rows
 from server.core.principals import PUBLIC
 from server.core.read_envelope import Applied
+from server.core.set_ids import u64
 from server.core.ttl_cache import TtlCache
 from server.erasure.domain.per_item_rows import PERSON_PER_ITEM_MIGRATION
 from server.identity.app import readers
@@ -255,7 +256,7 @@ LABEL_STATE_TEXT: Final = (
 )
 # A label computed before an erasure of a namespace it names gave that namespace a new
 # incarnation: no reader holds the earlier one, and the erasure may have read what its name
-# reaches before the row lands (`_record_entries`).
+# reaches before the row lands (`_fenced`, `erased_since`).
 LABEL_ERASED_TEXT: Final = (
     "This write's label was computed before an erasure of a namespace it names, so its row "
     "would be read by no one; nothing was stored. Retry."
@@ -3096,7 +3097,9 @@ async def record_write(
     if label.attributed:
         await record_items(org, label)
     if incarnation is not None:
-        await _record_entries(org, target, label, incarnation, actor=actor, with_set=True)
+        await _record_entries(
+            org, target, label, incarnation=incarnation, actor=actor, with_set=True
+        )
 
 
 async def record_carried(org: str, target: str, label: LabelSet, *, actor: str) -> None:
@@ -3108,7 +3111,9 @@ async def record_carried(org: str, target: str, label: LabelSet, *, actor: str) 
     if label.attributed:
         await record_items(org, label, counted=False)
     if incarnation is not None:
-        await _record_entries(org, target, label, incarnation, actor=actor, with_set=True)
+        await _record_entries(
+            org, target, label, incarnation=incarnation, actor=actor, with_set=True
+        )
 
 
 async def record_removals(org: str, target: str, label: LabelSet, *, actor: str) -> None:
@@ -3120,7 +3125,9 @@ async def record_removals(org: str, target: str, label: LabelSet, *, actor: str)
     if label.attributed:
         await record_items(org, label)
     if incarnation is not None:
-        await _record_entries(org, target, label, incarnation, actor=actor, with_set=False)
+        await _record_entries(
+            org, target, label, incarnation=incarnation, actor=actor, with_set=False
+        )
 
 
 async def _fenced(
@@ -3167,27 +3174,26 @@ async def erased_since(org: str, entries: Iterable[str]) -> bool:
 async def set_erased_since(org: str, shadow: str, columns: Mapping[str, Any]) -> bool:
     """`erased_since` for a dependent row of `shadow` with the label `columns`
     (`label_scope.DEPENDENT_COLUMNS`): its removal entries and the entries of its label
-    set, as the shadow's live sets hold them (`namespace_labels.shadow_sets`, read again
-    once when this process's copy lacks the set). True too when the shadow holds the set no
-    more, since no read serves its rows then. DerivationPendingError (`LABEL_STATE_TEXT`)
-    when the sets cannot be read, or the set is past those a read loads
-    (`namespace_labels.SETS_READ_MAX`)."""
-    set_id = int(columns.get("label_set_id") or 0)
+    set, as this process's copy of the shadow's live sets holds them
+    (`namespace_labels.shadow_sets`), or else as that one set read by id
+    (`namespace_labels.live_sets_by_id`), for a set stored since the copy was read or past
+    those a read loads. True too when the shadow holds the set no more, since no read
+    serves its rows then. DerivationPendingError (`LABEL_STATE_TEXT`) when the sets cannot
+    be read."""
+    set_id = u64(int(columns.get("label_set_id") or 0))
     entries: tuple[str, ...] = ()
     if set_id:
         try:
             held = (await namespace_labels.shadow_sets(org, [shadow]))[shadow]
-            if set_id not in held.ids and not held.capped:
-                namespace_labels.drop_shadow_sets(org, shadow)
-                held = (await namespace_labels.shadow_sets(org, [shadow]))[shadow]
+            found = next((s for s in held.sets if s.label_set_id == set_id), None)
+            if found is None:
+                read = await namespace_labels.live_sets_by_id(org, shadow, [set_id])
+                found = next((s for s in read if s.label_set_id == set_id), None)
         except Exception as e:  # any failure: a row whose label is unknown is not stored
             raise DerivationPendingError(LABEL_STATE_TEXT) from e
-        found = next((s.entries for s in held.sets if s.label_set_id == set_id), None)
-        if found is None and held.capped:
-            raise DerivationPendingError(LABEL_STATE_TEXT)
         if found is None:
             return True
-        entries = found
+        entries = found.entries
     return await erased_since(org, (*entries, *(columns.get("reach_removed") or ())))
 
 
@@ -3212,7 +3218,7 @@ async def _current(
 
 
 async def _record_entries(
-    org: str, target: str, label: LabelSet, incarnation: int, *, actor: str, with_set: bool
+    org: str, target: str, label: LabelSet, *, incarnation: int, actor: str, with_set: bool
 ) -> None:
     """`record_write` past the item set, under the target's `incarnation`: the label set
     (when `with_set`) and the removal entries."""

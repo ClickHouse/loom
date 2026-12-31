@@ -1063,8 +1063,8 @@ class _EvidenceWrite:
     async def _label_left(self) -> str:
         """Why the turns stored apart are not written, '' to write them: their label was
         checked before the model call (`_turns`), and a namespace erasure may since have
-        given a namespace it names a new incarnation and read what the name reaches, so no
-        reader would hold them and they would stay. Their label state unread stores none."""
+        given a namespace it names a new incarnation, so no reader would hold them. Their
+        label state unread stores none."""
         try:
             erased = await labels.erased_since(self.turns.input.org, self.turns.entries)
         except BackendUnavailableError:

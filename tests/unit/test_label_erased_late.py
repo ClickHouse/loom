@@ -18,8 +18,14 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.auth import namespace_labels
-from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets
+from server.auth.namespace_labels import (
+    LabelStateUnavailable,
+    NamespaceLabelFacts,
+    ShadowSet,
+    ShadowSets,
+)
 from server.core import instances, label_scope, pg
+from server.core.errors import DerivationPendingError
 from server.core.naming import shadow_of
 from server.memory.api.models_bulk import MemorySetFromMessagesInput
 from server.memory.app import chunk_projection, labels
@@ -41,27 +47,36 @@ COLUMNS = {"label_set_id": SET_ID, "reach_removed": []}
 
 
 class Incarnations:
-    """`namespace_labels.facts` over `now`, which an erasure moves; each read is counted."""
+    """`namespace_labels.facts` over `now`, which an erasure moves; each read is counted.
+    `loaded` is this process's copy of the shadow's live sets and `stored` every live set a
+    read by id finds."""
 
     def __init__(self) -> None:
         self.now: dict[str, int] = {}
         self.reads: list[list[str]] = []
+        self.loaded = ShadowSets((ShadowSet(SET_ID, ("r1#0",)),))
+        self.stored: dict[int, ShadowSet] = {SET_ID: ShadowSet(SET_ID, ("r1#0",))}
+        self.by_id: list[list[int]] = []
 
     async def __call__(self, org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         self.reads.append(list(names))
         return {n: NamespaceLabelFacts(incarnation=self.now.get(n, 0)) for n in names}
+
+    async def shadow_sets(self, org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: self.loaded for s in shadows}
+
+    async def live_sets_by_id(self, org: str, shadow: str, ids: Any) -> tuple[ShadowSet, ...]:
+        self.by_id.append(list(ids))
+        return tuple(self.stored[i] for i in sorted(ids) if i in self.stored)
 
 
 @pytest.fixture
 def incarnations(monkeypatch: pytest.MonkeyPatch) -> Incarnations:
     """The namespaces' incarnations, and the shadow's one live set, which names `r1#0`."""
     fake = Incarnations()
-
-    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
-        return {s: ShadowSets((ShadowSet(SET_ID, ("r1#0",)),)) for s in shadows}
-
     monkeypatch.setattr(namespace_labels, "facts", fake)
-    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", fake.shadow_sets)
+    monkeypatch.setattr(namespace_labels, "live_sets_by_id", fake.live_sets_by_id)
     return fake
 
 
@@ -174,12 +189,81 @@ async def test_chunks_whose_label_an_erasure_moved_during_the_embedding_call_are
     with pytest.raises(labels.LabelErased):
         await chunk_projection.write_memory_chunks(_capture(), msgs, ["k1"], ["e1"], label=COLUMNS)
     assert writer.inserts == {}
-    # A set the shadow holds no more, its own sets read again first.
+    # A set the shadow holds no more, read by id first.
     incarnations.now.clear()
     gone = {"label_set_id": SET_ID + 1, "reach_removed": []}
     with pytest.raises(labels.LabelErased):
         await chunk_projection.write_memory_chunks(_capture(), msgs, ["k1"], ["e1"], label=gone)
     assert writer.inserts == {}
+    assert incarnations.by_id == [[SET_ID + 1]]
+
+
+@pytest.mark.parametrize("capped", [False, True])
+async def test_a_set_the_loaded_copy_lacks_is_read_by_id(
+    incarnations: Incarnations, capped: bool
+) -> None:
+    """A chunk's label set that this process's copy of the shadow's sets lacks, stored
+    since the copy was read or past the sets a read loads, is read by id and judged by its
+    entries. Fails when such a set refuses the chunks, which a capture would retry with a
+    new embedding call each time and never store; when one whose entries an erasure moved,
+    or one the shadow holds no more, is stored; or when the whole shadow is read again."""
+    incarnations.loaded = ShadowSets((), capped=capped)
+    later = SET_ID + 1
+    incarnations.stored[later] = ShadowSet(later, ("r1#0",))
+    columns = {"label_set_id": later, "reach_removed": []}
+    assert await labels.set_erased_since("o", SHADOW, columns) is False
+    incarnations.now["r1"] = ERASED_AT
+    assert await labels.set_erased_since("o", SHADOW, columns) is True
+    incarnations.now.clear()
+    del incarnations.stored[later]
+    assert await labels.set_erased_since("o", SHADOW, columns) is True
+    assert incarnations.by_id == [[later]] * 3
+    # A set the copy holds is judged without a read by id.
+    incarnations.loaded = ShadowSets((ShadowSet(SET_ID, ("r1#0",)),), capped=capped)
+    assert await labels.set_erased_since("o", SHADOW, COLUMNS) is False
+    assert len(incarnations.by_id) == 3
+
+
+@pytest.mark.parametrize("unread", ["shadow_sets", "live_sets_by_id", "facts"])
+async def test_a_chunk_label_whose_state_cannot_be_read_stores_nothing(
+    incarnations: Incarnations, writer: _CH, monkeypatch: pytest.MonkeyPatch, unread: str
+) -> None:
+    """Fails when chunks stored apart are inserted, or the write is taken as erased, while
+    their label set or the incarnations its entries name cannot be read: the write is
+    refused retryable (`LABEL_STATE_TEXT`) and its failure recorded for the retry."""
+
+    async def down(*_: Any, **__: Any) -> Any:
+        raise LabelStateUnavailable("the label state is unreachable")
+
+    incarnations.loaded = ShadowSets()
+    monkeypatch.setattr(namespace_labels, unread, down)
+    msgs = [{"role": "user", "content": TEXT}]
+    with pytest.raises(DerivationPendingError) as refused:
+        await chunk_projection.write_memory_chunks(_capture(), msgs, ["k1"], ["e1"], label=COLUMNS)
+    assert refused.value.message == labels.LABEL_STATE_TEXT
+    assert writer.inserts == {}
+
+
+async def test_turns_stored_apart_whose_label_state_cannot_be_read_store_no_evidence(
+    incarnations: Incarnations, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a capture writes the evidence rows of turns stored apart while the
+    incarnations their label names cannot be read right before the write, or skips them
+    without saying why."""
+    evidence_write = AsyncMock(return_value=["e1"])
+    monkeypatch.setattr(handler, "_source_evidence_ids", evidence_write)
+    msgs = [{"role": "user", "content": TEXT}]
+    turns = handler._Turns(_request(), COLUMNS, entries=("r1#0",))
+
+    async def down(*_: Any, **__: Any) -> Any:
+        raise LabelStateUnavailable("the label state is unreachable")
+
+    monkeypatch.setattr(namespace_labels, "facts", down)
+    degradations.begin()
+    evidence = handler._EvidenceWrite.start(turns, msgs, None)
+    assert await evidence.ids(fact_stored_apart=True) == []
+    evidence_write.assert_not_called()
+    assert degradations.current() == ["memory_evidence: projection_skipped (label state unread)"]
 
 
 async def test_a_capture_notes_chunks_an_erasure_moved_and_records_no_failure(

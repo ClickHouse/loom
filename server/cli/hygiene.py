@@ -700,8 +700,9 @@ async def _label_reached_left(
     """The rows of other namespaces that a namespace saga's label names reach and its
     plan admits, still stored (`label_reach.residue`): a build whose census did not count
     them completed its saga beside a row a write stored after its step read what the name
-    reaches. Counted, and with `resume` erased by the saga's own step under its plan. How
-    many are left; none for another scope or a saga with no plan."""
+    reaches, and any build beside one stored after its census. Counted, and with `resume`
+    erased by the saga's own step under its plan. How many are left; none for another
+    scope or a saga with no plan."""
     from server.erasure.app import label_reach
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store.rows import RequestRow
@@ -1535,7 +1536,10 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
                     # The rows of other namespaces its names reach that its plan admits, as
                     # its census counts them, so a resume runs their step again.
                     request = cast(RequestRow, dict(row))
-                    census |= await label_reach.residue(str(row["org"]), scope, request)
+                    try:
+                        census |= await label_reach.residue(str(row["org"]), scope, request)
+                    except Exception as e:  # noqa: BLE001 — reported as unread; later sagas are still listed
+                        unread["label_reached"] = e
                 scope_names = len(erasure_mutations.namespaces_of(scope))
         residue = {t.removeprefix("loom."): n for t, n in census.items() if n}
         done = list(row.get("steps_completed") or [])
