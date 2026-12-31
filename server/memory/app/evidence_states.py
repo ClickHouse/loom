@@ -98,17 +98,6 @@ async def _upstream_changed_ids(org: str, rows: Sequence[MemoryRow]) -> set[tupl
     }
 
 
-async def _code_stale_ids(org: str, rows: Sequence[MemoryRow]) -> set[tuple[str, str]]:
-    """`(namespace, memory_id)` of `rows` whose standing code links are stale."""
-    states_by_id = await code_state.read_states("skill.evidence", org, rows)
-    return {
-        (row.namespace, str(row.memory_id))
-        for row in rows
-        if (cstate := states_by_id.get(str(row.memory_id))) is not None
-        and cstate.code_state in code_change.STALE
-    }
-
-
 def _event_row_dict(row: MemoryRow) -> dict[str, Any]:
     """Row mapping carrying every column `guidance_event_flags` and `event_refs.marks` read,
     including `confirmed_at` and `verified_by` so `code_change.clear_times` clears marks on
@@ -131,14 +120,28 @@ def _event_row_dict(row: MemoryRow) -> dict[str, Any]:
     return head
 
 
-async def _event_out_of_date_ids(org: str, rows: Sequence[MemoryRow]) -> set[tuple[str, str]]:
-    """`(namespace, memory_id)` of `rows` labelled out of date by a merged/closed PR or issue."""
-    flags = await event_ref_reads.guidance_event_flags(org, [_event_row_dict(r) for r in rows])
-    return {
-        (row.namespace, str(row.memory_id))
-        for row, flag in zip(rows, flags, strict=True)
-        if flag is not None
-    }
+async def _out_of_date_ids(org: str, rows: Sequence[MemoryRow]) -> set[tuple[str, str]]:
+    """Memories marked by a stale code link or a merged or closed PR or issue."""
+    # Both readers index by id alone. A snapshot restored into another namespace
+    # keeps its ids, so each copy needs a separate batch.
+    copies: dict[str, int] = defaultdict(int)
+    batches: dict[int, list[MemoryRow]] = defaultdict(list)
+    for row in rows:
+        mid = str(row.memory_id)
+        batches[copies[mid]].append(row)
+        copies[mid] += 1
+    stale: set[tuple[str, str]] = set()
+    for batch in batches.values():
+        states, flags = await asyncio.gather(
+            code_state.read_states("skill.evidence", org, batch),
+            event_ref_reads.guidance_event_flags(org, [_event_row_dict(r) for r in batch]),
+        )
+        for row, flag in zip(batch, flags, strict=True):
+            mid = str(row.memory_id)
+            state = states.get(mid)
+            if flag is not None or (state is not None and state.code_state in code_change.STALE):
+                stale.add((row.namespace, mid))
+    return stale
 
 
 async def memory_states(
@@ -184,18 +187,17 @@ async def memory_states(
 
     if active_rows:
         rows_list = list(active_rows.values())
-        contradicted, upstream_changed, code_stale, event_stale = await asyncio.gather(
+        contradicted, upstream_changed, out_of_date = await asyncio.gather(
             _user_contradicted_ids(org, rows_list),
             _upstream_changed_ids(org, rows_list),
-            _code_stale_ids(org, rows_list),
-            _event_out_of_date_ids(org, rows_list),
+            _out_of_date_ids(org, rows_list),
         )
         for target in active_rows:
             if target in contradicted:
                 target_state[target] = CONTRADICTED
             elif target in upstream_changed:
                 target_state[target] = UPSTREAM_CHANGED
-            elif target in code_stale or target in event_stale:
+            elif target in out_of_date:
                 target_state[target] = OUT_OF_DATE
             else:
                 target_state[target] = AVAILABLE

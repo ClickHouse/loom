@@ -209,6 +209,8 @@ async def test_memory_states_classifies_every_changed_condition(
     async def fake_heads(
         org: str, ns: str, ids: Any, *, strong: bool = False
     ) -> dict[str, MemoryRow]:
+        if ns == VAULT:
+            return {mid: _row(mid, namespace=VAULT) for mid in ids}
         return {mid: rows_by_id[mid] for mid in ids if mid in rows_by_id}
 
     async def fake_contradicted(org: str, ns: str) -> list[dict[str, Any]]:
@@ -235,6 +237,8 @@ async def test_memory_states_classifies_every_changed_condition(
         return {ref: upstream.RowNotes("changed") for ref in refs if ref.memory_key == "k-up"}
 
     async def fake_code(op: str, org: str, rows: Any) -> dict[str, CodeStateOut]:
+        if not any(row.namespace == NOTES and row.memory_id == m_code for row in rows):
+            return {}
         return {
             m_code: CodeStateOut("changed", "deadbeef", (), (), ()),
         }
@@ -274,6 +278,8 @@ async def test_memory_states_classifies_every_changed_condition(
             m_merged_old,
         )
     ]
+    # Restoring a snapshot preserves the id. Only the original has a stale code link.
+    asked.append((VAULT, m_code))
     got = await skill_evidence.memory_states(ORG, asked, strong=False)
     assert got == {
         (NOTES, m_ok): skill_evidence.AVAILABLE,
@@ -285,6 +291,7 @@ async def test_memory_states_classifies_every_changed_condition(
         (NOTES, m_user_c): skill_evidence.CONTRADICTED,
         (NOTES, m_up): skill_evidence.UPSTREAM_CHANGED,
         (NOTES, m_code): skill_evidence.OUT_OF_DATE,
+        (VAULT, m_code): skill_evidence.AVAILABLE,
         (NOTES, m_pr): skill_evidence.OUT_OF_DATE,
         (NOTES, m_merged_old): skill_evidence.SUPERSEDED,
     }
@@ -373,6 +380,8 @@ async def test_event_check_clears_after_confirmation_and_verification(
     async def fake_heads(
         org: str, ns: str, ids: Any, *, strong: bool = False
     ) -> dict[str, MemoryRow]:
+        if ns == VAULT:
+            return {mid: _row(mid, namespace=VAULT) for mid in ids}
         return {mid: rows_by_id[mid] for mid in ids if mid in rows_by_id}
 
     async def fake_empty_contradicted(org: str, ns: str) -> list[dict[str, Any]]:
@@ -395,7 +404,7 @@ async def test_event_check_clears_after_confirmation_and_verification(
         }
 
     async def fake_cued(org: str, memories: Any) -> list[dict[str, Any]]:
-        wanted = {mid for _, mid in memories}
+        wanted = {mid for ns, mid in memories if ns == NOTES}
         return [r for r in refs if r["memory_id"] in wanted]
 
     async def fake_readable(org: str, namespaces: Any) -> set[str]:
@@ -415,9 +424,12 @@ async def test_event_check_clears_after_confirmation_and_verification(
     monkeypatch.setattr(event_ref_reads, "item_states_of", fake_item_states)
 
     asked = [(NOTES, mid) for mid in (m_unconfirmed, m_confirmed, m_verified, m_stale_verified)]
+    # The copy has no PR reference of its own.
+    asked.append((VAULT, m_unconfirmed))
     got = await skill_evidence.memory_states(ORG, asked, strong=False)
     assert got == {
         (NOTES, m_unconfirmed): skill_evidence.OUT_OF_DATE,
+        (VAULT, m_unconfirmed): skill_evidence.AVAILABLE,
         (NOTES, m_confirmed): skill_evidence.AVAILABLE,
         (NOTES, m_verified): skill_evidence.AVAILABLE,
         (NOTES, m_stale_verified): skill_evidence.OUT_OF_DATE,
