@@ -33306,7 +33306,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       A rollback needs no step. `tests/unit/test_for_file_store_figures.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1263. **A namespace, namespace-list or user erasure's receipt holds no count for a caller
+1265. **A namespace, namespace-list or user erasure's receipt holds no count for a caller
       with a principal, and its audit rows are cut as such a caller reads them** (no
       migration, no setting; `receipts.counts_withheld`, `receipts.uncounted`,
       `receipts.audit_subject`, `failure_reason.caller_audit_subject`; the field
