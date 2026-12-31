@@ -30337,16 +30337,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       same delete without `expected_revision` would answer 409 `head_unpublished` for its
       own document, not the one under the address's other name
       ([labels](labels.md#one-current-version-per-key)). A `conflict` on another revision
-      carries none on either build. N
-      decides it by the reads that choose that 409's reason (`writes.head_refusal`), two
-      or three statements more on that path, so the ledger row's compute differs between
-      the builds. N-1 answers the same `conflict` without `note`, which a client reads as
-      ''. N words that note for either call ("Not done: … sending this call again"), and
-      the guarded text writes of N-1 keep its earlier wording ("Not written: … sending
-      this write again"). A delete that answers that `conflict` deletes and records
-      nothing on either build, and both read and write the same rows. A rollback needs no
-      step.
-      `tests/unit/test_knowledge_write_unpublished_head.py` and
+      carries none on either build. N decides it by the reads that choose that 409's reason
+      (`writes.head_refusal`), two or three statements more on that path, so the ledger
+      row's compute differs between the builds. N-1 answers the same `conflict` without
+      `note`, which a client reads as ''. N words that note for either call ("Not done: …
+      sending this call again"), and the guarded text writes of N-1 keep its earlier wording
+      ("Not written: … sending this write again"). A delete that answers that `conflict`
+      deletes and records nothing on either build, and both read and write the same rows. A
+      rollback needs no step. `tests/unit/test_knowledge_write_unpublished_head.py` and
       `tests/unit/test_hidden_rows_private.py` check N's side; the mixed-version gate does
       not check this rule.
 
