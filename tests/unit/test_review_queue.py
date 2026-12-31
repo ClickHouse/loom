@@ -623,7 +623,7 @@ def test_the_marked_statement_lists_marks_newest_first(key: bool, after: bool) -
         "            IN (SELECT namespace, agent, user_id, session_id, memory_key\n"
         "                FROM loom.decision_reviews WHERE org = {org:String}"
         f" AND {_KEY_NAMES} AND action = 'reject')\n",
-        "AND status = 'rejected'",
+        "AND (status = 'rejected' OR ({postgres:UInt8} AND status = 'active'))",
         "GROUP BY memory_id",
         "max(at) AS marked_at",
         "QUALIFY",

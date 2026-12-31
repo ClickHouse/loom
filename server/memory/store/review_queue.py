@@ -46,8 +46,9 @@ other reader of the records takes it; the records are read under the request's n
 alone (`label_scope.key_sql`), and one of the derived shadow only where made on a version of
 its row the request's namespace condition reads in `loom.memory_versions` (`_counted`), as
 `decision_reviews.records_of` reads them, so no filter or count rests on a record of a
-version the request may not read. S-Q2 lists a decision only while the request's namespace
-condition keeps its rejected row, so its count names no row the request may not read.
+version the request may not read. S-Q2 counts a mark only when the request can read its
+shared row. Under Postgres that row's ClickHouse copy may still be active when the mark
+arrives. The handler checks the head and the standing mark before serving the decision.
 
 S-Q1 ignores `loom.memory`'s `memory_key_ngram` index: `m` reads its rows by key prefix,
 which the index never narrows, while checking each key of `n` against each granule's
@@ -61,7 +62,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 
-from server.core import label_scope
+from server.core import label_scope, pg
 from server.core.naming import shadow_of
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.removals import PRIVACY_CAUSES
@@ -608,7 +609,7 @@ def marked_keys_sql(names: str, key_names: str, *, memory_key: bool, after: bool
     """S-Q2: the decisions with a reject record under the names `key_names` holds (the
     namespace and the derived shadow the request reads, `label_scope.key_sql`), one of the
     shadow only where made on a version of its row `names` reads (`_counted`), whose
-    rejected shared row the namespace condition `names` keeps under the record's name and
+    shared row the namespace condition `names` keeps under the record's name and
     identity, newest mark first, but those whose remaining sources are stating a version
     again (`_SETTLED`) unless the `memory_key` filter names one. A record pairs with the
     row of its own name, identity and id, so no other row of that id (a person's kept
@@ -630,7 +631,8 @@ WHERE {counted}{key}
         AND (namespace, agent, user_id, session_id, memory_key)
             IN (SELECT namespace, agent, user_id, session_id, memory_key
                 FROM loom.decision_reviews WHERE {rejects})
-        AND memory_type = 'decision' AND tombstoned_at IS NULL AND status = 'rejected'
+        AND memory_type = 'decision' AND tombstoned_at IS NULL
+        AND (status = 'rejected' OR ({{postgres:UInt8}} AND status = 'active'))
         AND {SHARED_ROW_SQL}
   )
 GROUP BY memory_id
@@ -654,6 +656,7 @@ async def marked_keys(
         "org": org,
         "ns": namespace,
         "shadow": shadow_of(namespace),
+        "postgres": int(pg.enabled()),
         "limit_plus_one": limit + 1,
     }
     if memory_key:

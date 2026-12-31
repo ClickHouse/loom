@@ -371,6 +371,7 @@ def test_the_marked_view_lists_and_counts_the_marks_of_the_rows_the_request_read
 
     def marked(reads: label_scope.LabelScope) -> tuple[list[str], int]:
         params: dict[str, Any] = {"org": ORG, "ns": NS, "shadow": SHADOW, "limit_plus_one": 11}
+        params["postgres"] = 0
         names = label_scope.namespaces_sql(reads, params)
         key_names = label_scope.key_sql(reads, params)
         sql = store.marked_keys_sql(names, key_names, memory_key=False, after=False)
@@ -385,9 +386,10 @@ def test_the_marked_view_lists_and_counts_the_marks_of_the_rows_the_request_read
     assert marked(label_scope.LabelScope(targets=(NS,))) == ([_id(11)], 1)
 
 
-def _marked(setup: list[str]) -> tuple[list[str], int]:
+def _marked(setup: list[str], *, postgres: bool = False) -> tuple[list[str], int]:
     """The marked view's ids and `total` for a request that reads set 7 of the shadow."""
     params: dict[str, Any] = {"org": ORG, "ns": NS, "shadow": SHADOW, "limit_plus_one": 11}
+    params["postgres"] = int(postgres)
     names = label_scope.namespaces_sql(READS, params)
     key_names = label_scope.key_sql(READS, params)
     sql = store.marked_keys_sql(names, key_names, memory_key=False, after=False)
@@ -434,6 +436,24 @@ def _version(n: int, namespace: str, user: str, status: str, said: str, **over: 
     )
 
 
+def test_only_postgres_checks_a_mark_against_an_active_copy() -> None:
+    """A mark can reach the queue before its rejected head reaches ClickHouse. The
+    record still has to name a shared row and a version the reader may read."""
+    setup = [
+        ddl("decision_reviews"),
+        ddl("decision_rederivations"),
+        *MEMORY,
+        _version(9, SHADOW, "-", "active", "2026-01-01 00:00:00"),
+        _review("reject"),
+        _version(10, SHADOW, "-", "active", "2026-01-01 00:00:00"),
+        _review("reject", n=10, version=UNREAD_VERSION),
+        _version(11, SHADOW, PERSON, "active", "2026-01-01 00:00:00", kept=True),
+        _mark(11, PERSON, "2026-01-02 00:00:00"),
+    ]
+    assert _marked(setup) == ([], 0)
+    assert _marked(setup, postgres=True) == ([_id(9)], 1)
+
+
 def test_a_persons_kept_version_of_a_decision_is_never_listed() -> None:
     """Fails when a kind read from decision rows lists a person's kept version: the queue
     would list a decision whose shared version waits for no reviewer, at the kept
@@ -475,6 +495,7 @@ def test_a_mark_is_placed_by_the_record_of_its_own_row() -> None:
 
     def marks(setup: list[str]) -> list[tuple[str, str]]:
         params: dict[str, Any] = {"org": ORG, "ns": NS, "shadow": SHADOW, "limit_plus_one": 11}
+        params["postgres"] = 0
         names = label_scope.namespaces_sql(READS, params)
         key_names = label_scope.key_sql(READS, params)
         sql = store.marked_keys_sql(names, key_names, memory_key=False, after=False)
