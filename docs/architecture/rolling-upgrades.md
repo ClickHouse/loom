@@ -30277,24 +30277,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1158. **A decision count names no decision whose row its caller is not served, and holds
-      the request's store figures back** (no migration, no setting, no stored form, no
-      wire field; `decision_lineage._served_heads` and `_withhold_figures`). N counts, in
-      `knowledge.restore`'s `decisions_restored` and `decisions_not_restored`, in the
-      `decisions_retired`, `decisions_restorable`, `decisions_restorable_until` and
-      `decisions_restorable_ids` of `knowledge.list` with `deleted_only`, and in the
-      removal previews (`knowledge.inspect` `decisions_of`, a retention or legal hold
-      preview), only the decisions whose row the caller's label scope admits, notes
-      `decisions_deferred` only for a failed restore of one of those, and holds back the
-      `ch` and `pg` parts of `Server-Timing` and the ledger row's store figures before it
-      reads the edges at the document's address. N answers no decision for a document
-      deleted in the derived shadow on that list. N-1 counts every decision in a namespace
-      the caller may read, a decision that carries a removal the caller does not hold
-      included, counts the target's decisions at a shadow document's address, and keeps
+1158. **A decision count names no decision whose row its caller is not served, a restore
+      restores none, and both hold the request's store figures back** (no migration, no
+      setting, no stored form, no wire field; `decision_lineage._served_heads` and
+      `_hold_figures`). N counts, in `knowledge.restore`'s `decisions_restored` and
+      `decisions_not_restored`, in the `decisions_retired`, `decisions_restorable`,
+      `decisions_restorable_until` and `decisions_restorable_ids` of `knowledge.list` with
+      `deleted_only`, and in the removal previews (`knowledge.inspect` with `decisions_of`;
+      `knowledge.source.set_retention`'s and `knowledge.source.set_rules`' `would_delete`;
+      `knowledge.legal_hold.update`'s and `knowledge.legal_hold.release`'s `would_run`, in
+      a dry run, a write's answer and their `CONFIRM_REQUIRED` and `preview_stale`
+      refusals), only the decisions in a namespace the caller may read whose row its label
+      scope admits. A restore on N restores only those, the first 200 of them in key order,
+      and leaves the others retired for the cascade (R3), with no `decision.cascade` row
+      for them; with a caller, N holds back the `ch` and `pg` parts of `Server-Timing` and
+      the ledger row's store figures before it reads the edges at the document's address.
+      N answers no decision for a document deleted in the derived shadow on that list.
+      N-1 counts every decision in a namespace the caller may read, one that carries a
+      removal the caller does not hold included (a restore answers it `replaced`), counts
+      the target's decisions at a shadow document's address, restores the decisions of a
+      namespace the caller may not read, takes its 200 before it leaves any out, and keeps
       the figures. While both serve, a request's counts and figures follow the build that
-      served it; both restore the same decisions and write the same rows. A rollback needs
-      no step. `tests/unit/test_decision_counts_served_rows.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      served it, and a decision of a namespace its caller may not read comes back with the
+      document on N-1 and with the cascade's next pass on N. A rollback needs no step.
+      `tests/unit/test_decision_counts_served_rows.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

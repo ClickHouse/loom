@@ -1,18 +1,21 @@
 """The decision counts of a removal preview (`decision_lineage.removal_effects`), of a
 deleted document's row (`restorable_counts`) and of a restore's answer
-(`restore_for_document`) name only the decisions whose row the caller is served. A mined
-decision can carry a removal (`reach_removed`), joined from the decisions its placement
-showed the model, so once the removal's rule lapses its row is hidden from a reader who
-lacks the removed namespace, whatever role that reader holds on the decision's namespace.
+(`restore_for_document`) name only the decisions whose row the caller is served, and a
+restore restores only those. A mined decision can carry a removal (`reach_removed`), from
+its document's label or joined from the decisions its placement showed the model, so once
+the removal's rule lapses its row is hidden from a reader who lacks the removed namespace,
+whatever role that reader holds on the decision's namespace.
 
 The tests of the counts run two worlds that differ by one decision mined from the
 document whose row carries a removal the caller does not hold; those of the deleted list,
-by a document deleted in the derived shadow at the same address. A defect these fail on: an answer, a count,
-an id, a degradation note or the request's `Server-Timing` that differs between the two
-worlds; a worker or an auth-off call that leaves the hidden decision out of its counts; a
-restore that leaves the hidden decision retired; and a deleted document stored in the
-derived shadow that is offered the target's decisions at its address, which no restore of
-it brings back.
+by a document deleted in the derived shadow at the same address. A defect these fail on:
+an answer, a count, an id, a degradation note, a restore or an audit row, or the
+request's `Server-Timing` that differs between the two worlds; a hidden decision that
+takes a place under the restore's cap; a worker or an auth-off call that leaves the
+hidden decision out, or holds its figures back; a label scope that cannot be built and
+is answered as no hidden decision; and a deleted document stored in the derived shadow
+that is offered the target's decisions at its address, which no restore of it brings
+back.
 """
 
 from __future__ import annotations
@@ -21,11 +24,14 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.auth import namespace_labels
+from server.auth.context import current_auth_var
+from server.auth.jwt import AuthInfo
 from server.core import label_scope, request_work
 from server.core.errors import BackendUnavailableError
 from server.core.label_scope import LabelScope
@@ -35,6 +41,7 @@ from server.memory.app import decision_lineage
 from server.memory.app.decision_lineage import RestorableCounts
 from server.memory.store import decision_sources
 from server.transport.http import server_timing_header
+from tests.unit.clickhouse_local import CLICKHOUSE
 from tests.unit.test_decision_lineage_app import M1, M3, M4, _edge, _Removal, _Restore, _row
 from tests.unit.test_knowledge_list_deleted import AT, NOW, _World, doc
 from tests.unit.test_knowledge_list_deleted import world as world  # the fixture
@@ -86,10 +93,20 @@ def no_caller(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @contextmanager
-def _request() -> Iterator[request_work.RequestWork]:
-    """An HTTP request's context and its bag, as the transports bind them."""
-    with request_work.http_owner({}):
-        yield request_work.begin()
+def _request(*, caller: bool = True) -> Iterator[request_work.RequestWork]:
+    """An HTTP request's context and its bag, as the transports bind them, of a caller's
+    token, or of no caller (auth off)."""
+    auth = (
+        AuthInfo(subject="ana", org="o", namespaces=("ns",), roles=(), is_service_account=True)
+        if caller
+        else None
+    )
+    token = current_auth_var.set(auth)
+    try:
+        with request_work.http_owner({}):
+            yield request_work.begin()
+    finally:
+        current_auth_var.reset(token)
 
 
 def _counting_reads(monkeypatch: pytest.MonkeyPatch, heads_of: Any) -> None:
@@ -132,20 +149,18 @@ async def test_restorable_counts_name_no_decision_the_caller_is_not_served(
 
 @pytest.mark.usefixtures("lapsed")
 @pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside a hidden decision"])
-async def test_a_restore_counts_and_notes_no_decision_the_caller_is_not_served(
+async def test_a_restore_restores_counts_and_notes_only_the_decisions_the_caller_is_served(
     monkeypatch: pytest.MonkeyPatch, beside: bool
 ) -> None:
-    """The hidden decision is restored all the same, and its failure is the lineage
-    worker's to revive: the answer notes no deferral for it."""
+    """The hidden decision is left to the cascade (R3), as memory.restore restores no row
+    its caller is not served: it is not restored, its restore cannot fail, and no audit row
+    or degradation note names it."""
     served, hidden = _served(), _hidden()
     rows = [served, hidden] if beside else [served]
     noted: list[str] = []
     monkeypatch.setattr(
         decision_lineage.degradations, "partial", lambda op, effect, e: noted.append(effect)
     )
-    fake = _Restore(monkeypatch, [_retired(r) for r in rows], rows)
-    assert await decision_lineage.restore_for_document("o", "docs", "a.md") == (1, 0, 0)
-    assert fake.restored == [r.memory_key for r in rows]
     fake = _Restore(
         monkeypatch,
         [_retired(r) for r in rows],
@@ -153,7 +168,65 @@ async def test_a_restore_counts_and_notes_no_decision_the_caller_is_not_served(
         restore={"decision:hidden": BackendUnavailableError("down")},
     )
     assert await decision_lineage.restore_for_document("o", "docs", "a.md") == (1, 0, 0)
+    assert fake.restored == ["decision:seen"]
+    assert fake.audited == [("ns", [M1])]
+    assert [ids for ids, _kw in fake.written] == [[M1]]
     assert noted == []
+
+
+async def test_a_document_whose_only_decision_is_hidden_restores_and_counts_none(
+    monkeypatch: pytest.MonkeyPatch, lapsed: list[tuple[str, ...] | None]
+) -> None:
+    fake = _Restore(monkeypatch, [_retired(_hidden())], [_hidden()])
+    assert await decision_lineage.restore_for_document("o", "docs", "a.md") == (0, 0, 0)
+    assert (fake.restored, fake.audited) == ([], [])
+    assert lapsed == [("ns",)]
+
+
+@pytest.mark.usefixtures("lapsed")
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside a hidden decision"])
+async def test_the_restore_cap_counts_only_decisions_the_caller_is_served_in_key_order(
+    monkeypatch: pytest.MonkeyPatch, beside: bool
+) -> None:
+    """Under a cap of two, three served decisions read in reverse key order, and a hidden
+    one whose key sorts first, read first: the first two served keys are restored and
+    counted in both worlds. Fails when the cap is taken before the hidden decision is left
+    out, which then takes a place, or in the order the edges were read."""
+    monkeypatch.setattr(decision_lineage, "RESTORE_DECISIONS_MAX", 2)
+    served = [_row(f"decision:{k}", memory_id=M1, **_gone()) for k in ("d", "c", "b")]
+    hidden = _row("decision:a", memory_id=M3, reach_removed=[REMOVED], **_gone())
+    rows = [hidden, *served] if beside else served
+    fake = _Restore(monkeypatch, [_retired(r) for r in rows], rows)
+    assert await decision_lineage.restore_for_document("o", "docs", "a.md") == (2, 0, 0)
+    assert sorted(fake.restored) == ["decision:b", "decision:c"]
+
+
+async def test_a_scope_that_cannot_be_built_counts_and_restores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each count raises, and a restore raises before any decision is restored:
+    `knowledge.restore` answers no decision restored and notes `decisions_deferred`, its
+    document restored, and the cascade restores them (R3)."""
+    from server.knowledge.app import restore as knowledge_restore
+
+    async def unread(org: str, targets: Any) -> LabelScope:
+        raise RuntimeError("label state unread")
+
+    monkeypatch.setattr(label_scope, "_loader", unread)
+    noted: list[str] = []
+    monkeypatch.setattr(
+        decision_lineage.degradations, "partial", lambda op, effect, e: noted.append(effect)
+    )
+    served = _served()
+    fake = _Restore(monkeypatch, [_retired(served)], [served])
+    with pytest.raises(RuntimeError):
+        await decision_lineage.restorable_counts("o", "docs", {"a.md": datetime.now(UTC)})
+    with pytest.raises(RuntimeError):
+        await decision_lineage.restore_for_document("o", "docs", "a.md")
+    doc = SimpleNamespace(org="o", namespace="docs", source_uri="a.md")
+    assert await knowledge_restore._restore_decisions(doc) == (0, 0, 0)  # type: ignore[arg-type]
+    assert noted == ["decisions_deferred"]
+    assert (fake.restored, fake.written, fake.audited) == ([], [], [])
 
 
 @pytest.mark.usefixtures("lapsed")
@@ -230,6 +303,10 @@ async def test_the_store_figures_do_not_tell_a_hidden_decision_from_none(
             timings.append(server_timing_header(1, narrowed=False))
     assert timings[0] == timings[1], timings
     assert timings[0] == "app;dur=1"
+    # With no caller no row is hidden, and the request keeps its figures.
+    with _request(caller=False):
+        await decision_lineage.restorable_counts("o", "docs", {"a.md": datetime.now(UTC)})
+        assert "ch;" in server_timing_header(1, narrowed=False)
 
 
 def _shadow_doc(uri: str, at: datetime) -> dict[str, Any]:
@@ -283,3 +360,142 @@ async def test_a_page_with_only_a_shadows_document_reads_no_edge(
     (row,) = (await world.page()).rows
     assert (row["decisions_retired"], row["decisions_restorable"]) == (0, 0)
     assert asked == [{}]
+
+
+# ---- memory.restore itself, on clickhouse-local --------------------------------------
+
+_DELETED = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(days=1)
+
+
+def _stored_decision(key: str, memory_id: str, **over: Any) -> dict[str, Any]:
+    """The extractor's row of `key` in `ns`, which the cascade retired."""
+    from server.core.hashing import sha256_value
+    from server.memory.store.rows import build_first_version_row
+
+    return build_first_version_row(
+        {
+            "org": "o",
+            "namespace": "ns",
+            "agent": decision_lineage.EXTRACTOR_AGENT,
+            "user_id": "-",
+            "session_id": "-",
+            "memory_id": memory_id,
+            "memory_key": key,
+            "memory_type": "semantic",
+            "value": '"ship on Fridays"',
+            "content_sha256": sha256_value("ship on Fridays"),
+            "confidence": 1.0,
+            "version": 100,
+            "tombstoned_at": _DELETED,
+            "source_trace": "decision_cascade:deleted",
+            **over,
+        },
+        now=_DELETED - timedelta(days=1),
+    )
+
+
+@pytest.fixture
+def restoring(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
+    """memory.restore's database on clickhouse-local, with the key's lease, its
+    announcement, its graph reopen and its audit row left out."""
+    from collections.abc import AsyncIterator
+    from contextlib import asynccontextmanager
+
+    from server.memory.app import restore, triple_projections, webhooks
+    from server.memory.store import key_write_lock
+    from tests.unit import clickhouse_local
+    from tests.unit.clickhouse_local import KeptCH, ddl
+
+    local = KeptCH(
+        tmp_path,
+        ddl("memory"),
+        ddl("memory_versions"),
+        clickhouse_local.view("memory_versions_mv"),
+        clickhouse_local.ddl_less_vector_codec("memory_embeddings"),
+    )
+    monkeypatch.setattr("server.memory.store.reads._default_client", lambda: local)
+    monkeypatch.setattr(restore, "get_client", lambda: local)
+
+    @asynccontextmanager
+    async def no_lease(*_key: str) -> AsyncIterator[None]:
+        yield
+
+    async def nothing(*_: Any, **__: Any) -> Any:
+        return True
+
+    monkeypatch.setattr(key_write_lock.key_write_locks, "hold", no_lease)
+    monkeypatch.setattr(webhooks, "announce", nothing)
+    monkeypatch.setattr(triple_projections, "reconcile_row_facts", nothing)
+    monkeypatch.setattr("server.observability.audit.emit_strict", nothing)
+    return local
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.usefixtures("lapsed", "no_blacklisted_values")
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside a hidden decision"])
+async def test_memory_restore_serves_no_hidden_decision_so_the_restore_leaves_it_to_the_cascade(
+    restoring: Any, monkeypatch: pytest.MonkeyPatch, beside: bool
+) -> None:
+    """The real memory.restore reads the key under the request's label scope, so a hidden
+    decision's head answers as none (`restored=false`): a restore of the document never
+    asks it for one, restores the served decision alone, and leaves the hidden one deleted
+    with its edge `retired` for the cascade. Fails when the hidden decision is handed to
+    memory.restore."""
+    from server.memory.api.models_crud import MemoryRestoreInput
+    from server.memory.app import restore
+
+    stored = [_stored_decision("decision:seen", M1)]
+    edges = [_retired(_served())]
+    if beside:
+        stored.append(_stored_decision("decision:hidden", M3, reach_removed=[REMOVED]))
+        edges.append(_retired(_hidden()))
+    await restoring.insert("loom.memory", stored)
+    asked: list[str] = []
+    written: list[str] = []
+    audited: list[tuple[str, list[str]]] = []
+    real = restore.handle_memory_restore
+
+    async def handle(input: MemoryRestoreInput) -> Any:
+        asked.append(input.memory_key)
+        return await real(input)
+
+    async def edges_of_documents(org: str, dns: str, uris: Any, **kw: Any) -> Any:
+        return [e for e in edges if e.source_uri in uris]
+
+    async def set_edge_state(found: Any, **kw: Any) -> int:
+        written.extend(e.memory_id for e in found)
+        return len(found)
+
+    async def in_scope(org: str, ns: str, role: Any, *, hides_answer: bool = True) -> bool:
+        return True
+
+    async def no_writer(*_: Any, **__: Any) -> None:
+        return None
+
+    async def emit_many(event: str, *, namespace: str, subjects: Any, **kw: Any) -> None:
+        audited.append((namespace, [s["memory_id"] for s in subjects]))
+
+    monkeypatch.setattr(restore, "handle_memory_restore", handle)
+    monkeypatch.setattr(decision_sources, "edges_of_documents", edges_of_documents)
+    monkeypatch.setattr(decision_sources, "set_edge_state", set_edge_state)
+    monkeypatch.setattr(decision_lineage, "row_in_scope", in_scope)
+    monkeypatch.setattr(decision_lineage.records, "live_writer_record", no_writer)
+    monkeypatch.setattr(decision_lineage.audit, "emit_many", emit_many)
+    with _request():
+        assert await decision_lineage.restore_for_document("o", "docs", "a.md") == (1, 0, 0)
+        if beside:
+            hidden = MemoryRestoreInput(
+                org="o",
+                namespace="ns",
+                agent=decision_lineage.EXTRACTOR_AGENT,
+                user_id="-",
+                session_id="-",
+                memory_key="decision:hidden",
+            )
+            assert not (await real(hidden)).restored
+    assert asked == ["decision:seen"]
+    assert (written, audited) == ([M1], [("ns", [M1])])
+    keys = [("ns", decision_lineage.EXTRACTOR_AGENT, "-", "-", r["memory_key"]) for r in stored]
+    after = await decision_lineage._heads("o", keys, include_tombstoned=True)
+    live = {k[4] for k, row in after.items() if row.tombstoned_at is None}
+    assert (live, set(after)) == ({"decision:seen"}, set(keys))

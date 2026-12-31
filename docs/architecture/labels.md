@@ -2666,12 +2666,14 @@ person. Who reads such a decision is the current list of the item it governs fro
   nothing is mined and the run reports why: a decision's record is kept only beside its
   writer's row in the namespace itself, so a decision stored in the derived shadow would
   lose its record.
-- **Counts.** A decision that carries a removal is hidden, once the removal's rule
-  lapses, from a reader who lacks the removed namespace, whatever its role on the
-  decision's namespace. So the counts of a restore's decisions, of a deleted document's
-  row of `knowledge.list` with `deleted_only` and of a removal preview count only the
-  decisions whose row the request's label scope admits (`decision_lineage._served_heads`),
-  and each holds the request's store figures back before it reads the edges at the
+- **Counts.** A decision that carries a removal, from its document's label or from the
+  decisions its placement showed the model, is hidden, once the removal's rule lapses,
+  from a reader who lacks the removed namespace, whatever its role on the decision's
+  namespace. So the counts of a restore's decisions, of a deleted document's row of
+  `knowledge.list` with `deleted_only` and of a removal preview count only the decisions
+  whose row the request's label scope admits (`decision_lineage._served_heads`), a
+  restore restores only those and leaves the others to the cascade, and with a caller
+  each holds the request's store figures back before it reads the edges at the
   document's address, which are of decisions of any label
   ([restore](decision-lineage.md#restore)). A worker and a call with auth off count every
   decision.

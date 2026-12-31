@@ -12860,14 +12860,15 @@ at a record time between `deleted_at` and the restore answers the document as de
 
 A restore also brings back the decisions mined from the document that the decision
 cascade retired when it was deleted, within 14 days of their retirement, after the
-document is live again: `decisions_restored` counts those whose row the caller is
-served (in a namespace it may read, and not left out by its label), and
-`decisions_not_restored` counts those that stay retired: `replaced` (a
-newer row or another writer's took the key, or a person deleted, blacklisted or
-redacted its text since) and `expired` (retired more than 14 days ago). A decision whose
-restore failed counts in neither: the answer notes the degradation `decisions_deferred`,
-and the `decision_cascade` worker restores it within the 14 days. A decision purged
-after a privacy removal never comes back.
+document is live again. It restores and counts those whose row the caller is served (in
+a namespace it may read, and not left out by its label): `decisions_restored` counts
+those it restored, and `decisions_not_restored` counts those that stay retired:
+`replaced` (a newer row or another writer's took the key, or a person deleted,
+blacklisted or redacted its text since) and `expired` (retired more than 14 days ago).
+The `decision_cascade` worker restores the others within the 14 days, as it does a
+decision whose restore failed; that one counts in neither, and the answer notes the
+degradation `decisions_deferred`. A decision purged after a privacy removal never comes
+back.
 
 Before a delete, `knowledge.inspect` with `decisions_of` (up to 50 addresses) answers,
 per address, the decisions whose row the caller is served that a removal would retire or
