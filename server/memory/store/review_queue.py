@@ -475,12 +475,13 @@ def queue_keys_sql(
 ) -> str:
     """S-Q1 for `f`, over the decision rows and records the namespace condition `names`
     keeps and the review records of the names `key_names` holds (`label_scope.key_sql`), each
-    record counted for the row stored under its name and, in a derived shadow, by the
-    versions the condition `history_names` keeps (`_counted`), with the cursor condition when
-    `after`, and for the `owner_inactive` kind the open decisions whose tags hold one of
-    `owner_tags`, the departed owners' (none matches no decision), bound in `params`. The
-    `owner_unadmitted` kind lists the decisions whose ids `params` binds as `unadmitted`. The
-    decisions the caller confirmed are theirs when `params` names a caller."""
+    record counted for the row it was made on, by its name, row key and id (`_recorded`),
+    and, in a derived shadow, by the versions the condition `history_names` keeps
+    (`_counted`), with the cursor condition when `after`, and for the `owner_inactive` kind
+    the open decisions whose tags hold one of `owner_tags`, the departed owners' (none
+    matches no decision), bound in `params`. The `owner_unadmitted` kind lists the decisions
+    whose ids `params` binds as `unadmitted`. The decisions the caller confirmed are theirs
+    when `params` names a caller."""
     params = {} if params is None else params
     narrow = (_URI if f.source_uri else "") + (_KEY if f.memory_key else "")
     flags = {None: "", True: " AND has_flags", False: " AND NOT has_flags"}

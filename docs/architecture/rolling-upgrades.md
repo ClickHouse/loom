@@ -29866,12 +29866,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       confirmation made on the kept version neither lists the shared row under
       `needs_evidence` or `participant_mine` nor counts it in `total` or
       `participant_items`, and a withdraw stored at the kept version's key takes back no
-      confirmation of the shared row there. N-1 matches by name and id: it lists and counts
-      the shared row by such a record, then drops the row from its page where the row's own
-      records do not hold the filter, so its pages run short and its counts run higher; and
-      it takes such a withdraw as taking back the shared row's confirmation, so its
-      `participant_mine` leaves out a row whose answer folds that confirmation as standing.
-      Both builds store the same records. A rollback needs no step.
+      confirmation of the shared row there. N-1 matches by name and id, so it lists the
+      shared row by such a record and counts it higher. Under `needs_evidence` its handler
+      checks the row's folded records again and drops the row, so the page runs short.
+      Under `participant_mine` its handler takes the page's match for a recorded decision,
+      and for a mined one whose speaking edge is the item the page lists it by, so N-1
+      serves the shared row as the caller's. N-1 also takes such a withdraw as taking back
+      the shared row's confirmation, so its `participant_mine` leaves out a row whose answer
+      folds that confirmation as standing. Both builds store the same records. A rollback
+      needs no step.
       `tests/unit/test_review_queue_sql.py` checks N's side; the mixed-version gate does not
       check this rule.
 
