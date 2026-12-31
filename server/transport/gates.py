@@ -1414,14 +1414,15 @@ def rate_limit(
             if not org or caller_org(auth) or unnamed:
                 return None
             return get_limiter().check_caller(org, None, op.name, traffic_class=traffic)
+        actor = None
+        if auth is not None and target.org:
+            # A delegation token draws its bot's bucket; any other, as it is in the call's org.
+            actor = auth.act or subject_in(auth, target.org)
         return get_limiter().check(
             target.named_namespace,
             op.name,
             org=org,
-            # A delegation token's calls draw its bot's bucket, whoever it reads as; any
-            # other token's, its subject as it is in the bucket's org (`subject_in`), so a
-            # `*` operator's draws there are never those of a member who shares its name.
-            actor=(auth.act or subject_in(auth, org or "") or None) if auth is not None else None,
+            actor=actor,
             traffic_class=traffic,
             org_tier=not org_charged(),
             group=_trust_group(auth),
@@ -1641,11 +1642,11 @@ async def idempotency_check(
         client_key,
         org=keyed_org,
         subject=auth.subject if auth is not None else "",
-        named=subject_in(auth, filed_under) if auth is not None else "",
         operation=op.name,
         pinned_user=pinned_user(auth),
         acting_parties=acting_parties(auth),
         filed_under=filed_under,
+        filed_as=subject_in(auth, filed_under) if auth is not None else "",
     )
     note = private_notes.addressed()
     body_hash = idempotency.request_hash(

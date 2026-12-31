@@ -731,11 +731,11 @@ def test_a_holder_never_reaches_the_client(
         json.dumps(["", KEY]),
         org=ORG,
         subject="alice",
-        named="alice",
         operation="assistant.ask",
         pinned_user="",
         acting_parties={},
         filed_under=ORG,
+        filed_as="alice",
     )
     cluster.locks[f"assistant-turn:{owner.key}"] = {
         "holder": "host-1:42:abcd#not-a-run",
@@ -763,11 +763,11 @@ def test_the_turn_key_of_a_call_through_a_party_holds_the_party_in_its_client_ke
         json.dumps(["sa:ci", KEY]),
         org=ORG,
         subject="alice",
-        named="alice",
         operation="assistant.ask",
         pinned_user="",
         acting_parties={},
         filed_under=ORG,
+        filed_as="alice",
     )
     cluster.locks[f"assistant-turn:{owner.key}"] = {
         "holder": "host-1:42:abcd#not-a-run",

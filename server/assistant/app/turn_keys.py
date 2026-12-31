@@ -88,11 +88,11 @@ async def claim(auth: AuthInfo, org: str, *, turn_key: str | None, run_id: str) 
         json.dumps([acting_party(auth), turn_key]),
         org=auth.org,
         subject=auth.subject,
-        named=subject_in(auth, org),
         operation=ASSISTANT_OP,
         pinned_user=pinned_user(auth),
         acting_parties={},  # the client key above holds the acting party
         filed_under=org,
+        filed_as=subject_in(auth, org),
     )
     with query_step_tag("assistant.turn_key.claim"):
         return await _claimed(owner, run_id)

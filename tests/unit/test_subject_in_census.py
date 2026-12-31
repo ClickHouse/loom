@@ -459,14 +459,15 @@ def test_an_operators_skill_draft_names_it_so_it_reviews_none_of_its_own() -> No
     assert row["contributors"] == [AWAY]
 
 
-def test_an_operators_rate_limit_actor_is_spelled_in_the_buckets_org(
+def test_an_operators_rate_limit_actor_is_spelled_in_the_org_it_acts_in(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a `*` platform-admin token's draws in acme key the actor bucket of
-    acme's service account of the same name. An operator's token of its own org draws
-    its own org's bucket under its own subject, a member draws its own, and a delegation
-    token draws its bot's."""
+    """Fails when an operator's draws in acme, by a `*` token or one of its own org, key
+    the actor bucket of acme's account of the same name, or another bucket than the
+    upload route draws for the same op class. In its own org the operator draws under
+    its own subject, a member draws its own, and a delegation token draws its bot's."""
     from server.core import ratelimit
+    from server.knowledge.app import upload_routes
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import gates
 
@@ -478,23 +479,32 @@ def test_an_operators_rate_limit_actor_is_spelled_in_the_buckets_org(
         ) -> None:
             drawn.append((org, actor))
 
+    def target(org: str) -> gates.Target:
+        return gates.Target(
+            org=org, namespace="team", named_namespace="team", register_namespace="team"
+        )
+
     monkeypatch.setattr(ratelimit, "get_limiter", Recorder)
-    target = gates.Target(
-        org=ORG, namespace="team", named_namespace="team", register_namespace="team"
-    )
-    for auth in (
-        _token(Role.PLATFORM_ADMIN, org="*", service_account=True, subject="sa:ops"),
-        OPERATOR,
-        _token(Role.WRITER, org=ORG),
-        _token(Role.WRITER, org=ORG, act="sa:bot"),
+    for auth, org in (
+        (_token(Role.PLATFORM_ADMIN, org="*", service_account=True, subject="sa:ops"), ORG),
+        (OPERATOR, ORG),
+        (OPERATOR, OPS),
+        (_token(Role.WRITER, org=ORG), ORG),
+        (_token(Role.WRITER, org=ORG, act="sa:bot"), ORG),
     ):
-        gates.rate_limit(OPERATIONS_BY_NAME["memory.set"], auth, target, "")
+        gates.rate_limit(OPERATIONS_BY_NAME["memory.set"], auth, target(org), "")
     assert drawn == [
         (ORG, "platform:sa:ops"),
+        (OPS, AWAY),
         (OPS, "kim@example.com"),
         (ORG, "kim@example.com"),
         (ORG, "sa:bot"),
     ]
+    monkeypatch.setattr(
+        ratelimit, "admit_route", lambda *_a, org, actor, **_k: drawn.append((org, actor))
+    )
+    upload_routes._admit(OPERATOR, ORG, "team")
+    assert drawn[-1] == (OPS, AWAY)
 
 
 def test_an_operators_report_cursor_reads_back_for_it_alone() -> None:

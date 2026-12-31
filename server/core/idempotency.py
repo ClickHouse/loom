@@ -366,18 +366,18 @@ def scope(
     *,
     org: str,
     subject: str,
-    named: str,
     operation: str,
     pinned_user: str,
     acting_parties: Mapping[str, str],
     filed_under: str,
+    filed_as: str,
 ) -> Scope:
     """The replay row of a request by (org, subject, `pinned_user`) through
     `acting_parties` to `operation`. `pinned_user` is "" for a caller with no pin and
     `acting_parties` empty for a call through no party; no parameter has a default, so
     a call site that leaves one out fails the type check. The key is hashed over `org`
     and `subject`, the caller's own. The row carries `filed_under`, the org the call
-    acted in, and `named`, the caller as it is there (`principals.subject_in`)."""
+    acted in, and `filed_as`, the caller as it is there (`principals.subject_in`)."""
     key = scoped_key(
         client_key,
         org=org,
@@ -386,7 +386,7 @@ def scope(
         pinned_user=pinned_user,
         acting_parties=acting_parties,
     )
-    return Scope(key=key, org=filed_under, subject=named)
+    return Scope(key=key, org=filed_under, subject=filed_as)
 
 
 def _to_str(v: Any) -> str:
