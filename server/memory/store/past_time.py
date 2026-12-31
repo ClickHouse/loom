@@ -20,8 +20,8 @@ A person's kept version of a key lies in the shadow beside the shared version, u
 same identity. The versions, the bounds, the reduction, the change statements, the ladder,
 the holders, the history's start and gaps and the keys an erasure's fence drops for a
 consolidated version (`versions_at`, `versions_naming`, `bounds_and_heads`,
-`scope_reduction`, the search's as-of set, `changed_keys`, `change_counts`, `ladder`,
-`holders_at`, `heads_behind`, `before_retained_history`,
+`version_bounds_and_heads`, `scope_reduction`, the search's as-of set, `changed_keys`,
+`change_counts`, `ladder`, `holders_at`, `heads_behind`, `before_retained_history`,
 `history.earliest_version_in_namespace` and `fenced_and`) leave out the rows of the kept
 sets the request does not read (`label_scope.unkept_and`) before they group a key's
 versions, so among the versions they group another person's kept version decides nothing a
@@ -168,40 +168,61 @@ _VERSIONS_NO_TEXT_SQL = _VERSIONS_SQL.replace(
     _TEXT_COLUMNS, "'' AS value, '' AS value_text, '' AS value_json,\n            "
 )
 
-# The versions asked of a caller that names versions of keys (`versions_naming`), each
-# as its own bound (`bound`): the versions stamped at or below it, as `_VERSIONS_SQL`
-# at that bound reads them. A row comes once for each version asked of its key at or
-# above it, and each name's `LIMIT` is taken for each version asked apart, so what one
-# version asked holds depends on no other version asked or held. A version asked whole
-# (`named`) keeps its text in its own list, and every other row's three value columns
-# are empty.
+# The versions asked of a caller that names versions of keys (`versions_naming`), one row
+# each: a key and the version asked of it (`bound`), joined to the rows of its key by a
+# hash of the key, so each row meets the versions asked of its own key alone and never a
+# pass over every version asked.
 _ASKED = "{asked:Array(Tuple(String, String, String, String, UInt64))}"
-_ASKED_OF_KEY = (
-    "arrayMap(t -> t.5, arrayFilter(t -> (t.1, t.2, t.3, t.4)"
-    f" = (agent, user_id, session_id, memory_key), {_ASKED}))"
+_ASKED_JOIN = (
+    "INNER JOIN (SELECT t.1 AS agent, t.2 AS user_id, t.3 AS session_id, t.4 AS memory_key,"
+    f" t.5 AS bound FROM (SELECT arrayJoin({_ASKED}) AS t)) AS asked USING ({_KEY_COLS})"
 )
+# Each name's page of a key's versions, newest first: `_VERSIONS_SQL`'s at one bound, and
+# for each version asked apart where the rows carry the version asked (`bound`).
+_PAGE = """ORDER BY version DESC
+        LIMIT {per_key:UInt32} BY namespace, agent, user_id, session_id, memory_key
+        """
+_EACH_PAGE = _PAGE.replace("BY namespace,", "BY bound, namespace,")
+# `_VERSIONS_SQL`'s read of each key's range, at the highest version asked, with no page.
+_RANGE = _VERSIONS_SQL.removeprefix(_VERSION_PROJECTION).replace(_PAGE, "")
+# The rows of each version asked's page, by the sort key alone: the key's versions at or
+# below it, as `_VERSIONS_SQL` at that bound reads them, so what one version asked holds
+# depends on no other version asked or held.
+_PAGE_ROWS = f"""
+            SELECT namespace, {_KEY_COLS}, version
+            FROM (SELECT namespace, {_KEY_COLS}, version
+                  FROM loom.memory_versions FINAL{_RANGE}) AS ranged
+            {_ASKED_JOIN}
+            WHERE version <= bound
+            {_EACH_PAGE}"""
+# The versions of every version asked: the rows of their pages read whole, once each, then
+# each with every version asked of its key at or above it, and paged again for each. A
+# version asked whole (`named`) keeps its text in its own list alone; every other row's
+# three value columns are empty before the rows are joined, so only the named rows' text
+# is copied for each version asked of their key.
 _NAMED = (
-    "bound = version AND (agent, user_id, session_id, memory_key, version)"
+    "(agent, user_id, session_id, memory_key, version)"
     " IN {named:Array(Tuple(String, String, String, String, UInt64))}"
 )
-_VERSIONS_NAMED_TEXT_SQL = (
-    _VERSIONS_SQL.replace(
-        _TEXT_COLUMNS,
-        f"""if({_NAMED}, {SERVED_VALUE}, '') AS value,
+_VERSIONS_NAMED_READ = _VERSION_PROJECTION.replace(
+    _TEXT_COLUMNS,
+    f"""if({_NAMED}, {SERVED_VALUE}, '') AS value,
             if({_NAMED}, {_STORED_TEXT}, '') AS value_text,
             if({_NAMED}, toString(value_json), '') AS value_json,
             """,
-    )
-    .replace(
-        "\n        FROM loom.memory_versions FINAL",
-        f",\n            arrayJoin(arrayFilter(b -> b >= version, {_ASKED_OF_KEY})) AS bound"
-        "\n        FROM loom.memory_versions FINAL",
-    )
-    .replace(
-        "LIMIT {per_key:UInt32} BY namespace,",
-        "LIMIT {per_key:UInt32} BY bound, namespace,",
-    )
+) + _RANGE.replace(
+    "AND version <= {k:UInt64}",
+    "AND version <= {k:UInt64}\n"
+    f"          AND (namespace, {_KEY_COLS}, version) IN ({_PAGE_ROWS})",
 )
+_VERSIONS_NAMED_TEXT_SQL = f"""
+        SELECT * REPLACE (if(bound = version, value, '') AS value,
+                          if(bound = version, value_text, '') AS value_text,
+                          if(bound = version, value_json, '') AS value_json)
+        FROM ({_VERSIONS_NAMED_READ}) AS held
+        {_ASKED_JOIN}
+        WHERE version <= bound
+        {_EACH_PAGE}"""
 
 # Whole versions by key and version: the text of the versions a page serves, which the
 # caller decided and judged by their label columns, so the condition on each keeps them.
@@ -625,7 +646,7 @@ def _each_version_legs(two: bool) -> tuple[str, str, str]:
         bounds.replace("SELECT 0 AS head, ", "SELECT 0 AS head, bound, ")
         .replace(
             "FROM loom.memory_versions\n",
-            f"FROM loom.memory_versions\n        ARRAY JOIN {_ASKED_OF_KEY} AS bound\n",
+            f"FROM loom.memory_versions\n        {_ASKED_JOIN}\n",
         )
         .replace(_KEY_GROUP, f"{_KEY_GROUP}, bound")
         .replace("{k:UInt64}", "bound")
@@ -792,10 +813,12 @@ async def versions_naming(
 ) -> dict[VersionId, list[MemoryRow]]:
     """For each version asked, its key's versions at or below it, newest first, as
     `versions_at` at that version reads them: at most `VERSIONS_PER_KEY` under each name,
-    those the request may not read too. One statement reads them all, each key's range
-    once, and each version asked holds what a read at it alone holds, whatever else is
-    asked. A version of `whole` has its text in its own list, and every other row an empty
-    value. A version whose key holds none at or below it is absent."""
+    those the request may not read too. One statement reads them for each slice of the
+    versions asked that fits one form field (`_asked_slices`), each key's range once: its
+    pages by the sort key, then their rows whole. Each version asked holds what a read at
+    it alone holds, whatever else is asked. A version of `whole` has its text in its own
+    list, and every other row an empty value. A version whose key holds none at or below
+    it is absent."""
     named = {(*key, int(version)) for key, version in whole}
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "per_key": VERSIONS_PER_KEY}
@@ -1110,10 +1133,11 @@ async def version_bounds_and_heads(
     """For each version asked, a key and a version stamp, the `KeyBounds` a read of that
     exact version reads at it (`bounds_and_heads` with `exact`), with each key's head and
     the namespace's directory row, as `bounds_and_heads` answers them: one statement for
-    every version asked, which reads each key's history once for each version asked of
-    it. A version whose key the history holds no version of has no bounds. With no
-    version asked it is the directory leg alone. Under the Postgres authority the heads
-    are the authority's, read apart, and the directory is not read."""
+    each slice of the versions asked that fits one form field (`_asked_slices`), which
+    reads each key's history once and groups it once for each version asked of it. A
+    version whose key the history holds no version of has no bounds. With no version
+    asked it is the directory leg alone. Under the Postgres authority the heads are the
+    authority's, read apart, and the directory is not read."""
     ch = ch or _default_client()
     if not asked:
         if pg.enabled():

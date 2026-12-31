@@ -1144,10 +1144,10 @@ The other labelled tables follow the same placement:
   (`app.past_time.judge`); a holder's version at the bound is judged where it is resolved,
   so another identity's version answers. A read of named versions, a run's revisions or
   the versions the marks of a replaced decision compare, reads each version at its own
-  bound, in one statement for the versions and one for the bounds
-  (`app.past_time.read_versions`): a hidden version takes a place in a page as any other,
-  and still decides nothing about which statements the read sends. The change feed judges
-  the two versions a change
+  bound (`app.past_time.read_versions`), with one statement for their versions and one for
+  their bounds for each slice of them that fits one form field: a hidden version takes its
+  place in a page as any other version does, and still decides nothing about which
+  statements the read sends. The change feed judges the two versions a change
   compares and counts only the versions the condition admits. It compares the versions
   that stand at each bound, so a delete under one name stamped while the other name held a
   version the request may read that is no delete changes nothing and restores nothing

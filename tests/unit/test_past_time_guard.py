@@ -185,9 +185,10 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
     asked, as a read by key does. Fails when a key with a version a consolidation wrote
     below the asked one is served while a user's erasure is unfinished, when a version
     above the asked one hides a key, when a key that holds a full list of versions
-    above the asked one is judged without the versions below it, when a version asked
-    is read without its text, or when the versions or the bounds are read in more than
-    one statement."""
+    above the asked one is judged without the versions below it, when the newest version
+    of such a key is judged over versions below its list, which a read by key of it does
+    not hold, when a version asked is read without its text, or when the versions or the
+    bounds are read in more than one statement."""
     from datetime import UTC, datetime
 
     from server.memory.store import past_time as store
@@ -308,6 +309,10 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
     # The early version is read at itself, so the consolidated version below it hides
     # the key, whatever the list of the key's newest versions holds.
     assert read.answers[early].found is False and read.answers[early].dropped is True
+    # The newest version is judged over its own list, as `memory.get` of it reads it: the
+    # consolidated version below that list fences it no more than it fences that read.
+    served = read.answers[newest].row
+    assert served is not None and served.value == "the text"
     for target in kept:
         served = read.answers[target].row
         assert served is not None and served.value == "the text", target

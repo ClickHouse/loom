@@ -28401,6 +28401,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       restores N-1's answers and needs no step;
       `tests/unit/test_past_time_name_lines.py` checks N's side.
 
+1106. **A version a call names is fenced as a read by key of that version** (no migration,
+      no setting, no wire field, no stored form; `app.past_time.read_versions`). N reads
+      each version a call names, a run's revision in `run.reliance` with content and a
+      version the marks of a replaced decision compare, at itself: its key's versions at
+      or below it, up to 256 under each name, and its bounds, as `memory.get` with
+      `version` reads them. N-1 reads every key once at the highest version the call
+      names, reads a key again at a lower version named where that first page is full, and
+      judges the higher version over both pages. Where a call names a version above a full
+      page of a key and a lower version whose page reaches a version a consolidation
+      wrote, under a user's unfinished erasure N-1 drops the higher version and N serves
+      it, as `memory.get` of that version does on either build. Only this direction
+      occurs: the versions N judges a version by are among those N-1 judges it by. Neither
+      build stores anything for this, so a rollback restores N-1's answers and needs no
+      step; `tests/unit/test_past_time_guard.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -1271,10 +1271,11 @@ async def read_versions(
     erasure, as it does from a read by key. Each version asked is read at itself: its
     key's versions at or below it, as many as a read by key at it holds, the version
     asked whole and every other with no text (`store.versions_naming`), and its bounds,
-    which date when it was superseded (`store.version_bounds_and_heads`). One statement
-    reads the versions of every version asked and one their bounds, the heads and the
-    directory row, so the statements a request sends depend on the versions it asks
-    alone, never on how many versions a key holds or whether the request may read them.
+    which date when it was superseded (`store.version_bounds_and_heads`). For each slice
+    of the versions asked that fits one form field, one statement reads their versions
+    and one their bounds, the heads and the directory row, so the statements a request
+    sends depend on the versions it asks alone, never on how many versions a key holds or
+    whether the request may read them.
     A version the history no longer holds, and a key those guards hide, answer as a
     version that never existed. A version of `guards` is read for the guards of its key
     alone: it is judged as the others are, over the key's versions at or below it, and

@@ -1404,11 +1404,11 @@ was served nothing.
   while it stands, from its own write or from a later row; a version that stands again
   keeps that first time, and a version that never stands has the time a version written
   after it first stands. Each version named is read at itself, as `memory.get` with
-  `version` reads it: the key's versions at or below it and its bounds, in one statement
-  for the versions of every version named and one for their bounds, so the statements a
-  call sends depend on the versions its receipts name alone, never on how many versions
-  a key holds or on versions the caller may not read. A failed fence read refuses the
-  call with 503.
+  `version` reads it: the key's versions at or below it and its bounds, with one statement
+  for the versions of the versions named and one for their bounds for each slice of them
+  that fits one form field, so the statements a call sends depend on the versions its
+  receipts name alone, never on how many versions a key holds or on versions the caller
+  may not read. A failed fence read refuses the call with 503.
 - **A document's passages are those of the ingestion the run read.** A passage is
   returned while its ingestion is stored: a chunk an erasure stamped, a document an
   unfinished erasure may cover and a copy withheld from reads are not returned. A
