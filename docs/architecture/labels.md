@@ -1274,16 +1274,59 @@ name, so a granule at the edge of the target's rows can hold rows of a derived s
 sorted beside it, which the target's read takes too. The shadow's own read runs uncounted
 ([one current version per key](#one-current-version-per-key)).
 
+The reads that take a target's documents or their heads by address, counted, and judge
+their labels after the read decide the same way, each by the request's scope of the target
+before its first statement (`documents.judged_scope`). The readers: `documents.label_split`
+(the document targets of `stewardship.assign` and `stewardship.review`, through
+`document_reads.document_heads_split`, which reads every head first through
+`document_reads.served_heads`, and `note_documents`), `documents.label_hidden` (the drafts
+`knowledge.get` and `knowledge.list` serve, the live versions `knowledge.query` reads, the
+documents `knowledge.source.inspect` names, the items `knowledge.source.consolidate` names,
+the matches `knowledge.source.locate` answers, the purpose lines of a `code.draft_doc`
+index page, and through `document_reads.document_heads` the documents a schema check and a
+suite pin read), `documents.admitted_heads` (`knowledge.source.held`, citation credits, and
+`document_state.stored_at`, which holds before its scan of the namespace's addresses),
+`documents.known_uris`, `documents.revision_heads`, and `knowledge.dataset_get` and
+`GET /v1/knowledge.download`, which read the whole document. `knowledge.get` holds before
+it starts its reads of the address side by side (`document_reads._current_answer`): its
+marks read takes the parse record and open marks there whatever label columns the document
+carries. Each holds for a list of no address too, and `label_hidden` whether or not the
+condition leaves a row of the namespace out: its caller reads the target's rows at those
+addresses, counted, and may pass what that read found. A write's read of the documents it
+cites (`document_reads.readable_heads`) judges them by a scope built from what it found,
+the live versions a dictionary facet reads (`facet_dictionaries.served_catalogs`) leave out
+a document that carries a removal entry after the merge, and a links read's head read
+(`item_links_read.head_rows`) is judged by its caller: each holds the figures back in an
+org that may hold a labelled row (`request_work.withhold_store_parts_in`), and one inside a
+links read run uncounted holds nothing back.
+
+Under a native withhold, the check of an address against it (`copy_freshness.kept`, which
+`served`, `hidden` and `kept_at` call) first reads the tags of every row at its addresses
+(`documents.tags_of`), counted, whatever label columns they carry. An address it leaves out
+answers before the reads that an address holding nothing goes on to, and those reads are
+the ones that hold: `knowledge.get`, at a revision or a past time too, `knowledge.outline`,
+the chunks `knowledge.synthesize` reads of a document and `GET /v1/knowledge.download` read
+no document at a withheld address. So the check holds the request's store figures back
+before its tags read, in an org that may hold a labelled row
+(`request_work.withhold_store_parts_in`), whichever reader calls it, and a hidden document
+at a withheld address answers with the figures of an address that holds nothing. A release
+or a purge of `knowledge.source.held` reads the held row its item id names before that
+check, whatever the caller may read of the row's document, and holds before that read by
+its scope of the namespace the row lives in (`documents.judged_scope`), as below.
+
 A source's held values (`knowledge.source.held`) are rows of `loom.knowledge_held_items`
 in the namespace the source's documents live in, which carry no label columns, so each
 item is judged by its document under the caller's scope of that namespace. The list
 leaves out an item whose document's head the condition hides (`documents.admitted_heads`).
 A release or a purge answers an item whose document's newest row, a deleted one included,
 the condition hides (`documents.label_hidden`) as an unknown id: the same 404, before its
-confirm, a legal hold's read or a decision, and with no audit row. Both decide the hold of
-the store figures by the same rule (`request_work.withhold_store_parts_under`) before
-their first read of the held rows, which takes a hidden document's rows and then judges
-them, so neither `Server-Timing` nor the ledger row tells such a row from none.
+confirm, a legal hold's read or a decision, and with no audit row. Both take that scope,
+and hold the store figures back by it and the org (`documents.judged_scope`), before their
+first read of the held rows, which takes a hidden document's rows and then judges them. So
+neither `Server-Timing` nor the ledger row carries a statement count, rows or bytes read
+that tell such a row from none. Two channels still grow with the reads a hidden row adds:
+the request's time (`app` and `handler` in `Server-Timing`, `latency_ms` on the ledger
+row) and the ledger row's `out_ch_share_wait_ms` and `out_ch_share_peak`.
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
@@ -5060,8 +5103,10 @@ tombstoned one included.
   shadow head. A row the caller's labels hide there adds nothing to those counts, and
   neither does a row it is served; only the request's time grows with the statements a
   hidden head takes. The target's read counts, and takes its head at an address whatever
-  label columns it carries, so `served_document`, `served_heads` and `served_documents`
-  hold the request's store figures back by the scope and the org
+  label columns it carries, so `served_document`, `served_heads`, `served_documents`,
+  `label_split`, `readable_heads`, `head_rows` and the other reads that judge a target's
+  heads after the read hold the request's store figures back by the scope and the org, or
+  by the org alone where no scope is taken before the read
   ([reading labelled rows](#reading-labelled-rows)).
   A worker pass reads for no caller, and counts its reads of a shadow
   where it counts its work. `knowledge.upsert` unions the label of the document its

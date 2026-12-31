@@ -48,11 +48,16 @@ caller may not be served, and for a blacklist sweep (`blacklist.sweep`, or `blac
 with `sweep`), which also removes matches its caller cannot read. They are omitted too for a
 read by key, id or working-memory block, at a past time too, and for the read of the document
 `knowledge.get` serves at an address (in `knowledge.get`, `knowledge.outline`,
-`knowledge.synthesize`, `knowledge.bulk_add` or `knowledge.citations.check`, among others)
-and for a read of a source's held values (`knowledge.source.held`), under a label scope that
-can leave a row there out, and, in an org that may hold a labelled row, for every such read, a write's read of a key's head or versions and a change request's
-settling included, or a knowledge write by address: a namespace's rows share storage granules
-with the rows of the names sorted beside it, a labelled shadow's among them
+`knowledge.synthesize`, `knowledge.bulk_add` or `knowledge.citations.check`, among others) or
+of documents or their heads at addresses whose labels are judged after the read (in
+`stewardship.assign`, `stewardship.review`, `knowledge.schema_checks.run`,
+`knowledge.source.held`, `knowledge.dataset_get`, `knowledge.query`, `knowledge.source.inspect`
+or `knowledge.source.locate`, among others), under a label scope that can leave a row there
+out, and, in an org that may hold a labelled row, for every such read, a write's read of a
+key's head or versions or of the documents it cites, a change request's settling, a
+dictionary facet's read of live versions, a links read's head read and a native withhold's
+check of an address included, or a knowledge write by address: a namespace's rows share
+storage granules with the rows of the names sorted beside it, a labelled shadow's among them
 ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). A missing run in
 a named namespace can still show counts.
 
