@@ -1841,29 +1841,32 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   its copy's key holds another decision or the extractor holds no record of its
   versions, does not hold the copies: the answer's `decisions_left` note names it, by
   reason (`edited: <key>; unread: <key>`), when the namespace's own rows leave it. It
-  names no decision whose copy's key in the mirror holds another decision, nor one left
-  waiting on a record at that key, which a rerun splits once the record lands, and
-  neither does any later answer: which decisions those are turns on rows of the mirror
-  the admin may not read, so the note reads for them as for a decision the store was
-  busy for. A bare `decisions_left` can therefore mean a decision that stays readable to
-  the whole collection until the mirror's row changes or the source is switched back,
-  which no answer names. Once nothing a rerun may split is left, or after a day, the
-  copies go. A split still owed then is run again by the worker that retires copies until
-  it leaves nothing, once an hour while all it leaves waits for a person, and a decision
-  left for a person stays readable to the whole collection until a run splits it: that
-  worker's status counts those its passes leave (`narrowed_for_a_person` in the `counts`
-  of `GET /v1/admin/workers.status`, which `loom workers status` and the dashboard's
-  Health page show), and counts apart those left waiting on a row of the mirror whose
-  record has not landed (`narrowed_unrecorded`). Most such waits end once a pending record
-  send or the mirror's next mining lands. Some never do: a mining whose record never
-  lands, a row of a copy that is not whole stating none of the decision's versions, and
-  the first copy, whose record write failed, of a decision a widening moved into the
-  collection. Such a decision stays readable to the whole collection until a mining of the
-  mirror records a decision at its key. Switching the source back to be read by the whole
-  collection ends the split and its count, but leaves the row standing in the mirror, so a
-  later narrowing of the source waits on it again. The Review queue lists a decision whose
-  kept version was stated again as `returned` until a person confirms it, naming who had
-  confirmed that version
+  names no decision whose copy's key in the mirror holds another decision or a record
+  past its earlier copy, nor one left waiting on a record at that key, which a rerun
+  splits once the copy's own record lands and leaves for a person (`refused`) once
+  another writer's record lands there, nor one a widening moved into the namespace
+  whose edit would be lost while only texts and times tell its earlier copy in the mirror from a decision mined
+  there, and neither does any later answer: which decisions those are turns on rows of
+  the mirror the admin may not read, so the note reads for them as for a decision the
+  store was busy for. A bare `decisions_left` can therefore mean a decision that stays
+  readable to the whole collection until the mirror's row changes or the source is
+  switched back, which no answer names. Once nothing a rerun may split is left, or after
+  a day, the copies go. A split still owed then is run again by the worker that retires
+  copies until it leaves nothing, once an hour while all it leaves waits for a person,
+  and a decision left for a person stays readable to the whole collection until a run
+  splits it: that worker's status counts those its passes leave (`narrowed_for_a_person`
+  in the `counts` of `GET /v1/admin/workers.status`, which `loom workers status` and the
+  dashboard's Health page show), and counts apart those left waiting on a row of the
+  mirror whose record has not landed (`narrowed_unrecorded`). Most such waits end once a
+  pending record send or the mirror's next mining lands. Some never do: a mining whose
+  record never lands, a row of a copy that is not whole stating none of the decision's
+  versions, and the first copy, whose record write failed, of a decision a widening
+  moved into the collection. Such a decision stays readable to the whole collection
+  until a mining of the mirror records a decision at its key. Switching the source back
+  to be read by the whole collection ends the split and its count, but leaves the row
+  standing in the mirror, so a later narrowing of the source waits on it again. The
+  Review queue lists a decision whose kept version was stated again as `returned` until
+  a person confirms it, naming who had confirmed that version
   ([narrowing a source](../architecture/decision-lineage.md#narrowing-a-source)).
   `loom knowledge source assign --access mirrored` previews first: when the switch would
   move or state again versions of kept decisions it lists them, changes nothing and exits
@@ -13041,7 +13044,9 @@ of the decision's retirement and `decision_cascade_enabled` is on: a restore in 
 window's last pass interval, or one made while the cascade is off, can leave it retired.
 Such a decision is not deleted, and a writer of its namespace whose label scope admits
 its row can restore it with `memory.restore` within 14 days of its retirement. A
-decision purged after a privacy removal never comes back.
+decision purged after a privacy removal never comes back. A document whose label names a
+namespace brings back none: no decision is mined from it
+([mined decisions](../architecture/labels.md#mined-decisions)).
 
 Before a delete, `knowledge.inspect` with `decisions_of` (up to 50 addresses) answers,
 per address, the decisions a removal would retire or purge (`decisions_unfrozen`) and
