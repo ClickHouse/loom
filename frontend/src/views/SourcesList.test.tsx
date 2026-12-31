@@ -19,6 +19,7 @@ import {
   type KnowledgeSource,
   type KnowledgeSourceList,
 } from "../lib/knowledgeSources";
+import { DEFERRED_WITHHELD } from "../lib/legalHolds";
 import { EMPTY as LIVE_EMPTY } from "../lib/liveSources";
 import { arriveAt } from "../lib/place";
 import { useStore } from "../lib/state";
@@ -4131,6 +4132,22 @@ describe("a source's retention", () => {
     render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
     await row();
     expect(screen.queryByText(/deferred by legal holds/)).toBeNull();
+  });
+
+  // Fails when an admin whose labels may hide a document of the namespace reads a held
+  // source's deferred deletions, which the server leaves out, as none.
+  it("tells an admin whose counts are withheld that the deferred deletions aren't counted", async () => {
+    admin();
+    sources.listKnowledgeSources.mockResolvedValue(
+      listed({ on_hold: true, hold_ids: ["H-7"], deferred_deletions: null, hold_counts_withheld: true }),
+    );
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect(within(await row()).getByText(DEFERRED_WITHHELD)).toBeInTheDocument();
+    cleanup();
+    sources.listKnowledgeSources.mockResolvedValue(listed({ deferred_deletions: null, hold_counts_withheld: true }));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    await row();
+    expect(screen.queryByText(DEFERRED_WITHHELD)).toBeNull();
   });
 });
 

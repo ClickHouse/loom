@@ -23,10 +23,11 @@ window has handed out `content_embed_drain_read_chunks` chunks, or emptied, the 
 opens. Each batch picks up to `content_embed_drain_batch_chunks` and:
 
 1. reads the heads of its versions beside the segments their windows reach, then unwraps the
-   live versions' document keys in one key statement, a deleted source key a legal hold
-   keeps included, and a document hold's `held_keys` row where the source key is gone: a
-   version whose head is no longer `live`, or that neither opens, is opened for nothing,
-   and its queue rows are deleted with their counts;
+   live versions' document keys with the source keys one Postgres statement reads for the
+   batch, a deleted source key a legal hold keeps included; a version whose source key is
+   gone opens through `shard_holds.held_document_keys`. A version whose head is no longer
+   `live`, or that neither opens, is opened for nothing, and its queue rows are deleted with
+   their counts;
 2. rebuilds each chunk's embedding input from its window's segments
    (`segments.stored_input`) and sends it once to each provider call its models need, a call
    of each org: the served embedder once for every prefix model, each cut from that one
@@ -793,12 +794,12 @@ async def _open(
     entries: Mapping[tuple[str, str], Entry],
 ) -> dict[ChunkKey, tuple[list[Segment], DocumentKey] | None]:
     """Each picked chunk's window opened, its segments with its version's document key, or
-    None where its version ended: its head is no longer `live`, its source key was erased
-    and no legal hold keeps it, or a segment its window reaches is missing. A chunk whose
-    version the shard holds no head of yet, whose writer's batch is still landing, is left
-    out. One shard statement reads the heads with each chunk's segment and the next, one
-    key statement unwraps the keys (`_documents`), and others read the further segments a
-    window reaches (`_windows`)."""
+    None where its version ended: its head is no longer `live`, `_documents` finds no
+    document key for it, or a segment its window reaches is missing. A chunk whose version
+    the shard holds no head of yet, whose writer's batch is still landing, is left out. One
+    shard statement reads the heads with each chunk's segment and the next, `_documents`
+    opens the document keys, and others read the further segments a window reaches
+    (`_windows`)."""
     if not picked:
         return {}
     asked: dict[VersionKey, set[int]] = defaultdict(set)

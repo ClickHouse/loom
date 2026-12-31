@@ -1729,7 +1729,7 @@ async def _hold_change_waiting_erasures(client: _SettingsRecorder) -> None:
     """The erasures a hold update or release lets finish: one statement at sequential
     consistency, and no erasure where no row waits."""
     gone = ["a" * 64]
-    assert await _would_run_erasures("org-a", "a", 1, gone, ch=client) == []  # type: ignore[arg-type]
+    assert await _would_run_erasures("org-a", "a", 1, gone, scope=None, ch=client) == []  # type: ignore[arg-type]
     assert _sent_with(client) == [("SELECT toString(erasure_id) AS eid, any(", 1, 0)]
 
 
