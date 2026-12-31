@@ -18,9 +18,10 @@ from server.core.background import create_deferred_task
 from server.core.errors import VectorInputTooLargeError
 from server.core.llm_free import reads_llm_free
 from server.core.shielded import to_its_end
+from server.llm.embedding_route import Reads
 from server.memory.api.models_search import SEARCH_ENTITY_FILTER_MAX, MemorySearchInput
 from server.memory.app import identity as identity_app
-from server.memory.app import type_filter
+from server.memory.app import private_notes, type_filter
 from server.memory.app.identity import EntityIdentity
 from server.memory.app.private_notes import PrivateReach
 from server.memory.app.recall_credit import CreditDecision
@@ -196,6 +197,20 @@ def _launch_scope_reads(input: MemorySearchInput) -> _SearchRun:
         private_reach_task=private.launch_reach(input),
         recall_decision_task=launch_recall_decision(input),
     )
+
+
+def query_reads(input: MemorySearchInput, run: _SearchRun) -> Reads:
+    """The namespaces the search reads with its query's vectors, which decide whether an
+    org's embedding route carries the query (`embedding_route.reading`): the addressed
+    namespace of a search of it alone. A search that also reads the caller's other
+    namespaces, those it took up or a person's private notes names no single one: they are
+    settled beside the embed, and the caller's personal collection, which they hold, is
+    outside every route anyway. A caller who is no person has no private notes to read."""
+    if run.fanout_task or run.taken_up_namespaces_task:
+        return Reads.unnamed(input.org)
+    if run.private_reach_task and private_notes.asking_person(input.org):
+        return Reads.unnamed(input.org)
+    return Reads.of(input.org, (input.namespace,))
 
 
 async def _settle_namespaces(

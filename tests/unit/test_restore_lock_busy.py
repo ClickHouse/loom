@@ -2,6 +2,7 @@
 retryable: 409 while a conditional write holds the key, 503 while Keeper is down."""
 
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
 import pytest
 
@@ -9,7 +10,7 @@ from server.core import leases
 from server.core.errors import PreconditionFailedError
 from server.memory.api.models_crud import MemoryRestoreInput
 from server.memory.app import restore
-from server.memory.store import key_write_lock
+from server.memory.store import MemoryRow, key_write_lock
 
 _UNDO = MemoryRestoreInput(
     org="o", namespace="ns", agent="a", memory_key="k", if_superseded_by="winner"
@@ -56,23 +57,37 @@ async def test_an_error_inside_the_undo_is_not_reworded(monkeypatch) -> None:
         await restore._restore_superseded(_UNDO, ch=None)
 
 
+def _deleted_head(**over: object) -> MemoryRow:
+    """The key's head, deleted just now, as the routing read serves it."""
+    fields: dict[str, object] = {
+        "memory_id": "m1",
+        "org": "o",
+        "namespace": "ns",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "k",
+        "memory_type": "semantic",
+        "value": "text",
+        "confidence": 1.0,
+        "version": 3,
+        "pinned": False,
+        "created_at": datetime.now(UTC),
+        "expires_at": None,
+        "tombstoned_at": datetime.now(UTC),
+        **over,
+    }
+    return MemoryRow(**fields)
+
+
 async def test_the_undo_of_a_delete_takes_the_keys_write_lock(monkeypatch) -> None:
-    from datetime import UTC, datetime
+    import server.memory.store as memory_repo
 
-    class CH:
-        async def query_one(self, sql: str, params: object = None) -> dict:
-            # The key's head: deleted a minute ago.
-            return {
-                "memory_key": "k",
-                "memory_type": "semantic",
-                "memory_id": "m1",
-                "tombstoned_at": datetime.now(UTC),
-                "version": 3,
-                "status": "active",
-                "superseded_by": "",
-            }
+    async def head(*_a, **_k) -> MemoryRow:
+        return _deleted_head()
 
-    monkeypatch.setattr(restore, "get_client", lambda: CH())
+    monkeypatch.setattr(restore, "get_client", lambda: object())
+    monkeypatch.setattr(memory_repo, "get_by_key", head)
     _lock_failing_with(monkeypatch, key_write_lock.KeyBusy())
     undo = MemoryRestoreInput(org="o", namespace="ns", agent="a", memory_key="k")
     with pytest.raises(PreconditionFailedError) as e:
@@ -83,32 +98,19 @@ async def test_the_undo_of_a_delete_takes_the_keys_write_lock(monkeypatch) -> No
 async def test_a_deleted_key_whose_text_was_redacted_is_not_restored(monkeypatch) -> None:
     """Deleted, then redacted: the tombstone holds only the placeholder, so a restore
     answers `redacted` and writes nothing."""
-    from datetime import UTC, datetime
-    from types import SimpleNamespace
-
     import server.memory.store as memory_repo
-
-    class CH:
-        async def query_one(self, sql: str, params: object = None) -> dict:
-            return {"memory_id": "m1", "tombstoned_at": datetime.now(UTC), "version": 3}
 
     @asynccontextmanager
     async def hold(*_args):
         yield
 
-    async def tombstone(*_a, **_k):
-        return SimpleNamespace(
-            memory_id="m1",
-            version=3,
-            status="active",
-            tombstoned_at=datetime.now(UTC),
-            redacted_at=datetime.now(),
-        )
+    async def tombstone(*_a, **_k) -> MemoryRow:
+        return _deleted_head(redacted_at=datetime.now())
 
     async def never(*_a, **_k):
         raise AssertionError("nothing is written for a redacted tombstone")
 
-    monkeypatch.setattr(restore, "get_client", lambda: CH())
+    monkeypatch.setattr(restore, "get_client", lambda: object())
     monkeypatch.setattr(key_write_lock.key_write_locks, "hold", hold)
     monkeypatch.setattr(memory_repo, "get_by_key", tombstone)
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", never)

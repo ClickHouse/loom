@@ -13,7 +13,7 @@ the copy age scan runs the split again once the entry is gone, until it leaves n
 left for a person included: each pass, or once a SPLIT_HELD_SECONDS while its last run
 left only decisions held for a person, which each pass counts from that run's note
 meanwhile (`SPLIT_HELD`). What the runs leave is counted on the pass
-(`narrowed_for_a_person`, `narrowed_unasked`).
+(`narrowed_for_a_person`, `narrowed_unasked`, `narrowed_unrecorded`).
 
 An imported copy is a cache of an upstream the namespace reads through one connection.
 `knowledge_source_worker_copy_max_age_seconds` after that connection was last verified
@@ -114,7 +114,7 @@ from server.knowledge.store import sources as store
 from server.knowledge.store.document_removals import WHERE_MAX
 from server.knowledge.store.sources import PAGE_START as _STAMP_START
 from server.llm import customer
-from server.memory.app.decision_narrowing import FINAL_REASONS, Narrowed
+from server.memory.app.decision_narrowing import FINAL_REASONS, UNRECORDED, Narrowed
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import pipeline_actor
 from server.observability import audit, metrics
@@ -143,6 +143,8 @@ SPLIT_HELD_SECONDS = 3_600.0
 # its owed split that left only decisions held for a person (`Narrowed.final`): the switch
 # it ran under, when it ran and how many it left (`_split_owed`).
 SPLIT_HELD = "decisions_split_held"
+# The counts the pass's log line carries: none that rows of the mirror decide.
+_LOGGED = ("expired_silent", "expired_waiting", "silent_over_day", "narrowed_unasked")
 # not a setting: the share of the pass that retires a removed org identity source's evidence
 ORPHAN_SECONDS = 10.0
 # not a setting: the share of the pass that stamps grace deadlines; one stamp is one write
@@ -176,14 +178,18 @@ class Expired:
     # What the pass's runs of a narrowed source's split left (`decision_narrowing.Narrowed`),
     # or the last run's note says it left (`SPLIT_HELD`): decisions left for a person, which
     # stay readable to every reader of the collection, and other sources' documents left
-    # unasked to be mined again.
+    # unasked to be mined again; and the decisions the runs left waiting on a row of the
+    # mirror no record states (`decision_narrowing.UNRECORDED`), which a later run splits
+    # once that record lands, and which wait at every run while it never does.
     narrowed_for_a_person: int = 0
     narrowed_unasked: int = 0
+    narrowed_unrecorded: int = 0
 
     def add_split(self, out: Narrowed) -> None:
         """Count what one run of a narrowed source's split left."""
         self.narrowed_for_a_person += sum(why in FINAL_REASONS for why in out.left.values())
         self.narrowed_unasked += out.unasked
+        self.narrowed_unrecorded += sum(why == UNRECORDED for why in out.left.values())
 
 
 _Place = tuple[str, str, str]
@@ -252,6 +258,7 @@ async def run_once() -> None:
             "silent_over_day": found.silent_over_day,
             "narrowed_for_a_person": found.narrowed_for_a_person,
             "narrowed_unasked": found.narrowed_unasked,
+            "narrowed_unrecorded": found.narrowed_unrecorded,
         }
         pass_context.public_counts(**counts)
         metrics.record_access_stale_sources(found.stale_lists)
@@ -259,8 +266,9 @@ async def run_once() -> None:
         metrics.record_collection_wide_ack_due(
             due_soon=found.ack_due_soon, withheld=found.ack_withheld
         )
-        if any(counts.values()):
-            log.info("%s: %s", WORKER, " ".join(f"{k}={n}" for k, n in counts.items()))
+        logged = {k: counts[k] for k in _LOGGED}
+        if any(logged.values()):
+            log.info("%s: %s", WORKER, " ".join(f"{k}={n}" for k, n in logged.items()))
 
 
 async def _retire_orphaned(started: float, found: Expired) -> bool:

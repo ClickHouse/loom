@@ -51,6 +51,7 @@ from server.core import (
     scan_slots,
     write_deadline,
 )
+from server.core.background import gather_or_cancel
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     MEMORY_LIMIT_EXCEEDED_CODE,
@@ -232,6 +233,12 @@ def uncounted_in_request(
     logs = diagnostics.private_work(logs_after=not logs_apart, logs_apart=logs_apart)
     with logs, op_named(), apart:
         yield
+
+
+async def gather_uncounted(*reads: Callable[[], Awaitable[Any]]) -> list[Any]:
+    """Start and gather `reads` in one `uncounted_in_request` block: they read past the caller."""
+    with uncounted_in_request():
+        return await gather_or_cancel(*(read() for read in reads))
 
 
 def step_tag(step: str) -> str:

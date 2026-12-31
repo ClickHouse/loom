@@ -2,9 +2,9 @@
 link reads and a decision's lineage erase, a writer's read-back of its own rows at an end
 and a source's board state, the decisions holding a lineage link to a purged one, the
 reads of field-class masking, the one-column card reads, the decision mining worker's
-reads and budget, and the reads of an upstream tenant's registrations: the org's sources
-of a kind that hold their own credential, and the count of the items two sources' copies
-share."""
+reads and budget, the candidate reads of a `not_linked` filter, and the reads of an
+upstream tenant's registrations: the org's sources of a kind that hold their own
+credential, and the count of the items two sources' copies share."""
 
 from __future__ import annotations
 
@@ -18,8 +18,10 @@ from server.auth.context import collections_where
 from server.core import pg
 from server.core.label_scope import LabelScope
 from server.core.principals import COLLECTION_PREFIX
+from server.core.tag_sql import TagFilter
 from server.erasure.store import census
 from server.identity.store import namespaces as namespaces_repo
+from server.knowledge.app import copy_freshness
 from server.knowledge.app.item_links_read import LinkScope, StrongOnly, authority_terms
 from server.knowledge.app.search import HybridSearchQuery, _common_where
 from server.knowledge.app.source_access import ReadPlan
@@ -279,6 +281,44 @@ async def _links(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _witness_candidates(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A `not_linked` filter's candidate reads. A page of the namespaces searched, from the
+    start and past a key by a page of one, under each filter a document row answers and
+    the withhold the legs take ahead of them (`Withheld.ahead_of_legs`): a source past the
+    bound and, with `native`, a native source withheld and a namespace whose withhold
+    cards were not read, whose held addresses the statement leaves out. Then a page of a
+    mirror under the terms of a mirror's discovery statements and the mirror's withhold,
+    which leaves nothing out."""
+    held = copy_freshness.Withheld(
+        pairs=frozenset({(NS, _SOURCE)}),
+        org=ORG,
+        tagged=frozenset({(NS, "source:wiki")}) if c["native"] else frozenset(),
+        unread_native=frozenset({NS}) if c["native"] else frozenset(),
+    )
+    searched = item_links.CandidateFilter(
+        (NS,),
+        source_homes=((NS, "source:wiki"),),
+        tags=TagFilter(("team",), "exact_any"),
+        uri_prefixes=("manual/",),
+        dated=DateRange(_DATED, _DATED),
+        created=DateRange(_DATED, _DATED),
+        created_kinds=("recording",),
+    )
+    exclude = held.ahead_of_legs().sql
+    for after, n in ((("", ""), 1000), ((NS, _PUBLIC_URI), 1)):
+        await item_links.witness_candidates(ORG, searched, after=after, n=n, exclude=exclude, ch=ch)
+    mirrors = item_links.CandidateFilter(
+        (_MIRROR,),
+        source_tags=("source-id:" + _SOURCE,),
+        access_keys=("owner:reader",),
+        observed_tags=("source-id:" + _SOURCE,),
+    )
+    mirror_held = copy_freshness.Withheld().ahead_of_legs().sql
+    await item_links.witness_candidates(
+        ORG, mirrors, after=("", ""), n=1000, exclude=mirror_held, ch=ch
+    )
+
+
 async def _passes(ch: RecordingCH, _c: dict[str, Any]) -> None:
     # A page's last good passes and its write rate, in its namespace and a mirror.
     await source_passes.last_good(ORG, [NS, _MIRROR], [_SOURCE], _DATED, ch=ch)
@@ -497,6 +537,12 @@ def cases() -> list[Case]:
             item_links.__name__,
             _links,
             {"as_of": (False, True), "pairs": (False, True)},
+        ),
+        Case(
+            "not_linked_candidate_reads",
+            item_links.__name__,
+            _witness_candidates,
+            {"native": (False, True)},
         ),
         Case("slack_retention_removed_days", slack_removals.__name__, _slack_removals, {}),
         Case("source_pass_reads", source_passes.__name__, _passes, {}),

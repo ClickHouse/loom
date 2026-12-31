@@ -15,15 +15,33 @@ import pytest_asyncio
 from server.core import leases
 from server.memory import store as memory_repo
 from server.memory.store import MemoryRow, key_write_lock
+from tests._inner_run import INNER_TIMEOUT_S
 from tests.unit.claims_fake import fake_key_locks
-from tests.unit.clock_fake import ManualClock
-from tests.unit.memory_store import stub_status_before
+from tests.unit.clock_fake import ManualClock, needs_function_loop
+from tests.unit.conftest import _REPO
+from tests.unit.memory_store import stub_key_heads, stub_status_before
+
+pytest_plugins = ["pytester"]
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 
 
 @pytest_asyncio.fixture(autouse=True, loop_scope="function")
-async def _key_locks(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+async def _key_locks(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[None]:
+    """The keys' write locks over a fake table, with their leases on a manual clock that the
+    case's own loop moves only while every task waits.
+
+    It drives the case's own loop, so a case it gives the clock is a coroutine function on a
+    function loop (`pytest.mark.asyncio(loop_scope="function")`): on the session loop, or in
+    a plain function under that mark, the clock would never move, and a wait for a key
+    another holder keeps would never end. A plain function with no `asyncio` mark gets
+    nothing from it: the fixture reaches it only because it is autouse."""
+    if request.node.get_closest_marker("asyncio") is None:
+        yield
+        return
+    needs_function_loop(request)
     before = set(asyncio.all_tasks())
     loop = asyncio.get_running_loop()
     clock = ManualClock(t=loop.time())
@@ -54,6 +72,12 @@ async def _key_locks(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
 def earlier_status_reads(monkeypatch: pytest.MonkeyPatch) -> list[MemoryRow]:
     # The key held no other status before its retirement; a test that needs one says so.
     return stub_status_before(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def key_heads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    # The key holds no version under its other name for a restore to supersede.
+    return stub_key_heads(monkeypatch)
 
 
 # --- memory.restore on a superseded row -------------------------------------
@@ -407,3 +431,63 @@ async def test_restore_clock_owns_the_test_loop():
                 pytest.fail("a blocked key lock cannot outlive its idle budget")
     assert clock.monotonic() > began
     assert len(locks) == 0
+
+
+# `_key_locks` in a fresh process, under this suite's loop scopes: an unmarked coroutine case
+# there runs on the session loop, and a plain function runs on no loop.
+_KEY_LOCKS_INI = """
+[pytest]
+asyncio_mode = auto
+asyncio_default_fixture_loop_scope = session
+asyncio_default_test_loop_scope = session
+"""
+_KEY_LOCKS_TESTS = """
+import time
+
+import pytest
+
+from server.core import leases
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_on_a_function_loop():
+    assert leases.time is not time
+
+
+async def test_on_the_session_loop():
+    pass
+
+
+@pytest.mark.asyncio(loop_scope="function")
+def test_a_plain_function_under_the_mark():
+    pass
+
+
+def test_a_plain_function():
+    assert leases.time is time
+"""
+
+
+def test_the_key_clock_refuses_a_case_off_its_loop_and_gives_a_plain_function_nothing(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(_REPO))
+    pytester.makeini(_KEY_LOCKS_INI)
+    pytester.makeconftest(
+        "from tests.unit.test_restore_unsupersede import _key_locks  # noqa: F401\n"
+    )
+    pytester.makepyfile(test_inner=_KEY_LOCKS_TESTS)
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=INNER_TIMEOUT_S
+    )
+    # A conftest that fails at import ends the run with no summary line for the outcomes.
+    assert result.ret != pytest.ExitCode.USAGE_ERROR, result.stderr.str()
+    result.assert_outcomes(passed=2, errors=2)
+    result.stdout.fnmatch_lines(
+        [
+            "*ERROR at setup of test_on_the_session_loop*",
+            "*_key_locks needs pytest.mark.asyncio(loop_scope='function')*",
+            "*ERROR at setup of test_a_plain_function_under_the_mark*",
+            "*_key_locks needs an async test function, not a plain one under the mark*",
+        ]
+    )
