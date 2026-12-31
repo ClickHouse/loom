@@ -6761,19 +6761,16 @@ export const ATTESTATION_HELP =
   "Check first: Loom confirms each channel is public and has the app. Then post the notice in each channel and tick this box. Loom records your name and the time.";
 
 /** A retirement that keeps a namespace source's documents (`removedForGoodMessage` words
- *  one that removes them). Mirrored counts are withheld, and so is an assigned source's
- *  from a caller whose labels may hide one of its copies (`withheld`). */
+ *  one that removes them). Mirrored counts are withheld. */
 export function retiredMessage(
   name: string,
   pending: number,
   enabled: boolean,
   access: KnowledgeSource["access"],
   assigned = false,
-  withheld = false,
 ): string {
   // An assigned source's removal retires its copies in the request; what its bound
-  // leaves, the retirement worker finishes. A withheld count says nothing of what is left.
-  if (assigned && withheld) return `Retired ${name}; its copies are being removed`;
+  // leaves, the retirement worker finishes.
   if (assigned)
     return pending === 0
       ? `Retired ${name}; its copies are removed`
