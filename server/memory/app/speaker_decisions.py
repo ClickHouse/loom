@@ -21,6 +21,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
@@ -29,12 +30,14 @@ from server.core import pg
 from server.core.ch import decision_reads
 from server.erasure.domain.person_hash import Needles
 from server.erasure.domain.speaker_match import names_person, quoted_runs
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.domain.discussion import normalize_name
 from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
 from server.memory.app import decision_purge, decision_versions_read
 from server.memory.app import records as record_writes
 from server.memory.app.decision import read_class
 from server.memory.app.decision_lineage import frozen_by, served
+from server.memory.app.decision_review import review_lease
 from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_people import key_tags
 from server.memory.domain.decision_schema import SCHEMA_NAME
@@ -60,7 +63,14 @@ from server.memory.domain.lineage import (
 from server.memory.domain.provenance import pipeline_actor, strictest_of
 from server.memory.domain.redaction_lineage import ERASURE_SCRUB_REASON
 from server.memory.domain.trust import row_content_sha256
-from server.memory.store import MemoryRow, memory_rows_by_identity_keys, pg_memory, records
+from server.memory.store import (
+    Identity,
+    MemoryRow,
+    get_by_key,
+    memory_rows_by_identity_keys,
+    pg_memory,
+    records,
+)
 from server.memory.store import decision_purge as purge_store
 from server.memory.store import decision_sources as store
 from server.memory.store.decision_purge import HeldRecord
@@ -616,6 +626,26 @@ async def _judged_page(
     }
 
 
+@asynccontextmanager
+async def rewrite_lease(org: str, key: MemoryKey) -> AsyncIterator[None]:
+    """Hold, for the block, the review lease of the decision `key`'s live row, or with none
+    its deleted one (`decision_review.review_lease`), waited for as a review waits: the
+    decision cascade rewrites the key's records under the same lease, so neither it nor
+    another person erasure rewrites them while the block does. Two erasure-form rewrites
+    of one record that overlap delete each other's copy at its first version
+    (`record_rewrites.delete_below`). With no row at the key there is no lease to take. A
+    lease held past the wait, or lost, raises OverloadedError."""
+    ident = Identity(org=org, namespace=key[0], agent=key[1], user_id=key[2], session_id=key[3])
+    row = await get_by_key(
+        ident, key[4], scope=WHOLE_NAMESPACE, include_tombstoned=True, fresh=True, strong=True
+    )
+    lease: AbstractAsyncContextManager[None] = (
+        review_lease(org, str(row.memory_id)) if row is not None else nullcontext()
+    )
+    async with lease:
+        yield
+
+
 async def restamp_kept(
     org: str, key: MemoryKey, scrubbed: Collection[str], *, person_keys: Collection[str]
 ) -> int:
@@ -625,12 +655,13 @@ async def restamp_kept(
     those keys removed from its refs.
     The key's in-place rewrite (`records.restamp_records`) in its erasure form, which also
     deletes each record's lower versions and field rows, all of which may hold the texts
-    or the keys: one call for the scrubbed records, which deletes every conflict row naming
-    them, as a redaction of their text does, and one for the records whose keys alone go,
-    which deletes only their owner and decision maker conflict rows whose side of theirs
-    holds one of the keys, the only ones that hold what the rewrite removes: an open
-    conflict that never held the person stays. Each change carries the version read, and
-    keeps its stored status and validity. Answers the records left (moved since the
+    or the keys, but a copy of its new row at the version it was first written at, which
+    holds neither: one call for the scrubbed records, which deletes every conflict row
+    naming them, as a redaction of their text does, and one for the records whose keys
+    alone go, which deletes only their owner and decision maker conflict rows whose side
+    of theirs holds one of the keys, the only ones that hold what the rewrite removes: an
+    open conflict that never held the person stays. Each change carries the version read,
+    and keeps its stored status and validity. Answers the records left (moved since the
     read): the caller runs it again."""
     if not scrubbed and not person_keys:
         return 0

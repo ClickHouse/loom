@@ -4599,10 +4599,11 @@ tombstoned one included.
   the record states, and a record that could be either of two versions with its text goes
   only once both are redacted. A record whose text no version under the target holds, as
   one a previous build wrote beside a version it stored in the shadow, is paired with no
-  version there, and one an erasure scrubbed is paired by its stamp, the version it was
-  first written at, which the erasure's rewrite keeps. A version stored in
-  the shadow is paired with no record and keeps none, so no shadow version but the one
-  redacted, served to the caller or not, changes which records go or the count, which
+  version there, and one an erasure scrubbed is paired by the stamp it was first written
+  at, which the erasure's rewrite keeps, and goes only with a call that redacts the
+  version it was written with: the erasure redacted it and kept the record. A version
+  stored in the shadow is paired with no record and keeps none, so no shadow version but
+  the one redacted, served to the caller or not, changes which records go or the count, which
   takes the purged records the caller's labels admit, by each record's removal entries
   and, under ClickHouse, by those of its writer's newest memory row at the key, as a
   record read judges it (`record_query.hidden_records`). A redaction of a shadow version

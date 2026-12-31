@@ -991,27 +991,31 @@ A kept decision's changes are recorded in one item (`decision_kept`: each earlie
 that quotes the person with the memory versions holding its text, each proposal
 that quotes or links them, and whether a stored record holds their keys; a later
 judgement adds to the item and never drops what it holds) before the step writes them,
-after the purge:
+after the purge. The writes of one kept decision run under its review lease
+(`decision_review.review_lease`, of the key's live row, or with none its deleted one),
+which the decision cascade holds while it rewrites the key's records: two rewrites of one
+record in the erasure form that overlap would delete each other's copy at the record's
+first version. A lease held past its wait leaves the step to run again.
 
 1. Its records are rewritten once in place, built from storage (`records.restamp_records`
    in its erasure form, which also deletes the lower versions and field rows, which may
    hold the text or the keys, and keeps a copy of each rewritten row in the record-time
    history at the version the record was first written at, so a redaction still pairs the
-   record with the memory version it was written with
-   ([memory architecture](memory-architecture.md))): a scrubbed version's texts are
-   emptied and its record marked `scrubbed`, with every conflict row naming it deleted as
-   a redaction deletes them, and the person's keys leave every record's owner and decision
-   maker refs. A record whose keys alone go loses only its owner and decision maker
-   conflict rows whose side of that record holds one of the keys: a conflict on another
-   field, such as an open one on the outcome, or an owner conflict between two other
-   people, never held the keys and stays. Names, groups, bases, status and said time stay.
-   A record rewritten since its read leaves the step to run again. A run rewrites only the
-   records that hold one of the person's keys or of which an earlier scrub left a row the
-   census counts, so a rerun leaves a settled record alone. A value a record already
-   stores that its field refuses does not stop the rewrite: a field row that holds it is
-   written again as stored, and with no field row the value is written `absent`, null in
-   the record's JSON. A rewritten record's JSON holds an infinity or a NaN as its text, so
-   it stays text the JSON functions read.
+   record with the memory version it was written with, and takes it only when it names
+   that version ([memory architecture](memory-architecture.md))): a scrubbed version's
+   texts are emptied and its record marked `scrubbed`, with every conflict row naming it
+   deleted as a redaction deletes them, and the person's keys leave every record's owner
+   and decision maker refs. A record whose keys alone go loses only its owner and decision
+   maker conflict rows whose side of that record holds one of the keys: a conflict on
+   another field, such as an open one on the outcome, or an owner conflict between two
+   other people, never held the keys and stays. Names, groups, bases, status and said time
+   stay. A record rewritten since its read leaves the step to run again. A run rewrites
+   only the records that hold one of the person's keys or of which an earlier scrub left a
+   row the census counts, so a rerun leaves a settled record alone. A value a record
+   already stores that its field refuses does not stop the rewrite: a field row that holds
+   it is written again as stored, and with no field row the value is written `absent`,
+   null in the record's JSON. A rewritten record's JSON holds an infinity or a NaN as its
+   text, so it stays text the JSON functions read.
 2. Each scrubbed version's quotes, and the speaker of an edge left supporting no other
    version, are emptied under the erasure cause, which no later extraction replaces, and
    each memory version holding its text is redacted as `memory.redact` redacts one,

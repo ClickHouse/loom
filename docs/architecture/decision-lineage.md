@@ -2795,11 +2795,12 @@ Then:
 
 1. The records of the versions that stay and change are restamped
    (`records.restamp_records`): an emptied people field in the erasure form, which
-   deletes the record's lower rows and the conflict rows holding an emptied person
-   (every conflict row naming the record when an emptied field holds a value no person
-   key reaches: a due date, or a person or group named without keys), and the
-   `source_gone` mark alone, set or taken off, by an insert, so that record's history
-   stays.
+   writes the record's new row again at the version it was first written at, keeps that
+   copy and deletes the record's other lower rows and the conflict rows holding an
+   emptied person (every conflict row naming the record when an emptied field holds a
+   value no person key reaches: a due date, or a person or group named without keys),
+   and the `source_gone` mark alone, set or taken off, by an insert, so that record's
+   history stays.
 2. The versions are settled (`decision_current.retire_versions`): a retired version is
    tombstoned, and each purged one is held until its purge with an empty interval (its
    `valid_to` at its own start), superseded when it was active, so `memory.record.query`

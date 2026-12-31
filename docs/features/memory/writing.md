@@ -2205,6 +2205,14 @@ They answer predicate questions without parsing text.
   `external` or `imported` the write declares. A read names the class of a copied record,
   whose text the fence passes to a model as data
   ([provenance](../provenance.md#copied-text-reaching-a-model)).
+- A person erasure, or a source removal that keeps a decision, rewrites a record it keeps
+  and deletes the record's earlier versions, which may hold what it removes. From then on
+  `memory.record.history` lists the rewritten version and, below it, a row at the
+  `version` the record was first written at: it holds the rewrite's values and was
+  recorded when the rewrite ran (its `updated_at`). That row keeps the stamp by which a
+  redaction pairs the record with the memory version it was written with
+  ([scrubbing history](history-and-provenance.md#scrubbing-history-memoryredact),
+  [decisions version by version](../../architecture/speaker-erasure.md#decisions-version-by-version)).
 - `memory.set_from_messages` with `record_schema` and `memory_key` extracts one record.
 - Under an audience, `memory.record.query` and `memory.record.history` serve the records
   written for no one user (`user_id` `-`) that both the caller and the audience read, and

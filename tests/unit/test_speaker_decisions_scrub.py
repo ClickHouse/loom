@@ -7,15 +7,17 @@ tests.
 A defect these fail on: a record rewritten from a stale copy, a kept record left holding
 the person's keys or written outside the erasure form that drops its lower versions, a
 record whose keys alone go losing a conflict that never held the person, a record moved
-since the read reported as done, an edge a stamp left reported as done, a tag clear lost
-to a head written since its read, a census that reads one decision a statement, and one
-that passes under the Postgres authority while a scrubbed version's revision or a cleared
-tag is still held there.
+since the read reported as done, a rewrite under another lease than the cascade's, an
+edge a stamp left reported as done, a tag clear lost to a head written since its read, a
+census that reads one decision a statement, and one that passes under the Postgres
+authority while a scrubbed version's revision or a cleared tag is still held there.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -110,6 +112,38 @@ async def test_a_kept_decision_changing_no_record_reads_none(
 
     monkeypatch.setattr(sd.purge_store, "records_holding", records_holding)
     assert await sd.restamp_kept("acme", KEY, {}, person_keys=frozenset()) == 0
+
+
+@pytest.mark.parametrize("row", [SimpleNamespace(memory_id="m-1"), None], ids=["row", "none"])
+async def test_a_kept_decision_is_rewritten_under_its_rows_review_lease(
+    monkeypatch: pytest.MonkeyPatch, row: Any
+) -> None:
+    """The lease the erasure's writes of a kept decision hold is the review lease of the
+    key's live row, or with none its deleted one, the one the decision cascade holds while
+    it rewrites the key's records; a key with no row takes none. Fails when the erasure
+    takes another lease than the cascade, or none at a key a row holds."""
+    taken: list[tuple[str, str]] = []
+    asked: list[tuple[Any, str, dict[str, Any]]] = []
+
+    @asynccontextmanager
+    async def review_lease(org: str, memory_id: str, *, wait_s: float = 5.0) -> AsyncIterator[None]:
+        taken.append((org, memory_id))
+        yield
+
+    async def get_by_key(ident: Any, key: str, **kw: Any) -> Any:
+        asked.append((ident, key, kw))
+        return row
+
+    monkeypatch.setattr(sd, "review_lease", review_lease)
+    monkeypatch.setattr(sd, "get_by_key", get_by_key)
+    async with sd.rewrite_lease("acme", KEY):
+        assert taken == ([("acme", "m-1")] if row is not None else [])
+    [(ident, key, kw)] = asked
+    assert (ident.org, ident.namespace, ident.agent, ident.user_id, ident.session_id) == (
+        "acme",
+        *KEY[:4],
+    )
+    assert key == KEY[4] and kw["include_tombstoned"] and kw["strong"]
 
 
 @pytest.mark.parametrize(("conflict_keys", "keys"), [(None, None), (KEYS, list(KEYS))])

@@ -4,16 +4,16 @@ earlier versions that do scrubbed, its pending proposals that quote or link them
 and their keys out of its people fields, each change recorded before it is written.
 
 A defect these fail on: a kept decision purged, also one the preview record lists whose
-texts as a whole hold the person's words, a change written before its item, an item a
-later judgement drops, a decision another writer holds purged through the extractor's
-purge, another writer's records at a purged decision's key left holding the person's keys,
-a decision found only through a stored people field missed, a census that passes while a
-kept decision still holds the person's words or keys, a rerun the census reopens that
-leaves a kept decision it adds out of the count, a run whose stored scope predates the
-person keys judged without them, a restored one refused, an org-wide confirmation that
-deletes a decision its preview did not list, a decision behind an included mirror line
-deleted through its people fields or counted in the receipt's decision counts, and one
-behind a left line read.
+texts as a whole hold the person's words, a change written before its item or outside the
+decision's review lease, an item a later judgement drops, a decision another writer holds
+purged through the extractor's purge, another writer's records at a purged decision's key
+left holding the person's keys, a decision found only through a stored people field
+missed, a census that passes while a kept decision still holds the person's words or
+keys, a rerun the census reopens that leaves a kept decision it adds out of the count, a
+run whose stored scope predates the person keys judged without them, a restored one
+refused, an org-wide confirmation that deletes a decision its preview did not list, a
+decision behind an included mirror line deleted through its people fields or counted in
+the receipt's decision counts, and one behind a left line read.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 
 from server.core import keyed_hash
-from server.core.errors import PreconditionFailedError
+from server.core.errors import OverloadedError, PreconditionFailedError
 from server.erasure.app import speaker_derived, speaker_saga
 from server.erasure.store import census, speaker_items
 from server.memory.app import entity_key
@@ -117,6 +117,28 @@ async def test_each_kept_change_is_recorded_before_it_is_written(world: World) -
         "r1": [2]
     }
     assert ("scrub", d.key, {"r1": [2]}) in world.kept_changes
+
+
+async def test_a_kept_decision_is_written_under_its_review_lease(world: World) -> None:
+    """The decision cascade rewrites a decision's records under its review lease, and two
+    erasure-form rewrites of one record that overlap delete each other's copy at its first
+    version: every write to a kept decision runs while the step holds the key's lease. A
+    lease another holder keeps leaves the key, its item recorded and nothing written, for
+    the next run. Fails when a kept decision is written outside its lease."""
+    _planning(world)
+    d = sw.decision("k1", PLANNING)
+    world.quoting[PLANNING] = [d]
+    world.judged[d.key] = Judged("scrub_only", scrub={"r1": (2,)}, proposals=("p1",))
+    world.lease_busy = {d.key}
+    run = _run()
+    with pytest.raises(OverloadedError):
+        await speaker_saga.step_decisions(run)
+    assert speaker_items.key_text(d.key) in world.recorded(speaker_items.DECISION_KEPT)
+    assert world.kept_changes == []
+    world.lease_busy = set()
+    await speaker_saga.step_decisions(run)
+    assert [c[0] for c in world.kept_changes] == ["restamp", "scrub", "proposals"]
+    assert (world.unleased, world.leased) == ([], [])
 
 
 async def test_a_decision_found_only_through_its_people_fields_is_unlinked_from_the_person(
