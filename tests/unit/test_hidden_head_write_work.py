@@ -6,8 +6,9 @@ its open drafts, the retirement of its held rows, the reads its parse record wou
 the anchoring of the write, of a retry of it or of the reconcile of a row still to
 publish, the read of its label set by id) runs as private work or not at all, and none of
 its held values is placed again in the new document. A live document a hold keeps refuses
-the write 422 `row_key_held`, and one an erasure under way leaves live at the address
-refuses it 409; neither stores anything. In an org that may hold a labelled row, the
+the write 422 `row_key_held`, and one an erasure under way leaves live at the address,
+under either name, refuses it 409, as it refuses a `knowledge.bulk_add` entry the batch
+writes over it; neither stores anything. In an org that may hold a labelled row, the
 `Server-Timing` of `knowledge.upsert` and `knowledge.bulk_add` carries no store part,
 whatever the address holds.
 
@@ -37,9 +38,10 @@ delete that did not land, and a parse past the revive window or after a failed r
 the owner's next write after a row that may have landed, that carries its section keys;
 one that places a hidden document's held row again, retires the write's own held row with
 the hidden document's, or retires held rows when its own row did not land; one over a live
-hidden document a hold keeps, or an erasure under way leaves live, that stores a document
-row or a parse record; and an answer whose store part tells the statements or bytes a
-hidden document cost."""
+hidden document a hold keeps, or an erasure under way leaves live under either name, that
+stores a document row or a parse record, or that removes the other name's document after
+the head's removal met such an erasure, and a batch entry over such a head that stores its
+row; and an answer whose store part tells the statements or bytes a hidden document cost."""
 
 from __future__ import annotations
 
@@ -1537,15 +1539,17 @@ def _theirs(**over: Any) -> DocumentRow:
 
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
 async def test_a_write_removes_a_hidden_document_under_the_other_name_as_private_work(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
     """Fails when a `knowledge.upsert` stored in the target over another label's document
-    in its derived shadow, which its writer is not served, removes that document as
-    counted work under its claim before its row (`writes._head_after_removing_unserved`):
-    its removal runs only because it is there, and a write at an empty address sends
-    none of it. It goes as private work."""
-    docs, seam, names = await _op_world(monkeypatch, PLAIN, _upsert_op)
+    in its derived shadow, which its writer is not served, removes that document, or reads
+    the shadow again after for a row an erasure under way left live, as counted work under
+    its claim before its row (`writes._head_after_removing_unserved`): its removal and
+    that read run only because it is there, and a write at an empty address sends none of
+    it. It goes as private work, under either authority."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _upsert_op, postgres=postgres)
     theirs = _theirs()
     names[SHADOW][HIDDEN[1]] = theirs
     out, over_hidden = await _sent(seam, _upsert_op)
@@ -1595,6 +1599,53 @@ async def test_a_pending_write_removes_a_hidden_document_under_the_other_name_as
     assert gone.superseded_at is not None and gone.version > theirs.version
     assert (mine.namespace, mine.superseded_at, mine.label_set_id) == (NS, None, 0)
     assert ("store documents.insert_one", True) in over_hidden  # its tombstone
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects would run
+@pytest.mark.parametrize("guarded", [False, True], ids=["unguarded", "guarded"])
+async def test_a_write_beside_a_hidden_document_an_erasure_refuses_the_removal_of_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch, guarded: bool
+) -> None:
+    """Fails when a `knowledge.upsert` stored in the target over another label's live
+    document in its derived shadow, which its writer is not served and whose removal an
+    erasure of that document refuses (`DocumentErased` at the tombstone's commit under the
+    Postgres authority: the erasure's Postgres step ran, its ClickHouse step not yet, so
+    the shadow still reads the live row), stores its row beside that row: the address
+    would hold two current documents, one of them under erasure. The write is refused 409
+    as a head moved under the other name, a guarded one too, whose conflict would name the
+    target's head, which did not move; it stores nothing and the shadow's row stays."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _upsert_op, postgres=True)
+    theirs = _theirs()
+    names[SHADOW][HIDDEN[1]] = theirs
+    stored = {table: len(rows) for table, rows in seam.tables.items() if rows}
+    committed = documents_repo.insert_one
+
+    async def erased(row: Any, **kw: Any) -> None:
+        if row["superseded_at"] is not None and row["namespace"] == SHADOW:
+            raise DocumentErased()
+        await committed(row, **kw)
+
+    monkeypatch.setattr(documents_repo, "insert_one", erased)
+    body = KnowledgeUpsertInput(
+        org=ORG,
+        namespace=NS,
+        source_uri=HIDDEN[1],
+        title="Mine",
+        content=MINE,
+        expected_revision=0 if guarded else None,
+    )
+    written = len(docs.log)
+    with pytest.raises(HeadMoved) as refused:
+        await writes.handle_knowledge_upsert_op(body)
+    assert (refused.value.status_code, refused.value.to_detail()) == (
+        409,
+        HeadMoved(HIDDEN[1]).to_detail(),
+    )
+    assert "row written" not in docs.log[written:]
+    assert (names[NS], names[SHADOW]) == ({}, {HIDDEN[1]: theirs})
+    assert {table: len(rows) for table, rows in seam.tables.items() if rows} == stored
+    assert docs.chunks == []
 
 
 def _labels_possible(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1693,10 +1744,27 @@ async def test_a_bulk_entry_refused_before_its_write_answers_no_store_part(
 REMOVAL = "fin#0:default_label"  # a removal entry of the target the caller does not hold
 
 
-async def _batch_op(uri: str = HIDDEN[1]) -> KnowledgeBulkAddOutput:
+def _removal_unheld(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The op's label scope reads the target but its documents under `REMOVAL`, and no
+    label set of its shadow."""
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={}, unheld={NS: (REMOVAL,)})
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+
+async def _batch_op(
+    uri: str = HIDDEN[1], expected_revision: int | None = None
+) -> KnowledgeBulkAddOutput:
     """A bulk add of one entry whose label names no namespace and drops none, which the
-    batch writes (`writes.handle_knowledge_bulk_add`)."""
-    entry = {"source_uri": uri, "title": "Mine", "content": MINE}
+    batch writes (`writes.handle_knowledge_bulk_add`), guarded by `expected_revision`."""
+    entry = {
+        "source_uri": uri,
+        "title": "Mine",
+        "content": MINE,
+        "expected_revision": expected_revision,
+    }
     return await writes.handle_knowledge_bulk_add_op(
         KnowledgeBulkAddInput(org=ORG, namespace=NS, entries=[entry])
     )
@@ -1715,11 +1783,7 @@ async def test_a_bulk_batch_over_a_hidden_head_answers_no_store_part(
     an empty address; the request still counts its statements."""
     docs, seam, names = await _op_world(monkeypatch, PLAIN, _batch_op)
     _labels_possible(monkeypatch)
-
-    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
-        return label_scope.LabelScope(targets=targets, shadows={}, unheld={NS: (REMOVAL,)})
-
-    monkeypatch.setattr(label_scope, "_loader", loader)
+    _removal_unheld(monkeypatch)
     hidden = _doc(HIDDEN[1], namespace=NS, reach_removed=[REMOVAL], content=LONG)
     names[NS][HIDDEN[1]] = hidden
     out, over_hidden, counted, _ = await _timed(_batch_op)
@@ -1735,6 +1799,86 @@ async def test_a_bulk_batch_over_a_hidden_head_answers_no_store_part(
 
 
 @pytest.mark.asyncio
+@pytest.mark.document_anchors  # the batch's effects would run
+@pytest.mark.parametrize("guarded", [False, True], ids=["unguarded", "guarded"])
+async def test_a_bulk_batch_over_a_hidden_head_an_erasure_refuses_the_removal_of_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch, guarded: bool
+) -> None:
+    """Fails when a `knowledge.bulk_add` entry the batch writes over a live head its
+    caller is not served, whose removal an erasure of that document refuses
+    (`DocumentErased` at the tombstone's commit under the Postgres authority: the
+    erasure's Postgres step ran, its ClickHouse step not yet, so the address still reads
+    the live row), stores its row above that row or ends what that document left. The
+    entry is refused 409, as a single write is, and one that sends `expected_revision`
+    answers the `conflict` naming no head, as over a head moved since; the batch stores
+    nothing for it."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _batch_op, postgres=True)
+    _removal_unheld(monkeypatch)
+    hidden = _doc(HIDDEN[1], namespace=NS, reach_removed=[REMOVAL])
+    names[NS][HIDDEN[1]] = hidden
+    stored = {table: len(rows) for table, rows in seam.tables.items() if rows}
+    committed = documents_repo.insert_many
+
+    async def erased(rows: Any, **kw: Any) -> int:
+        if any(r["superseded_at"] is not None for r in rows):
+            raise DocumentErased()
+        return await committed(rows, **kw)
+
+    monkeypatch.setattr(documents_repo, "insert_many", erased)
+    written = len(docs.log)
+    out = await _batch_op(expected_revision=0 if guarded else None)
+    (outcome,) = out.outcomes or ()
+    if guarded:
+        assert (outcome.outcome, outcome.revision, outcome.refused) == ("conflict", 0, None)
+    else:
+        assert (outcome.outcome, outcome.refused and outcome.refused.code) == (
+            "refused",
+            HeadMoved(HIDDEN[1]).to_detail()["code"],
+        )
+    assert "row written" not in docs.log[written:]
+    assert (names[NS], names[SHADOW]) == ({HIDDEN[1]: hidden}, {})
+    assert {table: len(rows) for table, rows in seam.tables.items() if rows} == stored
+    assert docs.chunks == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects would run
+async def test_a_write_over_a_head_under_erasure_is_refused_before_it_removes_the_other_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `knowledge.upsert` stored in the target over a live head there that
+    its caller is not served, whose removal an erasure of that head refuses
+    (`DocumentErased` under the Postgres authority, its ClickHouse step not yet run, so
+    the target still reads it live), goes on to remove another label's live document in
+    the derived shadow before it is refused: the write stores nothing, so that removal
+    would delete a document no row replaces. The write is refused 409 right after the
+    head's removal, and the shadow's document stays, with no tombstone sent for it."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _upsert_op, postgres=True)
+    _removal_unheld(monkeypatch)
+    hidden, theirs = _doc(HIDDEN[1], namespace=NS, reach_removed=[REMOVAL]), _theirs()
+    names[NS][HIDDEN[1]], names[SHADOW][HIDDEN[1]] = hidden, theirs
+    committed = documents_repo.insert_one
+    tombstones: list[str] = []
+
+    async def erased(row: Any, **kw: Any) -> None:
+        if row["superseded_at"] is not None:
+            tombstones.append(str(row["namespace"]))
+            if row["namespace"] == NS:
+                raise DocumentErased()
+        await committed(row, **kw)
+
+    monkeypatch.setattr(documents_repo, "insert_one", erased)
+    with pytest.raises(HeadMoved) as refused:
+        await _upsert_op()
+    assert (refused.value.status_code, refused.value.to_detail()) == (
+        409,
+        HeadMoved(HIDDEN[1]).to_detail(),
+    )
+    assert tombstones == [NS]  # the head's, refused; none in the shadow
+    assert (names[NS], names[SHADOW]) == ({HIDDEN[1]: hidden}, {HIDDEN[1]: theirs})
+
+
+@pytest.mark.asyncio
 @pytest.mark.document_anchors  # the write's effects run
 async def test_an_add_over_a_head_under_a_removal_answers_no_store_part(
     monkeypatch: pytest.MonkeyPatch,
@@ -1747,11 +1891,7 @@ async def test_an_add_over_a_head_under_a_removal_answers_no_store_part(
     its statements."""
     docs, seam, names = await _op_world(monkeypatch, PLAIN, _wire_add_op)
     _labels_possible(monkeypatch)
-
-    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
-        return label_scope.LabelScope(targets=targets, shadows={}, unheld={NS: (REMOVAL,)})
-
-    monkeypatch.setattr(label_scope, "_loader", loader)
+    _removal_unheld(monkeypatch)
     hidden = _doc(HIDDEN[1], namespace=NS, reach_removed=[REMOVAL], content=LONG)
     names[NS][HIDDEN[1]] = hidden
     out, over_hidden, counted, ledger_over = await _timed(_wire_add_op)
