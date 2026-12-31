@@ -1271,7 +1271,6 @@ class RowsNoted:
     served: Served = field(default_factory=Served)
     labels: dict[tuple[str, str, str], list[dict[str, Any]]] = field(default_factory=dict)
     labelled: bool = False
-    # A leg of the read marked its request as one that read a mirror (`mark_mirrored`).
     mirrored: bool = False
 
 

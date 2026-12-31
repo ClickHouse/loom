@@ -806,7 +806,8 @@ def note_withheld(namespace: str, reason: WithheldReason = "audience") -> None:
 def withheld_held() -> Iterator[dict[str, WithheldReason]]:
     """Keep the cuts noted inside (`note_withheld`) in the dict it yields rather than for
     the bound request, in this task and the tasks it starts: for a check whose cut is
-    noted only where a row a read found stands behind it (`link_targets.readable_rows`).
+    noted only where a row a read found stands behind it (`link_targets.readable_rows`),
+    or by each scope that takes a check several share (`namespace_labels._gate_check`).
     A `noted_apart` block inside keeps its cuts to itself. Everything else the block notes
     stays the request's."""
     kept: dict[str, WithheldReason] = {}
@@ -834,14 +835,20 @@ def cuts_seen() -> Iterator[Cuts]:
     in this task and the tasks it starts, kept in what it yields as well as noted for the
     request, so what the block decides from them stands: for a read whose answer other
     calls of the same caller and reach take, each of which notes them for itself
-    (`note_cuts`). A cut a `withheld_held` or `noted_apart` block keeps is not the
-    request's, and not seen."""
+    (`note_cuts`), or for a label scope whose later takers note them
+    (`LabelScope.withheld`). A cut a `withheld_held` or `noted_apart` block keeps is not
+    the request's, and not seen. A block inside another passes what it saw to the outer
+    one."""
+    outer = _CUTS_SEEN.get()
     seen = Cuts()
     token = _CUTS_SEEN.set(seen)
     try:
         yield seen
     finally:
         _CUTS_SEEN.reset(token)
+        if outer is not None:
+            outer.withheld.update(seen.withheld)
+            outer.unlisted = outer.unlisted or seen.unlisted
 
 
 def note_cuts(cuts: Cuts) -> None:

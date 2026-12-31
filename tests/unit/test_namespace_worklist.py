@@ -21,7 +21,7 @@ import math
 import re
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast, get_args
@@ -3637,6 +3637,132 @@ def test_every_call_a_shared_read_answers_notes_what_the_read_noted(
         assert work.answered_unverified is checks, n
     # Each call whose coverage names the cut ticks `withheld` as its block ends.
     assert ticks == ["withheld"] * (2 if any_caller else 3)
+
+
+class _ChecksY(_Numbered):
+    """A numbered lister whose every read first checks the label namespace `y`, as a
+    lister of rows labelled in `y` does: through the gate's check
+    (`namespace_labels._admission`) or through the request's label scope of `y`."""
+
+    def __init__(self, kind: str, via: str) -> None:
+        super().__init__(kind)
+        self.via = via
+
+    async def __call__(
+        self, org: str, namespace: str, limit: int, caller: Caller
+    ) -> tuple[int, bool, list[Entry]]:
+        from server.auth import namespace_labels
+        from server.core import label_scope
+
+        if self.via == "gate":
+            await namespace_labels._admission(org, {"y"})
+        else:
+            await label_scope.scope(org, ["y"])
+        return await super().__call__(org, namespace, limit, caller)
+
+
+@pytest.mark.parametrize("via", ["gate", "scope"])
+def test_a_call_that_joins_a_shared_read_notes_a_cut_its_starter_checked_before(
+    monkeypatch: pytest.MonkeyPatch, via: str
+) -> None:
+    """Fails when a shared read of a kind read per caller answers a check from the request
+    of the call it runs under, which that call made for an earlier kind, and notes the
+    audience's cut only where the check ran: the gate's check of `y` the request holds
+    (`_Verdict.withheld`), or its label scope of `y` (`LabelScope.withheld`). The read
+    would note no cut, and a call of the same token that joined it would name none on its
+    coverage and tick no `withheld` for it, though its own read would have."""
+    from server.auth import authz, namespace_labels, reach
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.core import label_scope
+    from server.observability import metrics
+    from server.operations.base import Role
+
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, "writer")
+    monkeypatch.setattr(worklist_app, "ANY_CALLER", frozenset())
+    checked: list[str] = []
+
+    async def row_reach(org: str, namespace: str) -> bool:
+        # The gate's audience step: the caller reads `namespace`, the audience does not.
+        checked.append(namespace)
+        reach.note_withheld(namespace)
+        return False
+
+    async def facts(org: str, names: Iterable[str]) -> dict[str, Any]:
+        return {name: namespace_labels.NamespaceLabelFacts() for name in names}
+
+    async def built(reads: Any, org: str, targets: Any, removals: Any) -> LabelScope:
+        if targets == ("y",):
+            await namespace_labels._admission(org, {"y"})
+        return LabelScope(targets=targets)
+
+    async def removals(org: str) -> None:
+        return None
+
+    async def shadows(org: str, scope: LabelScope, **kw: Any) -> LabelScope:
+        return scope
+
+    async def plain(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets)
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(namespace_labels, "facts", facts)
+    monkeypatch.setattr(namespace_labels, "_scope", built)
+    monkeypatch.setattr(namespace_labels, "_removals", removals)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", shadows)
+    loader = namespace_labels.request_scope if via == "scope" else plain
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    ticks: list[str] = []
+    monkeypatch.setattr(metrics, "record_read_audience", ticks.append)
+    group = reach.Reach(org="o", audience=reach.Audience("group", "g", "group:g"))
+    token = AuthInfo(
+        subject="ann",
+        org="o",
+        namespaces=("n", "y"),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+    )
+
+    async def call(kinds: list[str]) -> tuple[NamespaceWorklistOutput, frozenset[str]]:
+        set_current_auth(token)
+        with reach.bound(group):
+            return await _call(kinds=kinds, count_only=True), reach.withheld_namespaces()
+
+    async def scenario() -> list[tuple[NamespaceWorklistOutput, frozenset[str]]]:
+        earlier, shared = _ChecksY("correction", via), _ChecksY("report", via)
+        earlier.gate.set()
+        _table(
+            monkeypatch,
+            _kind("correction"),
+            _kind("report"),
+            correction=earlier,
+            report=shared,
+        )
+        first = asyncio.create_task(call(["report"]))
+        await shared.reading.wait()
+        # While the first read runs, a call counts a kind that checks `y` before it asks
+        # for the shared kind, then a call asks for the shared kind alone: the read after
+        # the first answers both, under the request of the call that counted both kinds.
+        starter = asyncio.create_task(call(["correction", "report"]))
+        # Its earlier kind's read has checked `y`.
+        await earlier.reading.wait()
+        await _asked()
+        joiner = asyncio.create_task(call(["report"]))
+        await _asked()
+        shared.gate.set()
+        answers = await asyncio.gather(first, starter, joiner)
+        assert shared.reads == 2
+        return list(answers)
+
+    answers = asyncio.run(scenario())
+    assert [_read_number(out) for out, _ in answers] == [1, 2, 2]
+    # The gate checked `y` once in each request that read: the shared read took the
+    # starter's check.
+    assert checked == ["y", "y"]
+    for n, (_, withheld) in enumerate(answers):
+        assert withheld == {"y"}, n
+    assert ticks == ["withheld"] * 3
 
 
 class _Unread:
