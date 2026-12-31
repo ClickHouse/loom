@@ -32360,7 +32360,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_review_revisions.py` checks N's side, and the
       mixed-version gate does not check this rule.
 
-1223. **Twelve reads that can take a row their caller is not served hold the request's store
+1231. **Twelve reads that can take a row their caller is not served hold the request's store
       figures back before they read, whatever they find** (no migration, no setting, no
       stored form, no wire field; `request_work.withhold_store_parts_in` and
       `withhold_store_parts_under`). N decides by the org check
