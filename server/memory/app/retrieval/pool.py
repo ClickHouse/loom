@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, NamedTuple
 
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.ch import pool_has_room, stops_when_cut
 from server.core.ch_params import fitting
 from server.core.hashing import hash_text, sha256_value
@@ -486,10 +486,12 @@ async def _row_values(
 ) -> dict[RowKey, tuple[str, str]]:
     """The current stored value text and memory_type of each live row the read's
     namespace condition admits, read by `loom.memory`'s sort key a form field at a time;
-    under Postgres from the rows' heads, each tested by `label_scope.admits`. Each value is
-    keyed by its stored row (`row_key_of`: a row that names no namespace is in the read's),
-    as `_set_chunk_rows` looks it up, so a person's kept version in the shadow and the
-    shared row of its identity in the namespace each take their own."""
+    under Postgres from the rows' heads, each tested by `label_scope.admits` after the read,
+    so the scope decides the request's store figures first
+    (`request_work.withhold_store_parts_under`). Each value is keyed by its stored row
+    (`row_key_of`: a row that names no namespace is in the read's), as `_set_chunk_rows`
+    looks it up, so a person's kept version in the shadow and the shared row of its
+    identity in the namespace each take their own."""
     if q.scope == "shared":
         copies = await shared_store.live_copies(
             q.org, q.namespace, [r["memory_key"] for r in rows], ch=ch
@@ -503,6 +505,7 @@ async def _row_values(
     keys = sorted({row_key_of(q.namespace, r) for r in rows})
     if pg.enabled():
         label = label_of(q)
+        await request_work.withhold_store_parts_under(q.org, label)
         heads = await pg_memory.heads_by_keys([(q.org, *k) for k in keys])
         return {
             RowKey(ns, agent, user_id, session_id, key): (str(h["value"]), str(h["memory_type"]))

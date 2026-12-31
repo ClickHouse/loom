@@ -16,7 +16,7 @@ import pytest
 from fastapi import HTTPException
 
 from server.auth import fail_closed
-from server.core import naming, request_work
+from server.core import label_scope, naming, request_work
 from server.core.errors import (
     AuthInsufficientError,
     DerivedFromMirrorError,
@@ -35,6 +35,7 @@ from server.memory.domain.lineage import LineageEdge
 from server.memory.domain.review_copy import CHANGED, ERROR_COPY
 from server.memory.domain.review_state import reject_reason_text, standing_reject
 from server.memory.store import MemoryRow
+from server.memory.store import decision_reviews as store
 from server.memory.store.records import DecisionRecord, WriterRecord
 from server.observability import degradations
 from server.operations.base import Role
@@ -492,6 +493,60 @@ async def test_a_mark_of_a_decision_stored_in_the_shadow_rejects_it_where_it_is_
     await _review(BEN, "withdraw")
     assert m.status_writes == ["rejected", "active"]
     assert m.states() == {"zoom://m": ("live", "")}
+
+
+async def test_a_review_of_a_persons_kept_version_leaves_the_shared_rows_edges_alone(
+    m: _Marks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Carl marked the shared mined decision wrong, so its edge is refused. Ben's kept
+    version of it keeps its id in the derived shadow, active, with no review record of
+    its own, and the decision's edges stay under the namespace's key. Ben's confirm lands
+    on the shared version, marked wrong, and is refused: no edge moves. Fails when a read
+    of the head a review acts on answers the kept version, whose review would move the
+    shared row's refused edge back to live for every reader and for the extractor."""
+    from server.memory import store as memory_repo
+    from server.memory.app import id_namespace
+
+    world = m.op.world
+
+    async def plain(org: str, ns: str, ids: Any, **kw: Any) -> dict[str, MemoryRow]:
+        return {i: world.heads[i] for i in ids if i in world.heads}
+
+    # Carl's mark reads the shared row however its head read is asked for.
+    monkeypatch.setattr(dr, "heads_by_ids", plain)
+    monkeypatch.setattr(dr, "heads_by_ids_for_write", plain)
+    await _mark(CARL)
+    assert m.states() == {"zoom://m": ("refused", "")}
+    m.edge_writes.clear()
+    shared = m.op.head
+    kept = _decision(
+        namespace=naming.shadow_of("ns"),
+        user_id="ben@acme.com",
+        version=shared.version + 1,
+        input_namespaces=[label_scope.kept_entry("ben@acme.com")],
+    )
+
+    async def heads(org: str, ns: str, ids: Any, **kw: Any) -> dict[str, MemoryRow]:
+        return {MID: m.op.head if kw.get("shared") else kept}
+
+    async def by_id(memory_id: str, **_: Any) -> MemoryRow | None:
+        return kept if memory_id == MID else None
+
+    async def records_of(org: str, pairs: Any, **kw: Any) -> store.RecordsRead:
+        # Kept by the name the row is stored under: the kept version holds none.
+        held = any(ns == shared.namespace for ns, _mid in pairs)
+        return store.RecordsRead({MID: list(world.records)} if held else {}, frozenset())
+
+    monkeypatch.setattr(dr, "live_head_by_id", id_namespace.live_head_by_id)
+    monkeypatch.setattr(memory_repo, "get_by_id", by_id)
+    monkeypatch.setattr(memory_repo, "heads_by_ids", heads)
+    monkeypatch.setattr(dr, "heads_by_ids", heads)
+    monkeypatch.setattr(dr, "heads_by_ids_for_write", heads)
+    monkeypatch.setattr(dr.store, "records_of", records_of)
+    with pytest.raises(ValidationError) as e:
+        await _review(BEN)
+    assert e.value.to_detail()["reason"] == "marked_wrong"
+    assert m.edge_writes == [] and m.states() == {"zoom://m": ("refused", "")}
 
 
 @pytest.mark.parametrize("mode", ["no_delete", "read_only"])

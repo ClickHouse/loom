@@ -267,6 +267,12 @@ WHERE has(splitByChar(' ', Settings['log_comment']), {step:String})
 ORDER BY elapsed DESC
 ```
 
+`memory.set.supersede-hidden`, the tombstone of a version under the other name that a
+write's caller is not served, is read another way: it runs uncounted ([one current version
+per key](../architecture/labels.md#one-current-version-per-key)), so its statements carry
+the op alone as their `log_comment` (`Settings['log_comment'] = 'memory.set'`), with no
+request id and no step name, and it writes no `loom.write_trace` row.
+
 A write request's step also has one row in `loom.write_trace` once it ends (a pass's has
 none), so a stuck one has none yet, but the steps that ended around it show where the time
 went: a `provider_ms` near `latency_ms` points at the model provider, and `span_ms` names

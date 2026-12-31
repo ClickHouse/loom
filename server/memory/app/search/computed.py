@@ -9,6 +9,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
+from server.core.background import read_beside
 from server.core.ch import get_client
 from server.core.errors import VectorInputTooLargeError
 from server.embedding.bound import bounded_embed
@@ -214,7 +215,10 @@ async def _maybe_temporal_diff(ctx: SearchContext) -> dict[str, Any] | None:
             operands = list(ctx.temporal_diff_spec["operands"])
             to_observation = bool(ctx.temporal_diff_spec["to_observation"])
             operand_vecs = await asyncio.gather(
-                *[bounded_embed(ctx.embedder, o, ctx.actual_work) for o in operands]
+                *[
+                    bounded_embed(ctx.embedder, o, ctx.actual_work, reads=ctx.reads)
+                    for o in operands
+                ]
             )
             ctx.actual_work["embedding_calls"] = int(ctx.actual_work["embedding_calls"]) + len(
                 operands
@@ -292,9 +296,12 @@ async def _floor_and_computed_evidence(
     ctx: SearchContext, run: _SearchRun, final_hits: list[_MemorySearchHit]
 ) -> tuple[list[_MemorySearchHit], dict[str, Any] | None, int]:
     """Phase 20: the final noise floor, then the computed-evidence row
-    (date difference, else derived aggregate) pinned first, then the
-    belief-sources support count. Returns the hits, the derived aggregate
-    and the support count."""
+    (date difference, else derived aggregate) pinned first, beside the
+    belief-sources support count of the floored hits, which a computed row
+    does not change since it names no memory. The count is a task beside the
+    computed legs (`read_beside`): their failure or the request's cancellation
+    stops it, and a count that cannot be read is 0. Returns the hits, the
+    derived aggregate and the support count."""
     input = ctx.input
     _clock = ctx.clock
     # A parked page uses this search's scores and filters. It cannot
@@ -332,13 +339,11 @@ async def _floor_and_computed_evidence(
     # Neither runs under `reviewed_only` or a date window (`_computes`). Under a hard tag
     # filter the date difference reads the rows the filter keeps (`tag_filter`), and the
     # aggregate does not run (`aggregate_refused`).
-    temporal_diff = await _maybe_temporal_diff(ctx) if _computes(input) else None
-    derived_aggregate = (
-        await _maybe_derived_aggregate(ctx)
-        if not temporal_diff and not aggregate_refused(input)
-        else None
+    (temporal_diff, derived_aggregate), evidence_support_count = await read_beside(
+        _computed_rows(ctx),
+        _support_or_none(input, list(final_hits)),
+        name="memory.search.evidence_support",
     )
-    _clock.mark("computed")
     # A new list each: `final_hits` can be `ctx.final_hits` itself, whose rows recall credit
     # names, and a computed row is no memory.
     if temporal_diff and not any(getattr(h, "source", "") == "computed" for h in final_hits):
@@ -353,11 +358,30 @@ async def _floor_and_computed_evidence(
             _derived_evidence_hit(derived_aggregate, final_hits, namespace=input.namespace),
             *final_hits,
         ]
-    evidence_support_count = 0
+    _clock.mark("evidence_support")
+    return final_hits, derived_aggregate, evidence_support_count
+
+
+async def _computed_rows(
+    ctx: SearchContext,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """The date difference, else the derived aggregate (`_floor_and_computed_evidence`)."""
+    input = ctx.input
+    temporal_diff = await _maybe_temporal_diff(ctx) if _computes(input) else None
+    derived_aggregate = (
+        await _maybe_derived_aggregate(ctx)
+        if not temporal_diff and not aggregate_refused(input)
+        else None
+    )
+    ctx.clock.mark("computed")
+    return temporal_diff, derived_aggregate
+
+
+async def _support_or_none(input: MemorySearchInput, hits: list[_MemorySearchHit]) -> int:
+    """The support count of `hits`, or 0, named in `degraded`, when it cannot be read."""
     try:
-        evidence_support_count = await _evidence_support_count(input, final_hits)
+        return await _evidence_support_count(input, hits)
     except Exception as e:  # noqa: BLE001 — calibration reads no support: confidence may drop
         degradations.partial("memory.search", "evidence_support_unread", e)
         log.warning("evidence support lookup failed (non-fatal): %s", e)
-    _clock.mark("evidence_support")
-    return final_hits, derived_aggregate, evidence_support_count
+        return 0

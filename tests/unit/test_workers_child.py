@@ -502,6 +502,57 @@ async def test_the_child_stops_its_loops_before_its_writes_drain(monkeypatch) ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+async def test_the_child_reads_the_live_replicas_before_a_worker_starts_and_keeps_reading(
+    monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """Its passes ask `every_live_replica_at`, which answers no until a read. A read that
+    fails neither stops the child nor its loop."""
+    from server import boot, worker_main
+    from server.core import instances
+    from server.insights.app import provider_barrier
+    from server.settings import settings
+
+    reads: list[str] = []
+    known: list[bool] = []
+
+    async def _read(_ch: object, **_kw: object) -> list[dict[str, int]]:
+        reads.append("read")
+        if fails:
+            raise ConnectionError("no store")
+        rows = [{"schema_version": 7}]
+        monkeypatch.setattr(instances, "_live", (time.monotonic(), rows))
+        return rows
+
+    async def _start_services(_ch: object) -> list[asyncio.Task[None]]:
+        return []
+
+    class _Reading(_Sup):
+        async def stop_all(self, drain_timeout_s: float = 10.0) -> None:
+            reads.append("stopped")
+
+    monkeypatch.setattr(instances, "_live", None)
+    monkeypatch.setattr(instances, "read_live", _read)
+    monkeypatch.setattr(worker_main, "_drain", AsyncMock())
+    monkeypatch.setattr(provider_barrier, "retire_process", AsyncMock())
+    monkeypatch.setattr(boot, "build_embedder", lambda: None)
+    monkeypatch.setattr(boot, "freeze_startup_heap", lambda: None)
+    workers = _Reading([], on_start=lambda: known.append(instances.every_live_replica_at(7)))
+    await _start_and_stop_child(monkeypatch, _start_services, workers)
+    assert known == [not fails]
+    assert reads == ["read", "stopped"]
+    # The loop reads again each interval, whether or not the read before it failed.
+    monkeypatch.setattr(settings, "instance_heartbeat_seconds", 0.01)
+    reads.clear()
+    task = await instances.start_live_reads(object())
+    try:
+        await _until(lambda: len(reads) >= 3)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_the_child_freezes_its_heap_once_its_workers_are_built_and_before_they_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

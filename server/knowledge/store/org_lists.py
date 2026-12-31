@@ -52,6 +52,7 @@ from server.knowledge.domain.vector_lists import (
     newest_of,
     quantized,
 )
+from server.knowledge.store.content_postings import DOC_KEY8
 
 TABLE: Final = "loom.content_org_lists"
 SHARD_TABLE: Final = "vector_codes_org"
@@ -1087,9 +1088,11 @@ _NAMESPACE_VECTORS = (
     "content_version FROM vectors WHERE content_version >= {a_version:UInt64} "
     "AND (content_version, ns_id, doc_key) > "
     "({a_version:UInt64}, {a_ns:UInt64}, {a_doc:FixedString(16)}) "
-    "AND org_id = {org_id:UInt64} AND {ns_in} AND model = {model:String} "
+    "AND org_id = {org_id:UInt64} AND {ns_in} AND model = {model:String}{keys} "
     "ORDER BY content_version, org_id, ns_id, doc_key, chunk LIMIT {limit:UInt32}"
 )
+# The documents whose first 8 key bytes, big-endian, run over a range: a split's buckets.
+_KEY_RANGE = f" AND {DOC_KEY8.format('doc_key')} BETWEEN {{key_lo:UInt64}} AND {{key_hi:UInt64}}"
 
 
 @dataclass(frozen=True)
@@ -1142,10 +1145,12 @@ async def namespace_versions(
     *,
     limit: int,
     after: SummedVersion | None,
+    keys: tuple[int, int] | None = None,
 ) -> tuple[list[SummedVersion], bool]:
     """The versions of up to `limit` vectors under `model` on the shard of the namespaces
-    `ns_ids`, past the version `after`, in `vectors`' key order, each with its vectors in
-    the page (`rows`), and whether the page is full: a short page is the last. The last
+    `ns_ids`, of the documents whose first 8 key bytes run from `keys[0]` to `keys[1]` when
+    given, past the version `after`, in `vectors`' key order, each with its vectors in the
+    page (`rows`), and whether the page is full: a short page is the last. The last
     version's vectors may go on past the page; the next page starts after it."""
     params: dict[str, Any] = {
         "org_id": org_id,
@@ -1155,12 +1160,15 @@ async def namespace_versions(
         "a_version": 0 if after is None else after.content_version,
         "limit": limit,
     }
+    if keys is not None:
+        params |= {"key_lo": keys[0], "key_hi": keys[1]}
     sql = _NAMESPACE_VECTORS.replace("{ns_in}", _one_of(params, "ns_id", ns_ids, "ns", "UInt64"))
+    sql = sql.replace("{keys}", "" if keys is None else _KEY_RANGE)
     rows = await client.query_all(sql, params)
-    keys = [(int(r["ns_id"]), str(r["doc_key_hex"]), int(r["content_version"])) for r in rows]
+    found = [(int(r["ns_id"]), str(r["doc_key_hex"]), int(r["content_version"])) for r in rows]
     versions = [
         SummedVersion(org_id, model, ns_id, bytes.fromhex(doc_key), cv, len(list(chunks)))
-        for (ns_id, doc_key, cv), chunks in groupby(keys)
+        for (ns_id, doc_key, cv), chunks in groupby(found)
     ]
     return versions, len(rows) == limit
 

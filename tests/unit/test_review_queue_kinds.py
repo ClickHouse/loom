@@ -256,13 +256,13 @@ async def test_a_decision_stored_in_the_shadow_waits_for_no_rewrite(
 ) -> None:
     """A decision listed for its people, with a pending proposed revision kept under the
     namespace and an owner whose account left, served to an admin, then to a reader below
-    writer. Stored in the namespace's derived shadow by memory.move or a copy, it fails
-    when its row offers correct or accept, or names either among the reader's refusals:
-    the decision's records are kept beside the namespace's row alone, so decision.review
-    refuses both there 422 `label_too_wide`. It fails too when the row names
-    owner_inactive, since decision.review corrects no decision stored there. Confirm,
-    reject and decline stay offered, and withdraw once the admin's own confirmation
-    stands, as on the decision stored in the namespace."""
+    writer. Stored in the namespace's derived shadow, it fails when its row offers correct
+    or accept, or names either among the reader's refusals: the decision's records are kept
+    beside the namespace's row alone, so decision.review refuses both there 422
+    `label_too_wide`. It fails too when the row names owner_inactive, since decision.review
+    corrects no decision stored there. Confirm, reject and decline stay offered, and
+    withdraw once the admin's own confirmation stands, as on the decision stored in the
+    namespace."""
 
     async def inactive_keys(org: str) -> Any:
         return type("Left", (), {"owner_tags": {"decision:owner:k1": 1}})()
@@ -328,11 +328,11 @@ def test_mine_holds_the_decisions_the_caller_confirmed() -> None:
     assert "actor = {caller:String}" in g
     assert "action IN ('confirm', 'correct')" in g and "action = 'withdraw'" in g
     # Under the names the request reads, each record for the row stored under its name: a
-    # review is recorded under its row's own name.
+    # review is recorded under its row's own name. The caller's records are read once.
     assert (
         g.count(f"WHERE org = {{org:String}} AND {_KEY_NAMES} AND actor = {{caller:String}}") == 1
     )
-    assert "SELECT namespace, toString(memory_id) FROM loom.decision_reviews" in g
+    assert "SELECT namespace, memory_id," in g and "GROUP BY namespace, memory_id" in g
     assert "namespace = {ns:String}" not in g
     nobody = store.queue_keys_params("o", NS, f, aliases=(), caller="", after=None, limit=20)
     assert "caller" not in nobody

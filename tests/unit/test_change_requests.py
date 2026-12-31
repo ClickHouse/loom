@@ -577,12 +577,12 @@ async def test_a_request_by_key_never_targets_a_different_copy_of_the_id(
     async def candidates(*_: Any) -> list[dict[str, Any]]:
         return [original.model_dump()]
 
-    async def heads(*_: Any, **__: Any) -> dict[str, list[MemoryRow]]:
-        return {_MID: [returned]}
+    async def shown(*_: Any, **__: Any) -> dict[str, MemoryRow]:
+        return {_MID: returned}
 
     monkeypatch.setattr(update, "live_rows_for_key", candidates)
     monkeypatch.setattr(app, "get_client", object)
-    monkeypatch.setattr(app.reads, "settling_heads_by_ids", heads)
+    monkeypatch.setattr(app, "_shown_heads", shown)
     found = await app._head_at_key("o", "n", original.memory_key)
     assert found == (None if changed else original)
 

@@ -23,12 +23,13 @@ from server.core.datetimes import parse_iso_dt
 from server.core.errors import PreconditionFailedError, caller_text, status_and_detail
 from server.core.hashing import hash_text
 from server.core.logging_config import request_id_var
-from server.core.naming import SENTINEL, target_of
+from server.core.naming import SENTINEL, shadow_of, target_of
 from server.core.principals import subject_in
 from server.core.shielded import shielded
 from server.embedding.documents import fit_inputs
 from server.identity.domain import ontology_notes
 from server.identity.domain.ontology_notes import SnapshotView
+from server.llm import embedding_route
 from server.memory.api.models_bulk import (
     FORGOTTEN,
     REJECTED_BEFORE,
@@ -1155,9 +1156,13 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
         return [r for r in rows if served_now(r) and r.valid_to is None and r.expires_at is None]
 
     try:
-        # Document vectors, the space the stored rows are in.
+        # Document vectors, the space the stored rows are in, of the capture's facts, which
+        # an org's embedding route judges as it judges their write: text of the namespace,
+        # or of its derived shadow when per-item reads attribute the capture.
         embedder = get_embedder()
-        vectors = await embedder.embed_many(await fit_inputs(embedder, wanted, path="memory"))
+        stored_in = shadow_of(state.namespace) if state.attributed else state.namespace
+        with embedding_route.storing(state.org, stored_in):
+            vectors = await embedder.embed_many(await fit_inputs(embedder, wanted, path="memory"))
         found = dict(zip(wanted, await asyncio.gather(*map(_near, wanted, vectors)), strict=True))
     except Exception as e:  # noqa: BLE001 — a failed read must not fail the extraction
         degradations.partial("memory.set_from_messages", "durable_check_skipped", e)

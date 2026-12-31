@@ -26,6 +26,14 @@ from server.memory.store.reads import CURRENT_ROWS
 
 # not a setting: the orgs one read of the namespace directory takes
 ORGS_READ: Final = 100_000
+# The settings of the org-wide count, which only the gauge's pass runs (`aged_open`): a
+# worker read with no caller keeps the indexes, so it reads under `FINAL` by every index,
+# `tags` among them, in exact mode, which keeps each key's newest version whatever the
+# index's column. One namespace's count sends none.
+_ORG_WIDE_SETTINGS: Final = {
+    "use_skip_indexes_if_final": 1,
+    "use_skip_indexes_if_final_exact_mode": 1,
+}
 
 # Each open row's owner tags joined to the bound (tag, person) pairs, by place (the bound
 # namespace, or each namespace of an org-wide read: `count_by_owner`): a row counts once per
@@ -128,7 +136,9 @@ async def open_owned_rows(
         params |= {"ct": after[0], "ck": after[1], "cm": after[2]}
     sql = _OWNED_ROWS.replace("/*open*/", open_owned_sql(params, owner_tags))
     sql = sql.replace("/*after*/", _OWNED_AFTER if after is not None else "")
-    sql = await label_scope.filled(sql, params, org=org, targets=[mirror])
+    sql = await label_scope.filled(
+        sql, params, org=org, targets=[mirror], table="loom.memory", requested=False
+    )
     rows = await (ch or _default_client()).query_all(sql, params)
     return [
         OwnedRow(
@@ -185,8 +195,11 @@ async def count_by_owner(
         params,
         org=org,
         targets=None if namespace is None else [namespace],
+        table="loom.memory",
+        requested=False,
     )
-    rows = await (ch or _default_client()).query_all(sql, params)
+    settings = _ORG_WIDE_SETTINGS if namespace is None else None
+    rows = await (ch or _default_client()).query_all(sql, params, settings=settings)
     return [
         OwnerCount(
             str(r["place"]),
@@ -203,9 +216,9 @@ async def count_by_owner(
 
 
 async def directory_orgs(*, ch: _CHClient | None = None) -> list[str]:
-    """Every org of the namespace directory, in order, whatever its state, at most
-    ORGS_READ: each org an account of a person who left can key decisions in. Under
-    Postgres, from the registry head."""
+    """Every org of the namespace directory, in order, whatever its state: each org an
+    account of a person who left can key decisions in. At most ORGS_READ under
+    ClickHouse; under Postgres, every org of the registry head."""
     if pg.enabled():
         return await pg_registry.orgs()
     rows = await (ch or _default_client()).query_all(

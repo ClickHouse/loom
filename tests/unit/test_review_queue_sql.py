@@ -21,18 +21,21 @@ import pytest
 
 from server.core import label_scope, naming
 from server.memory.store import review_queue as store
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run, view
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 ORG, NS = "o", "ns"
 NAMES = "(namespace = {ls_t0:String})"
 KEYS = "namespace = {ns:String}"
+# `loom.memory` with the history its view keeps, which a shadow row's review records are
+# tested against.
+MEMORY = (ddl("memory"), ddl("memory_versions"), view("memory_versions_mv"))
 TABLES = (
     ddl("decision_sources"),
     ddl("decision_proposals"),
     ddl("decision_rederivations"),
-    ddl("memory"),
+    *MEMORY,
     ddl("discussion_turns"),
 )
 FLAGGED = '[{"field": "number", "value": "Friday"}]'
@@ -219,15 +222,29 @@ def test_a_decision_row_in_the_shadow_never_waits_for_a_new_owner() -> None:
 CY = "human:cy@acme.com"
 
 
-def _review(action: str, actor: str = CY, *, n: int = 9, namespace: str = SHADOW) -> str:
-    """A review of decision `n`, recorded under `namespace`: the shadow's decision's under
-    the shadow, as decision.review records it under the name its row is stored in."""
+def _review(
+    action: str, actor: str = CY, *, n: int = 9, namespace: str = SHADOW, version: int = 1
+) -> str:
+    """A review of decision `n`, recorded under `namespace` on its row's `version`: the
+    shadow's decision's under the shadow, as decision.review records it under the name its
+    row is stored in."""
     return (
         "INSERT INTO loom.decision_reviews (org, namespace, memory_id, at, review_id, agent,"
-        " memory_key, action, via, actor) VALUES"
+        " memory_key, action, via, actor, reviewed_version) VALUES"
         f" ('{ORG}', '{namespace}', '{_id(n)}', now64(3), 'r-{action}-{n}', 'writer',"
-        f" 'decision:{n}', '{action}', 'decision.review', '{actor}')"
+        f" 'decision:{n}', '{action}', 'decision.review', '{actor}', {version})"
     )
+
+
+# An earlier version of decision 9 in the shadow's history, under a set the request does not
+# read: a record made on it, or one an older build stored with no version, counts for no row.
+UNREAD_VERSION = 5
+HIDDEN_VERSION = (
+    "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, memory_key,"
+    " memory_id, memory_type, value, version, label_set_id, input_namespaces) VALUES"
+    f" ('{ORG}', '{SHADOW}', 'writer', '-', '-', 'decision:9', '{_id(9)}', 'decision',"
+    f" 'Decided.', {UNREAD_VERSION}, {READ_SET + 1}, ['r1#0'])"
+)
 
 
 @pytest.mark.parametrize(
@@ -251,6 +268,76 @@ def test_a_review_recorded_under_the_shadow_meets_its_filter(
     assert listed[0] == _id(9)
 
 
+@pytest.mark.parametrize("version", [UNREAD_VERSION, 0], ids=["unread_version", "older_build"])
+@pytest.mark.parametrize(
+    ("action", "filters"),
+    [("needs_evidence", {"needs_evidence": True}), ("confirm", {"participant_mine": True})],
+    ids=["needs_evidence", "participant_mine"],
+)
+def test_a_shadow_record_of_a_version_the_request_does_not_read_meets_no_filter(
+    action: str, filters: dict[str, Any], version: int
+) -> None:
+    """A steward's request for evidence, or the caller's confirmation, of the shadow's
+    decision made on a version of its row the request does not read, or stored by an older
+    build with no version. Fails when the page counts every record of the row's name and
+    id, which lists and counts the decision under the filter by a record no read of it
+    folds."""
+    setup = [*SHADOW_SETUP, HIDDEN_VERSION, ddl("decision_reviews")]
+    hidden = [*setup, _review(action, version=version)]
+    assert _shadow_page("returned", READS, hidden, caller=CY, **filters) == []
+
+
+def _withdraw(version: int) -> str:
+    """The caller's withdraw of their confirm of the shadow's decision 9 (`_review`), made
+    on `version` of its row."""
+    return (
+        "INSERT INTO loom.decision_reviews (org, namespace, memory_id, at, review_id, agent,"
+        " memory_key, action, via, actor, withdraws, reviewed_version) VALUES"
+        f" ('{ORG}', '{SHADOW}', '{_id(9)}', now64(3), 'r-withdraw-9', 'writer',"
+        f" 'decision:9', 'withdraw', 'decision.review', '{CY}', 'r-confirm-9', {version})"
+    )
+
+
+@pytest.mark.parametrize("version", [UNREAD_VERSION, 0], ids=["unread_version", "older_build"])
+def test_a_withdraw_of_a_version_the_request_does_not_read_takes_back_no_confirmation(
+    version: int,
+) -> None:
+    """The caller's confirm of the shadow's decision on version 1, which the request reads,
+    and their withdraw of it made on a version the request does not read, or stored by an
+    older build with no version. Fails when the page counts every withdraw of the row's
+    name and id: the caller's filter drops a decision whose every read folds the confirm
+    as standing. A withdraw made on version 1 takes the confirmation back."""
+    setup = [*SHADOW_SETUP, HIDDEN_VERSION, ddl("decision_reviews"), _review("confirm")]
+    mine = {"caller": CY, "participant_mine": True}
+    (listed,) = _shadow_page("returned", READS, [*setup, _withdraw(version)], **mine)
+    assert listed[0] == _id(9)
+    assert _shadow_page("returned", READS, [*setup, _withdraw(1)], **mine) == []
+
+
+def test_a_record_is_counted_by_the_versions_of_its_own_row_key() -> None:
+    """The caller's confirm of the shadow's decision 9, made on version 5 of its row, which
+    the request does not read, while another row key of the same id (a person's own kept
+    version) holds a version 5 the request reads, on which the caller left a request for
+    evidence. Fails when a record is matched on its name, id and version alone: the
+    confirm counts by the other row key's version, and the caller's filter lists the
+    decision by a record no read of its row folds."""
+    other = (
+        "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id,"
+        " memory_key, memory_id, memory_type, value, version, label_set_id, input_namespaces)"
+        f" VALUES ('{ORG}', '{SHADOW}', 'writer', 'ana', '-', 'decision:9', '{_id(9)}',"
+        f" 'decision', 'Decided.', {UNREAD_VERSION}, {READ_SET}, ['r1#0'])"
+    )
+    asked = (
+        "INSERT INTO loom.decision_reviews (org, namespace, memory_id, at, review_id, agent,"
+        " user_id, memory_key, action, via, actor, reviewed_version) VALUES"
+        f" ('{ORG}', '{SHADOW}', '{_id(9)}', now64(3), 'r-asked', 'writer', 'ana',"
+        f" 'decision:9', 'needs_evidence', 'decision.review', '{CY}', {UNREAD_VERSION})"
+    )
+    setup = [*SHADOW_SETUP, HIDDEN_VERSION, other, ddl("decision_reviews"), asked]
+    hidden = [*setup, _review("confirm", version=UNREAD_VERSION)]
+    assert _shadow_page("returned", READS, hidden, caller=CY, participant_mine=True) == []
+
+
 def _rejected(n: int, namespace: str, label_set: int = 0, removed: tuple[str, ...] = ()) -> str:
     """Decision `n`'s row, which a person marked wrong."""
     return (
@@ -271,7 +358,7 @@ def test_the_marked_view_lists_and_counts_the_marks_of_the_rows_the_request_read
     setup = [
         ddl("decision_reviews"),
         ddl("decision_rederivations"),
-        ddl("memory"),
+        *MEMORY,
         _rejected(9, SHADOW, READ_SET),
         _review("reject"),
         _rejected(10, SHADOW, READ_SET + 1),
@@ -283,7 +370,7 @@ def test_the_marked_view_lists_and_counts_the_marks_of_the_rows_the_request_read
     ]
 
     def marked(reads: label_scope.LabelScope) -> tuple[list[str], int]:
-        params: dict[str, Any] = {"org": ORG, "ns": NS, "limit_plus_one": 11}
+        params: dict[str, Any] = {"org": ORG, "ns": NS, "shadow": SHADOW, "limit_plus_one": 11}
         names = label_scope.namespaces_sql(reads, params)
         key_names = label_scope.key_sql(reads, params)
         sql = store.marked_keys_sql(names, key_names, memory_key=False, after=False)
@@ -296,6 +383,36 @@ def test_the_marked_view_lists_and_counts_the_marks_of_the_rows_the_request_read
     )
     assert marked(unheld) == ([_id(9)], 1)
     assert marked(label_scope.LabelScope(targets=(NS,))) == ([_id(11)], 1)
+
+
+def _marked(setup: list[str]) -> tuple[list[str], int]:
+    """The marked view's ids and `total` for a request that reads set 7 of the shadow."""
+    params: dict[str, Any] = {"org": ORG, "ns": NS, "shadow": SHADOW, "limit_plus_one": 11}
+    names = label_scope.namespaces_sql(READS, params)
+    key_names = label_scope.key_sql(READS, params)
+    sql = store.marked_keys_sql(names, key_names, memory_key=False, after=False)
+    rows = run(setup, sql, params)
+    return sorted(r["mid"] for r in rows), int(rows[0]["total"]) if rows else 0
+
+
+@pytest.mark.parametrize("version", [UNREAD_VERSION, 0], ids=["unread_version", "older_build"])
+def test_the_marked_view_lists_and_counts_no_mark_of_a_version_the_request_does_not_read(
+    version: int,
+) -> None:
+    """The shadow's decision 9, rejected at version 1 under a set the request reads, whose
+    only mark was made on a version of its row the request does not read, or stored by an
+    older build with no version. Fails when the view lists and counts in `total` every
+    reject record of the row's name and id: decision.review and every read of the decision
+    serve it with no `marked_wrong`. A mark made on version 1 is listed."""
+    setup = [
+        ddl("decision_reviews"),
+        ddl("decision_rederivations"),
+        *MEMORY,
+        _rejected(9, SHADOW, READ_SET),
+        HIDDEN_VERSION,
+    ]
+    assert _marked([*setup, _review("reject", version=version)]) == ([], 0)
+    assert _marked([*setup, _review("reject")]) == ([_id(9)], 1)
 
 
 PERSON = "ben@acme.com"
@@ -334,9 +451,9 @@ def _mark(n: int, user: str, at: str) -> str:
     """A reject record of decision `n`'s version stored in the shadow for `user`."""
     return (
         "INSERT INTO loom.decision_reviews (org, namespace, memory_id, at, review_id, agent,"
-        " user_id, memory_key, action, via, actor) VALUES"
+        " user_id, memory_key, action, via, actor, reviewed_version) VALUES"
         f" ('{ORG}', '{SHADOW}', '{_id(n)}', '{at}', 'r-{user}-{n}', 'writer', '{user}',"
-        f" 'decision:{n}', 'reject', 'decision.review', '{CY}')"
+        f" 'decision:{n}', 'reject', 'decision.review', '{CY}', 1)"
     )
 
 
@@ -346,7 +463,7 @@ def test_a_mark_is_placed_by_the_record_of_its_own_row() -> None:
     Fails when a record pairs with any rejected row of its name and id, so the kept
     version's newer mark moves the shared decision in the view, or when the kept version
     alone lists a mark."""
-    tables = [ddl("decision_reviews"), ddl("decision_rederivations"), ddl("memory")]
+    tables = [ddl("decision_reviews"), ddl("decision_rederivations"), *MEMORY]
     kept = [
         _version(42, SHADOW, PERSON, "rejected", "2026-01-01 00:00:00", kept=True),
         _mark(42, PERSON, "2026-01-05 00:00:00"),
@@ -357,7 +474,7 @@ def test_a_mark_is_placed_by_the_record_of_its_own_row() -> None:
     ]
 
     def marks(setup: list[str]) -> list[tuple[str, str]]:
-        params: dict[str, Any] = {"org": ORG, "ns": NS, "limit_plus_one": 11}
+        params: dict[str, Any] = {"org": ORG, "ns": NS, "shadow": SHADOW, "limit_plus_one": 11}
         names = label_scope.namespaces_sql(READS, params)
         key_names = label_scope.key_sql(READS, params)
         sql = store.marked_keys_sql(names, key_names, memory_key=False, after=False)

@@ -49,6 +49,22 @@ def test_publication_tag_selects_a_stable_package(
     assert (result.returncode == 0) is accepted, result.stderr
 
 
+def test_the_publisher_uses_the_tarball_that_loaded_without_dev_dependencies() -> None:
+    jobs = yaml.safe_load((ROOT / ".github/workflows/n8n-publish.yml").read_text())["jobs"]
+    check = jobs["check"]["steps"]
+    publish = jobs["publish"]["steps"]
+    load = next(s for s in check if "tar -xzf" in s.get("run", ""))
+    upload = next(s for s in check if s.get("uses", "").startswith("actions/upload-artifact@"))
+    download = next(
+        s for s in publish if s.get("uses", "").startswith("actions/download-artifact@")
+    )
+    assert check.index(load) < check.index(upload)
+    assert upload["with"]["path"] == "integrations/n8n/package.tgz"
+    assert upload["with"]["name"] == download["with"]["name"] == "n8n-package"
+    assert not any("pnpm" in step.get("run", "") for step in publish)
+    assert any("tar -xOzf package.tgz package/package.json" in s.get("run", "") for s in publish)
+
+
 _FAKE_NPM = """#!/bin/sh
 # view finds the version once it is in the fake registry and $LAG views of it
 # have come back stale; publish acts by $PUBLISH.
@@ -58,6 +74,7 @@ case "$1" in
     echo view >> "$REGISTRY/views"
     test "$(wc -l < "$REGISTRY/views")" -gt "$LAG" ;;
   publish)
+    test "$*" = "publish ./package.tgz --provenance --access public" || exit 1
     echo publish >> "$REGISTRY/calls"
     case "$PUBLISH" in
       ok) touch "$REGISTRY/published" ;;
