@@ -196,8 +196,9 @@ def test_the_served_keys_are_judged_after_published_reads_of_the_namespace_and_i
 ) -> None:
     """Fails when `keys_read` judges keys before ClickHouse holds what the namespace and
     its derived shadow committed under the Postgres authority, where a key moved behind a
-    label is still read as plain, or serves a key once the wait fails. A key no row holds
-    is not served."""
+    label is still read as plain, waits under no label scope, so a revision the caller does
+    not read can hold it, or serves a key once the wait fails. A key no row holds is not
+    served."""
     trail: list[Any] = []
     behind = False
 
@@ -216,7 +217,10 @@ def test_the_served_keys_are_judged_after_published_reads_of_the_namespace_and_i
     monkeypatch.setattr(pg_validation, "published_reads", published)
     monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
     assert asyncio.run(key_holders.keys_read(ORG, NS, ["k", "gone", ""])) == {"k"}
-    assert trail == [("wait", ORG, [NS, shadow_of(NS)], (), {}), ("read", ["gone", "k"]), "left"]
+    (_, *wait), *rest = trail
+    assert wait[:3] == [ORG, [NS, shadow_of(NS)], ()] and rest == [("read", ["gone", "k"]), "left"]
+    # The wait follows the scope the call loaded of the namespace.
+    assert list(wait[3]) == ["scope"] and wait[3]["scope"].targets == (NS,)
     behind = True
     with pytest.raises(ProjectionBehindError):
         asyncio.run(key_holders.keys_read(ORG, NS, ["k"]))

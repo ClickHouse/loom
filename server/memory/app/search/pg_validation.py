@@ -22,14 +22,13 @@ from __future__ import annotations
 import asyncio
 import enum
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import replace
 from typing import TYPE_CHECKING, Any, overload
 
-from server.auth import fail_closed, namespace_labels
-from server.core import label_scope, naming, per_item_scope, pg, request_work, unconfirmed
+from server.auth import namespace_labels
+from server.core import label_scope, naming, pg, unconfirmed
 from server.core.ch import op_named, sequential_reads
 from server.core.diagnostics import private_work
 from server.core.hashing import hash_text
@@ -783,42 +782,31 @@ def _held(refilled: _Refilled) -> int:
     return len(kept) + len(added)
 
 
-async def _read_apart[T](read: Callable[[], Awaitable[T]]) -> T:
-    """`read()`, run so that it leaves nothing on the request: for validation's read of the
-    rest of the remainder, which runs only where a hidden hit's place sends a page on. It
-    runs as private work: no count or `Server-Timing` part counts it; only the search's
-    time grows by it. The rows it fills a page with are ones the legs' scopes admitted and
-    noted, so the label scopes it builds note nothing: no row served, no check a repeat
-    must pass and no namespace the audience cut (`namespace_labels.apart_from_request`), no
-    platform grant (`request_work.platform_access_held`), no read of a mirror
-    (`request_work.mirror_marks_unnoted`), no degradation (`degradations.scoped`), nothing
-    on the search's count of what its audience withheld, which a tally of its own takes
-    (`coverage_tally.collect`), and nothing on the answer's per-item entry (a per-item
-    binding that neither counts nor carries); a check it could not verify is heard by no
-    check around it (`fail_closed.noting_unverified`). It reads and fills copies of the
-    request's memos and of those bound to its principal, taken for it alone when it
-    starts: a scope it builds starts from the gate checks and item loads the request
-    judged, so it judges as the request did, within the request's item bound, and no later
-    read of the request, another pass's private read included, takes a scope it built, a
-    memo it filled or a read of the limits it started in place of the statements it would
-    send. It runs in a task of its own, so what it sets in its context, such as a failed
-    read's flag (`fail_closed.note_unreadable`), stays there."""
-
-    async def isolated() -> T:
-        unnoted = replace(per_item_scope.current(), counts=False)
-        with (
-            namespace_labels.apart_from_request(seeded=True, logs_after=True),
-            op_named(),
-            request_work.platform_access_held(),
-            request_work.mirror_marks_unnoted(),
-            degradations.scoped(),
-            per_item_scope.bound(unnoted, carries=False, limits_apart=True),
-            coverage_tally.collect(),
-        ):
-            found, _ = await fail_closed.noting_unverified(read(), apart=True)
-            return found
-
-    return await asyncio.ensure_future(isolated())
+async def _read_apart[T](read: Coroutine[Any, Any, T]) -> T:
+    """`read`'s answer, awaited so that it leaves on the request nothing but the mark of a
+    check it could not verify: for validation's read of the rest of the remainder, which
+    runs only where a hidden hit's place sends a page on. It runs as private work: no count
+    or `Server-Timing` part counts it; only the search's time grows by it. The rows it fills
+    a page with are ones the legs' scopes admitted and noted, so what the label scopes it
+    builds note stays in the block (`namespace_labels.judged_apart`): no row served, no
+    check a repeat must pass, no platform grant, no read of a mirror, no degradation,
+    nothing on the answer's per-item entry, the audience's cut or the count of what the
+    audience withheld, and no read of the collection limits a later read of the request
+    takes. A tally of its own also takes what its item checks withhold
+    (`coverage_tally.collect`), such as a copy past its source's recheck age that no source
+    answers for. Its scopes start from copies of the gate checks and item loads the request
+    judged, taken for it alone (`seeded`), so it judges as the request did, within the
+    request's item bound, and no later read of the request, another pass's private read
+    included, takes a scope it built or a memo it filled in place of the statements it
+    would send. A check it could not verify leaves its rows out, so they fill no place, and
+    still marks the answer the server's once the read ends, as it fails closed: a page an
+    outage left short is the server's answer, as a links read's or an audit page's is."""
+    with (
+        namespace_labels.judged_apart(seeded=True, logs_after=True),
+        op_named(),
+        coverage_tally.collect(),
+    ):
+        return await read
 
 
 async def _filled_apart(
@@ -837,7 +825,7 @@ async def _filled_apart(
     the `checked` part too, for a page whose hidden hits alone leave it short or send it on
     to the rest. That read leaves nothing on the request (`_read_apart`). A hit it drops is
     not served and stays in the remainder, as one no read judged."""
-    more = await _read_apart(lambda: stale_flags(org, namespace, ctx.page_tail[checked:]))
+    more = await _read_apart(stale_flags(org, namespace, ctx.page_tail[checked:]))
     gone_hits, kept, rest, _ = filled
     _, _, _, added = _refill(ctx, page, ctx.page_tail, [*verdicts, *more], named=named)
     return gone_hits, kept, rest, added[: places - len(kept)]

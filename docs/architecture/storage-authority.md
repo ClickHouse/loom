@@ -2167,28 +2167,30 @@ ClickHouse retrieves and ranks; Postgres says what is current
   reads the rest of the remainder, what it counts in `stale_dropped` and which names it
   reports rejected or replacing are decided as if those hits were served. Where only their
   places send a page on, or leave it shorter than it is if they were served, the check
-  reads the rest as private work, in a task of its own: no count or `Server-Timing` part
-  counts it; only the search's time grows by it. Its label scopes start from copies of
-  the gate checks and item loads the request judged, taken for that read alone, within
-  the request's bound, and note nothing on the request: no row served, no check a repeat
-  must pass, no platform grant, no read of a mirror, no degradation, no namespace the
-  audience cut, nothing on the search's count of what the audience withheld, nothing on
-  the per-item entry and no check that could not verify. It keeps its reads of the
-  collection limits apart too, so no later read of the request awaits one in place of its
-  own statement. A hit that read drops is not served and stays in the remainder,
-  uncounted ([waiting for publication](labels.md#waiting-for-publication)). An ordinary
-  replacement does not repeat the assembler's per-key, session and token limits. If a match by name goes
-  stale, the replacements skip repeated excerpts, count the rows already kept toward the
-  speaker quota and the session and summary limits, and respect the chunk share. If too
-  few current hits remain, or the speaker quota or chunk share calls for the full pool,
-  the check reads the rest of the ranked candidates in one more batch. A replaced row
+  reads the rest as private work: no count or `Server-Timing` part counts it; only the
+  search's time grows by it. Its label scopes start from copies of the gate checks and
+  item loads the request judged, taken for that read alone, within the request's bound,
+  and what they note stays in that read: no row served, no check a repeat must pass, no
+  platform grant, no read of a mirror, no degradation, no namespace the audience cut,
+  nothing on the search's count of what the audience withheld, nothing on the per-item
+  entry and no read of the collection limits that a later read of the request awaits in
+  place of its own statement. One outcome reaches the request: a check that read could not
+  verify leaves its rows out, so they fill no place and the page can come out shorter, and
+  it marks the answer the server's, as a links read or an audit page does. A hit that read
+  drops is not served and stays in the remainder, uncounted ([waiting for
+  publication](labels.md#waiting-for-publication)). An ordinary replacement does not
+  repeat the assembler's per-key, session and token limits. If a match by name goes stale,
+  the replacements skip repeated excerpts, count the rows already kept toward the speaker
+  quota and the session and summary limits, and respect the chunk share. If too few
+  current hits remain, or the speaker quota or chunk share calls for the full pool, the
+  check reads the rest of the ranked candidates in one more batch. A replaced row
   (`include_superseded`) whose text its key still holds, in a row the check left, fills no
   place on this page and stays for a later one, so the check reads one more row of the
-  remainder for each replaced row in it. A parked page is checked the same way and reads on
-  past its stale rows, up to four for each hit still missing; the rest is the next page's.
-  Its total stays the parked list's. `memory.for_file` and `memory.stack` (its pinned and
-  recent sections) drop a row the authority no longer serves at the revision ClickHouse
-  returned, with no refill, and count such rows in their `stale_dropped`.
+  remainder for each replaced row in it. A parked page is checked the same way and reads
+  on past its stale rows, up to four for each hit still missing; the rest is the next
+  page's. Its total stays the parked list's. `memory.for_file` and `memory.stack` (its
+  pinned and recent sections) drop a row the authority no longer serves at the revision
+  ClickHouse returned, with no refill, and count such rows in their `stale_dropped`.
 - **Usage credit.** The row a usage event or a served row lands on, the newest live copy of
   each read key, is picked from the heads (`pg_memory.newest_live_ids`) through
   `memory_current_by_key`: the live head with the newest `updated_at`, the later commit on

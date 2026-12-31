@@ -753,9 +753,10 @@ class _Search:
         # memory_key -> (version, hidden) of the head Postgres holds of each key of "n".
         self.heads: dict[str, tuple[int, bool]] = {}
         # For each private head read: whether it read none of the memos the last head read
-        # outside private work read (`_memos`).
+        # outside private work read, nor those an earlier private head read read (`_memos`).
         self.private: list[bool] = []
         self.public_memos: tuple[object, ...] = ()
+        self.private_memos: list[tuple[object, ...]] = []
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(settings, "pg_search_overlay_rows", 2)
         monkeypatch.setattr(pg, "fetch", self._fetch)
@@ -823,8 +824,16 @@ class _Search:
         only where the statement selects whether the label scope admits it; a key with no
         entry has no head that shows its document."""
         if diagnostics.codes_only():
-            apart = zip(_memos(), self.public_memos, strict=True)
-            self.private.append(all(mine is not theirs for mine, theirs in apart))
+            mine = _memos()
+            read = [self.public_memos, *self.private_memos]
+            self.private.append(
+                all(
+                    own is not theirs
+                    for memos in read
+                    for own, theirs in zip(mine, memos, strict=True)
+                )
+            )
+            self.private_memos.append(mine)
         else:
             self.public_memos = _memos()
             self.store.calls.append((sql, args))
@@ -1210,6 +1219,33 @@ async def test_what_the_private_read_drops_is_not_served_and_stays_uncounted(
     assert hidden[0] == without[0] and hidden[4:] == without[4:]
 
 
+@pytest.mark.parametrize("parked", [False, True], ids=["owed", "parked"])
+async def test_each_pass_of_a_request_reads_privately_from_copies_of_its_own(
+    monkeypatch: pytest.MonkeyPatch, parked: bool
+) -> None:
+    """A request whose search runs twice, as a consistency reread or an iterative retry
+    does: in each pass a page with a name under a speaker quota of one loses "k", and only
+    its place sends the page on, so validation reads the rest privately. Fails when the
+    second pass's private read reads a memo the first one filled, or one a read outside
+    private work reads: it would take a scope or an answer that read made in place of the
+    statements it would send, and judge as that read did rather than as the request did."""
+    hidden_world = _Search(monkeypatch)
+    hidden_world.owe(2, _hidden("k", 2), parked=parked)
+    hidden_world.heads = {key: (2, True) if key == "k" else (3, False) for key in "kxyzw"}
+    with request_work.http_owner({}):
+        request_work.begin()
+        degradations.begin()
+        _bind_memos()
+        pages = [
+            await _validated(
+                hidden_world, ["k", "x"], ["y", "z", "w"], named=True, per_speaker_quota=1
+            )
+            for _ in range(2)
+        ]
+    assert [page[1:4] for page in pages] == [(["x", "w"], ["y", "z"], 4)] * 2
+    assert hidden_world.private == [True, True]
+
+
 # `label_scope.scope` as the server calls it, before `_Search` stands in for it.
 _LABEL_SCOPE = label_scope.scope
 
@@ -1225,17 +1261,20 @@ async def test_the_private_read_judges_as_the_request_did_and_notes_nothing(
     plan whose read fails does: it marks the request a mirrored read, notes it degraded
     and leaves its per-item entry with no count. "unjudged": only the private read's scope
     reads the set, as a scope over targets no read of the request built does, and its
-    check fails or admits the reader. The request runs under a narrowed audience, with an
-    open tally of what it withheld, and a clamp, so each check reads the limits of the
-    set's collection, as the installed check does; a later read of the request reads them
-    too. The private read's build of the scope finds rows the audience withheld for their
-    label and rows it cut that no read counts, and notes a namespace the audience cut, a
-    grant read that failed and a check it could not verify. Fails when the private read
-    loads or checks again what the request judged, or when the run's record of what the
-    scopes let in, the checks a repeat of the call must pass, the per-item entry, the
-    request's marks, its degradations, the tally, the namespaces the audience cut, the
-    failed-read flag, what a check the request runs inside hears, or the limits statements
-    the request sends differ from the world without the newer revision of "k"."""
+    check fails, which it could not verify, or admits the reader. A check that fails
+    withholds a copy past its source's recheck age first, as a plan's confirm counts one no
+    source answers for. The request runs under a narrowed audience, with an open tally of
+    what it withheld, and a clamp, so each check reads the limits of the set's collection,
+    as the installed check does; a later read of the request reads them too. The private
+    read's build of the scope finds rows the audience withheld for their label and rows it
+    cut that no read counts, and notes a namespace the audience cut. Fails when the private
+    read loads or checks again what the request judged, or when the run's record of what
+    the scopes let in, the checks a repeat of the call must pass, the per-item entry, the
+    request's marks, its degradations, the tally, the namespaces the audience cut or the
+    limits statements the request sends differ from the world without the newer revision of
+    "k"; or when a check the private read could not verify does not mark the answer the
+    server's, there and in a check the request runs around the search, or one it verified
+    does."""
     from server.auth import authz, context, fail_closed, reach
     from server.auth.jwt import AuthInfo
     from server.core import naming, per_item_scope
@@ -1269,6 +1308,9 @@ async def test_the_private_read_judges_as_the_request_did_and_notes_nothing(
         # The limits of the items' collection bound what the clamp lets the request serve.
         await source_access.refused_collections(org, ["m"])
         if fails_from and len(checks) >= fails_from:
+            coverage_tally.add_withheld(
+                "recheck_unavailable", [(asked[0].mirror, asked[0].source_uri)]
+            )
             degradations.partial("knowledge", "mirror_unread")
             request_work.mark_mirrored()
             raise RuntimeError("the source's lists are unread")
@@ -1295,11 +1337,9 @@ async def test_the_private_read_judges_as_the_request_did_and_notes_nothing(
         if not diagnostics.codes_only():
             return replace(scope, shadows={shadow: admitted})
         # The private read's build finds rows the audience withheld for their label and rows
-        # it cut that no read counts, cuts a namespace, fails to read a grant and could not
-        # verify a check, as a build that reads a set the legs' build did not can.
+        # it cut that no read counts, and cuts a namespace, as a build that reads a set the
+        # legs' build did not can.
         reach.note_withheld("m")
-        fail_closed.note_unreadable()
-        fail_closed.note_answered_unverified()
         return replace(scope, shadows={shadow: admitted}, withhold={shadow: (31,)}, uncounted=True)
 
     reader = AuthInfo(
@@ -1349,11 +1389,11 @@ async def test_the_private_read_judges_as_the_request_did_and_notes_nothing(
                         request_work.take_platform_access(),
                     )
                     audience = (
+                        tally.counts(),
                         tally.audience_uncounted,
                         tally.labels_taken,
                         reach.withheld_namespaces(),
                     )
-                    failed = (fail_closed.unreadable(), heard)
             finally:
                 context.set_current_auth(None)
         marks = (bag.mirror_marked, bag.answered_unverified, degradations.current())
@@ -1365,7 +1405,7 @@ async def test_the_private_read_judges_as_the_request_did_and_notes_nothing(
             marks,
             (len(loads), len(checks)),
             audience,
-            failed,
+            heard,
             limits_sent[:],
         )
 
@@ -1396,13 +1436,17 @@ async def test_the_private_read_judges_as_the_request_did_and_notes_nothing(
         [("o", "m")] if judged else [],
     )
     assert without[1:5] == (noted, None, False, (False, False, []))
-    assert hidden[1:5] == without[1:5]
-    # The tally and the audience's cut, the failed-read flag and what a check around the
-    # search hears, and the limits statements sent: the request reads the limits once.
-    names = ("audience", "failed reads", "limits sent")
-    noted_apart = ((False, set(), frozenset()), (False, False), [["m"]])
+    # Only a check the private read could not verify marks the answer the server's.
+    unverified = case == "unjudged_fails"
+    assert hidden[1:4] == without[1:4] and hidden[4] == (False, unverified, [])
+    # The tally and the audience's cut, what a check around the search hears, and the
+    # limits statements sent: the request reads the limits once.
+    names = ("audience", "heard", "limits sent")
+    noted_apart = (({}, False, set(), frozenset()), False, [["m"]])
     assert dict(zip(names, without[6:], strict=True)) == dict(zip(names, noted_apart, strict=True))
-    assert dict(zip(names, hidden[6:], strict=True)) == dict(zip(names, without[6:], strict=True))
+    assert dict(zip(names, hidden[6:], strict=True)) == dict(
+        zip(names, (without[6], unverified, without[8]), strict=True)
+    )
 
 
 async def test_under_clickhouse_alone_nothing_is_read(monkeypatch: pytest.MonkeyPatch) -> None:

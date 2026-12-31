@@ -169,8 +169,6 @@ _CALLERS = {
     "server/memory/app/projection_failures.py": "a live head keeps a belief-source failure, "
     "and a vector a delivery still owes a search mirror's repair, open for a later pass; "
     "sends nothing",
-    "server/memory/app/dedup.py": "the barrier only withholds a duplicate group's bulk "
-    "review while ClickHouse trails the heads; a preview to the caller, sends nothing",
     "server/memory/app/edge_links.py": "reads durably which rows are still 'high' before "
     "ClickHouse deletes their links",
     "server/memory/app/finding_evidence.py": "which samples a report lists; sends nothing",

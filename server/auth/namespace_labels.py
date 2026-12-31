@@ -2556,7 +2556,7 @@ def apart_from_request(*, seeded: bool = False, logs_after: bool = False) -> Ite
 
 
 @contextmanager
-def judged_apart() -> Iterator[None]:
+def judged_apart(*, seeded: bool = False, logs_after: bool = False) -> Iterator[None]:
     """Inside the block, the label scopes a read builds and takes keep nothing on the
     request: they are built in memos of their own (`_scopes_in`) and apart from it
     (`apart_from_request`), and what a read under them notes stays in the block: the
@@ -2572,10 +2572,15 @@ def judged_apart() -> Iterator[None]:
     the request that serves a row of such a namespace builds its scope again and notes
     what it notes, and the answer's count covers none of the block's rows. A check that
     could not verify still marks the answer the server's once the block ends
-    (`fail_closed.keeping_unverified`), as it fails closed."""
+    (`fail_closed.keeping_unverified`), as it fails closed. With `seeded`, the scopes are
+    built in the copies `apart_from_request` binds, whose gate checks and item loads start
+    from what the request judged, so a read under them judges as the request did, within
+    the item bound it spent: for a read that chooses, among rows the request's own scopes
+    admitted, those an answer serves (`pg_validation._read_apart`). With `logs_after`, the
+    records it logs are logged once it ends (`private_work`)."""
     with fail_closed.keeping_unverified(
-        apart_from_request(),
-        _scopes_in({}, GateChecks()),
+        apart_from_request(seeded=seeded, logs_after=logs_after),
+        nullcontext() if seeded else _scopes_in({}, GateChecks()),
         request_work.platform_access_held(),
         per_item_scope.deciding(serves_nothing=True),
         reach.counting_uncounted(_unmarked, _unnoted),

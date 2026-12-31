@@ -2260,10 +2260,12 @@ stale hit's place is. Whether the check reads the rest of the remainder, what it
 `stale_dropped` and the names it reports rejected or replacing are decided as if such
 hits were served. Where only their places send a page on, or leave it shorter than it is
 if they were served, it reads the rest as private work that judges as the request did and
-notes nothing on it: no count or `Server-Timing` part counts it; only the search's time
-grows by it ([search](storage-authority.md#search)). So neither `stale_dropped` nor the
-statements validation sends tell a key with such a head from one whose readable head
-still shows the document. The page is the one served once that head is published only
+keeps what it notes to itself (`namespace_labels.judged_apart`): no count or
+`Server-Timing` part counts it; only the search's time grows by it
+([search](storage-authority.md#search)). So neither `stale_dropped` nor the statements
+validation sends tell a key with such a head from one whose readable head still shows the
+document. A check that read could not verify marks the answer the server's, as a links
+read's does: its rows fill no place, so an outage can leave the page short. The page is the one served once that head is published only
 where the refill picks what the ranking would: a page with no name fills a place in rank
 order, as it fills a stale hit's, under none of the ranking's per-key, session, summary
 or speaker limits.
