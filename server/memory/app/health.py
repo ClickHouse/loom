@@ -247,17 +247,13 @@ def staleness(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 async def _live_rows(input: MemoryHealthInput, since: date) -> list[dict[str, Any]]:
     """The live rows joined to their usage, served since the UTC date `since`; none with
-    `events_only`. The scan takes the namespace by its names and applies the label condition
-    after the merge, so it holds the request's store figures back by the scope it renders
-    before its statement (`request_work.withhold_store_parts_under`): an answer that fails
-    after it carries none of its figures either."""
+    `events_only`."""
     if input.events_only:
         return []
     params: dict[str, Any] = {"org": input.org, "since": since}
     # A version an open publication request lets the caller read is no live row of the
     # namespace for its holder: the request asks that it be shown, not that it be counted.
     label = label_scope.without_requested(await label_scope.scope(input.org, [input.namespace]))
-    await request_work.withhold_store_parts_under(input.org, label)
     rows = await get_client().query_all(_live_sql(label, params), params)
     return [dict(r) for r in rows]
 
@@ -317,6 +313,13 @@ async def _identity(org: str, namespace: str) -> MemoryHealthIdentity | None:
 
 
 async def handle_memory_health(input: MemoryHealthInput) -> MemoryHealthOutput:
+    # The live rows and the event refs take the namespace by its names, the upstream count
+    # reads its edges before the walk holds, and the conflicted count may come from the
+    # cache: the request decides once, under the scope its reads take, before any part
+    # starts, so a scope that cannot be loaded refuses the call before its first statement.
+    await request_work.withhold_store_parts_under(
+        input.org, await label_scope.scope(input.org, [input.namespace])
+    )
     # The served rows' `day` is the UTC date the server wrote; the cutoff is bound in it
     # too, whatever the ClickHouse server's own zone.
     since = naive_utc_now().date() - timedelta(days=input.silent_after_days)
