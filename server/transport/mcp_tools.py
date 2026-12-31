@@ -995,13 +995,14 @@ def upfront_ops(toolset: str | None, schema_profile: str | None) -> set[str]:
     )
 
 
-def _with_loading_hints(descriptors: list[dict[str, Any]], requested: set[str]) -> None:
-    """Apply one loading policy to registry and synthetic descriptors alike."""
+def _with_client_hints(descriptors: list[dict[str, Any]], requested: set[str]) -> None:
+    """Apply loading and result size hints to registry and synthetic tools alike."""
     names = {op.mcp_tool_name for op in ALL_OPERATIONS if op.name in requested}
     names.update(requested & SYNTHETIC_TOOL_NAMES)
     for descriptor in descriptors:
         if descriptor["name"] in names:
             descriptor.setdefault("_meta", {})["anthropic/alwaysLoad"] = True
+    _with_result_size_hints(descriptors)
 
 
 def _with_result_size_hints(descriptors: list[dict[str, Any]]) -> None:
@@ -1279,11 +1280,14 @@ async def _tools_descriptor(
 
     toolset = resolve_toolset(toolset, settings.mcp_toolset)
     profile = resolve_schema_profile(schema_profile, settings.mcp_schema_profile)
+    upfront = _upfront_tools(settings.mcp_always_load_tools, toolset, profile)
     descriptors: list[dict[str, Any]] = []
     if selected is None and graph_listing(toolset, schema_profile):
         # Only discovery changes. Keep the router's input schema, annotations,
         # grant checks and normal per-operation dispatch.
-        return [{**LOOM_OP_DESCRIPTOR, "description": _GRAPH_DESCRIPTION}]
+        descriptors.append({**LOOM_OP_DESCRIPTOR, "description": _GRAPH_DESCRIPTION})
+        _with_client_hints(descriptors, upfront)
+        return descriptors
     # The guided client already chose a fixed set. A checkout header cannot narrow it.
     plane = "" if selected is not None else listing_plane(toolset, schema_profile)
     code_only = plane == "code"
@@ -1349,10 +1353,7 @@ async def _tools_descriptor(
         )
     if context_alone(toolset):
         descriptors = in_context_order(descriptors)
-    _with_loading_hints(
-        descriptors, _upfront_tools(settings.mcp_always_load_tools, toolset, profile)
-    )
-    _with_result_size_hints(descriptors)
+    _with_client_hints(descriptors, upfront)
     _name_ops_in_descriptors(descriptors, listed, writes=writes, full=profile == "full")
     for d in descriptors:
         d["inputSchema"] = without_empty_values(d["inputSchema"])

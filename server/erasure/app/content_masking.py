@@ -6,12 +6,14 @@ ClickHouse-only and Loom Lite never import this module.
 Each run of a shard, on its writer service:
 
 1. reads every namespace's `placement` row: an `active` one whose directory row names it
-   is masked from its watermark, and a `dropping` one no directory row names any more (its
-   erasure gave the name a fresh id), or, on a pooled shard, one of an org being deleted
-   (its deletion's content key step set it `dropping`), is dropped whole; an org deletion
-   drops a dedicated shard's database instead. The pass reads no legal holds: a
-   hold never keeps an erased or withdrawn version, and of a superseded or deleted one the
-   run deletes only its index rows;
+   is masked from its watermark, and so is a move's `draining` source copy, which the
+   erasure steps still write to until its drop; a `dropping` one no directory row names any
+   more (its erasure gave the name a fresh id), or, on a pooled shard, one of an org being
+   deleted (its deletion's content key step set it `dropping`), is dropped whole, and so is
+   one a move left on its source, whose directory row places it on another shard, its
+   cell's rows kept; an org deletion drops a dedicated shard's database instead. The pass
+   reads no legal holds: a hold never keeps an erased or withdrawn version, and of a
+   superseded or deleted one the run deletes only its index rows;
 2. stages, in one insert into `pass_sets` under its run number, the versions whose head
    rows were inserted since each namespace's watermark and up to the recount's settle time
    ago, by their newest head; the headless versions of a batch that never reached its head
@@ -43,7 +45,7 @@ import math
 from collections import defaultdict
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -100,12 +102,14 @@ class Result:
 
 @dataclass(frozen=True)
 class Placements:
-    """The namespaces of a shard: the `active` ones a directory row names, and the
-    `dropping` ones no directory row names or, on a pooled shard, of an org being
-    deleted."""
+    """The namespaces of a shard: the `active` ones a directory row names, a move's
+    `draining` source copies among them, the `dropping` ones no directory row names or, on
+    a pooled shard, of an org being deleted, and the `dropping` source copies of moves,
+    whose namespace serves from another shard (`moved`)."""
 
     active: list[Entry]
     dropped: list[Placed]
+    moved: list[Placed] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -163,10 +167,14 @@ async def run(shards: Sequence[int] | None = None) -> Result:
     return result
 
 
-async def placements(c: ch.ContentShardClient, *, pooled: bool = False) -> Placements:
-    """The namespaces of the shard behind `c` a pass works on (step 1), on a `pooled` one
-    the `dropping` namespaces of the orgs being deleted among those it drops."""
-    placed = [p for p in await content_placement.every(c) if p.state in ("active", DROPPING)]
+async def placements(
+    c: ch.ContentShardClient, shard_id: int, *, pooled: bool = False
+) -> Placements:
+    """The namespaces of shard `shard_id`, behind `c`, a pass works on (step 1), on a
+    `pooled` one the `dropping` namespaces of the orgs being deleted among those it drops. A
+    move's source copy is taken on the shard alone: its directory row places it elsewhere."""
+    worked = ("active", DROPPING, "draining")
+    placed = [p for p in await content_placement.every(c) if p.state in worked]
     by_org: dict[str, list[Placed]] = defaultdict(list)
     for p in placed:
         by_org[p.org].append(p)
@@ -175,17 +183,42 @@ async def placements(c: ch.ContentShardClient, *, pooled: bool = False) -> Place
         deleting = set(await org_deletions.retired_orgs(ending))
     active: list[Entry] = []
     dropped: list[Placed] = []
+    moved: list[Placed] = []
     for org, rows in sorted(by_org.items()):
         entries = {e.ns_id: e for e in await content_directory.org_entries(org)}
+        here = {ns_id for ns_id, e in entries.items() if shard_id in _shards_of(e)}
         dropped += [
             p for p in rows if p.state == DROPPING and (p.ns_id not in entries or org in deleting)
+        ]
+        moved += [
+            p
+            for p in rows
+            if p.state == DROPPING
+            and p.ns_id in entries
+            and org not in deleting
+            and p.ns_id not in here
         ]
         active += [
             entries[p.ns_id]
             for p in rows
             if p.state == "active" and p.ns_id in entries and entries[p.ns_id].state == "active"
         ]
-    return Placements(active, dropped)
+        active += [
+            _source_copy(entries[p.ns_id], shard_id)
+            for p in rows
+            if p.state == "draining" and p.ns_id in entries and p.ns_id not in here
+        ]
+    return Placements(active, dropped, moved)
+
+
+def _shards_of(entry: Entry) -> set[int]:
+    """The shards `entry`'s row places it on or moves it to."""
+    return {r.shard for r in (*entry.shards, *entry.target)}
+
+
+def _source_copy(entry: Entry, shard_id: int) -> Entry:
+    """`entry` as a move's source copy on shard `shard_id`: every writer bucket there."""
+    return replace(entry, shards=content_directory.one_entry(shard_id, entry.writer_buckets))
 
 
 def starts_from(
@@ -230,12 +263,13 @@ async def mask_shard(shard_id: int, result: Result) -> None:
     # Rows below a `dropped` row that a run cut short after its insert left.
     await _forget_below(c, await store.dropped_below(c))
     shard = await content_directory.get_shard(shard_id)
-    found = await placements(c, pooled=shard.kind == "pooled")
+    found = await placements(c, shard_id, pooled=shard.kind == "pooled")
+    gone = [*found.dropped, *found.moved]
     marks = await store.marks(c, [MASKING, TRAINING])
     lag_s = orphan_lag_s()
     masked = [await _window(c, shard_id, e, marks, round(lag_s * 1e9)) for e in found.active]
     result.training += sum(not m.advance for m in masked)
-    if not masked and not found.dropped:
+    if not masked and not gone:
         return
     result.namespaces += len(masked)
     upto = await store.now(c) - timedelta(seconds=settings.knowledge_content_recount_settle_s)
@@ -252,12 +286,12 @@ async def mask_shard(shard_id: int, result: Result) -> None:
             orphans_to=max(0, _ns(upto) - round(lag_s * 1e9)),
             orphan_lag_s=lag_s,
             cutoff=cutoff,
-            dropping=[(p.org_id, p.ns_id) for p in found.dropped],
+            dropping=[(p.org_id, p.ns_id) for p in gone],
         )
         kinds = await store.staged(c, run)
     result.staged += sum(kinds.values())
     dropping = DROPPING in kinds
-    names = {e.org_id: e.org for e in found.active} | {p.org_id: p.org for p in found.dropped}
+    names = {e.org_id: e.org for e in found.active} | {p.org_id: p.org for p in gone}
     result.subtracted += await _subtract(c, shard_id, run, names, kinds, dropping)
     for table in store.DROPPED:
         states = [s for s in store.MASKED.get(table, ()) if s in kinds]
@@ -269,7 +303,13 @@ async def mask_shard(shard_id: int, result: Result) -> None:
         result.deletes += 1
     if found.dropped:
         await finish_drops(c, shard_id, found.dropped)
-        result.dropped += len(found.dropped)
+    if found.moved:
+        # The namespace serves from another shard: its batch logs, term statistics and
+        # leases stay, and only its org lists' records of this shard go.
+        pairs = {(p.org_id, p.ns_id) for p in found.moved}
+        await store.forget_org_lists({p.org for p in found.moved}, shard_id, pairs)
+        await finish_drops(c, shard_id, found.moved, cell_rows=False)
+    result.dropped += len(gone)
     await _org_lists(c, shard_id, found, result)
     await store.drop_run(c, run)
     await store.write_marks(

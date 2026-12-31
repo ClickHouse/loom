@@ -367,21 +367,28 @@ def clear() -> None:
 
 
 @contextmanager
-def bound(scope: PerItemScope, *, carries: bool = True) -> Iterator[None]:
+def bound(
+    scope: PerItemScope, *, carries: bool = True, limits_apart: bool = False
+) -> Iterator[None]:
     """Bind `scope` inside the block only. What the block counted or left out, the limits it
     named and a count of it that failed carry to the binding around it, as that binding
     counts: a read a request makes under a scope of its own (a profile's sections, a
     snapshot) counts for the request's answer. With `carries` False none of it does, for a
     block whose reads answer nothing of the request's (a count that serves no row). The
     block reads the collection limits the binding around it read, and keeps what it reads
-    there, so a request reads each once, and answers the entry where that binding does
+    there, so a request reads each once; with `limits_apart`, it keeps what it reads in a
+    copy of its own (`limits_apart`). It answers the entry where that binding does
     (`answers_entry`); with none around it, as for the MCP primer's profile, the block
     answers it."""
     outer = _bound.get()
     held = (
         _Bound(scope)
         if outer is None
-        else _Bound(scope, limits=outer.limits, answers=outer.answers)
+        else _Bound(
+            scope,
+            limits=dict(outer.limits) if limits_apart else outer.limits,
+            answers=outer.answers,
+        )
     )
     token = _bound.set(held)
     try:
@@ -395,6 +402,23 @@ def bound(scope: PerItemScope, *, carries: bool = True) -> Iterator[None]:
                 outer.left_out |= held.left_out
                 outer.left_out_rows += held.left_out_rows
                 outer.clamped |= held.clamped & outer.scope.clamp
+
+
+@contextmanager
+def limits_apart() -> Iterator[None]:
+    """Inside the block, the request's scope, whose reads of collection limits start from
+    the request's and go to a copy of its own (`limits_read`), and whose counts carry as
+    `bound`'s do: for work whose reads rows the caller may not read decide (a write's
+    citation, read in `namespace_labels._apart_from_request`), so no later plan of the
+    request takes a read made inside, or fails on one that failed there, and runs fewer
+    statements for it. Nothing changes outside a bound request. The lookup of an id's
+    holders, which also keeps its counts apart, enters `bound` with `limits_apart`
+    itself."""
+    if _bound.get() is None:
+        yield
+        return
+    with bound(current(), limits_apart=True):
+        yield
 
 
 @contextmanager

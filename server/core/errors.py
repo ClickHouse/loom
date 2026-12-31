@@ -10,6 +10,7 @@ import difflib
 import itertools
 import json
 import logging
+import math
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
@@ -2569,19 +2570,19 @@ class OverloadedError(LoomServerError):
     documents, a repository documents option with a collection, link rules, path facets
     or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
-    `preferred_namespaces`, `archived_down_rank_factor`), `decision_categories` or
-    `mine_uploads`, turns `memory_protection` on, changes the attribution opt-out list
-    (its dry run too), changes `facet_person_grouping` or changes the default answer set, a
-    `namespace.register_ontology` that sends a relation field, a derived rule or an entity
-    kind's spec, a `memory_schema.register` or `.propose` that declares a `link`,
-    an archive import (`knowledge.source.import_archive`), a source's assignment to a
-    worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
-    an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
-    `.update`), an assignment or its preview with `access: mirrored`, a
-    `knowledge.source.add` with `access: observed` (not its dry run), a push source's
-    assignment or its preview, a table source's that sets `owner_webhook` or `derived`, a
-    `webhook.register` with `source.erasure_notice`, a `webhook.register` naming
-    `source.state_changed` while a live replica lacks the outbox's source columns, a
+    `preferred_namespaces`, `archived_down_rank_factor`), `decision_categories`,
+    `mine_uploads` or `embedding_route_host`, turns `memory_protection` on, changes the
+    attribution opt-out list (its dry run too), changes `facet_person_grouping` or changes
+    the default answer set, a `namespace.register_ontology` that sends a relation field, a
+    derived rule or an entity kind's spec, a `memory_schema.register` or `.propose` that
+    declares a `link`, an archive import (`knowledge.source.import_archive`), a source's
+    assignment to a worker subject, its preview and a pause, a resume or a
+    `discover_org_wide` change of an assigned source (`knowledge.source.worker_assign`,
+    `.worker_assign_preview`, `.update`), an assignment or its preview with
+    `access: mirrored`, a `knowledge.source.add` with `access: observed` (not its dry run),
+    a push source's assignment or its preview, a table source's that sets `owner_webhook` or
+    `derived`, a `webhook.register` with `source.erasure_notice`, a `webhook.register`
+    naming `source.state_changed` while a live replica lacks the outbox's source columns, a
     `knowledge.source.push_configure` with `scheme: standard_webhooks`, a source's
     environment tier (a `knowledge.source.add` that stores a `tier`, and every
     `knowledge.source.update` with `tier` or `tier_override_reason`), a live source's
@@ -2652,7 +2653,10 @@ class OverloadedError(LoomServerError):
     confirmed); a `knowledge.source.worker_assign`, its preview or a
     `knowledge.source.update` that sends mail fields while a store of people's addresses
     the personal-mailbox guard reads cannot be read (`reason: "person_stores_unread"`,
-    `retry_after_s` 5; nothing was written); and a `memory.set_from_messages` sent to the
+    `retry_after_s` 5; nothing was written); an `org.set_embedding_endpoint` whose
+    verification the endpoint asked to wait for, or which the process had no room to send
+    (`reason: "embedding_route_busy"`, `retry_after_s` the endpoint's wait or 1; nothing
+    was saved); and a `memory.set_from_messages` sent to the
     queue that per-item reads attribute, and so is extracted in the request, while an
     earlier window its caller queued for the session still waits in the queue
     (`reason: "windows_queued"`, `retry_after_s` the queue's cadence; nothing was
@@ -2755,6 +2759,21 @@ class ModelCallDeferred(ModelCallRefused):
 
     code = "MODEL_CALL_DEFERRED"
     status_code = 503
+
+
+class EmbeddingRouteHeld(ModelCallDeferred):
+    """503 — an org's embedding route did not serve a call that carries its stored text,
+    and the route's fallback to the deployment's embedding provider is off, so nothing was
+    sent: the route is held by a platform admin, not verified for the deployment's
+    embedding model, failing or not answering, or the call also carries text of a
+    namespace outside the route's scope. Retry after `retry_after_s`. A background job
+    leaves that work for as long, no attempt spent; a search's query is never held."""
+
+    code = "EMBEDDING_ROUTE_HELD"
+    status_code = 503
+
+    def __init__(self, message: str, *, hold_s: float) -> None:
+        super().__init__(message, retry_after_s=max(1, math.ceil(hold_s)), hold_s=hold_s)
 
 
 class ModelEndpointInsecure(ModelCallRefused):
@@ -3537,6 +3556,7 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "ERASURE_RUNNING": ("capacity", True),
     "IDEMPOTENT_IN_PROGRESS": ("capacity", True),
     "MODEL_CALL_DEFERRED": ("capacity", True),
+    "EMBEDDING_ROUTE_HELD": ("capacity", True),
     "MODEL_CHANGE_IN_PROGRESS": ("capacity", True),
     "CONFIG_DRIFT": ("capacity", True),
     "IDEMPOTENT_TAKEN_OVER": ("capacity", True),
