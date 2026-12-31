@@ -1134,7 +1134,8 @@ class LabelScope:
     entries hold a kept entry, readable by the request or not: a keyed write never removes
     a version of one of them in passing (`server.memory.domain.labels.pair_of`), and a set
     a shadow's `loaded` lacks is read by its id before a pair is split; a document read at a
-    past time leaves out the rows of those the request does not read (`unkept_and`). `org` and
+    past time, and the list of deleted documents where it judges an address, leave out the
+    rows of those the request does not read (`unkept_and`). `org` and
     `admit` (what the request holds) let the term of a shadow past `SHADOW_IDS_BOUND_MAX`
     ids, or of a capped one, apply the same rule in SQL over `loom.label_sets`; without
     `admit` (the sets are not stored in ClickHouse) a term binds the ids the scope holds,
@@ -1178,12 +1179,14 @@ class LabelScope:
     `shadows_unread`, `items_unchecked`, `items_past_bound`, `removals_unverified`,
     `withhold`, `uncounted`, `loaded`, `kept`, `left_out`, `clamped` and `platform_access`,
     so `cache_key` leaves them out. `kept` decides one term beside the condition,
-    `unkept_and`, which only the statements of a document read at a past time add, and
-    nothing caches what those answer (`knowledge.app.past_time`), so no cached answer
-    depends on it. `kept_person_entries` maps a shadow to the kept person entries its
-    readable sets carry, those read on the reader's own rows alone included, which those
-    sets' ids fix: a read takes the caller's own kept rows only from a shadow whose sets
-    hold its entry, or a capped one (`memory.store.sql.own_kept_read`)."""
+    `unkept_and`, which only the statements of a document read at a past time
+    (`knowledge.app.past_time`) and of the list of deleted documents
+    (`knowledge.store.documents.list_deleted`, which also binds `kept` itself for a request
+    that reads no set of the shadow) add, and nothing caches what those answer, so no
+    cached answer depends on it. `kept_person_entries` maps a shadow to the kept person
+    entries its readable sets carry, those read on the reader's own rows alone included,
+    which those sets' ids fix: a read takes the caller's own kept rows only from a shadow
+    whose sets hold its entry, or a capped one (`memory.store.sql.own_kept_read`)."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
