@@ -199,9 +199,9 @@ async def test_a_caller_who_holds_the_entry_counts_every_edge(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A caller whose scope leaves no row of the namespace out counts every edge, those
-    with no decision row included, as every reader did before labels: the hidden
-    decision's, the purged one's and the earlier incarnation's. The org may hold a
-    labelled row, so the figures are still held."""
+    with no decision row included: the hidden decision's, the purged one's and the
+    earlier incarnation's. The org may hold a labelled row, so the figures are still
+    held."""
     world = _World(monkeypatch, *_SERVED, *_ROWLESS, _HIDDEN_ROW, _HIDDEN_EDGE, holds=True)
     got = await _seen(world, decision_lineage.cascade_counts("o", NS))
     assert got[0] == CascadeTally(retired=3, deleted=1, kept=2)

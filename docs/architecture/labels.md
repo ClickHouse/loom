@@ -1131,9 +1131,9 @@ documents a removal or a restore of documents counts by (`decision_lineage._admi
 `document_state.admitted_head_facts`; **Removal counts** under
 [mined decisions](#mined-decisions)), and the decision rows the cascade's counts and a
 source's live decisions judge their edges by, read over the namespace
-(`decision_lineage._counted_scope`; **Cascade counts** there). A write that passes one of them the plain filter of
-the names it decides on has the figures held back where labels may be, as a read does. The
-namespaces a decision part's bare key is hinted in are found by an org-wide lookup
+(`decision_lineage._counted_scope`; **Cascade counts** there). A write that passes one of
+them the plain filter of the names it decides on has the figures held back where labels
+may be, as a read does. The namespaces a decision part's bare key is hinted in are found by an org-wide lookup
 (`records.namespaces_holding`) that holds nothing back: its statement counts, and the rows
 and bytes it reads grow with the active decision records at the key that the caller's labels
 admit in namespaces the caller does not read. By the same sort as above, a read under the
@@ -2551,20 +2551,23 @@ person. Who reads such a decision is the current list of the item it governs fro
 - **Cascade counts.** The cascade's counts of a namespace's edges by state
   (`knowledge.inspect`'s `cascade`, `knowledge.source.inspect`'s and
   `knowledge.source.list`'s `cascade`, through `decision_sources.cascade_counts` and
-  `cascade_by_sources`) and a source's live decisions (`knowledge.source.inspect`'s and a
-  consolidation's `decisions`, `decision_sources.source_decisions`) count an edge only
-  while the caller's scope of the namespace, with no requested version, admits its
-  decision's row by key and id: `loom.decision_sources` is served only with that row, so
-  a count of its edges serves them. A scope that leaves no row of the namespace out
-  (`LabelScope.leaves_out`) counts every edge from the edges alone, those of a decision
-  with no row included. A scope that leaves rows out keeps an edge only while its
-  decision's row is one it admits, in a statement that also reads the namespace's
-  decision rows under the condition, applied after the merge: an edge whose decision has
-  no row (a purged decision's `deleted` edge, an earlier incarnation's) cannot be judged,
-  so no such caller counts it. The scope alone decides the form, so the statements, and
-  what each asks, are the same with and without a hidden decision. The read takes a row
-  before it is judged, so the scope and the org decide before the first
-  counted statement whether the request holds its store figures back
+  `cascade_by_sources`) count an edge only while the caller's scope of the namespace,
+  with no requested version, admits its decision's row by key and id:
+  `loom.decision_sources` is served only with that row, so a count of its edges serves
+  them. A scope that leaves no row of the namespace out (`LabelScope.leaves_out`) counts
+  every edge from the edges alone, those of a decision with no row included. A scope that
+  leaves rows out keeps an edge only while its decision's row is one it admits, in a
+  statement that also reads the namespace's decision rows under the condition, applied
+  after the merge: an edge whose decision has no row (a purged decision's `deleted` edge,
+  an earlier incarnation's, one whose row the memory retention window removed) cannot be
+  judged, so no such caller counts it, and `deleted` reads 0. The scope alone decides the
+  form, so the statements, and what each asks, are the same with and without a hidden
+  decision. A source's live decisions (`knowledge.source.inspect`'s and a
+  consolidation's `decisions`, `decision_sources.source_decisions`) have one form for
+  every caller: a live edge counts only while its decision's live, decidable row is one
+  the scope admits, so no edge without such a row counts. A read of the decision rows
+  takes a row before it is judged, so the scope and the org decide before each of these
+  counts whether the request holds its store figures back
   (`decision_lineage._counted_scope`, `request_work.withhold_store_parts_under`). Under
   the Postgres memory authority the rows judged are ClickHouse's, which carry the label
   each version was published with: the namespace report reads them inside its projection
