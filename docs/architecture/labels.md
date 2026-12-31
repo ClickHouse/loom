@@ -4539,12 +4539,16 @@ tombstoned one included.
     or a pin on a hidden copy the proposal would write over or supersede. A requested run
     judges every row, since it writes on the owner's standing, so a row its service
     account is not served can decide `collision`: an outcome a copy decided answers so,
-    and a live row that is not the source's copy refuses so. The bound of 25 undecided
-    proposals counts those the caller is not served, so a new match beside them can
-    answer `deferred`. Under the ClickHouse authority a run on another replica within its
-    watermark poll of a new label set (`acl_watermark_poll_seconds`) may not read the
-    proposal just written under that set, and writes the source's proposal again over it,
-    one more version and audit row.
+    and a live row that is not the source's copy refuses so. A scheduled run, which has no
+    caller, judges every row too, so it refuses as `collision` a candidate that a caller's
+    preview, not served the row that holds the key, answers `would_apply`. A reader of the
+    destination who sets that preview beside the scheduled run's audit row, or beside the
+    run record's `applied`, which every viewer of the destination reads, learns that such
+    a row is there. The bound of 25 undecided proposals counts those the caller is not
+    served, so a new match beside them can answer `deferred`. Under the ClickHouse
+    authority a run on another replica within its watermark poll of a new label set
+    (`acl_watermark_poll_seconds`) may not read the proposal just written under that set,
+    and writes the source's proposal again over it, one more version and audit row.
   - **A move's `old_edges_kept`.** `memory.move` answers `old_edges_kept: false` when only
     a row its caller cannot read keeps the old key's edges, so a live link out of the old
     key beside that answer tells the caller that such a row rests there

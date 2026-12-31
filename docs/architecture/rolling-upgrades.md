@@ -29271,26 +29271,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_stored_answer_by_audience.py` check N's side. The mixed-version
       gate does not check this rule.
 
-1130. **A copy rule's preview and owner's run hold a key against no row their caller is
+1130. **A copy rule's preview and owner's run judge a key less the rows their caller is
       not served** (no migration, no stored form, no wire field). N judges a candidate of
-      a preview or of the owner's run less every row at its key the caller is not served:
-      a live row of another identity, or another memory at the copy's identity under the
-      name the proposal is not stored in, that the caller does not read no longer refuses
-      the candidate as `collision`. The preview answers `would_apply`, and the run writes
-      the proposal and leaves such a memory under the other name live beside it, whatever
-      lock or pin it holds. Another memory under the name the proposal is stored in still
-      refuses it, at the write, as `collision`. N's read of the rows at the candidates'
-      keys answers, of the live rows of other identities, one the caller reads first. N-1
-      refuses such a candidate as `collision` and writes nothing. While both builds serve,
-      a preview or an owner's run can answer such a candidate by the replica that served
-      it. A proposal N wrote is the source's copy on both builds, so a later run on either
-      answers `noop` with `pending` while the source is unchanged; once the source is
-      edited, N-1, which still judges the other row, refuses the owner's run as
-      `collision` where N writes the new text over the proposal. Scheduled and requested
-      runs judge every row on both builds. A rollback leaves the proposals as ordinary
-      `proposed` rows. `tests/unit/test_copy_rule_run.py` and
-      `tests/unit/test_copy_rule_preview.py` check N's side; the mixed-version gate does
-      not check this rule.
+      a preview or of the owner's run less every row at its key the caller is not served.
+      Beside a live row of another identity, or another memory at the copy's identity
+      under either name, that the caller does not read, N-1's preview and owner's run
+      refuse the candidate as `collision` and write nothing. N's preview answers
+      `would_apply` beside each of them: a preview computes no label, so it does not know
+      which name the proposal would be stored in. N's owner's run writes the proposal
+      beside a row of another identity, and beside another memory under the name the
+      proposal is not stored in, which it leaves live whatever lock or pin it holds.
+      Beside another memory under the name the proposal is stored in, N's run refuses the
+      candidate as `collision` at the write, so N's preview and run disagree there, as
+      beside a memory written there between the two. N's read of the rows at the
+      candidates' keys answers, of the live rows of other identities, one the caller reads
+      first. While both builds serve, a preview or an owner's run can answer such a
+      candidate by the replica that served it. A proposal N wrote is the source's copy on
+      both builds, so a later run on either answers `noop` with `pending` while the source
+      is unchanged; once the source is edited, N-1, which still judges the other row,
+      refuses the owner's run as `collision` where N writes the new text over the
+      proposal. Scheduled and requested runs judge every row on both builds. A rollback
+      leaves the proposals as ordinary `proposed` rows. `tests/unit/test_copy_rule_run.py`
+      and `tests/unit/test_copy_rule_preview.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 
