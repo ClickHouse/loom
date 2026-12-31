@@ -79,6 +79,7 @@ STATEMENTS: dict[str, str] = {
     STORE + "decision_proposals.py::COLUMNS": NO_ROW,
     # A speaker's erasure: the decision records that name the person.
     STORE + "decision_purge.py::_HOLDS_PERSON": ON_PURPOSE,
+    STORE + "decision_purge.py::_UNREAD_HOLDS_PERSON": ON_PURPOSE,
     STORE + "decision_purge.py::_unsettled_records": ON_PURPOSE,
     STORE + "decision_purge.py::records_holding": ON_PURPOSE,
     # The Postgres heads: the column lists every head statement is built from, and the
@@ -167,7 +168,9 @@ READERS: dict[str, str] = {
     _APP + "decision_mirror.py::Admission.admit": SERVES_NOTHING,
     _APP + "decision_mirror.py::_held": SERVES_NOTHING,
     _APP + "decision_narrowing.py::_edits": SERVES_NOTHING,
+    _APP + "decision_narrowing.py::_key_free": SERVES_NOTHING,
     _APP + "decision_narrowing.py::_records": SERVES_NOTHING,
+    _APP + "decision_narrowing.py::_stated_unlanded": SERVES_NOTHING,
     # The owner names of a namespace's decision counts, as each oldest decision quotes one.
     _APP + "decision_owners.py::_quoted_owners": BY_ITS_OWN_RULES,
     # The orphaned and privacy purges of the extractor's decisions.
