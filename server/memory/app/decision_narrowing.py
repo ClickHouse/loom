@@ -427,13 +427,15 @@ async def _narrow_one(change: _Change, read: _Read) -> tuple[Outcome, str]:
     made twice, and the decision is left `unrecorded` while that copy, not whole, waits on
     a record (`_waits`). What an earlier run's move of the decision left in the mirror at
     a key no move of this run goes on at is removed first (`_moves_left`), whatever the
-    run does next, so a decision left `edited` keeps none of it there. A split that would
-    lose a writer's own edit (`_edit_lost`) copies nothing and leaves the decision
-    `edited` whatever the mirror holds: the edit is judged before `_moves_left`'s `busy`
-    or `refused` or the wait gives the reason, since rows of the mirror the caller may not
-    be admitted to decide those. Only a wait on a row with no record at the keeping
-    part's key comes first: such a row may be another writer's, and then the decision
-    moves whole with its edit, so the edit is not judged until a record tells."""
+    run does next, so a decision left `edited` keeps none of it there once its removal
+    goes through, but the rows a write made there since keeps. A split that would lose a
+    writer's own edit (`_edit_lost`) copies nothing and leaves the decision `edited`: the
+    edit is judged before `_moves_left`'s `busy` or `refused` or the wait gives the
+    reason, since rows of the mirror the caller may not be admitted to decide those, and
+    an edit that cannot be judged yet leaves it `busy`, whatever those answer. Only a
+    wait on a row with no record at the keeping part's key comes first: such a row may be
+    another writer's, and then the decision moves whole with its edit, so the edit is not
+    judged until a record tells."""
     plan = read.plan
     seen = await decision_review.reviewed_state(
         change.org, change.collection, str(read.head.memory_id)
@@ -450,22 +452,22 @@ async def _narrow_one(change: _Change, read: _Read) -> tuple[Outcome, str]:
     own = await _own(change, read)
     earlier: dict[str, _Target] = {}
     waits = False
-    # Whether the split may lose a writer's own edit: it does not move the decision whole
-    # under its id.
-    judged = keeper is None
+    # Whether this run reads the writer's own edit: not when the decision moves whole under
+    # its id, nor while the keeping part's key holds only a row no record states.
+    read_edit = keeper is None
     if keeper is not None:
         copied = await _copied_before(change, read, _part(plan, keeper), held, own)
         if copied is not None:
             earlier[keeper], waits = copied
             # A row with no record there that waits may be another writer's, not the copy's,
-            # and then the decision moves whole: its edit is judged once a record tells.
-            judged = bool(earlier[keeper].copies) or not waits
+            # and then the decision moves whole: its edit is read once a record tells.
+            read_edit = bool(earlier[keeper].copies) or not waits
             keeper = None
     left = await _moves_left(change, read, keeper, own)
     # The edit decides the reason before what the mirror holds does, so a row there that
     # refuses or holds the split never hides an edit a run without that row names.
     try:
-        lost = judged and await _edit_lost(change, read, leaving, q, whole=not stays)
+        lost = read_edit and await _edit_lost(change, read, leaving, q, whole=not stays)
     except OverloadedError:
         return "none", "busy"
     if lost:

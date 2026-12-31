@@ -30277,21 +30277,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1158. **A narrowing leaves a decision whose split would lose a writer's own edit `edited`
-      whatever the mirror holds** (no migration, no setting, no wire field; no stored row
+1158. **A narrowing reads a writer's own edit before a mirror removal or its own copy's
+      wait gives the reason** (no migration, no setting, no wire field; no stored row
       changes shape; `decision_narrowing._narrow_one`). N reads the edit first and leaves
-      such a decision `edited`. Only one with no such edit is left `busy` or `refused` for
-      what an earlier move left in the mirror, or `unrecorded` for the keeping part's
-      earlier copy waiting on a record. N-1 checks those first and leaves the decision
-      with that reason, its edit unread. While both serve, the `decisions_left` note of a
-      `knowledge.source.worker_assign` that N-1 answers can leave unnamed a decision that
-      N names (`edited: <key>`), and the retirement worker on N-1 counts it under
-      `narrowed_unrecorded`, or for a `busy` not at all, where N counts it in
-      `narrowed_for_a_person`. Neither build copies, moves or purges anything of such a
-      decision. N-1's `busy` or `unrecorded` holds the retirement of the copies for up to
-      `SPLIT_WAIT_SECONDS`, and N's `edited`, which waits for a person, does not. Nothing
-      is stored, so a rollback needs no step. `tests/unit/test_decision_narrowing.py`
-      checks N's side; the mixed-version gate does not check this rule.
+      a decision whose split would lose it `edited`. Only one with no such edit is left
+      `busy` or `refused` for what an earlier move left in the mirror, or `unrecorded`
+      for the run's own earlier copy of the keeping part waiting on a record. A decision
+      nothing stays of whose keeping part's key holds only a row no record states stays
+      `unrecorded`, its edit unread, on N too. N-1 checks the mirror first and leaves the
+      decision with that reason, its edit unread. While both serve, the `decisions_left`
+      note of a `knowledge.source.worker_assign` that N-1 answers can leave unnamed a
+      decision that N names (`edited: <key>`). For one N-1 leaves `unrecorded` or `busy`,
+      the retirement worker on N-1 counts it under `narrowed_unrecorded` or not at all,
+      where N counts it in `narrowed_for_a_person`, and N-1 holds the retirement of the
+      copies for it for up to `SPLIT_WAIT_SECONDS`, where N's `edited`, which waits for a
+      person, does not. One N-1 leaves `refused` is counted for a person on both builds.
+      An edit N cannot read yet, its memory version not in ClickHouse, leaves the
+      decision `busy` on N, holding the retirement and counted for no person, where N-1
+      can leave it `refused`. Neither build copies, moves or purges anything of such a
+      decision. Nothing is stored, so a rollback needs no step.
+      `tests/unit/test_decision_narrowing.py` checks N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 
