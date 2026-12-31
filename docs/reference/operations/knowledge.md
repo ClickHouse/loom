@@ -2209,9 +2209,9 @@ One document source: its items, sync state, documents and who reads its copies.
 | `last_good_pass` | `list[KnowledgeSourcePass]` | The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records. |
 | `unread` | `KnowledgeSourceUnread \| None` | What the source's last complete full listing saw and did not read, by reason, for a namespace admin; null for anyone else, before a listing was recorded, or when it could not be read (`unread_failed` in `degraded`). |
 | `archive_imports` | `list[KnowledgeSourceArchiveImport]` | Up to five of a chat source's archive import jobs, newest first: its open job, a preview waiting for its confirm and those that changed last; namespace admins only, [] for anyone else. |
-| `access_missing` | `int \| None` | Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. |
-| `access_stale` | `int \| None` | Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and left out when the count could not be read. |
-| `withheld_n1` | `int \| None` | Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only. |
+| `access_missing` | `int \| None` | Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only, and none of a source whose copies in the namespace the caller's labels may hide. |
+| `access_stale` | `int \| None` | Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, left out when the count could not be read and for a source whose copies in the… |
+| `withheld_n1` | `int \| None` | Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only, and none of a source whose copies in the namespace the caller's labels may hide. |
 | `profile` | `SourceProfile \| None` | The source's stored link profile, every key of this server's profile with its defaults, in the form `profile` on knowledge.source.update takes; absent for a source worker's own registration, and when a stored profile could not be read… |
 | `profile_version` | `int \| None` | The stored link profile's version, 0 while none is stored; absent with `profile`. |
 | `derivation` | `KnowledgeSourceDerivation \| None` | The re-derivation of the source's stored items after a profile change: its state and profile version, and where the source's other sync counts are shown its done, total and unprocessed counts; null for a worker source, before every live… |
@@ -2489,10 +2489,10 @@ Retire a registered document source: its registry row goes inactive and its cred
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The source retired. |
-| `documents_pending` | `int` | Live documents still to go that the call did not remove or retire itself: a namespace source's with `delete_documents` (zero without it), and an assigned source's copies, of those the caller's labels let it read where they may hide one… |
+| `documents_pending` | `int` | Live documents still to go that the call did not remove or retire itself: a namespace source's with `delete_documents` (zero without it), and an assigned source's copies; always zero for a mirrored source because its counts are withheld… |
 | `documents_on_hold` | `int` | With `delete_documents`: the source's live documents a legal hold preserves. |
 | `copies` | `str` | What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`, of an assigned source's copies in the namespace judged by those the caller's labels let it read; `withheld_after_acl_bound` for… |
-| `documents_withheld` | `bool` | True when a removal for good answers no count: of a mirrored source's documents, whose counts are withheld, and of an assigned source's whose copies the caller's labels may hide. |
+| `documents_withheld` | `bool` | True when a removal answers no count: a removal for good of a mirrored source's documents, whose counts are withheld (the change row keeps it), and any removal of an assigned source whose copies the caller's labels may hide. |
 | `change_id` | `str` | With `delete_documents`: the source's change that records the removal, with its reason, requester and the copies it found. '' without it. |
 
 ## `knowledge.source.rotate`

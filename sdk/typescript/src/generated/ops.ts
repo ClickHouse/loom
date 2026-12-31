@@ -15591,7 +15591,7 @@ export interface KnowledgeSourceRevocation {
   purged?: number;
   /** Copies a legal hold keeps, each purged once its holds are released, once the purge is done; 0 before, to anyone but an admin of the namespace for a source… */
   deferred?: number;
-  /** The legal holds that defer copies ("H-7"), to an admin of the namespace whose read is not narrowed to an audience; null for anyone else. */
+  /** The legal holds that defer copies ("H-7"), to an admin of the namespace whose read is not narrowed to an audience and, for a source whose copies the caller's… */
   hold_ids?: string[] | null;
 }
 
@@ -16344,11 +16344,11 @@ export interface KnowledgeSourceInspectOutput {
   unread?: KnowledgeSourceUnread | null;
   /** Up to five of a chat source's archive import jobs, newest first: its open job, a preview waiting for its confirm and those that changed last; namespace admins… */
   archive_imports?: KnowledgeSourceArchiveImport[];
-  /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
+  /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only, and none of a source whose copies… */
   access_missing?: number | null;
-  /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and… */
+  /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, left… */
   access_stale?: number | null;
-  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only. */
+  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only, and none of a source whose… */
   withheld_n1?: number | null;
   /** The source's stored link profile, every key of this server's profile with its defaults, in the form `profile` on knowledge.source.update takes; absent for a… */
   profile?: SourceProfile | null;
@@ -16515,11 +16515,11 @@ export interface KnowledgeSourceEntry {
   last_good_pass?: KnowledgeSourcePass[];
   /** What the source's last complete full listing saw and did not read, by reason, for a namespace admin; null for anyone else, before a listing was recorded, or… */
   unread?: KnowledgeSourceUnread | null;
-  /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
+  /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only, and none of a source whose copies… */
   access_missing?: number | null;
-  /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and… */
+  /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, left… */
   access_stale?: number | null;
-  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only. */
+  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only, and none of a source whose… */
   withheld_n1?: number | null;
   /** Every reference extractor the source's profile runs, with its origin, version and counters since that version first ran; the counters read zero where the… */
   extractors?: SourceExtractor[];

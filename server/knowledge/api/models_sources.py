@@ -426,16 +426,19 @@ _DISCLOSURE = (
 ACCESS_COUNT_FIELDS = ("access_missing", "access_stale", "withheld_n1")
 _ACCESS_MISSING = (
     "Documents the source's last turn could not store for want of a usable access list "
-    "(mirrored sources); namespace admins only."
+    "(mirrored sources); namespace admins only, and none of a source whose copies in the "
+    "namespace the caller's labels may hide."
 )
 _ACCESS_STALE = (
     "Copies whose access list is past the source's bound now, so no reader is shown them "
-    "(mirrored sources; 0 for a namespace source); namespace admins only, and left out when "
-    "the count could not be read."
+    "(mirrored sources; 0 for a namespace source); namespace admins only, left out when "
+    "the count could not be read and for a source whose copies in the namespace the "
+    "caller's labels may hide."
 )
 _WITHHELD_N1 = (
     "Documents the worker kept back in its last turn because the server stored no access "
-    "lists or took no files; namespace admins only."
+    "lists or took no files; namespace admins only, and none of a source whose copies in "
+    "the namespace the caller's labels may hide."
 )
 # The fields a source read answers only to a namespace admin, dropped when None.
 _ADMIN_FIELDS = (
@@ -1736,7 +1739,8 @@ class KnowledgeSourceRevocation(BaseModel):
     hold_ids: list[str] | None = Field(
         default=None,
         description='The legal holds that defer copies ("H-7"), to an admin of the '
-        "namespace whose read is not narrowed to an audience; null for anyone else.",
+        "namespace whose read is not narrowed to an audience and, for a source whose copies "
+        "the caller's labels may hide, to none; null for anyone else.",
     )
 
 
@@ -5911,13 +5915,13 @@ class KnowledgeSourceRotateOutput(AudienceEcho):
 
 
 class KnowledgeSourceRemoveInput(BaseModel):
-    """Retire a registered document source: its registry row goes inactive and its
-    credential is cleared. Without `delete_documents` a namespace source's documents stay,
-    and a mirrored or assigned source's copies are retired restorably. With
-    `delete_documents` true every copy of the source's documents is removed for good and
-    cannot be restored: the call records `reason` and `requester` on the source's change
-    row, removes copies for up to 20 seconds, answers how many are still live in
-    `documents_pending`, and the sync worker removes the rest. A person gives it, so MCP
+    """Retire a registered document source: its registry row goes inactive and its credential
+    is cleared. Without `delete_documents` a namespace source's documents stay, and a
+    mirrored or assigned source's copies are retired restorably. With `delete_documents`
+    true every copy of the source's documents is removed for good and cannot be restored:
+    the call records `reason` and `requester` on the source's change row, removes copies for
+    up to 20 seconds, answers how many are still live in `documents_pending` (but as below
+    for an assigned source), and the sync worker removes the rest. A person gives it, so MCP
     refuses it, and it waits until every live server runs the version that records them (503
     OVERLOADED, reason rollout_incomplete). With it the call also takes a source already
     retired (removed keeping its documents, or retired with its namespace), so those
@@ -5930,14 +5934,14 @@ class KnowledgeSourceRemoveInput(BaseModel):
     copies. A source assigned to a worker subject is removed only by the subject that
     assigned it or by an org admin of the org (SOURCE_MANAGED_BY_REGISTRANT for anyone else,
     a namespace administrator included). Its copies always go: the call retires them for up
-    to 20 seconds, answers how many are still live in `documents_pending` (where the
-    caller's labels may hide one, those it reads), and the retirement worker retires the
-    rest. Removing a rolling Drive source (`removal_purges` on
-    its entry) deletes every copy it wrote for good whatever `delete_documents` says, as its
-    terms keep no copy once it is removed: the call queues their purge, answered
-    `copies: purging`, and the governance worker finishes it within
-    LOOM_ROLLING_REVOCATION_PURGE_S, filing its receipt (`knowledge.source.copies_purged`) in
-    the namespace's audit log."""
+    to 20 seconds, answers how many are still live in `documents_pending`, and the
+    retirement worker retires the rest; a caller whose labels may hide one of them is
+    answered 0 with `documents_withheld`, with or without `delete_documents`. Removing a
+    rolling Drive source (`removal_purges` on its entry) deletes every copy it wrote for
+    good whatever `delete_documents` says, as its terms keep no copy once it is removed: the
+    call queues their purge, answered `copies: purging`, and the governance worker finishes
+    it within LOOM_ROLLING_REVOCATION_PURGE_S, filing its receipt
+    (`knowledge.source.copies_purged`) in the namespace's audit log."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -5951,9 +5955,9 @@ class KnowledgeSourceRemoveInput(BaseModel):
     # With `delete_documents` alone (`needs_delete_documents` otherwise).
     reason: Reason | None = _reason("privacy, with delete_documents only")
     requester: _KeyedRequester = _requester()
-    # Set by the handler: the audit row records no `documents_pending`, which every reader
-    # of the namespace reads, though the caller was answered it.
-    _pending_withheld: bool = PrivateAttr(default=False)
+    # Cleared by the handler where the audit row, which every reader of the namespace
+    # reads, may record `documents_pending`; a path that leaves it records none.
+    _pending_withheld: bool = PrivateAttr(default=True)
 
 
 class KnowledgeSourceRemoveOutput(BaseModel):
@@ -5961,18 +5965,18 @@ class KnowledgeSourceRemoveOutput(BaseModel):
     name: str
     # Live documents still to go that the call did not remove or retire itself: a
     # namespace source's with `delete_documents` (zero without it), and an assigned
-    # source's copies, of those the caller's labels let it read where they may hide one;
-    # always zero for a mirrored source because its counts are withheld, and for an
-    # assigned source's removal for good to a caller whose labels may hide a copy. That
-    # includes a worker source in a mirror.
+    # source's copies; always zero for a mirrored source because its counts are withheld,
+    # and for an assigned source whose copies the caller's labels may hide, since which of
+    # them the call reaches depends on the hidden ones. That includes a worker source in a
+    # mirror.
     documents_pending: int = 0
     # With `delete_documents`: the source's live documents a legal hold preserves. They
     # stay until the hold is released, then are removed. Zero without it.
     documents_on_hold: int = 0
     copies: str = Field(default="", description=_COPIES)
-    # True when a removal for good answers no count: of a mirrored source's documents,
-    # whose counts are withheld, and of an assigned source's whose copies the caller's
-    # labels may hide. The change row keeps it.
+    # True when a removal answers no count: a removal for good of a mirrored source's
+    # documents, whose counts are withheld (the change row keeps it), and any removal of an
+    # assigned source whose copies the caller's labels may hide.
     documents_withheld: bool = False
     # With `delete_documents`: the source's change that records the removal, with its
     # reason, requester and the copies it found. '' without it.

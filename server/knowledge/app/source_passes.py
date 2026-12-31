@@ -230,10 +230,8 @@ async def coverage(
             rate=rate,
             shown=shown[src.name],
             # Of a source whose copies carry their uploads' labels, the catalogue counts
-            # every copy: none to a caller whose scope may hide one.
-            admitted_documents=(
-                admitted.get(src.name) if every_copy or not passes.copies_labelled(src) else None
-            ),
+            # every copy: a caller shown no count of it is answered none.
+            admitted_documents=None if passes.copies_labelled(src) else admitted.get(src.name),
             now=stamp,
         )
         out[src.name] = Coverage(

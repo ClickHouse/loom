@@ -3121,7 +3121,7 @@ module ClickHouse
         end
 
         # `knowledge.source.remove` (writer, experimental).
-        # Retire a registered document source: its registry row goes inactive and its
+        # Retire a registered document source: its registry row goes inactive and its credential
         # Required: org, namespace, name, confirm.
         def source_remove(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.remove", body, fields, request_options)

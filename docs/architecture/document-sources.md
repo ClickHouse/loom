@@ -2251,10 +2251,11 @@ publication to ClickHouse is still owed or parked: each is retired from its newe
 in pages after the ones ClickHouse lists. The answer's `documents_pending` is the number of
 copies still live. Under the Postgres authority it adds the owed copies left: it can count
 a copy twice or count one whose tombstone is not yet published, and past 500 owed copies it
-is a lower bound. To a caller whose labels may hide one of the source's copies, it is the
-number of copies still live that the caller is served, counted again under its scope
-(`sources.served_copies`), with no owed copy. A sync turn in flight holds the turn lease,
-so the request retires nothing and the worker finishes. A lease or a page that fails in the
+is a lower bound. A caller whose labels may hide one of the source's copies is answered 0
+with `documents_withheld`: the pages go in address order, hidden copies included, so which
+copies it reads are left depends on the hidden ones
+([labels](labels.md#reading-labelled-rows)). A sync turn in flight holds the turn lease, so
+the request retires nothing and the worker finishes. A lease or a page that fails in the
 request is logged and the request still answers the count: the row is already inactive and
 the entry queued, so the removal stands and the worker finishes. The op's latency budget
 prices this request as its `assigned` shape, apart from every other removal.

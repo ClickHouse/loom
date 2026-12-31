@@ -32449,7 +32449,7 @@ class KnowledgeSourcePushStatusBody(TypedDict, total=False):
 
 
 class KnowledgeSourceRemoveInput(TypedDict, total=False):
-    "Retire a registered document source: its registry row goes inactive and its"
+    "Retire a registered document source: its registry row goes inactive and its credential"
 
     org: Required[str]
     namespace: Required[str]
@@ -32461,7 +32461,7 @@ class KnowledgeSourceRemoveInput(TypedDict, total=False):
 
 
 class KnowledgeSourceRemoveBody(TypedDict, total=False):
-    "Retire a registered document source: its registry row goes inactive and its"
+    "Retire a registered document source: its registry row goes inactive and its credential"
 
     org: NotRequired[str]
     namespace: NotRequired[str]

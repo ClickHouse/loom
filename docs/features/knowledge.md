@@ -1913,7 +1913,10 @@ switch does, and a widening is saved with Confirm.
 ### Access counts
 
 To a namespace admin, `knowledge.source.list` and `inspect` answer three counts for each
-assigned source. Every other caller gets none of the three keys:
+assigned source, but for one whose copies live in the namespace where the admin's labels
+may hide one of them: the turn counted every document once
+([labels](../architecture/labels.md#reading-labelled-rows)). Every other caller gets none
+of the three keys:
 
 - `access_stale`: copies whose access list is past the source's bound now, so no reader is
   shown them (0 for a namespace source, left out when they could not be counted).
@@ -2519,15 +2522,16 @@ loom knowledge source remove --namespace fleet-scout --name notes --confirm note
 `--confirm` is the source's name typed again; without it nothing is sent. The call
 stops the source, then retires its copies for up to 20 seconds and answers
 `{name, documents_pending}`, where `documents_pending` is the number of copies still
-live. Where your labels may hide one of the source's copies, it counts those you can read,
-and a removal for good answers it 0 with `documents_withheld`. What is removed, and when:
+live. Where your labels may hide one of the source's copies, it is 0 with
+`documents_withheld`, since which copies the call reaches depends on the hidden ones. What
+is removed, and when:
 
 - The copies the source wrote, and only those: a document a member of the namespace
   wrote is never retired, whatever its address or tags. They always go: restorably
   without `--delete-documents`, for good with it (with `--reason` and `--requester`).
 - With `documents_pending` 0 and no `documents_withheld`, no search or read returns a
-  copy the count covers from the moment the call answers. That is the case for a source
-  of up to about 5,000 copies with no sync in flight.
+  copy from the moment the call answers. That is the case for a source of up to about
+  5,000 copies with no sync in flight.
 - Otherwise the retirement worker (`knowledge_source_retire`) retires the rest, and none
   is returned after at most one sync turn's bound plus one retirement pass: 600 seconds
   plus 900 seconds at the default settings. A retirement worker that found its queue

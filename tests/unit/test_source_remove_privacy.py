@@ -165,9 +165,12 @@ def test_the_audit_row_names_a_principal_and_only_the_keyed_hash_of_an_address()
     answer = {"name": NAME, "documents_pending": 3, "documents_on_hold": 1, "change_id": "pc_7"}
     kept = app.source_remove_audit_subject(_remove(), answer)
     assert kept == {"org": ORG, "namespace": NS, "name": NAME, "delete_documents": False}
-    by_mail = app.source_remove_audit_subject(
-        _remove(delete_documents=True, requester="Ada@Example.com"), answer
-    )
+    body = _remove(delete_documents=True, requester="Ada@Example.com")
+    # The handler clears the mark where the row may count what is left; it records none
+    # until then.
+    assert app.source_remove_audit_subject(body, answer)["documents_pending"] is None
+    body._pending_withheld = False
+    by_mail = app.source_remove_audit_subject(body, answer)
     assert by_mail["requester"] == {"hmac": requester_hmac(ORG, NS, "ada@example.com")}
     assert by_mail["reason"] == "privacy" and by_mail["change_id"] == "pc_7"
     assert by_mail["documents_pending"] == 3 and by_mail["documents_on_hold"] == 1
