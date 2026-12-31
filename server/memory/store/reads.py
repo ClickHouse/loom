@@ -4617,7 +4617,8 @@ async def live_revisions(
     'size', or '' for a row that is hashed. A citation must match
     the live head a read by key selects within both scopes, including a row in a
     readable shadow. Its id, version and redaction state must still agree.
-    An id-only request cites the newest visible key for each id. Review excludes
+    An id-only request cites the newest visible key for each id, and `ambiguous_id` says
+    whether the id is visible at several keys. Review excludes
     expired rows before choosing the head. Findings can cite them.
     With `noted`, note the served head's label for an audit that names this key. The rows
     are read under `revision_scope` on loom.memory, whose condition applies to the rows
@@ -4643,9 +4644,15 @@ async def live_revisions(
     named: list[str] = []
     visible = f"org = {{org:String}} AND {in_label} AND tombstoned_at IS NULL"
     visible += _revision_expiry(include_expired) + scope_and(scope, params)
-    # Count before choosing a key. A newer copy may lose its key but still
-    # be selected by a write addressed only by ID.
-    copies_of_id = ", count() OVER (PARTITION BY memory_id) > 1 AS ambiguous_id" if ids_only else ""
+    # Count the keys that hold the id before choosing a row per key: a newer copy may
+    # lose its key but still be selected by a write addressed only by ID. A person's
+    # kept version holds the shared row's key and id under the shadow: one key.
+    copies_of_id = (
+        ", uniqExact(agent, user_id, session_id, memory_key) OVER (PARTITION BY memory_id) > 1"
+        " AS ambiguous_id"
+        if ids_only
+        else ""
+    )
     by_copy = bool(memory_ids) and names > 1 and pick_keys
     if memory_ids:
         params["ids"] = list(memory_ids)

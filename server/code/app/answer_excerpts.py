@@ -127,8 +127,8 @@ def asks_for_named_callers(question: str, name: str) -> bool:
     target = re.escape(name)
     return bool(
         re.search(
-            r"(?<!\bi )(?<!\bwe )\b(?:calls?|calling|uses?|using|"
-            r"invokes?|invoking|references?|referencing)\s+['`\"]?"
+            r"(?<!\bi )(?<!\bwe )\b(?:(?:calls?|calling)(?:\s+(?:to|into))?(?:\s+the)?|"
+            r"uses?|using|invokes?|invoking|references?|referencing)\s+['`\"]?"
             r"(?:\w+(?:\.|::|->))*" + target + r"\b",
             question,
             re.IGNORECASE,

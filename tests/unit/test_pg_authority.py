@@ -9162,6 +9162,46 @@ async def test_a_judgement_whose_head_is_newer_than_its_generation_reads_it_agai
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("heads_first", [True, False])
+async def test_a_commit_with_heads_first_refuses_a_moved_head_before_its_admission(
+    monkeypatch: pytest.MonkeyPatch, heads_first: bool
+) -> None:
+    """The commit finds k's head moved since the write read it, and its admission would
+    refuse the row over that head. Fails when a commit with `Admission.heads_first` lets
+    the admission judge the moved head rather than refusing it as moved (`HeadMoved`)
+    first, or when one without it does not let the admission judge it first (here a
+    required suite's refusal)."""
+    from server.core.errors import ChecksRequiredError
+
+    row = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
+    row |= {"memory_key": "k", "memory_id": str(uuid.uuid4()), "version": 3}
+    head = {**row, "memory_type": "semantic", "content_sha256": "", "seq": 5, "version": 2}
+
+    class _HeadConn(_JudgedConn):
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            got = await super().fetch(sql, *args)
+            if sql == pg_memory._JUDGE:
+                stored = sealed(pg_memory.encode_row(head))
+                return [{**got[0], **head, "row": stored, "content_key": CONTENT_KEY}]
+            return got
+
+    def _refused(*_a: object, **_k: object) -> None:
+        raise ChecksRequiredError([])
+
+    def _moved(_key: object, found: dict[str, Any] | None) -> None:
+        # The head found is not the one the write read (version 1).
+        assert found is not None and found["version"] == 2
+        raise pg_memory.HeadMoved()
+
+    monkeypatch.setattr(pg_memory, "admit", _refused)
+    admission = pg_memory.Admission(recheck=_moved, heads_first=heads_first)
+    conn = _HeadConn([5], [True])
+    with pytest.raises(pg_memory.HeadMoved if heads_first else ChecksRequiredError):
+        await _commit_on(monkeypatch, conn, admission=admission)
+    assert conn.writes() == []
+
+
+@pytest.mark.asyncio
 async def test_a_commit_whose_write_keeps_missing_answers_contended_past_the_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

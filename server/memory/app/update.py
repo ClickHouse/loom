@@ -742,10 +742,10 @@ def _update_embedding_row(
 
 def _refuse_unrevisable(input: Any, existing: MemoryRow, *, op: str) -> None:
     """The checks a revision of `existing` runs before it reads or writes anything more: a
-    kind's or a decision's row stored in a derived shadow, which a previous build, a
-    memory.consolidate summary or namespace.restore stored there
-    (`labels.refuse_kind_row_in_shadow`, the revision's tags judged), a lock on its value,
-    an expired row revised without `revive`, a stale hash precondition."""
+    kind's or a decision's row stored in a derived shadow, which a previous build or a
+    memory.consolidate summary stored there (`labels.refuse_kind_row_in_shadow`, the
+    revision's tags judged), a lock on its value, an expired row revised without `revive`,
+    a stale hash precondition."""
     tags = _revised_tags(input, existing)
     labels.refuse_kind_row_in_shadow(op, existing.namespace, existing.memory_type, tags)
     _lock.assert_unlocked(existing, "value", op=op)
@@ -1342,8 +1342,8 @@ async def _revise_apart(
     `ContendedBeforeCommitError` when that version is not `row`, and holds its commit to
     the heads it read (`MemorySetInput._revises`): another request's write or delete since
     the revision read `row`, which the version's unsent fields come from, stores nothing.
-    Its publication is left to the commit check, as a revision's is: under a review rule
-    new text is refused there, never held as a proposal the answer cannot name."""
+    Its publication is left to the commit check, which under a review rule refuses new text
+    as it refuses a revision in place."""
     body = await _apart_input(input, row, op=op)
     try:
         with review_policy.require_publication():
