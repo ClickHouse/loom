@@ -1494,7 +1494,9 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
 
     input, resolved_memory_type, retyped_from = await _set_resolve_type(input)
     _cfg_task, head, holder, pair, stored_label, asked = await _set_fetch_existing(input, ch)
-    kind_judged = labels.is_kind_row(input.memory_type, input.tags)
+    # Whether the write's own type and tags make a kind's row, before a held head lends
+    # its type (`_judge_kind_again`).
+    own_kind_row = labels.is_kind_row(input.memory_type, input.tags)
     existing = pair.served
     input, holder = await _over_note(input, existing, holder, ch)
     if existing is None and not input.dry_run:
@@ -1533,7 +1535,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
 
     if held and existing is not None:
         input = _as_held(input, existing)
-    if not input._kind_row and not kind_judged:
+    if not input._kind_row and not own_kind_row:
         _judge_kind_again(input, stored_label)
     expires_at = await _set_expiry(input, existing, _cfg_task, resolved_memory_type, held=held)
 
@@ -1590,10 +1592,14 @@ def _shape_advice(value: Any, memory_type: str) -> list[str]:
 
 
 def _judge_kind_again(input: MemorySetInput, stored_label: Any) -> None:
-    """A held restatement takes the head's type, after `_set_fetch_existing` judged the
-    write by its own: a caller's write it makes a kind's row is judged again, and refused
-    when its label stores it apart. A write of a kind's type was judged there, or is an
-    in-process copy of a stored row."""
+    """A held restatement takes the head's type after `_set_fetch_existing` judged the write
+    by its own. A write whose own type and tags make no kind's row, and which the held head
+    makes one, is judged again here, whether its writer computed `MemorySetInput._kind_row`
+    (false here) or sets none, and refused when its label stores it apart. A writer that
+    set the flag true, memory.move's kept redirect among them, was judged there whatever
+    its own type and tags. A write whose own type and tags already make a kind's row and
+    whose writer sets no flag (an in-process copy of a stored row) is stored where its
+    label puts it."""
     input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
     if input._kind_row and stored_label is not None and stored_label.stored_apart:
         text = KIND_ROW_LABEL_TEXT if stored_label.names else KIND_ROW_ITEMS_TEXT

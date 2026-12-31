@@ -537,7 +537,7 @@ async def _dry_run(
     writer = stamp["actor"]
     channel = client_channel.resolve(None, actor=writer)
     try:
-        wave = await anchoring.WaveReads.read([(org, namespace, source_uri)])
+        wave = await anchoring.WaveReads.read([(org, namespace, source_uri)], answers=False)
         if hidden:
             wave = anchoring.WaveReads({}, {}, links_open=wave.links_open)
         plan = await anchoring.plan_revision(
