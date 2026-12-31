@@ -448,6 +448,12 @@ answers, as [the attribution opt-out](#attribution-opt-out) shows.
 | `declassify_review`                                     | Governance | admin     | no      | `declassify_review=true`                   |
 | `decision_categories`                                   | Governance | admin     | no      | `decision_categories:='["billing"]'`       |
 | `mine_uploads`                                          | Governance | admin     | no      | `mine_uploads=true`                        |
+| `embedding_route_host`                                  | (none)     | admin     | no      | `embedding_route_host=embed.example.com`   |
+
+`embedding_route_host` lets the org's embedding route at that host embed a collection, a
+restricted namespace, a repository or a namespace with a default label; only the
+namespace's own admin sets it, never an org admin through the org-wide reach
+([opting in](../architecture/embedding-routes.md#opting-in)).
 
 The five label fields are explained in [labels](../architecture/labels.md#default-label):
 `working_for` needs a default label, `declassify_role` takes `group:<id>` on a collection

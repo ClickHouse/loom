@@ -156,13 +156,13 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `acl_versions` | `SummingMergeTree(changes)` | `(org, kind)` |  |  |  |
 | `address_alias_owners` | `ReplacingMergeTree(version)` | `(org, namespace, owner_uri, alias_key, canonical_address)` |  |  | 1 skip index (bloom_filter) |
 | `address_aliases` | `ReplacingMergeTree(version)` | `(org, alias_key, namespace, canonical_address, owner_uri)` |  |  | 2 skip index (bloom_filter) |
-| `agent_cost_rollup_daily` | `AggregatingMergeTree` | `(org, namespace, agent, day, operation)` | `toYYYYMM(day)` |  |  |
-| `agent_events` | `MergeTree` | `(org, namespace, agent, ts)` | `toYYYYMM(ts)` |  | 5 skip index (bloom_filter, minmax) |
-| `agent_events_private` | `MergeTree` | `(org, namespace, agent, ts)` | `toYYYYMM(ts)` |  | 5 skip index (bloom_filter, minmax) |
+| `agent_cost_rollup_daily` | `AggregatingMergeTree` | `(org, namespace, agent, day, operation)` | `toYYYYMM(day)` |  | 1 skip index (minmax) |
+| `agent_events` | `MergeTree` | `(org, namespace, agent, ts)` | `toYYYYMM(ts)` |  | 6 skip index (bloom_filter, minmax) |
+| `agent_events_private` | `MergeTree` | `(org, namespace, agent, ts)` | `toYYYYMM(ts)` |  | 6 skip index (bloom_filter, minmax) |
 | `agent_run_claims` | `KeeperMap('/loom/agent_run_claims')` |  |  |  |  |
 | `agent_runs` | `ReplacingMergeTree(version)` | `(org, namespace, run_id)` |  |  | 2 skip index (bloom_filter) |
 | `agent_spend_hourly` | `AggregatingMergeTree` | `(org, namespace, scope, user_id, operation, hour)` | `toYYYYMMDD(ingested_hwm)` | `toDateTime(ingested_hwm) + toIntervalDay(2)` |  |
-| `agent_turn_usage` | `ReplacingMergeTree(version)` | `(org, namespace, session_id, message_id)` | `toYYYYMM(turn_at)` |  |  |
+| `agent_turn_usage` | `ReplacingMergeTree(version)` | `(org, namespace, session_id, message_id)` | `toYYYYMM(turn_at)` |  | 1 skip index (minmax) |
 | `analysis_canary` | `ReplacingMergeTree` | `id` |  |  |  |
 | `analysis_secrets` | `ReplacingMergeTree(version)` | `id` |  |  |  |
 | `answer_feedback` | `ReplacingMergeTree(version)` | `(org, namespace, run_id, kind, labeler)` | `toYYYYMM(answered_at)` | `toDateTime(answered_at) + toIntervalDay(retention_days)` | 1 skip index (bloom_filter) |

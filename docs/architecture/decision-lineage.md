@@ -1298,14 +1298,19 @@ When a call changes a decision (a key it superseded, its own key when the claims
 moved, or the outcome digest on `decision.outcome`), the answer names the documents that
 rest on it (`server/knowledge/app/resting_documents.py`): one prefix read of
 `loom.document_link_targets` for the keys, up to 1,000 documents in (namespace,
-source_uri) order; of those, the ones `link_targets.readable` lets the caller know of;
-then their heads (`link_targets.document_heads`, no title or text, following the
+source_uri) order; of those, the ones `link_targets.readable_rows` lets the caller know
+of; then their heads (`link_targets.document_heads`, no title or text, following the
 Postgres document authority), which decide the live ones and the count; then the titles
 of the ones listed, at most 20, and, where a field class is hidden from the request, the
-item values those titles are masked by. A listed document the titles read no longer finds
-is named by its source_uri, so the list and the count agree. A readable document past the
-first 1,000 is neither listed nor counted. `memory.backlinks` answers the same list for a
-decision key, up to its `limit`.
+item values those titles are masked by. The checks of `readable_rows` and their
+withheld-copies reads count in no part of the request (`item_links_read.uncounted`) and
+keep what a check notes only for a namespace with a document kept, so a document the
+caller may not read changes none of those checks' figures, no audit row and no recorded
+check. The prefix read (`document_links.resting_pages`) is counted work over the edges of
+every document, one the caller may not read too. A listed document the titles read no
+longer finds is named by its source_uri, so the list and the count agree. A readable
+document past the first 1,000 is neither listed nor counted. `memory.backlinks` answers
+the same list for a decision key, up to its `limit`.
 
 A call that revises its own key's claims stores them with the record, so the same call
 sent again after a later step failed finds them stored and names none of the documents
@@ -1840,14 +1845,23 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   figures (`event_args.request_work_columns`): no statement count, rows, bytes, time or
   refusal of its ClickHouse or Postgres statements and no wait for a pooled connection,
   since an admin of the namespace reads the row through `erasure.export`. So a refused or
-  orphaned decision leaves the answer exactly as a key nobody holds leaves it. A request
-  cut to an audience, a request of no per-item scope and a failed read admit none, and a
-  list or timeline reads none of the mirror for the first two (`decision_mirror.read_leg`
-  prepares the plan before it reads), so their answer is the same whatever the mirror
-  holds. A failed read of the plan, or of its check, fails a list that folds (503), whose
-  pages would skip what it did not read; a timeline then serves the collection's events
-  alone and names `item_decisions_dropped` in `degraded`, and a list that only counts
-  serves its page with no count in `applied`.
+  orphaned decision leaves the answer exactly as a key nobody holds leaves it. In place
+  of those figures the row holds `store_parts_withheld = "true"`, and `cost.summary`
+  counts the CPU of the request's statements only for an org admin, with every call of
+  its operation under its request id (`usage_measures.compute_sql`), since the org's
+  viewers read compute. For other callers it counts no day before the org's ledger
+  retention allows (`cost._compute`): retention can drop the row while the query log
+  keeps the statements. That the org admin still reads it is accepted: they own the
+  org's bill, so their compute totals must add up to what the org spends, and a held
+  call's CPU seconds tell them no more than the response time of their own call, the
+  residual a held request already leaves.
+  A request cut to an audience, a request of no per-item scope and a failed read admit
+  none, and a list or timeline reads none of the mirror for the first two
+  (`decision_mirror.read_leg` prepares the plan before it reads), so their answer is the
+  same whatever the mirror holds. A failed read of the plan, or of its check, fails a
+  list that folds (503), whose pages would skip what it did not read; a timeline then
+  serves the collection's events alone and names `item_decisions_dropped` in `degraded`,
+  and a list that only counts serves its page with no count in `applied`.
 - **Words of the item alone.** A decision is served with the words of the item it governs
   from, the one document its check admitted the caller to, as a search hit is
   (`decision_mirror.said_in_item`): `memory.get` and `memory.get_by_id` serve its outcome
