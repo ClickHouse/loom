@@ -5053,10 +5053,12 @@ tombstoned one included.
   once it ends, from no request (`diagnostics.private_work` with `logs_apart`), so the
   line carries no request id. A failure of the removal itself is logged the same way
   (`diagnostics.log_apart`), with how many rows stay, and leaves what it did not remove
-  for the key's next write or delete. `knowledge.upsert` removes such a document under its
-  own claim before its row, as the same private work, with or without a caller
+  for the key's next write or delete. `knowledge.upsert` removes a document at the
+  address, under either name, that its caller is not served under its own claim before its
+  row, as the same private work, with or without a caller
   (`writes._head_after_removing_unserved`), but a removal there that cannot finish refuses
-  the write (**Documents**, below). These reads take a key's, block's, record's or
+  the write, and what the write ends over a removed head does not all run apart
+  (**Documents** and **Residuals**, below). These reads take a key's, block's, record's or
   address's rows under both names whatever the caller reads: the pair reads
   (`labels.key_pair`, `key_pairs` and `record_pair`, and `source_claims.document_pair`),
   `memory.set`'s read of its key, the working-memory writes' and deletes' reads of their
@@ -5145,12 +5147,23 @@ tombstoned one included.
     store figures held they differ only in the ledger row's
     [compute](../features/observability/cost-and-usage.md), which counts the statements
     tagged with the request's id, and in time.
-  - **`knowledge.upsert`'s refused removal.** A write whose removal of a document under the
-    other name that its caller is not served cannot finish is refused, where a write at an
-    address that holds no such document lands: 422 `row_key_held` under a hold on that
-    document, 409 over one that moved or that ClickHouse does not hold, 503 where its holds
-    cannot be read, or the removal's own error (**Documents**). A row stored beside a
-    document that stays would leave the address two current documents.
+  - **`knowledge.upsert` over a hidden document.** A write over a document at the address,
+    under either name, that its caller is not served is refused where that document's
+    removal cannot finish, and a write at an address that holds no such document lands:
+    422 `row_key_held` under a hold on that document, 409 over one that moved or that
+    ClickHouse does not hold, 503 where its holds cannot be read, or the removal's own
+    error. A row stored beside or above a document that stays would leave that document
+    current. Over a hidden head under the name the write lands in, removed by the write or
+    deleted before, the write then ends what that head left
+    (`document_effects.end_left_behind`): a failure there refuses the write too, and what
+    that end logs is logged after it with the request id, as is the line of a failure
+    taking back what it ended (`EndedLineage.take_back`) or retiring the head's held rows
+    (`screening.retire_unserved`) (**Documents**).
+  - **`knowledge.bulk_add`'s removal of hidden heads.** A batch removes every live head
+    under the target that it stores over and its caller is not served in one commit of
+    their tombstones, as statements its call counts, and logs a head that stays
+    (`knowledge: another label's document stays`) with the request id, where a single
+    write removes such a head as private work (**Documents**).
   - **A copy rule's earlier copy.** A proposal over the rule's earlier copy of the source,
     one the caller is not served, writes over that copy and keeps its id: the copy decides
     the outcome, and the answer and its audit row name the id.
@@ -5336,7 +5349,8 @@ tombstoned one included.
   depends on a document the caller cannot read. That removal, its reads included, runs as
   private work, so the request counts what a write at an address that holds none counts;
   its notes reach no `degraded`, it fills copies of the request's memos, and what it logs
-  is logged once it ends, from no request. A removal that cannot finish refuses the write
+  is logged once it ends, from no request. A removal that cannot finish refuses the write,
+  and so does a failure ending what a removed head under the write's own name left
   (**Residuals**).
   `knowledge.delete` deletes the served document, then the other name's; with none served it
   removes the hidden ones, as private work, and then runs as for a missing document,

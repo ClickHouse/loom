@@ -42,11 +42,12 @@ def private_work(*, logs_after: bool = False, logs_apart: bool = False) -> Itera
     the rows it leaves out), the records logged inside are logged once the block ends, where
     the diagnostics around it allow: those of private work nested in it stay dropped. With
     `logs_apart`, for work the request's caller may not learn of (the removal of rows it is
-    not served), they are logged once the block ends from an empty context, as `log_apart`
-    logs a line: lines of the process, with no request id, for the operator. Only where
-    the diagnostics around the block allow on entry (`public_diagnostics`): inside other
-    private work or a marked request they stay dropped, as an empty context would no
-    longer drop them."""
+    not served), they are logged once the block ends from an empty context: lines of the
+    process, with no request id, for the operator. That holds only where the diagnostics
+    allowed lines on entry (`public_diagnostics`). Inside other private work or a marked
+    request they stay dropped, as the diagnostics around the block drop them, since an
+    empty context would let them through. A failure line sent through `log_apart` is not
+    held: it reaches the operator however private the work around it is."""
     for handler in (*logging.getLogger().handlers, logging.lastResort):
         if handler is not None and public_log not in handler.filters:
             handler.addFilter(public_log)
@@ -70,9 +71,9 @@ def private_work(*, logs_after: bool = False, logs_apart: bool = False) -> Itera
 def log_apart(logger: logging.Logger, level: int, msg: str, *args: object) -> None:
     """Log `msg` from an empty context (`Context`), as a line of the process
     and of no request: it carries no request id and no trace id, whatever request logs it,
-    and it is logged however private the work around it is. For an operator's line about
-    work a request's caller may not learn of, such as a failed removal of a row it is not
-    served."""
+    and it is logged however private the work around it is, inside `private_work` or a
+    marked request too. For an operator's line about work a request's caller may not learn
+    of, such as a failed removal of a row it is not served."""
     Context().run(logger.log, level, msg, *args)
 
 
