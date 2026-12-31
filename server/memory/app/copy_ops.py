@@ -841,9 +841,10 @@ async def _refuse_held(
     other name it supersedes, refuses it while locked (423) or pinned (409
     PINNED_CONFLICT, with the request that puts the change in front of a person), naming
     nothing of one the caller is not served, while a version it leaves as it was (a kept
-    one beside it) refuses nothing; and a pinned row of another identity in the target
-    refuses a new text beside it (`pin_guard.refuse_beside_pin`, which reads the target
-    as memory.set reads it, whichever name the copy is stored under)."""
+    one beside it) refuses nothing; and a pinned row of another identity refuses a new text
+    beside it (`pin_guard.refuse_beside_pin`, which reads the holders memory.set reads for
+    a row of the copy's label set: the target's, and for a labelled copy those of its set
+    in the shadow)."""
     key = str(row["memory_key"])
     for held in touched:
         hidden = any(held is h for h in pair.hidden)
