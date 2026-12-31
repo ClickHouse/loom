@@ -8704,9 +8704,10 @@ settings:
 
   # ===== Rate limits: per-actor and per-traffic-class buckets, shared across web workers =====
 
-  # Per-actor rate-limit bucket, keyed (namespace, token subject), as a fraction of the
-  # namespace limit. 1.0 = no actor bucket; 0.6 leaves a second credential budget while
-  # one sweeps. [restart]
+  # Per-actor rate-limit bucket, keyed (token org, namespace, actor), as a fraction of
+  # the namespace limit; the actor is a delegation token's bot, else the token's subject
+  # as it is in the org the call acts in. 1.0 = no actor bucket; 0.6 leaves a second
+  # credential budget while one sweeps. [restart]
   # ratelimit_actor_fraction: 1.0
 
   # Per-credential rate-limit bucket, keyed (org, the token's own subject or its

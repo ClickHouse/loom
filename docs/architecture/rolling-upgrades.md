@@ -34684,6 +34684,50 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_copy_labels.py` and `tests/unit/test_label_storage_rows.py` check N's
       side; the mixed-version gate does not check this rule.
 
+1316. **Where a row may be hidden from the request, a window of the worklist's walk is one
+      statement** (no migration, no setting, no stored form, no wire field;
+      `operator_edges.edge_window`). In every namespace of an org that may hold a labelled
+      row, N-1 reads where a window ends over every edge row, then, where that finds one,
+      again over the counted edges out of keys that hold a row the request reads, then the
+      window's edges; N reads the window's first 100,001 such edge rows and the rest of the
+      last one's key, under FINAL, in one statement, and the next window starts past that
+      key. On N that filtered window read is `edge_window`, and `window_end` and
+      `counted_edge_window` serve only the path where no row can be hidden. So on N-1 alone
+      an edge out of a row the caller cannot read can add a statement to the walk, and its
+      time, by taking the namespace past a window's edge rows; on N the statements the walk
+      sends follow only the edges out of rows the caller reads. N-1 counts a window's rows
+      with no FINAL, so an author row of an edge that a merge has not replaced yet counts
+      where N counts only the row that replaced it, if that row is live: until such rows
+      merge, the two builds can end a window at different keys, so one can answer
+      `upstream_changed` capped, or `memory.health`'s `upstream_flagged_lower_bound` true,
+      where a window's prefilter of 2,000 keys fills on that build alone, and a curator
+      pass on each can store a different `worklist.upstream_changed` count in the
+      namespace's daily row of `loom.namespace_finding_counts`. N reads the namespace's
+      rows for the served keys once a window, where N-1 reads them twice for every window
+      whose every-row bound finds an end, so N's walk reaches further within its slice and
+      can answer whole where N-1 answers a floor. Elsewhere both builds send the same
+      statements. Neither build writes a row of its own here, so a rollback needs no step,
+      and the upgrade needs no operator step. `tests/unit/test_upstream_name_lists.py`,
+      `tests/unit/test_operator_edges_reads.py` and `tests/unit/test_upstream_worklist.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1317. **`knowledge.source.list` counts an admin grant it could not verify as the server's
+      failure** (no migration, no setting, no stored form, no wire field;
+      `sources._WorkerViewer.list_admin`). On a request not narrowed to an audience, N
+      checks the caller's admin grant on the namespace a list names before any of its
+      sources or pending purges asks for it, whatever the namespace holds; a narrowed
+      request reads no admin grant on either build. Where a read that check needed
+      failed, N answers the list as to a caller who does not administer the namespace and
+      counts the request as the server's failure in its ledger row's `status_class` (the
+      deployment's event views), as `live.source.list` counts it. N-1 checks the grant
+      only once a source or a purge asks for it, inside private work, which drops the
+      mark, and counts such a request as answered. Neither build shows a field only an
+      admin is shown on a grant it could not verify, so both answer the same body and
+      write the same data rows, and only the ledger row's `status_class` differs by the
+      replica while both serve. A rollback needs no step.
+      `tests/unit/test_knowledge_sources.py` and `tests/unit/test_worker_source_listing.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 1316. **A request whose read scope is narrowed to a user or a session holds its store
       figures back, whatever it reads** (no migration, no setting, no stored form, no wire
       field; `gates.read_scope`). N holds back the statement count, rows and bytes read of

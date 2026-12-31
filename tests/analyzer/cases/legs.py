@@ -680,10 +680,7 @@ _LADDER_ROWS = rows_by_substring(
                 "aside": 0,
                 "moved": "",
             }
-        ],
-        # A window of the walk ends past the namespace's first edge rows, so the bound's
-        # judged read runs where a row may be hidden from the request.
-        "OFFSET {rows:UInt32}": [{"from_key": "k9"}],
+        ]
     }
 )
 
@@ -721,11 +718,13 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await upstream_reads.ladder_versions_by_name(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
     await operator_edges.edges_into(ORG, NS, ["k1"], ch=ch)
     # The worklist's walk: each edge read, under a scope bound below the namespace, takes
-    # only the edges out of keys holding a row the request reads.
+    # only the edges out of keys holding a row the request reads, and a window there is
+    # one statement; elsewhere a window is where it ends, then its edges.
     await operator_edges.edges_into(ORG, NS, ["k1"], scope=scope, ch=ch)
-    await operator_edges.window_end(ORG, NS, after="", rows=100_000, scope=scope, ch=ch)
-    await operator_edges.counted_edge_window(ORG, NS, after="", end="k9", scope=scope, ch=ch)
-    await operator_edges.counted_edge_window(ORG, NS, after="k9", end=None, scope=scope, ch=ch)
+    await operator_edges.edge_window(ORG, NS, after="", rows=100_000, scope=scope, ch=ch)
+    await operator_edges.window_end(ORG, NS, after="", rows=100_000, ch=ch)
+    await operator_edges.counted_edge_window(ORG, NS, after="", end="k9", ch=ch)
+    await operator_edges.counted_edge_window(ORG, NS, after="k9", end=None, ch=ch)
     await operator_edges.any_counted_edge(ORG, NS, scope=scope, ch=ch)
     since = datetime(2026, 1, 1, tzinfo=UTC)
     # Whether the namespace holds kind rows, and the changes with and without their states.

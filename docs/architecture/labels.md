@@ -2411,12 +2411,15 @@ The other labelled tables follow the same placement:
   edges into a key it is asked about, so such an edge neither fills the prefilter nor dates
   an upstream's change. The condition applies in every namespace of an org that has stored
   a label set or holds a removal entry (`label_scope.may_hold_labelled_rows` answers per
-  org), and reads the namespace's rows under FINAL, about one scan of them a statement;
-  elsewhere the reads take the edges alone. A read scope narrowed below the namespace that
-  a caller passes is judged too, though neither `memory.health` nor `namespace.worklist`
-  serves a token bound below the namespace today. Under the Postgres authority the
-  condition judges ClickHouse's copy, so a row whose head there took a removal or moved
-  into the shadow still counts until its revision is published. `memory.chain`, which
+  org), and reads the namespace's rows under FINAL, about one scan of them a statement.
+  There a window is one statement that also finds where it ends
+  (`operator_edges.edge_window`), so the walk sends the statements it sends where such a
+  row and its edge were never written. Elsewhere the reads take the edges alone. A read
+  scope narrowed below the namespace that a caller passes is judged too, though neither
+  `memory.health` nor `namespace.worklist` serves a token bound below the namespace today.
+  Under the Postgres authority the condition judges ClickHouse's copy, so a row whose head
+  there took a removal or moved into the shadow still counts until its revision is
+  published. `memory.chain`, which
   shows one row, reads the same lists (`ladder_versions_by_name`) and selects the label
   columns whatever the condition reads, since it notes each version, but each list is cut
   alone, at a hidden head too: the chain times and judges a row by its own name's versions,
