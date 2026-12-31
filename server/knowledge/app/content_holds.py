@@ -431,15 +431,18 @@ async def release_holds(result: Released, stop_at: float) -> None:
         except Exception as e:  # noqa: BLE001 — one hold's failure leaves the rest to run
             pass_context.note_failure(e, "content hold release")
             named = _named(org, owner, hold_no)
-            log.warning("content holds: release of %s left for a later pass: %s", named, e)
-            result.failed.append(f"{org}/{owner}/H-{hold_no}")
+            log.warning(
+                "content holds: release of %s left for a later pass: %s", log_value(named), e
+            )
+            result.failed.append(named)
     result.left |= len(let_go) >= page
 
 
 def _named(org: str, owner: str, hold_no: int) -> str:
-    """The hold as a log line names it, by the key of its row: every owner numbers its
-    holds from 1."""
-    return f"{log_value(org)}/{log_value(owner)}/H-{hold_no}"
+    """The hold by the key of its row, as stored, which names it alone: every owner numbers
+    its holds from 1. A log line prints it through `log_value`: an org or a namespace named
+    before the name rules keeps its name."""
+    return f"{org}/{owner}/H-{hold_no}"
 
 
 async def _covered(org: str, owner: str) -> list[Entry]:
@@ -452,23 +455,27 @@ async def _covered(org: str, owner: str) -> list[Entry]:
 
 # What this process did for each hold let go whose key it left in place: the namespaces it
 # ruled, each as its id, generation and shards, and whether it said that it left the hold. A
-# pass that leaves the hold again rules none of them again and says so at debug. A restore
-# and a move's flip each serve the namespace at a later generation, and a change of its
-# writer-bucket count gives it other shard entries, so it is then ruled once more, a flipped
-# one on both its copies (`apply_rule`); a move that is aborted leaves the namespace as
-# recorded, on the copy that took the rule.
+# pass that leaves the hold again rules none of them again and says so at debug. A namespace
+# is ruled once more when one of the three changes: a namespace erasure with no active hold
+# gives it a fresh id (`content_directory.renumber`), a restore and a move's flip each serve
+# it at a later generation, and a change of its writer-bucket count gives it other shard
+# entries. A flipped one is ruled on both its copies (`apply_rule`); a move that is aborted
+# leaves the namespace as recorded, on the copy that took the rule.
 #
 # An entry is only a reason to skip a rule that ran, so one that is gone costs one more run
 # of the rule, which ends no version twice: after a restart, in another process that takes
 # the workers lease, an hour after the entry was last written, and when the bound drops it.
-# The hour ends an entry that no pass of this process removes (its hold's key deleted by
-# another process, gone with its org, or deleted in a transaction whose answer was lost),
-# and a hold that waits longer is ruled, and said at info, once more. The bound is the
-# release page at its largest (`content_hold_release_page`), so the holds one pass leaves
-# fit, where `process_cache_entries` names no smaller one for this cache.
 _Placed = tuple[int, int, tuple[ShardRange, ...]]
 _ruled: TtlCache[tuple[str, str, int], tuple[frozenset[_Placed], bool]] = TtlCache(
-    3600, name="knowledge.content_holds_ruled", maxsize=10_000
+    # not a setting: the hour ends an entry that no pass of this process removes (its hold's
+    # key deleted by another process, gone with its org, or deleted in a transaction whose
+    # answer was lost); a hold that waits longer is only ruled, and said at info, once more
+    3600,
+    name="knowledge.content_holds_ruled",
+    # not a setting: a guard on process memory, the release page at its largest
+    # (`content_hold_release_page`), so the holds one pass leaves fit; a hold dropped from
+    # it is only ruled once more, and `process_cache_entries` names another bound
+    maxsize=10_000,
 )
 
 
@@ -499,7 +506,7 @@ async def _let_go(org: str, owner: str, hold_no: int, result: Released) -> None:
         log.log(
             logging.DEBUG if said else logging.INFO,
             "content holds: release of %s left for a later pass: a namespace it covers is %s",
-            _named(org, owner, hold_no),
+            log_value(_named(org, owner, hold_no)),
             waiting,
         )
         if not said:
