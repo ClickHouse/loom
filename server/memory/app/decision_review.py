@@ -1943,8 +1943,8 @@ async def _review_revision(
 ) -> DecisionReviewOutput:
     """Accept or decline the proposed revision `revision`, over the decision's `stored` review
     records as `records` reads them. An accept reaches here only for a row of the namespace's
-    own name, the handler refusing one stored in the derived shadow, so its answer folds
-    every record. A revision already in the state the action asks for (another
+    own name, the handler refusing one stored in the derived shadow, and the answer about such a
+    row folds every record. A revision already in the state the action asks for (another
     person's decision first, a decline sent again, or an accept sent again with the decision's
     current content_sha256) is a repeat, answered with nothing written, an accept with the
     caller's own standing review its answer folds; an accept sent again with the hash it was
