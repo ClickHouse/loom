@@ -690,8 +690,10 @@ The `content_recount` worker runs under the Postgres authority, every
 of an org that takes work, a pass running up to `knowledge_content_recount_pass_seconds`
 (`server/knowledge/app/content_recount.py`), on each shard's writer service
 ([warehouse services](content-directory.md#warehouse-services)), since it writes the
-corrections its reads decide. It reads the marks of `active` namespaces whose org takes work
-and recounts each in steps, but leaves the mark of a namespace a
+corrections its reads decide. The start check reads every serving shard side by side, each
+for at most half the check's 30 s bound, so a shard that does not answer hides no other
+shard's mark. A pass reads the marks of `active` namespaces whose org takes work and
+recounts each in steps, but leaves the mark of a namespace a
 [split](#a-namespace-larger-than-a-shard) moved buckets off the shard until its drop, since
 the split took those buckets out of the counts at its flip and their rows wait there for the
 drop. What `term_df` should hold of a term is counted from the postings of the namespace's
@@ -1591,7 +1593,7 @@ yet. For a namespace it:
    keeps main's hash. Any other head, such as a live one whose chunks under the served model
    are missing or hold other text, is left out with its document's versions, and once every
    page is copied `CutoverMismatch` names how many were and the first of them, up to five,
-   within the bound on listed names, and the copy stops there;
+   within the bound on listed names, and the namespace's copy stops there;
 3. copies the source sync consumer's members into `sync_entries`,
    `content_cutover_page_members` at a time; the heads stay in `loom.cursors`, and a head
    whose source id is no UUID keys no entry;
@@ -1610,7 +1612,18 @@ yet. For a namespace it:
    later run skips it.
 
 A namespace whose directory row a stopped copy made is copied again from the start: its rows
-on the shard are deleted first. ClickHouse-only and Loom Lite never run it.
+on the shard are deleted first. An org's cutover (`cutover_org`) copies its namespaces in
+name order. A namespace whose copy raises `CutoverMismatch` does not stop the others: its
+refusal is logged as a warning when it is found, and after the last namespace one
+`CutoverMismatch` counts the namespaces that did not verify and names the leading ones,
+within the bound on listed names, so a single run finds every namespace to fix. Any other
+failure ends the run at once. ClickHouse-only and Loom Lite never run it.
+
+A `done` mark holds only while main takes no write. A run that fails leaves the marks of the
+namespaces it verified, so main must take no write before the next run, or that run must
+clear the org's marks first: a namespace marked done is not copied again, and its shard copy
+would miss what main took in between, such as a fix of main's data made by serving the
+previous release again.
 
 ## Stale readers
 

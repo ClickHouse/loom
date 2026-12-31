@@ -4042,8 +4042,9 @@ async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
         valid_at=_DT,
     )
     await store.restamp(*key, {_UUID: change}, {_UUID: 5}, version=6, now=_DT, whole=True, ch=ch)
-    await store.delete_below(*key, ids, names, version=6, ch=ch)
-    await store.delete_below(*key, ids, names, version=6, conflict_keys=["pk-1"], ch=ch)
+    written = {_UUID: {"record_id": _UUID, "record_json": change.record_json, "version": 6}}
+    await store.delete_below(*key, written, names, version=6, ch=ch)
+    await store.delete_below(*key, written, names, version=6, conflict_keys=["pk-1"], ch=ch)
 
 
 async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:

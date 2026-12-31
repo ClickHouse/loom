@@ -256,13 +256,13 @@ async def test_a_decision_stored_in_the_shadow_waits_for_no_rewrite(
 ) -> None:
     """A decision listed for its people, with a pending proposed revision kept under the
     namespace and an owner whose account left, served to an admin, then to a reader below
-    writer. Stored in the namespace's derived shadow by a labelled write, it fails when
-    its row offers correct or accept, or names either among the reader's refusals: a
-    reviewer's version is written with no label beside the decision's records, which the
-    namespace alone keeps, so decision.review refuses both as for a decision with no live
-    record. It fails too when the row names owner_inactive, since decision.review corrects
-    no decision stored there. Confirm, reject and decline stay offered, and withdraw once
-    the admin's own confirmation stands, as on the decision stored in the namespace."""
+    writer. Stored in the namespace's derived shadow, it fails when its row offers correct
+    or accept, or names either among the reader's refusals: the decision's records are kept
+    beside the namespace's row alone, so decision.review refuses both there 422
+    `label_too_wide`. It fails too when the row names owner_inactive, since decision.review
+    corrects no decision stored there. Confirm, reject and decline stay offered, and
+    withdraw once the admin's own confirmation stands, as on the decision stored in the
+    namespace."""
 
     async def inactive_keys(org: str) -> Any:
         return type("Left", (), {"owner_tags": {"decision:owner:k1": 1}})()
