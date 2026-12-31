@@ -12,6 +12,7 @@ import pytest
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_discussion_turns as steps
 from server.erasure.store.predicates import NS_EQ
+from server.memory.domain.trust import spelled
 from tests.unit.ch_fake import RecordingCH
 
 CUT = datetime(2026, 11, 3, 14, 0)
@@ -64,7 +65,7 @@ async def test_a_user_loses_every_key_holding_a_row_of_theirs(deletes: list[Any]
     n = await steps.delete_by_user("acme", ["ana", "ana@acme.com"], ch=ch)  # type: ignore[arg-type]
     assert n == 3
     (read,) = ch.statements("SELECT DISTINCT")
-    assert "lowerUTF8(user_id) IN {uids:Array(String)}" in read.sql
+    assert spelled("user_id", "uids") in read.sql
     assert read.params["uids"] == ["ana", "ana@acme.com"]
     ((_table, statement, params),) = deletes
     assert statement.startswith("DELETE FROM loom.discussion_turns")

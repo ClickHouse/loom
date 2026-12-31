@@ -39,7 +39,7 @@ from server.erasure.store.predicates import (
     pg_names_user,
     pg_proven_query_actor,
 )
-from server.memory.domain.trust import ACTOR_SUBJECT
+from server.memory.domain.trust import ACTOR_SUBJECT, folded_names
 
 PROVEN_TABLES: Final = ("loom.memory", "loom.memory_versions")
 # The census keys of the records left, one per table, and the step that purges them.
@@ -61,7 +61,7 @@ _SHARED: Final = (
     "SELECT DISTINCT namespace, memory_key FROM loom.memory_versions"
     " WHERE org = {org:String} AND agent = '-' AND user_id = '-' AND session_id = '-'"
     " AND (namespace, memory_key) IN {keys:Array(Tuple(String, String))}"
-    f" AND {ACTOR_SUBJECT} NOT IN {{spellings:Array(String)}}"
+    f" AND NOT has({folded_names('spellings')}, {ACTOR_SUBJECT})"
 )
 # The user's versions in the authority's heads and journal, counted by key, each table
 # named `pg:<table>` as its census key is, the user's storable spellings bound as `$2`.

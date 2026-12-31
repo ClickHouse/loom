@@ -43,13 +43,13 @@ from server.erasure.store.predicates import (
     resolver_pattern,
 )
 from server.erasure.store.writes_left import tokens_made
-from server.memory.domain.trust import names_user
+from server.memory.domain.trust import names_user, spelled
 
 
 def _theirs(actor: str) -> str:
     """The writer `actor` (SQL) is the user (`{spellings}`) or a token they made
     (`{tokens}`, as `tokens_made` reads them)."""
-    return f"({names_user(actor)} OR has({{tokens:Array(String)}}, lowerUTF8({actor})))"
+    return f"({names_user(actor)} OR {spelled(actor, 'tokens')})"
 
 
 _WROTE = names_user("actor")

@@ -56,10 +56,12 @@ from server.knowledge.domain.item_links import (
 )
 from server.knowledge.domain.link_checks import CURSOR_NS, cursor_key, fence_key, org_prefix
 from server.knowledge.domain.link_checks import TABLE as CHECKS_TABLE
+from server.memory.domain.trust import spelled
 
 # `spellings`: the user's spellings, lower-cased (`folded_spellings`); `user_id` keeps the
-# case the token gave it. The `IN` form is the one the `user_bloom` indexes serve.
-SPELLED: Final = "lowerUTF8(user_id) IN {spellings:Array(String)}"
+# case the token gave it, so both are folded with lowerUTF8 (`trust.spelled`), the form the
+# `user_bloom` indexes serve.
+SPELLED: Final = spelled("user_id")
 # A `person:` assertion the user made, under any of their principals (`person_ends`).
 ASSERTED: Final = "asserter IN {person_asserters:Array(String)}"
 _PERSON_KEYS: Final = "{person_keys:Array(UInt64)}"

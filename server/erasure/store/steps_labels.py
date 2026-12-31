@@ -62,6 +62,7 @@ from server.knowledge.domain.chunk_terms import CHUNK_ROWS, TERM_ROWS
 from server.knowledge.domain.item_links import ENDS_TABLE
 from server.knowledge.domain.marks import EpisodeKey
 from server.knowledge.domain.vector_copy import CopyRows
+from server.memory.domain.trust import folded_names
 
 LABEL_SETS: Final = "loom.label_sets"
 LABEL_REMOVALS: Final = "loom.label_removals"
@@ -82,7 +83,7 @@ REQUEST_USER: Final = f"({REQUEST_HOLDER} OR {REQUEST_REQUESTER})"
 # lower-cased spellings; a kept entry whose person is spelled like a writer identity is
 # that writer identity's, never a person's.
 LABEL_SET_USER: Final = (
-    "arrayExists(e -> startsWith(lowerUTF8(e), 'user:') AND has({spellings:Array(String)},"
+    f"arrayExists(e -> startsWith(lowerUTF8(e), 'user:') AND has({folded_names('spellings')},"
     " splitByChar('/', replaceRegexpOne(substring(lowerUTF8(e), 6), '#(0|kept)$', ''))[1])"
     " AND NOT (endsWith(lowerUTF8(e), '#kept')"
     f" AND match(substring(lowerUTF8(e), 6), '{label_scope.WRITER_IDENTITY_PATTERN}')),"

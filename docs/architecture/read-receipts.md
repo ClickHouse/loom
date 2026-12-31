@@ -516,10 +516,11 @@ namespace that holds the item, so one read over several namespaces writes under 
 
 Bloom filters on the lower-cased `person`, `actor`, `user_id` and `audience` entries
 (`*_lc_bloom_idx`) serve a search for one person's receipts and the erasure predicates.
-Those compare a lower-cased column with `IN` of the bound spellings, or with `has`
-(`hasAny` for the audience entries) of an array built from them, such as a person
-erasure's `has(SPEAKER_NAMES, lowerUTF8(actor))`: forms the indexes serve, where `IN` of
-an array built in the query, or a term on the raw column, reads every granule. Filters on
+Those compare a lower-cased column with `has` (`hasAny` for the audience entries) of the
+bound spellings, each folded with `lowerUTF8` in the query too (`trust.spelled`), or of an
+array built from them, such as a person erasure's `has(SPEAKER_NAMES, lowerUTF8(actor))`:
+forms the indexes serve, where `IN` of an array built in the query, or a term on the raw
+column, reads every granule. Filters on
 `bot` and `source_id` serve those filters. Neither table carries a projection: their
 erasure deletes are lightweight, which a projection would refuse. Parts written before the
 indexes existed are not indexed; they are read whole until retention drops them.
@@ -2018,8 +2019,8 @@ flowchart LR
   (`person`) or a member of its audience (`user:<spelling>` in `audience`), under any
   spelling the directory ties to the user that their account alone holds, all compared
   lower-cased (`RECEIPT_READER` in `server/erasure/store/predicates.py`). Each term
-  compares a lower-cased column with `IN` of the bound spellings, or the lower-cased
-  audience entries with `hasAny`, forms the `*_lc_bloom_idx` indexes serve. An unmapped
+  compares a column folded with `lowerUTF8` with `has` of the bound spellings folded alike,
+  or the folded audience entries with `hasAny`, forms the `*_lc_bloom_idx` indexes serve. An unmapped
   person is erased as the user `unmapped:<id>`. It fails closed when the directory cannot
   be read.
 - A receipt filed under a token's subject with user `-`

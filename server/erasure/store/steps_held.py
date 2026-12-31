@@ -55,6 +55,7 @@ from server.knowledge.domain.legal_holds import (
     source_names_of,
 )
 from server.knowledge.domain.owed_originals import INGESTION_SHAS
+from server.memory.domain.trust import spelled
 
 # Every table of kind `doc` whose rows a document step deletes by row (DOC_FILTER_KINDS
 # less the document graph tables and their staging table, whose rows go by partition
@@ -94,8 +95,8 @@ ADDRESS_TABLES: tuple[str, ...] = (
 )
 _HELD_NS = "{held_ns:Array(String)}"
 _UNPUBLISHED = "held_unpublished"  # the parameter of `bind_held`'s list of originals
-_UIDS = "lowerUTF8(user_id) IN {uids:Array(String)}"
-_LINK_USER = f"({_UIDS} OR lowerUTF8(target_user_id) IN {{uids:Array(String)}})"
+_UIDS = spelled("user_id", "uids")
+_LINK_USER = f"({_UIDS} OR {spelled('target_user_id', 'uids')})"
 # The user's rows of a table beyond its writer column, as the user's steps reach them: a
 # link row naming them as its target's writer, a draft they acted on, decided or
 # authorized (`DRAFT_PERSON`), a document version naming them as its publisher,

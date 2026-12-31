@@ -77,7 +77,7 @@ from server.knowledge.domain.anchor_check import CURSOR_NS, FOCUS_PREFIX, LINKS_
 from server.knowledge.domain.decision_links import split_address
 from server.knowledge.domain.decision_marks import addresses_in, namespace_needles
 from server.knowledge.domain.marks import Part
-from server.memory.domain.trust import names_user
+from server.memory.domain.trust import names_user, spelled
 
 PARSES, ANCHORS = "loom.document_parses", "loom.document_anchors"
 OPEN_MARKS, MARKS, MARK_EVENTS = (
@@ -127,7 +127,7 @@ _EDGE_KEY_IN = f"(namespace, source_uri, kind, edge_id) IN {{keys:Array({_EDGE_K
 # version naming one of them
 _LINKS_NS = "(namespace = {ns:String} OR target_namespace = {ns:String})"
 _TARGET_NS_IN = "target_namespace IN {ns:Array(String)}"
-_TARGET_USER = "lowerUTF8(target_user_id) IN {uids:Array(String)}"
+_TARGET_USER = spelled("target_user_id", "uids")
 # what a scrubbed edge names: nothing; its state stays for the links leg to read
 _SCRUBBED = (
     "'' AS target_namespace, '' AS target_uri, toUInt64(0) AS target_key,"
@@ -137,8 +137,8 @@ _SCRUBBED = (
 _COUNTED = (*LIVING_TABLES, *LINK_TABLES)  # what a repair after a completed erasure counts
 _PURGED = (PARSES, ANCHORS, OPEN_MARKS, *LINK_TABLES)  # the tables the tombstone purge pages
 # `uids`: the user's spellings, lower-cased (`folded_spellings`); `user_id` keeps the case
-# the token gave it
-_USER_IN = "lowerUTF8(user_id) IN {uids:Array(String)}"
+# the token gave it, so both are folded with lowerUTF8 (`trust.spelled`)
+_USER_IN = spelled("user_id", "uids")
 _BEFORE = "version < toUnixTimestamp64Nano({cut:DateTime64(3)})"
 _EVENT_BEFORE = "at < {cut:DateTime64(3)}"  # an event is a row of its own, with no version
 

@@ -38,6 +38,7 @@ from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.llm import cache as lc
 from server.llm.cache import CachedLLMClient, cache_key
+from server.memory.domain.trust import folded_names, spelled
 from server.memory.store.history import HistoryTarget
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec
 from tests.unit.test_llm_response_cache import _CH, _Inner, _mem, _settle
@@ -608,18 +609,16 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
     # A gateway's end user is named by its subject too, and a call answered to the user by
     # its audience, under any of their spellings.
     audience = (
-        "has(arrayMap(s -> concat('user:', s), {spellings:Array(String)}), lowerUTF8(audience))"
+        f"has(arrayMap(s -> concat('user:', s), {folded_names('spellings')}), lowerUTF8(audience))"
     )
     # A call made with a token whose `subject` is a spelling of the entry list, or carried
     # for them, is named by that `subject`, which does not start with `user:`, and a call
     # their token carried by its `impersonated_by`, on a row whose `subject` is the user's
     # own `user:<id>` or no end user's.
-    by_subject = (
-        "(NOT startsWith(subject, 'user:') AND has({naming:Array(String)}, lowerUTF8(subject)))"
-    )
+    by_subject = f"(NOT startsWith(subject, 'user:') AND {spelled('subject', 'naming')})"
     carried_by = (
         "((subject = {p:String} OR NOT startsWith(subject, 'user:')) "
-        "AND has({naming:Array(String)}, lowerUTF8(impersonated_by)))"
+        f"AND {spelled('impersonated_by', 'naming')})"
     )
     by_column = (
         f"(user_id = {{uid:String}} OR subject = {{p:String}} OR {audience} "
@@ -627,11 +626,9 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
     )
     # An entry of a call of another caller names the user alone or after `user:`, under a
     # spelling of the entry list, which is bound apart from the user's spellings, whole or
-    # as the ledger stored it cut.
-    forms = (
-        "arrayConcat({naming:Array(String)}, "
-        "arrayMap(s -> concat('user:', s), {naming:Array(String)}))"
-    )
+    # as the ledger stored it cut, folded as the entry is.
+    listed = folded_names("naming")
+    forms = f"arrayConcat({listed}, arrayMap(s -> concat('user:', s), {listed}))"
     entry = (
         "k IN ('out_read_user_id', 'out_subject', 'read_user_id', 'subject') AND "
         f"has(arrayConcat({forms}, arrayMap(f -> if(lengthUTF8(f) > 200, "

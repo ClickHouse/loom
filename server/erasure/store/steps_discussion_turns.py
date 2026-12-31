@@ -25,11 +25,12 @@ from server.erasure.store.mutations import (
     run_lightweight_delete,
 )
 from server.erasure.store.predicates import NS_EQ
+from server.memory.domain.trust import spelled
 
 TABLE = "loom.discussion_turns"
 # `uids`: the user's spellings, lower-cased (`folded_spellings`); `user_id` keeps the case
-# the token gave it
-_USER_IN = "lowerUTF8(user_id) IN {uids:Array(String)}"
+# the token gave it, so both are folded with lowerUTF8 (`trust.spelled`)
+_USER_IN = spelled("user_id", "uids")
 _BEFORE = "version < toUnixTimestamp64Nano({cut:DateTime64(3)})"
 _KEY = ("namespace", "source_uri", "revision")  # the ORDER BY after `org`
 _KEYS_WHERE = (

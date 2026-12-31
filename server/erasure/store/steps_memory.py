@@ -140,7 +140,7 @@ from server.memory.domain.entity_identity import PERSON_KINDS
 from server.memory.domain.link_suggestions import JOBS_TABLE, REJECTIONS_TABLE
 from server.memory.domain.link_suggestions import TABLE as SUGGESTIONS_TABLE
 from server.memory.domain.refusals import CAPTURE_SKEW_S
-from server.memory.domain.trust import names_user
+from server.memory.domain.trust import names_user, spelled
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.observability.event_args import (
     _MAX_IDENT_CHARS,
@@ -405,16 +405,13 @@ async def scrub_events_by_user(
 # a user's do.
 SPEAKER_EVENTS = f"org = {{org:String}} AND {NS_IN} AND {SPEAKER_EVENT_SQL}"
 # The person's rows of the hourly spend rollup in those namespaces.
-SPEAKER_SPEND = (
-    f"org = {{org:String}} AND {NS_IN} AND scope = 'u'"
-    " AND lowerUTF8(user_id) IN {sp:Array(String)}"
-)
+SPEAKER_SPEND = f"org = {{org:String}} AND {NS_IN} AND scope = 'u' AND {spelled('user_id', 'sp')}"
 # Each identity column that names the person, and what the row pointed at. A column that
 # names someone else keeps its value: a matched row names no Loom user, but it may name a
 # bot or the trusted caller. A `subject` names the person bare or as their end-user token's
 # `user:<s>`, as `SPEAKER_EVENT_SQL` matches it.
 _SPEAKER_EVENTS_SCRUB = (
-    f"UPDATE user_id = if(lowerUTF8(user_id) IN {{sp:Array(String)}}, '{ERASED}', user_id), "
+    f"UPDATE user_id = if({spelled('user_id', 'sp')}, '{ERASED}', user_id), "
     f"{_EVENT_REFS_SCRUB}, "
     f"subject = if(has({SPEAKER_NAMES}, lowerUTF8(subject)), '{ERASED}', subject), "
     f"audience = if(has({SPEAKER_NAMES}, lowerUTF8(audience)), '{ERASED}', audience)"

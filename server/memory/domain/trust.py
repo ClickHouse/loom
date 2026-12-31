@@ -49,14 +49,27 @@ _ACTOR_RE = re.compile(r"^(human|process|platform):\S+$")
 _UNSET_HASHES = frozenset({"", "0"})
 
 
+def folded_names(param: str) -> str:
+    """The names bound as `param` (`Array(String)`, lowered in Python) as ClickHouse SQL,
+    each folded with `lowerUTF8`: what a term compares a value folded with `lowerUTF8` with.
+    `str.lower()` keeps some capitals `lowerUTF8` lowers (U+A7DC), so a stored name holding
+    one would fold away from the name Python bound; folded on both sides, the two agree
+    wherever `lowerUTF8` lowers what Python lowers."""
+    return f"arrayMap(u -> lowerUTF8(u), {{{param}:Array(String)}})"
+
+
+def spelled(value: str, param: str = "spellings") -> str:
+    """A ClickHouse condition that `value` (SQL text) is one of the names bound as `param`,
+    both folded with `lowerUTF8` (`folded_names`). `has` with the folded list on the left, which
+    a bloom index on `lowerUTF8(value)` serves."""
+    return f"has({folded_names(param)}, lowerUTF8({value}))"
+
+
 def names_user(column: str) -> str:
     """A ClickHouse condition that principal column `column` (`kind:subject`) names the
     user under one of their spellings (`{spellings:Array(String)}`, lower-cased): its
-    subject without its kind, lower-cased, as `ACTOR_SUBJECT` reads `actor`."""
-    return (
-        "has({spellings:Array(String)},"
-        f" lowerUTF8(replaceRegexpOne({column}, '{PRINCIPAL_KINDS}', '')))"
-    )
+    subject without its kind, folded as `ACTOR_SUBJECT` reads `actor` (`spelled`)."""
+    return spelled(f"replaceRegexpOne({column}, '{PRINCIPAL_KINDS}', '')")
 
 
 def is_valid_actor(actor: str) -> bool:

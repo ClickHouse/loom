@@ -112,6 +112,7 @@ from server.knowledge.domain.schema_checks import (
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.knowledge.domain.suites import PG_TABLES
 from server.memory.domain.definitions import writer_fence
+from server.memory.domain.trust import spelled
 from server.observability import events_stream
 from server.observability.budget_notifications import writer_lease_name
 from server.settings import settings
@@ -1825,7 +1826,7 @@ _REQUESTER = "requester IN {forms:Array(String)}"
 
 
 def _admin(column: str) -> str:
-    return f"lowerUTF8({column}) IN {{forms:Array(String)}}"
+    return spelled(column, "forms")
 
 
 def _erased(column: str) -> str:
