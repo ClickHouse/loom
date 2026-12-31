@@ -134,6 +134,7 @@ from server.observability.metrics import record_extractor_matches
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from server.knowledge.app.item_links_read import LinkScope
     from server.knowledge.app.item_links_write import Owned
 
 log = logging.getLogger("loom.knowledge.source_profile")
@@ -1812,19 +1813,46 @@ async def _readable(src: KnowledgeSource, namespace: str) -> dict[str, int]:
     """The sampled stored items of the source the caller may read, in the sample's
     order, each with the version of the row that was checked. Of a mirrored source, the
     copies the caller's listing of it selects first (`_listed`). Of any other, those a
-    read of the namespace serves (`copy_freshness.served`) among twice PREVIEW_ITEMS
+    read of the namespace serves (`copy_freshness.kept`) among twice PREVIEW_ITEMS
     addresses drawn in a stable order under the caller's label scope
     (`sample_source_uris`), by the one visibility check of a links read
     (`item_links_read.visible`) over the heads it selects (`item_links_read.head_rows`):
     the caller's reach and the labels of the head row. None of them is a mirrored copy,
-    so an item that check admits as one is not kept, and no proof is retained."""
+    so an item that check admits as one is not kept, and no proof is retained. The
+    caller's link scope and what a read of the namespace withholds
+    (`copy_freshness.withheld`, its stamps included) are read first, whether or not the
+    sample holds an item, so the mark of a request whose plan binds a mirror and what
+    those reads note as degraded never follow the sample; the draw and its checks run as
+    private work (`_sampled`)."""
     if src.access == domain.MIRRORED_ACCESS:
         return await _listed(src, namespace)
     # Imported here: the links read reaches the source access module, whose write path
     # imports this one.
     from server.knowledge.app import item_links_read
 
-    uris = await copy_freshness.served(
+    scope = await item_links_read.scope_for(src.org, src.namespace)
+    held = await copy_freshness.withheld(src.org, [namespace])
+    return await item_links_read.uncounted(_sampled(src, namespace, scope, held))
+
+
+async def _sampled(
+    src: KnowledgeSource, namespace: str, scope: LinkScope, held: copy_freshness.Withheld
+) -> dict[str, int]:
+    """`_readable` of a source that is not mirrored, under the caller's link scope
+    `scope` and what a read of the namespace withholds, `held`. Run as private work
+    (`item_links_read.uncounted`): the sample, the tags read of a native withhold, the
+    head read and the reach check take items the caller may not read, before the checks
+    drop them, so none of their statements counts in the request's `Server-Timing` or
+    ledger row, which are the same whether or not such an item is sampled; only the
+    request's time grows with them. A check inside that could not verify still marks the
+    answer the server's. The tags read runs only while a native withhold applies and the
+    sample holds an address that is no copy address, so a failure of it, noted
+    `source_withhold_unread`, still follows the sample."""
+    # Imported here, as in `_readable`.
+    from server.knowledge.app import item_links_read
+
+    uris = await copy_freshness.kept(
+        held,
         src.org,
         namespace,
         await sources_store.sample_source_uris(
@@ -1833,7 +1861,6 @@ async def _readable(src: KnowledgeSource, namespace: str) -> dict[str, int]:
     )
     if not uris:
         return {}
-    scope = await item_links_read.scope_for(src.org, src.namespace)
     heads = await item_links_read.head_rows(src.org, [(namespace, u) for u in uris])
     seen = await item_links_read.visible(src.org, scope, heads.values())
     return {
