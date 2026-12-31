@@ -10087,6 +10087,7 @@ type ErasureListRow struct {
 	ReversalsCount         *int64                           `json:"reversals_count,omitempty"`
 	ResidueCount           *int64                           `json:"residue_count,omitempty"`
 	VerifiedAt             Optional[string]                 `json:"verified_at,omitempty"`
+	CountsWithheld         *bool                            `json:"counts_withheld,omitempty"`
 	HeldSkipped            Optional[int64]                  `json:"held_skipped,omitempty"`
 	WaitingOnHolds         Optional[[]WaitingOnHold]        `json:"waiting_on_holds,omitempty"`
 	HoldsPartial           Optional[bool]                   `json:"holds_partial,omitempty"`
@@ -10137,6 +10138,7 @@ type ErasureRequestOutput struct {
 	Purge                        *bool                           `json:"purge,omitempty"`
 	FailureReason                *string                         `json:"failure_reason,omitempty"`
 	StepsCompleted               *[]string                       `json:"steps_completed,omitempty"`
+	CountsWithheld               *bool                           `json:"counts_withheld,omitempty"`
 	MemoriesWrittenLeft          Optional[[]MemoriesWrittenLeft] `json:"memories_written_left,omitempty"`
 	MemoriesWrittenLeftTruncated *bool                           `json:"memories_written_left_truncated,omitempty"`
 }
@@ -10221,6 +10223,7 @@ type ErasureStatusOutput struct {
 	VerifiedAt                    Optional[string]                 `json:"verified_at,omitempty"`
 	Census                        Optional[map[string]int64]       `json:"census,omitempty"`
 	CopiesReached                 Optional[[]CopyReachedOut]       `json:"copies_reached,omitempty"`
+	CountsWithheld                *bool                            `json:"counts_withheld,omitempty"`
 	StorageClearAt                Optional[string]                 `json:"storage_clear_at,omitempty"`
 	KeysRetired                   Optional[bool]                   `json:"keys_retired,omitempty"`
 	Purge                         *bool                            `json:"purge,omitempty"`
