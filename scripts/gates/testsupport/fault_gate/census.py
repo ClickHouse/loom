@@ -527,6 +527,17 @@ MECHANISMS: tuple[Mechanism, ...] = (
             " and a failed read stamps none of the receipts it was read for"
         ),
     ),
+    # A content module by the connection helper it shares with `loom content` alone.
+    Mechanism(
+        name="instance transfers",
+        protects="one process runs an admin's export, import or absorb at a time",
+        code=(),
+        tests=(),
+        cases={},
+        leases=("instance-transfer",),
+        workers=("instance_transfers",),
+        reason="it copies the cell's own rows and reads and writes no content shard",
+    ),
     # The release leg's part on content shards, whose cases (cases.PLAN) land with the
     # content profile.
     Mechanism(
