@@ -832,6 +832,9 @@ TABLE_MODULES: dict[str, str] = {
     # A speaker erasure's residue names the tables as its census keys; it reads documents
     # through `speaker_documents`.
     "server/erasure/app/speaker_saga.py": "text",
+    # A namespace erasure's tables of the counts its receipt may tell name the tables as
+    # census keys; they hold no statement.
+    "server/erasure/domain/count_readers.py": "text",
     # A table TTL is refused while a hold is active where the namespace's retention
     # reaches the document tables; the text names them for that check.
     "server/identity/app/namespace.py": "text",
