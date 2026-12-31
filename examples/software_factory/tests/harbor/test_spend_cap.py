@@ -1,4 +1,4 @@
-"""A primary run stops before a live attempt or judge pair that could pass its
+"""A primary run stops before a live attempt or blind judgment that could pass its
 --max-spend-usd, and writes its spending summary where the launching user can read it."""
 
 import asyncio
@@ -63,7 +63,7 @@ class SpendCap(TestCase):
         one_shot.check_spend_cap(fake, self.output, f"{enough + 0.01:.2f}")
         with self.assertRaisesRegex(one_shot.SpendCapReached, rf"\${spent:.2f} spent"):
             one_shot.check_spend_cap(fake, self.output, f"{enough - 0.01:.2f}")
-        # A judge pair without a cost also counts at the high figure.
+        # A blind judgment without a cost also counts at the high figure.
         (self.study / "judgements/pair-00.json").write_text("{}")
         summary = one_shot.spending_summary(fake, self.output)
         self.assertEqual(summary["native_judge"]["unknown_cost_pairs"], 1)
@@ -162,7 +162,7 @@ class SpendCap(TestCase):
     def test_main_reports_a_cap_stop_inside_harbor_groups_as_a_stop(self):
         argv = ["one_shot", "run", "--output", "o", "--source-root", "s", "--owner", OWNER]
         argv += ["--eval", "flask"]
-        reason = "$4.00 spent; one more attempt or judge pair could pass --max-spend-usd 5"
+        reason = "$4.00 spent; one more attempt or blind judgment could pass --max-spend-usd 5"
         cases = (
             (lambda: one_shot.SpendCapReached(reason), 3, {"reason": reason}),
             (
@@ -328,7 +328,7 @@ class LiveJobSpendHooks(TestCase):
     def test_live_job_checks_before_each_attempt_and_pair_and_publishes_after_each(self):
         self.run_job("live")
         # Published at the start, then checked before and published after each attempt,
-        # then the same for the judge pair.
+        # then the same for the blind judgment.
         self.assertEqual(self.events, ["publish", *["check", "publish"] * 3])
         self.assertIs(self.judged, self.check)
         self.assertEqual(self.intents(), ["live-intent-00.json", "live-intent-01.json"])

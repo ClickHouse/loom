@@ -747,7 +747,7 @@ async def run(
     publish=None,
 ):
     """Run one job's trials. In the live job, `spend_check` runs before each attempt and
-    judge pair and may stop the run; `publish` runs at the start and after each."""
+    blind judgment and may stop the run; `publish` runs at the start and after each."""
     protocol = read(protocol_path)
     verify(protocol)
     output = Path(protocol["output_root"])
@@ -755,11 +755,11 @@ async def run(
         raise PermissionError(
             "Job already exists; reconcile interruptions instead of replaying trials"
         )
-    if kind != "live":
-        # Only the live job spends: base and reference run the oracle.
-        spend_check = publish = None
     if kind == "live":
         verify_qualifications(protocol)
+    else:
+        # Only the live job spends: base and reference run the oracle.
+        spend_check = publish = None
     config = JobConfig.model_validate(read(output / (kind + "-job.json")))
     if kind == "live":
         load_credentials(protocol)

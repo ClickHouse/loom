@@ -155,7 +155,7 @@ def spending_summary(meter, output):
 
 
 class SpendCapReached(RuntimeError):
-    """The run ends before an attempt or judge pair that could pass --max-spend-usd."""
+    """The run ends before an attempt or blind judgment that could pass --max-spend-usd."""
 
     def __init__(self, reason: str):
         super().__init__(reason)
@@ -173,7 +173,7 @@ def publish_spending(path, summary):
 
 
 def check_spend_cap(meter, output, cap):
-    """Before each live attempt and judge pair: stop when the spend so far plus one more
+    """Before each live attempt and blind judgment: stop when the spend so far plus one more
     at the high figure could pass the cap. A finished attempt or pair whose cost is
     unknown counts at the high figure."""
     summary = spending_summary(meter, output)
@@ -190,7 +190,8 @@ def check_spend_cap(meter, output, cap):
     )
     if spent + PER_ATTEMPT_HIGH_USD > float(cap):
         raise SpendCapReached(
-            f"${spent:.2f} spent; one more attempt or judge pair could pass --max-spend-usd {cap}"
+            f"${spent:.2f} spent; one more attempt or blind judgment could pass "
+            f"--max-spend-usd {cap}"
         )
 
 
