@@ -1791,7 +1791,7 @@
   "options: -h, --help show this help message and exit --namespace NAMESPACE the namespace that holds the memories --agent AGENT the agent whose memories to merge --user-id USER_ID the end user whose memories to merge (default: -, those of no user) --out FILE preview the merges and write the answer to FILE --apply FILE the preview to merge clusters of; with no --only, list them and send nothing --only HASH with --apply: merge this cluster, by its full hash (repeat: at most 50) --limit N with --out: cluster the agent's N newest memories (10 to 1000; default 200) --min-age-seconds N with --out: leave out memories written in the last N seconds (default 3600) --similarity-threshold X with --out: the similarity at which two memories may cluster (0 to 1; default 0.85) --json print the operation's answer --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default')"
  ],
  "loom memory apply-everywhere": [
-  "usage: loom memory apply-everywhere [-h] [--namespace NAMESPACE] [--agent AGENT] [--user-id USER_ID] [--session-id SESSION_ID] [--json] [--org ORG] [--server SERVER] [--profile PROFILE] (--undo TARGET | TARGET)",
+  "usage: loom memory apply-everywhere [-h] [--undo TARGET] [--namespace NAMESPACE] [--agent AGENT] [--user-id USER_ID] [--session-id SESSION_ID] [--json] [--org ORG] [--server SERVER] [--profile PROFILE] [TARGET]",
   "`loom memory apply-everywhere`: make a memory kept for one session, branch or person apply everywhere, as a new version, or undo that.",
   "loom memory apply-everywhere test_policy_this_session --namespace team loom memory apply-everywhere \"skip the slow tests\" --namespace team loom memory apply-everywhere 6f1c0c1e-5d0b-4d5e-9a57-2a1c8a3f7b11 loom memory apply-everywhere --undo test_policy_this_session --namespace team",
   "TARGET is a memory id, a key, or a phrase. A key names the namespace's memory under it; a key live under several writers is refused with their ids. When no memory has the key TARGET, it is a phrase, looked up among the namespace's scoped memories: the one memory whose key or text holds it, else the one a search finds close to it. When memories under several keys match, they are listed and nothing is changed. `--undo` takes a memory id or a key and gives the memory back the scope its last apply-everywhere removed.",
@@ -4693,7 +4693,7 @@
   "options: -h, --help show this help message and exit"
  ],
  "loom sql-access grant": [
-  "usage: loom sql-access grant [-h] --user USER (--org ORG | --all) [--namespaces NAMESPACES] [--views VIEWS] [--rotate]",
+  "usage: loom sql-access grant [-h] --user USER [--org ORG] [--namespaces NAMESPACES] [--all] [--views VIEWS] [--rotate]",
   "options: -h, --help show this help message and exit --user USER The ClickHouse user name --org ORG The org the user reads --namespaces NAMESPACES Comma-separated namespaces of the org, or * for every one of them --all Every org and namespace: for a deployment whose data belongs to one org --views VIEWS Comma-separated views the user reads: memories, memory_history, conversations, agent_events, usage_daily, runs. Without it a new user reads the first five and an existing user keeps its views --rotate Give an existing user a new password, printed once"
  ],
  "loom sql-access revoke": [
