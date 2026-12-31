@@ -458,7 +458,7 @@ def _identity(input: Any, hit: Any) -> Ident | None:
     if getattr(hit, "_row_identity", None) is None:
         return None
     row = getattr(hit, "row", None)  # a listed row (the startup recall), not a search hit
-    return (*hit_row_key(hit, input.namespace if row is None else row.namespace),)
+    return hit_row_key(hit, input.namespace if row is None else row.namespace)
 
 
 async def _hit_links(

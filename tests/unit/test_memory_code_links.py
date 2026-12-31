@@ -1850,7 +1850,8 @@ async def test_a_listed_labelled_row_reads_its_own_links_at_a_session_start(
 ) -> None:
     """A session start lists a labelled row from the shadow it is stored in: its code state
     is that row's, not the one of the target's row at the same identity, whose code is
-    gone; and a labelled row whose code is all gone is left out as any other is."""
+    gone; and a labelled row whose code is all gone is left out as any other is, unless
+    its target's policy flags it."""
     served.heads += [
         _row("shared", memory_key="k"),
         _row("kept", memory_key="k", namespace=SHADOW),
@@ -1862,6 +1863,11 @@ async def test_a_listed_labelled_row_reads_its_own_links_at_a_session_start(
     lines = await _startup_lines(monkeypatch, served, recent=["kept", "gone"])
     (line,) = [ln for ln in lines if ln.startswith("- [memory:")]
     assert "memory:agent-a/k " in line and "code_state=changed@c0ffeec0ffee" in line
+    # under the target's `flag` policy the labelled row whose code is gone stays, flagged
+    served.policy["agent-a"] = code_change.FLAG
+    lines = await _startup_lines(monkeypatch, served, recent=["gone"])
+    (line,) = [ln for ln in lines if ln.startswith("- [memory:")]
+    assert "memory:agent-a/gone " in line and "code_state=missing" in line
 
 
 @pytest.mark.asyncio
