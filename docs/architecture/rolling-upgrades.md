@@ -34190,60 +34190,39 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_me_sharing_summary.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1300. **The curator counts a usage credit only on a row of its id the caller is served**
+1300. **The curator's failed-run keys and breadth read count only keys the caller is served
+      toward their caps, and its reads decide their store figures before they look**
       (no migration, no setting, no wire field; no stored row changes shape;
-      `curator.harmed`, `curator.usage_labelled`, `curator.used_since`). N's `flagged`
-      and `unpin` sections count a harm report or a `used` label where the request's
-      label scope admits, after `FINAL`, a row of the credit's id stored under the name
-      it was recorded under. N-1 summed every credit under the namespace's name and its
-      derived shadow by id. So, for a caller that does not read a person's kept version,
-      N-1 adds the kept version's harm reports to the shared row's count, lists a shared
-      row whose reports are all on the kept version as `harm_reported`, and keeps a pin
-      whose kept version has a `used` label off the `unused_pin` list; N does none of
-      these. Where every `used` label of the namespace is on rows the caller is not
-      served, N answers `unavailable: "no_usage_labels"` and N-1 lists the pins. N also
-      counts no credit recorded under the namespace's name for a row only the shadow
-      holds, and none of an id the namespace holds no row of. A pass reads with no caller
-      under the namespace's plain filter, so a pass on N counts no credit of the shadow
-      and a pass on N-1 counts them all. N holds the request's store figures back for each
-      of the three reads by its scope, so a call whose `unpin` section reads usage labels
-      carries no `ch` part in `Server-Timing` in an org that may hold a labelled row; N-1
-      carried it on such a call that asked for `unpin` alone.
-      While both serve, two calls can differ by those findings and counts, and two passes
-      by those counts. A rollback needs no step. `tests/unit/test_curator_status.py` and
-      `tests/unit/test_reads_at_keys_store_figures.py` check N's side; the mixed-version
-      gate does not check this rule.
-
-1301. **The curator's findings hold the request's store figures back in their reads of
-      memory, and count only what the caller is served toward their caps** (no migration,
-      no setting, no wire field; no stored row changes shape; `curator.rows_by_key`,
+      `curator.failed_keys`, `receipt_reads.broad_readers`, `curator.rows_by_key`,
       `curator.rows_by_identity`, `curator.unpinned_ids`, `curator.shown_chars`,
-      `curator.cited_evidence`, `curator.served_days_of`, `curator.failed_keys`,
-      `curator.served_days`, `curator.rows_tagged`, `curator.pinned_rows`,
-      `curator.citing_rows`, `receipt_reads.broad_readers`). N holds them back for each of
-      these reads by the request's label scope, and where the org may hold a labelled row,
-      before the read looks at what it was asked for. So under a label scope whose
-      condition reads a label column, and under any scope in an org that may hold a
-      labelled row, a `curator.status` call that asks for `flagged`, `stale`, `pin`,
-      `primer` or `unpin`, and a `namespace.worklist` call that counts the
-      changed-evidence kind, carry no `ch` part in `Server-Timing` on N, and their ledger
-      rows carry no statement figures ([store figures](curator.md#store-figures)). N-1
-      held them back only where a section listed a fact, whose revisions it read by the
-      scope, or where its harm read or its read of usage labels did. N's statements of the
-      failed-run keys, the served days and the read record add a lookup of the live rows
-      of `loom.memory` the scope admits, and count a key or an id only where such a row
-      holds it. A key or a fact that only rows the caller is not served hold no longer
-      counts toward their scan caps, so N-1 can answer `too_large` for `flagged` or `pin`,
-      or carry `partial: breadth_unread` on `pin`, where N lists. The facts listed under
-      the caps are the same on both. A scheduled pass sends these reads under the
-      namespace's plain filter, so its `count_sections` on N-1 can store `too_large` for
-      `flagged` or `pin` where a pass on N stores a count. While both serve, the same call
-      can carry the part on one replica and not on the other, and answer `too_large` on
-      one where the other lists, and two passes can store a count and `too_large` for the
-      same section. A rollback needs no step.
-      `tests/unit/test_reads_at_keys_store_figures.py` and
-      `tests/unit/test_curator_status.py` check N's side; the mixed-version gate does not
-      check this rule.
+      `curator.cited_evidence`, `curator.rows_tagged`, `curator.pinned_rows`,
+      `curator.citing_rows`, `curator.served_days_of`, `curator.used_since`). N's
+      statements of the failed-run keys and of the read record look up the live rows of
+      `loom.memory` the request's label scope admits, and count a key only where such a
+      row holds it. N-1 counts every key the namespace's failed runs name, and every key
+      its receipts of the pin window name, toward the scan cap of 2,000: a key that only
+      rows the caller is not served hold, such as a person's kept version in a set the
+      caller does not read or a row that carries a removal the caller does not hold, and
+      a key no live row holds. So N-1 can answer `too_large` for `flagged`, or carry
+      `partial: breadth_unread` on `pin`, where N lists; the facts listed under the caps
+      are the same on both. The lookup's rows count toward the breadth read's bounds
+      (`BREADTH_MAX_ROWS`, `BREADTH_MAX_SECONDS`), so near them N can carry
+      `breadth_unread` where N-1 lists. A scheduled pass reads under the namespace's
+      plain filter, so its `count_sections` on N-1 can store `too_large` for `flagged`,
+      or a `pin` count without the facts read widely, where a pass on N stores the
+      counts. N's other reads above hold the request's store figures back by its scope,
+      or, for the served-read log and the `used` labels, where the org may hold a
+      labelled row, before they look at what they were asked for, an empty list
+      included. On N-1 these reads hold nothing themselves and their callers decide
+      first, so both builds carry the same figures on every call: `curator.status`
+      decides them before its first read, `namespace.worklist` before its citing read,
+      and `instructions.plan` on every call, and a scheduled pass's status row counts its
+      statements whatever the reads hold back. While both serve, the same call can
+      answer `too_large` or `breadth_unread` on one replica where the other lists, and
+      two passes can store different counts for the same section. A rollback needs no
+      step. `tests/unit/test_curator_status.py` and
+      `tests/unit/test_reads_at_keys_store_figures.py` check N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 
