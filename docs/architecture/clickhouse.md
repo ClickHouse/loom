@@ -3441,7 +3441,7 @@ granule of each, and its read still reads those blocks; a read of tens of such k
 most of the namespace. The filter is sized for 0.1% rather than the 1% of the other bloom
 filters because each false positive adds a block of four scattered granules to a read
 under `FINAL`. Inserts and merges write it into every new part; a part stored before
-migration 535 has it once the out-of-band build has run
+migration 542 has it once the out-of-band build has run
 ([upgrades](../operations/upgrades.md#exact-key-reads-of-memory)), since an old month's
 parts rarely merge again. Under `FINAL`, a read whose other conditions use an index on a
 column outside the sort key (`status_skip`, `type_skip`) reads back every granule whose

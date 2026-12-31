@@ -12,7 +12,7 @@ rows.
   key, with and without a label condition), `usage.live_memories_by_key` (FINAL, the
   newest live copy) and `private_notes.keys_held` (by key) answer the key's row and read
   at most two of `memory_key_bloom`'s blocks of four granules;
-- on a table whose rows were stored before migration 535, the migration issues no mutation
+- on a table whose rows were stored before migration 542, the migration issues no mutation
   and builds nothing in the stored part, a part inserted after it has the index, and
   `scripts.ops.materialize_partitions` builds it in the stored part with one mutation; the
   build finds a stored part of one session without the index, whose granules the sort key
@@ -156,12 +156,12 @@ class Synced(KeptClient):
 
 
 def _stored(path: Path, insert: str) -> None:
-    """`loom.memory` as it was before migration 535, holding the rows `insert` writes in
+    """`loom.memory` as it was before migration 542, holding the rows `insert` writes in
     `NS`, then the migration."""
     stored = ddl("memory").replace(f",\n    {_INDEX_DDL}", "")
     assert _INDEX_DDL in ddl("memory") and INDEX not in stored
     run([stored, insert], "SELECT 1", {"ns": NS}, path=path)
-    run(migration("535_memory_key_bloom.sql"), "SELECT 1", path=path)
+    run(migration("542_memory_key_bloom.sql"), "SELECT 1", path=path)
 
 
 def _issued(path: Path) -> list[str]:

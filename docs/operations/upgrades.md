@@ -353,7 +353,7 @@ the index.
 
 ## Exact key reads of memory
 
-Migration 535 adds the bloom filter index `memory_key_bloom` on `loom.memory.memory_key`.
+Migration 542 adds the bloom filter index `memory_key_bloom` on `loom.memory.memory_key`.
 A read by exact key that names no identity, such as `run.list`'s check of a run's
 recalled keys or a write's check of whether its key is free, then reads the granules that
 hold the key instead of every granule of its namespace that `memory_key_ngram` keeps

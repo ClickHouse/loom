@@ -30477,8 +30477,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       this order. Review checks the order and the other such reads; the mixed-version gate
       does not check this rule.
 
-1133. **A read of `loom.memory` by exact key narrows through a bloom filter index both
-      builds use** (migration `535_memory_key_bloom.sql`; no wire field, no stored row
+1163. **A read of `loom.memory` by exact key narrows through a bloom filter index both
+      builds use** (migration `542_memory_key_bloom.sql`; no wire field, no stored row
       changes shape): the migration adds the skip index `memory_key_bloom`, a
       `bloom_filter(0.001)` on `memory_key`, and changes metadata only. No statement of
       either build names it. Inserts and merges on either build write it into every new
