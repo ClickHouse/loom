@@ -2457,7 +2457,7 @@ class CodeSettings(BaseModel):
     code_reconcile_interval_seconds: int = 3600
     # Missing and stale paths ingested per run, the missing ones first; also the rows a
     # retirement scan reads a page and the refused paths a pass retires, with reconciliation
-    # on or off.
+    # on or off, and the orphan and oversize paths a scan retires.
     code_reconcile_heal_per_pass: int = 200
     # Max distinct chunk commits a run compares; past it the stale set is a floor
     # (`truncated`).

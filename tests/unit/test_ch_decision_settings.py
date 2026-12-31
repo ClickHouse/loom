@@ -77,7 +77,7 @@ from server.cli import authority_switch, doctor_rollback, instance_export, journ
 from server.cli.journal_replay import Opened
 from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import person_rows, repo_admin
-from server.code.app.index import mirrors, repo_registry, retire
+from server.code.app.index import mirrors, orphans, repo_registry, retire
 from server.code.app.index import registry as code_registry
 from server.code.store.index import CodeRepo, code_repo_audience, preview_parts, preview_rows
 from server.core import (
@@ -2722,6 +2722,37 @@ async def _decision_narrowing_reads(client: _SettingsRecorder) -> None:
     assert (target.head, target.edges) == (_HEAD, {})
 
 
+async def _code_orphan_reads(client: _SettingsRecorder) -> None:
+    """The orphan sweeps: the paths whose facet, contract or registration rows outlived
+    their file, the live rows of the one found, and the files past the size cap that still
+    hold a chunk or symbol."""
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        await _SettingsRecorder.query_all(client, sql, params, settings)
+        return [{"path": "gone.py"}] if "GROUP BY path" in sql else []
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        repo = CodeRepo()
+        tables = (*orphans.FACET_TABLES, "code_registrations")
+        await orphans.retire_orphan_rows(repo, "acme", "code-app", tables, grace_s=1800, limit=10)
+        await orphans.oversize_leftovers(
+            repo, "acme", "code-app", model="m", grace_s=1800, limit=10
+        )
+    # The recorder keeps each statement's first 120 characters.
+    statements = " ".join(sql for sql, _ in client.sent)
+    for read in (
+        "FROM loom.code_test_facets FINAL",
+        "FROM loom.code_contract_facets FINAL",
+        "FROM loom.code_registrations FINAL",
+        "FROM loom.code_chunks FINAL",
+    ):
+        assert read in statements, read
+    assert len(client.sent) == 3 * 2 + 1  # each table's orphan read and live rows, one more
+
+
 async def _decision_sample_rows(client: _SettingsRecorder) -> None:
     """Whether a decision sample lists a precision item, or releases a claim on it: the
     read of the sampled rows by id, which locates their keys and reads those keys' heads."""
@@ -4794,6 +4825,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "repository audience change audited": lambda c: code_repo_audience.change_audited(
         "acme", "code-app", "code.repo.audience_grants", "c" * 64
     ),
+    # The rows the retirement scan retires for files the index no longer holds, or holds
+    # past the size cap.
+    "code index orphan rows": _code_orphan_reads,
     "embedded preview inventory": lambda c: preview_parts.inventory(CodeRepo()._ch),
     "embedded preview symbol vote": lambda c: preview_rows.vote_names(
         CodeRepo()._ch, "acme", "code-app"

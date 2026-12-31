@@ -1224,6 +1224,9 @@ These are such reads and tasks, each named by its query tag:
 - the review brief's conventions call (`code.review_brief.conventions`);
 - a namespace's vector-row count for the scan ceiling (`memory.scan_ceiling_count`);
 - the coverage sources read (`knowledge.coverage_sources`);
+- the read of an org's extractor serving index (`knowledge.extractor_serving`);
+- a namespace's health audit for its context packs (`memory.namespace_health`);
+- the key axis probe of a namespace's key reuse (`memory.key_axis_probe`);
 - the copy stamps read (`knowledge.copy_stamps`) and the withhold read
   (`copy_withheld_sources`), which decide the source copies a read leaves out;
 - a bot's spend read for its daily cost bound (`budget.bot_spend`);

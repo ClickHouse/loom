@@ -2741,14 +2741,15 @@ it, so the write stores only what such a record can carry:
   stored in the namespace too, since a redaction pairs a record with the namespace's
   versions of its key alone. A write of one whose label, joined with that of the version
   of the key it is served, is stored apart (`memory.set`, `memory.pin`, a labelled
-  `memory.bulk_set` entry, the kind and decision ops, an accepted user correction, a
-  curated document's import, `memory.move`, a correction plan's item, a kept row's
-  disclosure copy, each setting `MemorySetInput._kind_row`, judged by the type a classify
-  hook gives) is refused 422 `label_too_wide` with `cause: record` and `limit: 0`, naming
-  the label's namespaces (`write._set_fetch_existing`). So is one a held restatement makes a
-  kind's row by keeping the held head's type (`_as_held`), judged again by its final type
-  and tags, and a revision, a `memory.amend` or a restore of one stored in the shadow,
-  naming none (`labels.refuse_kind_row_in_shadow`); nothing is stored. A copy keeps its
+  `memory.bulk_set`, `memory.import` or `memory.set_from_messages` entry written alone, the
+  kind and decision ops, an accepted user correction, a curated document's import,
+  `memory.move`, a correction plan's item, a kept row's disclosure copy, each setting
+  `MemorySetInput._kind_row`, judged by the type a classify hook gives) is refused 422
+  `label_too_wide` with `cause: record` and `limit: 0`, naming the label's namespaces
+  (`write._set_fetch_existing`). So is one a held restatement makes a kind's row by keeping
+  the held head's type (`_as_held`), a move's included, judged again by its final type and
+  tags, and a revision, a `memory.amend` or a restore of one stored in the shadow, naming
+  none (`labels.refuse_kind_row_in_shadow`); nothing is stored. A copy keeps its
   source's type and tags, so a copy of such a row (`memory.copy_to`, `memory.cross_promote`,
   a copy rule's run) whose own label names a namespace or a person is refused too, naming
   them (`labels.label_for_copy`). It is judged by the source row the caller is served and
@@ -2771,7 +2772,8 @@ it, so the write stores only what such a record can carry:
   kind's row. `memory.consolidate` stores a summary under its last member's type and its
   members' tags, in the shadow when a member is labelled, and `namespace.restore` writes a
   snapshot's rows under the names they were stored under: neither judges a kind's row, so
-  each can still store one there. Such a row pairs with no record, and the key's records
+  each can store one there, as a previous build's `memory.move` did, under the source's
+  type or the one the call named. Such a row pairs with no record, and the key's records
   stay paired with its versions under the target, so a redaction of the target version a
   record was written with purges the record even while the row in the shadow states its
   text.
@@ -5932,18 +5934,18 @@ tombstoned one included.
   record read judges it (`record_query.hidden_records`). A redaction of a shadow version
   names its text: a record that states it and no text of a target version goes, and one
   whose text a target version holds, a declassified copy's for one, is paired with that
-  version. A request to change the memory
-  is filed under the name of the head it was refused on or under the target a caller
-  names, so the key's requests are purged under both names. A definition's drafts and
-  plans are filed under the target and scrubbed there, unless the key's live head stored
-  under the target still serves the text. A head in the shadow spares none, whoever
-  calls: drafts kept for it would stay listed to every reader of the target while the
-  only live version of their text is one those readers are not served, and what the
-  redaction leaves does not depend on the caller's labels. A reader of the label who
-  redacts an older copy of the shadow head's text therefore loses that text's drafts and
-  plan item, where a key with no shadow keeps them. A head stored under the target spares
-  them even when a removal the caller lacks hides it, as for a key with no shadow, so the
-  drafts kept then show that a version the caller is not served holds the text.
+  version. A request to change the memory is filed under the name of the head it was
+  refused on or under the target a caller names, so the key's requests are purged under
+  both names. A definition's drafts and plans are filed under the target and scrubbed
+  there, unless the key's live head stored under the target still serves the text. A head
+  in the shadow spares none, whoever calls: drafts kept for it would stay listed to every
+  reader of the target while the only live version of their text is one those readers are
+  not served, and what the redaction leaves does not depend on the caller's labels. A
+  reader of the label who redacts an older copy of the shadow head's text therefore loses
+  that text's drafts and plan item, where a key with no shadow keeps them. A head stored
+  under the target spares them even when a removal the caller lacks hides it, as for a key
+  with no shadow, so the drafts kept then show that a version the caller is not served
+  holds the text.
 - **Names.** The key lock, the record lock and the document source claim hash the
   target's name, so a write to a target and one to its shadow serialize on one name, and
   a build that never writes a shadow takes the same name. A build that stores labelled
