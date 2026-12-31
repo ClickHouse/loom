@@ -30800,8 +30800,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       both builds run the link worker, the replica that takes a repository's lease decides:
       a labelled memory's changed link that N-1 clears stays flagged with no suggestion
       until its code changes again, and N takes up no link that N-1 or an earlier build
-      cleared. Both builds serve a suggestion N wrote the same way, beside the memory alone.
-      A rollback needs no step: the suggestions N wrote stay on their links until the code
+      cleared. Both builds serve a suggestion N wrote the same way: beside a row that holds
+      its memory id and was linked from the same text, files, repository and user. A
+      rollback needs no step: the suggestions N wrote stay on their links until the code
       changes again. `tests/unit/test_memory_code_links.py` checks N's side; the
       mixed-version gate does not check this rule.
 

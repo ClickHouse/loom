@@ -566,11 +566,13 @@ async def test_a_labelled_memory_is_judged_under_its_targets_policy(world, polic
 
 
 @pytest.mark.asyncio
-async def test_a_kept_version_beside_the_shared_row_is_never_judged(world, monkeypatch) -> None:
+async def test_a_kept_version_is_not_judged_while_the_shared_row_is_live(
+    world, monkeypatch
+) -> None:
     """A person's kept version sits in the shadow at the shared row's identity, with its
     memory_id. A read serves a link by that id and the inputs it was made from, so a
-    correction on the kept version's links could reach the shared row's readers: the pass
-    leaves an id two live heads hold due, behind the rest, and judges neither row."""
+    correction on the kept version's links can reach the shared row's readers: while two
+    live heads hold the id, the pass leaves it due, behind the rest, and judges neither."""
     then = _checked_long_ago(monkeypatch)
     world.rows["m"] = _row("m")
     world.states["m"] = ["changed"]
