@@ -1603,17 +1603,21 @@ def test_each_entrys_own_label_reaches_its_row(
     assert [row["derived_from_run"] for row in rows] == ["run-7", ""]
 
 
+@pytest.mark.parametrize("past_refusals", [False, True])
 def test_an_entry_whose_label_an_erasure_moved_during_the_batch_stores_nothing(
-    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch, past_refusals: bool
 ) -> None:
     """Fails when a batch stores an entry, or its label state, whose label carries a removal
     entry of a namespace an erasure gave a new incarnation while the batch embedded its
     entries: the label was computed before the embedding call, the erasure's step may have
     read what the name reaches by the time the rows land, and no reader holds the entry.
     The label state is stored right before the rows, so the write refuses there with
-    nothing stored, and an entry whose label is current is stored with its label state."""
+    nothing stored, and an entry whose label is current is stored with its label state.
+    In a turn whose claim listed `batch_past_refusals` too, the refusal, a retryable 503,
+    ends the batch rather than being answered as the entry's own."""
     src = world.assign()
-    claim = ops._claim().claim
+    claim = ops._claim(features=[turns.PAST_REFUSALS_FEATURE] if past_refusals else []).claim
+    assert _past_refusals(claim) is past_refusals
     incarnations = {"r1": 0}
     recorded: list[tuple[str, tuple[str, ...]]] = []
 

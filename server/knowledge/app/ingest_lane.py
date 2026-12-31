@@ -882,8 +882,7 @@ async def _decided(
                     src.org, lane.home, p.declared, op=turns.WORKER_PUT_BATCH
                 )
                 # Counted once its label admits it: an entry refused before its write
-                # takes none of the room of the entries after it. Its label state is
-                # stored right before the rows (`_record_labels`).
+                # takes none of the room of the entries after it.
                 await room.take(p.uri, held)
             except Exception as failure:  # noqa: BLE001 — one entry's failure ends the batch with a status for every entry
                 if lane.answered_alone(p.place, failure):

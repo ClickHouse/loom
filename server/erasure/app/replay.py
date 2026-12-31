@@ -763,7 +763,9 @@ async def census(entry: Mapping[str, Any], point: datetime) -> dict[str, int] | 
     before `point`, and nothing is counted: the row a restore to `point` is trusted with
     (`ledger.trusted_row`) reads completed and names the saga's census step, so its
     deletes are in the restored copy and its own census counted none; what its scope
-    stored after it is not the erasure's to delete. A row the reconcile completed names
+    stored after it is not the erasure's to delete, and a reached row of another
+    namespace stored after its census (`label_reach.residue`) is left to
+    `loom erasure-re-verify --completed-since`. A row the reconcile completed names
     no census step, and that erasure is counted on every run. The document bucket is not
     counted: a restore does not take it back, so it holds what the scope wrote after the
     erasure. Only `loom reconcile` of a deployment with no other store calls it: over one
