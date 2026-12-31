@@ -101,9 +101,10 @@ NO_TABLE: frozenset[str] = frozenset(
         "server.memory.store.past_time_search:shared_vector_leg",
         # One condition for the memory rows and a table that names no writer, which would
         # fail on the own-row term's column, so it is rendered for neither: the review
-        # queue's decision rows and their records (`loom.memory_records`), and the heads of
-        # the items a labelled output cites, memories and documents (`declassify.heads`).
-        "server.memory.store.review_queue:queue_keys",
+        # queue's decision rows and their records (`loom.memory_records`), rendered with its
+        # store figures decided first, and the heads of the items a labelled output cites,
+        # memories and documents (`declassify.heads`).
+        "server.core.request_work:decided_terms for server.memory.store.review_queue:queue_keys",
         "server.memory.app.labelled_list:_derived",
         # The consolidation candidates are read under per-item `none` (`Rows.NONE`), which
         # reads no set on the reader's own rows, so no table renders an own-row term.

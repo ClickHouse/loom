@@ -273,12 +273,17 @@ HELD_AT_STATEMENTS: list[bool] = []
 
 @dataclass
 class HoldSeeingCH(RecordingCH):
-    """A `RecordingCH` that notes at each read, in `seen` (`HELD_AT_STATEMENTS` unless given
-    a list of its own), whether the request bound then holds its store figures back
-    (`request_work.store_parts_withheld`): a read that decides its hold only after a
-    statement leaves a False before the hold."""
+    """A `RecordingCH` that notes at each read and each `execute`, in `seen`
+    (`HELD_AT_STATEMENTS` unless given a list of its own), whether the request bound then
+    holds its store figures back (`request_work.store_parts_withheld`): a read that decides
+    its hold only after a statement leaves a False before the hold."""
 
     seen: list[bool] = field(default_factory=lambda: HELD_AT_STATEMENTS)
+
+    def _note(self) -> None:
+        from server.core import request_work
+
+        self.seen.append(request_work.store_parts_withheld())
 
     def _read(
         self,
@@ -288,13 +293,26 @@ class HoldSeeingCH(RecordingCH):
         external_data: ExternalData | None = None,
         settings: dict[str, Any] | None = None,
     ) -> Rows:
-        from server.core import request_work
-
-        self.seen.append(request_work.store_parts_withheld())
+        self._note()
         return super()._read(kind, sql, params, external_data, settings)
 
+    async def execute(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        settings: dict[str, Any] | None = None,
+        external_data: ExternalData | None = None,
+        form_params: bool = False,
+        dedup: bool = True,
+        **kw: Any,
+    ) -> int:
+        self._note()
+        return await super().execute(sql, params, settings, external_data, form_params, dedup, **kw)
 
-async def holds_figures(read: Callable[[Any], Awaitable[Any]], ch: Any = None) -> bool:
+
+async def holds_figures(
+    read: Callable[[HoldSeeingCH], Awaitable[Any]], ch: HoldSeeingCH | None = None
+) -> bool:
     """Whether a request bag holds its store figures back once `read` ran in it, passed `ch`
     or a `HoldSeeingCH` that answers no row. A read that holds them back did so before its
     first statement, ClickHouse's or a `pg_statement` stand-in's, or this fails."""

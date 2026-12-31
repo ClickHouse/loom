@@ -1213,10 +1213,10 @@ their figures. Under either memory authority such a `memory.get`, `memory.get_by
 in `Server-Timing`, and its ledger row no statement count, rows or bytes read; an operator
 reads its statements in `system.query_log` by the request id. The scope and the org decide
 before the read's first statement, whatever it finds, so an answer a failed statement ends
-carries no figure either. A read that renders its condition with no version an open
-publication request lets in (`label_scope.without_requested`) decides on the request's scope
-before it drops them: an open request makes a scope one whose condition reads a label column
-(`LabelScope.reads_labels`).
+carries no figure either. Each of these reads that renders its condition with no version an
+open publication request lets in (`label_scope.without_requested`) decides on the request's
+scope before it drops them: an open request makes a scope one whose condition reads a label
+column (`LabelScope.reads_labels`).
 
 The other reads at keys, ids or a block's identity that prune by the names alone and judge
 what they read after decide the same way under the request's scope
@@ -1283,6 +1283,11 @@ change watermark (`namespace_version` and `readable_shadow_version`), for the ne
 version of the whole shadow its counts are kept under (`query._shadow_version`, which holds
 on its own), for the ended sessions and branches that `applies: "ended"` reads first
 (`scope_ended.scoped_lines`), and for a list by score with its total and left-out count.
+`decision.review_queue` decides for its page and its marked view (`review_queue.queue_keys`
+and `marked_keys`, through `request_work.decided_terms`), and `namespace.worklist` for the
+page its decision count reads: they read the review records of the namespace and its shadow
+by name, and the shadow's versions those records were made on, before the condition
+applies, so an empty page's figures would grow with them.
 The counts decide in `live_tally`, `identity_tally`, `live_row_count`,
 `live_row_counts_by_writer` and `set_row_counts`, the kept count's. Every vector leg of a
 search, the main one of each namespace, a sub-query's, a set phrase's and the reads of

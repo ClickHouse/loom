@@ -1033,11 +1033,10 @@ async def status_at_version(row: MemoryRow, version: int, *, ch: _CHClient | Non
     ClickHouse's history for a version below the journal's floor. The key's other versions
     are read too, one of a label set the request does not read among them, so the read
     holds the request's store figures back by its scope, before the journal's statement
-    (`request_work.withhold_store_parts_under`)."""
+    (`request_work.decided_scope`)."""
     key = identity_key(row)
     org, namespace, agent, user_id, session_id, memory_key = key
-    label = await label_scope.scope(org, [naming.target_of(namespace)])
-    await request_work.withhold_store_parts_under(org, label)
+    label = await request_work.decided_scope(org, [naming.target_of(namespace)])
     if pg.enabled():
         journal = await pg_memory.status_at_version(key, str(row.memory_id), int(version))
         if journal is not None:

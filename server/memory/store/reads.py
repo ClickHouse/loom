@@ -1562,13 +1562,12 @@ async def _served_heads(
     for each org the keys name, and none for no key. Each key's versions are read by the
     sort key and judged after the merge, so the read holds the request's store figures
     back by the scope the request holds, before it drops the requested versions
-    (`request_work.withhold_store_parts_under`)."""
+    (`request_work.decided_scope`)."""
     out: dict[IdentityKey, dict[str, Any]] = {}
     for org, of_org in groupby(sorted(set(keys)), key=itemgetter(0)):
         part = list(of_org)
         # The scope of the stored names' targets.
-        label = await label_scope.scope(org, {target_of(k[1]) for k in part})
-        await request_work.withhold_store_parts_under(org, label)
+        label = await request_work.decided_scope(org, {target_of(k[1]) for k in part})
         if not requested:
             label = label_scope.without_requested(label)
         if pg.enabled():

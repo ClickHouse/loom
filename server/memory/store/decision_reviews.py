@@ -256,8 +256,8 @@ async def records_of(
     test drops after reading them, and under a namespace's own name, those of a shadow
     sorted beside it in a merged granule. So a read with `apart` holds the request's store
     figures back by the scope its test renders, and one without by the org
-    (`request_work.withhold_store_parts_under`, `withhold_store_parts_in`), before its
-    first statement, whatever it finds."""
+    (`request_work.decided_scope`, `withhold_store_parts_in`), before its first statement,
+    whatever it finds."""
     client = ch or _default_client()
     apart = [
         a._replace(memory_id=mid, served=int(a.served or 0))
@@ -275,8 +275,7 @@ async def records_of(
             "keys": sorted({a[:5] for a in apart}),
             "ids": sorted({a.memory_id for a in apart}),
         }
-        label = await label_scope.scope(org, {target_of(a.namespace) for a in apart})
-        await request_work.withhold_store_parts_under(org, label)
+        label = await request_work.decided_scope(org, {target_of(a.namespace) for a in apart})
         in_label = label_scope.namespaces_sql(label, extra, table="loom.memory_versions")
         readable = _READABLE_SQL.replace("{in_label}", in_label)
     else:

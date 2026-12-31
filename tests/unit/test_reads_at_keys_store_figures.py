@@ -9,8 +9,10 @@ and at a past time (`past_time.scope_filled`, `heads_filled`, `ladder`, `holders
 record histories and run records (`records._in_scope`, `active_decision_records`,
 `_record_history`, `_run_records`), a decision's review records
 (`decision_reviews.records_of`), working memory (`working_memory._block_rows`,
-`_render_rows`, `_pg_write`) and a knowledge write's pair (`source_claims.document_pair`).
-The rows and bytes such a read takes grow with a row at the key its caller is not served, so
+`_render_rows`, `_pg_write`) and a knowledge write's pair (`source_claims.document_pair`),
+with the review queue's page and marked view (`review_queue.queue_keys`, `marked_keys`),
+which read the review records of a namespace and its shadow by name, and the versions they
+were made on. The rows and bytes such a read takes grow with a row its caller is not served, so
 a request whose label scope reads a label column holds its store figures back
 (`request_work.withhold_store_parts_under`). Under the plain filter the request holds them
 back in an org that may hold a labelled row (`request_work.withhold_store_parts_in`): a
@@ -65,6 +67,7 @@ from server.memory.app.search import evidence_support
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.record_identity import KEY_HEX
+from server.memory.domain.review_state import REVIEW_KINDS
 from server.memory.store import copy_rules as copy_rule_store
 from server.memory.store import (
     decision_reviews,
@@ -76,6 +79,7 @@ from server.memory.store import (
     pg_working_memory,
     reads,
     records,
+    review_queue,
     upstream_reads,
 )
 from server.memory.store.reads import WriterKey
@@ -116,6 +120,10 @@ CARRIES_A_REQUEST = LabelScope(
 # A decision stored in the derived shadow, served at version 1, as a review's records are
 # read for it (`decision_reviews.Apart`).
 APART = decision_reviews.Apart(SHADOW, *KEY, MID, 1)
+# A review queue's filters: every kind, the decisions a steward asked evidence for alone.
+QUEUE = review_queue.QueueFilters(
+    origins=("recorded",), since=None, kinds=REVIEW_KINDS, needs_evidence=True
+)
 
 Read = Callable[[RecordingCH], Awaitable[Any]]
 
@@ -142,8 +150,8 @@ async def _departed_states(ch: RecordingCH) -> Any:
     return page
 
 
-# Each read at keys under the request's label scope of NS, whose condition is tested after
-# the rows at the keys are read.
+# Each read at keys, and each review queue page, under the request's label scope of NS,
+# whose condition is tested after the rows are read.
 SERVED: dict[str, Read] = {
     "kind_heads": lambda ch: reads.kind_heads(ORG, NS, ["k"], scope=WHOLE_NAMESPACE, ch=ch),
     "heads_at_keys": lambda ch: reads.heads_at_keys(ORG, [NS], ["k"], ch=ch),
@@ -199,6 +207,12 @@ SERVED: dict[str, Read] = {
     ),
     "records decision_record_history": lambda ch: records.decision_record_history(
         ORG, NS, [DECISION_KEY], ch=ch
+    ),
+    "review queue page": lambda ch: review_queue.queue_keys(
+        ORG, NS, QUEUE, aliases=(), after=None, limit=10, ch=ch
+    ),
+    "review queue marked view": lambda ch: review_queue.marked_keys(
+        ORG, NS, memory_key="", after=None, limit=10, ch=ch
     ),
     "decision.pr_block rows at keys": lambda ch: pr_block._at_keys(
         ORG, NS, [DECISION_KEY], WHOLE_NAMESPACE

@@ -49,7 +49,10 @@ rendered for that table as `decision_reviews.records_of` renders it, so a versio
 reader's own rows of a set read on those rows alone counts in both, and no filter or count
 rests on a record of a version the request may not read. S-Q2 lists a decision only while
 the request's namespace condition keeps its rejected row, so its count names no row the
-request may not read.
+request may not read. Both read the records and rows of the namespace and its shadow by
+name and apply those conditions after they read, so the rows and bytes they read grow with
+a record or version the request does not read: each decides the request's store figures by
+its scope before it is sent, whatever it finds (`request_work.decided_terms`).
 
 S-Q1 ignores `loom.memory`'s `memory_key_ngram` index: `m` reads its rows by key prefix,
 which the index never narrows, while checking each key of `n` against each granule's
@@ -63,7 +66,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.naming import shadow_of
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.removals import PRIVACY_CAUSES
@@ -587,7 +590,8 @@ async def queue_keys(
     (whose items), `people_tags` (whose owned or decided decisions) and `caller` (whose
     confirmations, '' for no caller) are what `participant_mine` keeps; `owner_tags` the
     departed owners' tags the `owner_inactive` kind matches, and `unadmitted` the ids of
-    the decisions the `owner_unadmitted` kind lists."""
+    the decisions the `owner_unadmitted` kind lists. The request's store figures are
+    decided by its scope first (`request_work.decided_terms`)."""
     params = queue_keys_params(
         org,
         namespace,
@@ -601,7 +605,7 @@ async def queue_keys(
     )
     if "owner_unadmitted" in f.kinds:
         params["unadmitted"] = list(unadmitted) or [""]
-    names, key_names = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key_names = await request_work.decided_terms(params, org=org, targets=[namespace])
     sql = queue_keys_sql(
         f,
         names,
@@ -682,7 +686,8 @@ async def marked_keys(
     ch: _CHClient | None = None,
 ) -> MarkedPage:
     """One page of S-Q2 after the `(marked_at, mid)` position `after`; `total` covers
-    every page, and a page with no row counts nothing."""
+    every page, and a page with no row counts nothing. The request's store figures are
+    decided by its scope first (`request_work.decided_terms`)."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -693,7 +698,7 @@ async def marked_keys(
         params["memory_key"] = memory_key
     if after is not None:
         params["ct"], params["ck"] = after
-    names, key_names = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key_names = await request_work.decided_terms(params, org=org, targets=[namespace])
     sql = marked_keys_sql(
         names,
         key_names,
