@@ -3270,7 +3270,8 @@ is an answer the curator drafted that waits for review: it shows the key the ans
 would be written under and "Waiting for review", and opens the Review queue's Learnings
 tab at that candidate, where an admin reads and decides it. The tab lists the newest 50
 pending learnings, so a draft older than those is not on it until newer ones are decided.
-The row shows no word of the draft. A row under
+Nor is a draft whose cited document the admin's label condition leaves out. The row shows
+no word of the draft. A row under
 Skill drafts shows the skill's name, its revision and "Waiting for review", and opens the
 skill's page on Changes at that revision. Writers can approve another person's draft.
 An administrator can publish it, send it back or approve it so the author can publish.
@@ -4884,7 +4885,8 @@ the list's own are shown. A request that ended is shown for an hour after it was
 namespace with no request shows no line unless a read failed, and then the line is that
 failure and **Retry**; an empty list and a role below admin show none.
 
-The **Learnings** tab (`?tab=learnings`) shows a namespace admin each
+The **Learnings** tab (`?tab=learnings`) lists a drafted answer for a namespace admin
+whose label condition keeps the document it cites. It shows each
 [answer the curator drafted](memory/writing.md#a-drafted-answer-to-a-repeated-question)
 with the badge **Curator draft** and, under its key, the question it answers. The key
 opens the review in the row, and `/admin/review_queue?tab=learnings&candidate=<id>`

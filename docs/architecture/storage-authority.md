@@ -3111,8 +3111,9 @@ from the call ledger, and are listed whatever the authority holds. `memory.get` 
 from the authority, and `memory.list` and `memory.inspect` return no row of a lost
 revision. `memory.history` lists the versions the authority's journal holds under the
 key's identity, and those it may have dropped past its horizon, in one statement for the
-page (`pg_memory.held_revisions`): a version the journal lacks is lost when it is newer than
-its key's head or than a revision of the key above the namespace's floor. It reads
+page (`pg_memory.held_revisions`), each version under the namespace it is stored in, the
+derived shadow for a labelled one: a version the journal lacks is lost when it is newer than
+its key's head or than a revision of the key above that namespace's floor. It reads
 ClickHouse again without a lost version, so the versions on either side of it are compared
 with each other and the newest one the authority holds has an open `held_for`.
 `memory.search` drops a hit whose key has no live head, and, for a key the authority still
