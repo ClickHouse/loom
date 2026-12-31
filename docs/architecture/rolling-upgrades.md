@@ -29552,8 +29552,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       value distance alone on N, so the same search can rank differently by the replica
       that serves it. N-1 also serves `retrieval_work.key_axis_reused_share`, which N does
       not serve, and names in `retrieval_work.key_axis` the cached decision of the first
-      namespace searched, where N names the decisions its legs took: `off` when any
-      namespace searched ranked without the axis. Both builds read and write the same rows
+      namespace searched, where N names the decisions its legs took, in every mode: `off`
+      when any namespace searched ranked without the axis, the `taken_up_results` not
+      covered. Both builds read and write the same rows
       and cache the same share, so a rollback needs no step, and the upgrade needs no
       operator step. `tests/unit/test_key_axis_auto.py` checks N's side; the mixed-version
       gate does not check this rule.

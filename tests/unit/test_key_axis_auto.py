@@ -423,3 +423,38 @@ async def test_a_search_whose_namespaces_decide_differently_reports_off(
         assert _reply(["first", "second"], s) == {"key_axis": "off"}
         s.memory_search_key_axis_auto_reuse_share = 0.95
         assert _reply(["first"], s) == {"key_axis": "on"}
+
+
+def test_a_namespace_one_leg_ranked_off_stays_off() -> None:
+    """Two legs of one search over the same namespace that decide differently leave it off,
+    and a search no leg of which noted a decision names none under auto. Fails when a later
+    note replaces an earlier one, or when the reply names a decision no leg took."""
+    from server.core import request_work
+    from server.core.request_work import RequestWork, bind
+
+    with bind(RequestWork()):
+        assert _reply(["ns"], _settings()) == {}
+        request_work.note_key_axis("ns", False)
+        request_work.note_key_axis("ns", True)
+        assert request_work.key_axis_taken() == {"ns": False}
+        assert _reply(["ns"], _settings()) == {"key_axis": "off"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ranked", "share", "answered", "named"),
+    [("auto", 0.0613, "on", "off"), ("on", 0.0613, "off", "on")],
+    ids=["auto-then-on", "on-then-off"],
+)
+async def test_a_mode_changed_between_the_legs_and_the_reply_leaves_the_reply_alone(
+    ranked: str, share: float, answered: str, named: str
+) -> None:
+    """The legs rank under one mode and the setting moves before the reply. The reply names
+    what the legs took. Fails when the reply reads the mode again."""
+    s = _settings()
+    s.memory_search_key_axis = ranked
+    ms._KEY_AXIS_AUTO.put(("clickhouse", "ns"), (time.monotonic(), share, ""), fresh_s=600)
+    with _caller("namespace"):
+        await resolve_key_axis(_q("ns"), ch=_CH(None), settings_obj=s)
+        s.memory_search_key_axis = answered
+        assert _reply(["ns"], s) == {"key_axis": named}

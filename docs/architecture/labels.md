@@ -1464,11 +1464,15 @@ The statement runs as a task with an empty context (`contextvars.Context()`): it
 own query tag and the org's quota key, counts in no `ch` part of the waiting search's
 `Server-Timing` and in no figure of its ledger row, and none of its spans is under the
 search's trace. Each decision is noted on the request's work as the leg takes it
-(`request_work.note_key_axis`), and the reply's `retrieval_work.key_axis` reports those
-notes for the namespaces the search read: `off` when any of them ranked without the key
-axis, `on` when every one ranked with it. It names what the legs took, whatever the cache or
-the threshold says by the time the reply is built, and never the share, which a caller who
-writes keys could read before and after its writes to count the keys it does not read.
+(`request_work.note_key_axis`), and a search's reply reports, in every mode, the notes for
+the namespaces it searched in `retrieval_work.key_axis`: `off` when any of them ranked
+without the key axis, `on` when every one ranked with it. It names what the legs took,
+whatever the cache, the threshold or the mode says by the time the reply is built, and
+never the share, which a caller who writes keys could read before and after its writes to
+count the keys it does not read. A search no leg of which noted a decision names the
+request's `key_axis` or a fixed mode, and nothing under auto. The namespaces a search takes
+up rank by decisions of their own, which `retrieval_work.key_axis` does not cover: it says
+nothing of how the `taken_up_results` were ranked.
 
 A request decided by the probe reads every row the probe counts, so the decision depends on
 no row it is not served. The first search of a namespace in a process waits on the

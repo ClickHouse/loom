@@ -316,7 +316,8 @@ class RequestWork:
     vector_legs: list[str] = field(default_factory=list)
     # The key axis each namespace's memory search legs took (`note_key_axis`): False once
     # any leg of it ranked without the axis. The search's `retrieval_work.key_axis` reports
-    # them, so it names what the legs did, not what the cache says by the time it answers.
+    # them, so it names what the legs did, not what the cache or the setting says by the
+    # time it answers.
     key_axis: dict[str, bool] = field(default_factory=dict)
 
     def mark(self, name: str, *, since: float | None = None) -> float:

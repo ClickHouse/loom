@@ -166,9 +166,10 @@ async def _trim_pool(
 
 def _ledger_key_axis(ctx: Any, input: Any, settings_obj: Any) -> None:
     """The chunk rows the bounded lift moved, and which way the key axis went, in the reply's
-    `retrieval_work`. Under auto, the decisions the search's legs noted for the namespaces it
-    searched (`request_work.note_key_axis`): `off` when any of them ranked without the axis,
-    `on` when every one ranked with it, and nothing when no leg noted one. The share that
+    `retrieval_work`: the decisions the search's legs noted for the namespaces it searched
+    (`request_work.note_key_axis`), `off` when any of them ranked without the axis and `on`
+    when every one ranked with it, in every mode. Only a search no leg of which noted one
+    names the request's `key_axis` or a fixed mode, and under auto nothing. The share that
     decided them is never named: it counts rows of the namespace its caller may not be
     served."""
     # How many chunk rows the assembler's bounded lift moved
@@ -176,18 +177,14 @@ def _ledger_key_axis(ctx: Any, input: Any, settings_obj: Any) -> None:
     _bounded = sum(1 for h in ctx.all_hits if "chunk_parent_lift" in (h.score_components or {}))
     if _bounded:
         ctx.actual_work["chunk_lift_bounded"] = int(_bounded)
-    ka_req = getattr(input, "key_axis", None)
-    if ka_req is not None:
+    taken = request_work.key_axis_taken()
+    searched = [taken[ns] for ns in ctx.namespaces if ns in taken]
+    if searched:
+        ctx.actual_work["key_axis"] = "on" if all(searched) else "off"
+    elif (ka_req := getattr(input, "key_axis", None)) is not None:
         ctx.actual_work["key_axis"] = "on" if ka_req else "off"
-    else:
-        ka_mode = settings_obj.memory_search_key_axis
-        if ka_mode == "auto":
-            taken = request_work.key_axis_taken()
-            searched = [taken[ns] for ns in ctx.namespaces if ns in taken]
-            if searched:
-                ctx.actual_work["key_axis"] = "on" if all(searched) else "off"
-        else:
-            ctx.actual_work["key_axis"] = ka_mode
+    elif (ka_mode := settings_obj.memory_search_key_axis) != "auto":
+        ctx.actual_work["key_axis"] = ka_mode
 
 
 def _summary_hit_to_wire(ns: str, h: Any) -> _MemorySearchHit:
