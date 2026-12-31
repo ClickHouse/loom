@@ -127,9 +127,9 @@ class LoginBusy(LoginThrottled):
 
 
 class SignInUnavailable(Exception):
-    """A sign-in could not read or write what it needs; retry later. Its text names the
-    step that failed and the cause's class, never a sent value; an OIDC sign-in's warning
-    ends in it."""
+    """A sign-in could not read or write what it needs; retry later. Its text says what
+    failed, for the log: no handler shows it to the person, and the OIDC sign-in's two
+    warnings end in it."""
 
 
 @functools.cache
