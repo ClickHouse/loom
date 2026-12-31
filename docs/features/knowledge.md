@@ -10868,9 +10868,9 @@ sources held --namespace <ns> --name <source>`. Over HTTP only; MCP does not ser
   labels hide documents of the namespace from the admin, each page's read also reads the
   labels of the documents at the held addresses, at most
   `knowledge_source_held_max_rows_to_read` rows (5,000,000 by default); past it the list
-  answers 422 `SCOPE_TOO_LARGE` with `reason` `held_list_too_large` and lists nothing. On a mirrored source the list holds what the
-  admin may read when it is sent, and a list that held a document's values, sent again
-  with the same idempotency key, reads again.
+  answers 422 `SCOPE_TOO_LARGE` with `reason` `held_list_too_large` and lists nothing. On
+  a mirrored source the list holds what the admin may read when it is sent, and a list
+  that held a document's values, sent again with the same idempotency key, reads again.
 - `action: "release"` with `item_id` stores the decision, then rewrites the document's
   head with the value where each placeholder stood. The new revision is cut and embedded
   as any other, so a search finds its words, and a later copy of the same value in the

@@ -2024,7 +2024,7 @@ async def _fill_access_counts(
         entry.access_stale = stale.get(s.source_id, 0)
 
 
-# The budget shape of a source list whose held count reads under a held-back scope
+# The budget shape of a source list whose request holds its store figures back
 # (OP_SHAPE_BUDGETS_P99_MS).
 HELD_LABELS_SHAPE: Final = "held_labels"
 
