@@ -17664,7 +17664,7 @@ export interface KnowledgeSourceUpdateOutput {
   applied?: Applied[];
   /** The link profile after an applied profile change; left out otherwise. */
   profile?: ProfileAnswer | null;
-  /** With profile and dry_run: what the change would do to the source's stored items; left out otherwise. */
+  /** With profile and dry_run: what the change would do to the source's stored items, answered with the source's name and nothing else of it; left out otherwise. */
   preview?: ProfilePreview | null;
   /** With group_evidence and dry_run: what the change admits; left out otherwise. */
   group_evidence?: KnowledgeSourceGroupEvidencePreview | null;
@@ -28437,6 +28437,8 @@ export interface OrgDeleteInput {
   reason?: string;
   /** Replace the receipt of the org's deletion (scheduled, under way or ended) with a new one, which the answer carries, and change nothing else: the earlier… */
   reissue_receipt?: boolean;
+  /** The version org.get or org.list answered: a call that would change a row at another version answers 409 `PRECONDITION_FAILED`, reason `version`; one that… */
+  version?: number | null;
 }
 
 export interface OrgLegalHold {

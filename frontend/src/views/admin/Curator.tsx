@@ -164,6 +164,17 @@ function findingWriter({ agent, user_id, session_id }: CuratorFinding) {
 const UNOPENED =
   "This fact can't be opened from here. It may have been deleted; if not, open it by its key in Memories.";
 
+/** The codes of the "Pins to remove" list, where each finding is one pinned copy of its fact. */
+const UNPIN_CODES = new Set(["unused_pin", "over_budget_pin"]);
+
+/** The line for a pin whose id another copy holds, such as a person's kept version beside
+ *  the shared one: a read by id serves one of them, which can be another pin's. Memories
+ *  lists a kept version and the shared row of its key as one row and opens the copy a read
+ *  of the key serves the reader, so the shared row beside a newer kept version is not
+ *  opened there either. */
+const SEVERAL_COPIES =
+  "This pin's ID is held by more than one copy, so it can't be opened from here. Its key in Memories opens the copy you are served, which can be another one.";
+
 const HEADERS = [{ label: "Fact" }, { label: "Why it is listed" }, { label: "Count", width: "90px" }];
 
 const days = (n: number) => (n === 0 ? "Under a day" : n === 1 ? "1 day" : `${fmtInt(n)} days`);
@@ -1481,6 +1492,12 @@ export function CuratorPanel() {
       const { agent, user_id, session_id } = finding;
       if (agent == null || user_id == null || session_id == null) {
         say("This server did not identify the memory's writer. Check the agent, user and session in Memories.");
+        return;
+      }
+      // The server names no write for such a pin, and the drawer would open, and unpin, the
+      // copy a read by id serves.
+      if (UNPIN_CODES.has(finding.code) && finding.apply === null) {
+        say(SEVERAL_COPIES);
         return;
       }
       // The row is only named here, so a high-sensitivity value is not read.

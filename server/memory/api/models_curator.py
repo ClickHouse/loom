@@ -200,7 +200,8 @@ class CuratorFinding(BaseModel):
     # candidate it carries the content hash memory.get serves for the fact, and leaves
     # the value to the person. Null for such a fact whose hash a report does not cite: a
     # high-sensitivity fact, or a value over `namespace_report_hash_max_bytes`. An unpin
-    # carries no hash and is complete.
+    # carries no hash and is complete; it is null when another copy a write could reach
+    # holds the pin's id, such as a person's kept version beside the shared row.
     apply: TuneApply | None = None
     # For `problem_reported`, the correction that changed last among those that name
     # the report in `ref`, whoever opened it. Null when no correction names the report,

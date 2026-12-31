@@ -122,14 +122,15 @@ MEMORY_SET = "memory.set"
 # What the label of a kind's row refused as stored apart holds, the `{what}` of its text.
 _NAMES_APART: Final = "names namespaces or a person not every reader there reads: {names}"
 _ITEMS_APART: Final = "carries per-item content not every reader there reads"
-# A kind's row refused a label stored apart (`_set_fetch_existing`): its typed record is
-# stored in the namespace, and a redaction pairs a record with the namespace's versions.
+# A kind's row, or a write over one, refused a label stored apart (`_set_fetch_existing`):
+# its typed record is stored in the namespace, and a redaction pairs a record with the
+# namespace's versions.
 _KIND_ROW_APART: Final = (
-    labels.KIND_ROW_STORED + " This write's row would be stored under a label, its own or "
-    "that of the version of the key it replaces, that {what}. Nothing was written. Write "
-    "the key from a call that reads none of it and is served no labelled version of the "
-    "key, or save the content with memory.set under a type of no kind and without the "
-    "`decision` tag."
+    labels.KIND_ROW_STORED + " This write is such a row or replaces one, and would be stored "
+    "under a label, its own or that of the version of the key it replaces, that {what}. "
+    "Nothing was written. Write the key from a call that reads none of it and is served no "
+    "labelled version of the key, or save the content with memory.set under a type of no "
+    "kind and without the `decision` tag, at a key that holds no such row."
 )
 KIND_ROW_LABEL_TEXT: Final = _KIND_ROW_APART.replace("{what}", _NAMES_APART)
 KIND_ROW_ITEMS_TEXT: Final = _KIND_ROW_APART.replace("{what}", _ITEMS_APART)
@@ -150,7 +151,28 @@ _KIND_ROW_HELD_MOVE: Final = (
     "keeps that row's type whatever type it sends, and its row would be stored under a "
     "label, its own or that of the version of the key it replaces, that {what}. Nothing "
     "was written. The row you move is stored apart under its own label, which a move keeps "
-    "whatever the call reads, so move it to another key."
+    "whatever the call reads, so move it to another key, one that holds no such row."
+)
+# A held restatement of a row stored apart (`_judge_kind_again`): every write of the key
+# that is served that row takes its label (`_label_over`), so no call stores the
+# restatement at that key.
+_KIND_ROW_HELD_APART: Final = (
+    labels.KIND_ROW_STORED + " This write restates a protected row of the key, so it keeps "
+    "that row's type whatever type it sends, and its row would be stored under a label, its "
+    "own or that of the version of the key it replaces, that {what}. Nothing was written. "
+    "That row is stored apart, and every write of this key that is served it takes its "
+    "label, so save the content with memory.set under a type of no kind and without the "
+    "`decision` tag at another key, one that holds no such row."
+)
+# memory.move's row over such a row of the new key when the row it renames is stored apart
+# (`_renamed_apart`): its label carries that row's whatever the call reads
+# (`move._carried_label`, `rewritten_label`), so only another key stores it.
+_KIND_ROW_MOVE_OVER: Final = (
+    labels.KIND_ROW_STORED + " This move replaces such a row of the new key, and its row "
+    "would be stored under a label, its own or that of the version of the key it replaces, "
+    "that {what}. Nothing was written. The row you move is stored apart under its own "
+    "label, which a move keeps whatever the call reads, so move it to another key, one "
+    "that holds no such row."
 )
 
 
@@ -374,7 +396,8 @@ async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
     """memory.set over the wire: the write's label is computed first (`handle_memory_set`
     with `labelled`), and the earlier notes near it are listed (`older_notes`). A write
     sent with `disclosure` is a disclosure (`_disclosed_set`). A write of a kind's type, or
-    tagged a decision, is refused a label stored apart (`MemorySetInput._kind_row`)."""
+    tagged a decision, is refused a label stored apart (`MemorySetInput._kind_row`), and so
+    is any write over such a row of the namespace (`labels.retires_kind_row`)."""
     input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
     if input.disclosure is not None:
         return await _disclosed_set(input, input.disclosure)
@@ -694,9 +717,10 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     refused `label_too_wide` where that widens it past the limit
     (`labels.held_to_width`), and, with cause `record`, for a kind's or a decision's row
     (`MemorySetInput._kind_row`) whose label, settled beside a kept version, is stored
-    apart. For memory.move's new text it is refused where it would not land under its
-    row's user with its row's kept entries
-    (`labels.refuse_renamed_readers`). It selects the name the row lands in; the head under
+    apart, or for any row whose label stored apart would supersede such a row of the
+    namespace that the request reads (`labels.retires_kind_row`). For memory.move's new
+    text it is refused where it would not land under its row's user with its row's kept
+    entries (`labels.refuse_renamed_readers`). It selects the name the row lands in; the head under
     that name, whatever the label scope admits, a deleted one too, is what the row's
     version and commit are held to. One a blacklist sweep deleted has the pattern check that
     follows read the patterns again (`blacklist_guard.read_again`). A write that pins asks
@@ -744,17 +768,44 @@ async def _settled_at_key(
     ctx = _write_context(input, input._audited_as) if input._label is not None else None
     stored = await _label_over(input, ctx, input._label, pair.served)
     heads, pair, asked, stored = await _kept_beside(input, ctx, heads, pair, stored)
-    if input._kind_row and stored is not None and stored.stored_apart:
-        text = KIND_ROW_LABEL_TEXT if stored.names else KIND_ROW_ITEMS_TEXT
-        raise labels.not_carried(text, stored.names, cause="record")
+    stored_in = _stored_in(input, stored)
+    _refuse_kind_row_apart(input, pair, stored_in, stored)
     if input._renamed_user is not None:
         labels.refuse_renamed_readers(
             stored, input.user_id, input._renamed_label, input._renamed_user
         )
-    stored_in = _stored_in(input, stored)
     head = next((h for h in heads if h.namespace == stored_in), None)
     labels.refuse_over_other_side(pair, head, stored)
     return head, pair, stored, asked
+
+
+def _refuse_kind_row_apart(
+    input: MemorySetInput, pair: Pair[Any], stored_in: str, stored: LabelSet | None
+) -> None:
+    """Refuse, cause `record`, a kind's or a decision's row whose label stores it apart
+    (`MemorySetInput._kind_row`), and any row whose label stored apart would supersede such
+    a row of the namespace that the request reads (`labels.retires_kind_row`): for
+    memory.move of a row stored apart (`MemorySetInput._renamed_apart`), whose label no
+    call's reads clear, in a text that says to move it to another key
+    (`_KIND_ROW_MOVE_OVER`)."""
+    if stored is None:
+        return
+    if input._kind_row and stored.stored_apart:
+        move_over = False
+    elif labels.retires_kind_row(pair, stored_in, stored):
+        move_over = input._renamed_apart
+    else:
+        return
+    if move_over:
+        text = _KIND_ROW_MOVE_OVER.replace("{what}", _apart_by(stored))
+    else:
+        text = KIND_ROW_LABEL_TEXT if stored.names else KIND_ROW_ITEMS_TEXT
+    raise labels.not_carried(text, stored.names, cause="record")
+
+
+def _apart_by(label: LabelSet) -> str:
+    """What `label` holds that stores a kind's row apart, the `{what}` of its refusal."""
+    return _NAMES_APART if label.names else _ITEMS_APART
 
 
 async def refuse_as_stored(input: MemorySetInput) -> None:
@@ -1771,7 +1822,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     if held and existing is not None:
         input = _as_held(input, existing)
     if not input._kind_row and not own_kind_row:
-        _judge_kind_again(input, stored_label)
+        _judge_kind_again(input, stored_label, existing)
     expires_at = await _set_expiry(input, existing, _cfg_task, resolved_memory_type, held=held)
 
     w = _SetWrite(
@@ -1829,22 +1880,31 @@ def _shape_advice(value: Any, memory_type: str) -> list[str]:
     return advice
 
 
-def _judge_kind_again(input: MemorySetInput, stored_label: Any) -> None:
+def _judge_kind_again(input: MemorySetInput, stored_label: Any, held: Any) -> None:
     """A held restatement takes the head's type after `_set_fetch_existing` judged the write
     by its own. A write whose own type and tags make no kind's row, and which the held head
     makes one, is judged again here, whether its writer computed `MemorySetInput._kind_row`
     (false here) or sets none, and refused when its label stores it apart, in a text that
-    offers no other type: `_KIND_ROW_HELD`, or `_KIND_ROW_HELD_MOVE` for memory.move's
-    new row when the row it renames is stored apart (`MemorySetInput._renamed_apart`),
-    whose label no call's reads clear. A writer that set the flag true, memory.move's kept
+    offers no other type at the key: `_KIND_ROW_HELD_MOVE` for memory.move's new row when
+    the row it renames is stored apart (`MemorySetInput._renamed_apart`), whose label no
+    call's reads clear; `_KIND_ROW_HELD_APART` when the `held` head is stored apart, since
+    every write of the key that is served it takes its label (`_label_over`) and only
+    another key stores the content; `_KIND_ROW_HELD` otherwise, a kept write's restatement
+    of a held row of the namespace (a write that is not kept is refused over such a row by
+    `_refuse_kind_row_apart` first). A writer that set the flag true, memory.move's kept
     redirect among them, was judged there whatever its own type and tags. A write whose
     own type and tags already make a kind's row and whose writer sets no flag (an
     in-process copy of a stored row) is stored where its label puts it."""
     input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
     if input._kind_row and stored_label is not None and stored_label.stored_apart:
-        text = _KIND_ROW_HELD_MOVE if input._renamed_apart else _KIND_ROW_HELD
-        what = _NAMES_APART if stored_label.names else _ITEMS_APART
-        raise labels.not_carried(text.replace("{what}", what), stored_label.names, cause="record")
+        if input._renamed_apart:
+            text = _KIND_ROW_HELD_MOVE
+        elif held is not None and naming.is_shadow(str(held.namespace)):
+            text = _KIND_ROW_HELD_APART
+        else:
+            text = _KIND_ROW_HELD
+        text = text.replace("{what}", _apart_by(stored_label))
+        raise labels.not_carried(text, stored_label.names, cause="record")
 
 
 def _answer_stored(out: MemorySetOutput, w: _SetWrite, pin_step: str) -> None:

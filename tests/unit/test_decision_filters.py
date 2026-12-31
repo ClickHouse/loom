@@ -16,6 +16,7 @@ import pytest
 
 from server.core.errors import DateRangeEmptyError, ValidationError
 from server.core.label_scope import LabelScope
+from server.core.tag_sql import TagFilter
 from server.knowledge.domain.date_range import DateRange
 from server.memory.api.models_crud import MemoryListInput, MemoryListOutput
 from server.memory.api.models_decision import DecisionPrecedentsInput
@@ -82,10 +83,33 @@ def test_each_person_is_one_tag_group_of_its_keys() -> None:
     params: dict[str, Any] = {}
     f = DecisionFilter(tag_groups=(ANA, ("decision:maker:kc",)))
     assert people_origin_sql(f, LABEL, params, alias="e") == [
-        "hasAny(e.tags, {df_tags0:Array(String)})",
-        "hasAny(e.tags, {df_tags1:Array(String)})",
+        "(e.sensitivity != 'high' AND hasAny(e.tags, {df_tags0:Array(String)}))",
+        "(e.sensitivity != 'high' AND hasAny(e.tags, {df_tags1:Array(String)}))",
     ]
     assert params == {"df_tags0": list(ANA), "df_tags1": ["decision:maker:kc"]}
+
+
+def test_a_person_filter_keeps_no_high_row() -> None:
+    """A list serves a `high` decision without its value and so without its people tags,
+    so each tag group's predicate keeps no `high` row. Fails when a group matches the tags
+    alone over a table of memory rows, or when the origin or the window, which name no
+    person, leave `high` rows out."""
+    people: dict[str, Any] = {}
+    [group] = filter_sql(DecisionFilter(tag_groups=(ANA,)), LABEL, people)
+    assert group == "(sensitivity != 'high' AND hasAny(tags, {df_tags0:Array(String)}))"
+    others = filter_sql(DecisionFilter(origin="chat", window=MARCH), LABEL, {}, alias="m")
+    assert others and not any("sensitivity" in part for part in others)
+
+
+def test_a_table_that_holds_no_high_row_takes_the_tag_groups_alone() -> None:
+    """The search copies hold no `high` row and no `sensitivity` column. Fails when a
+    statement over them names the column, which ClickHouse refuses."""
+    params: dict[str, Any] = {}
+    f = DecisionFilter(tag_groups=(ANA,))
+    assert people_origin_sql(f, LABEL, params, alias="e", high_rows=False) == [
+        "hasAny(e.tags, {df_tags0:Array(String)})"
+    ]
+    assert params == {"df_tags0": list(ANA)}
 
 
 def test_a_person_no_one_identifies_keeps_no_row_in_the_same_statement() -> None:
@@ -172,7 +196,94 @@ def test_the_window_bounds_valid_at_else_the_write_time() -> None:
 def test_a_row_read_passes_as_the_statement_decides(
     f: DecisionFilter, dated_at: datetime, of_origin: bool, tags: tuple[str, ...], kept: bool
 ) -> None:
-    assert passes(f, dated_at, of_origin, tags) is kept
+    assert passes(f, dated_at, of_origin, tags, high=False) is kept
+
+
+@pytest.mark.parametrize(
+    ("f", "of_origin", "kept"),
+    [
+        (DecisionFilter(tag_groups=(ANA,)), False, False),
+        (DecisionFilter(tag_groups=(ANA,), origin="chat"), True, False),
+        # A filter that names no person judges a `high` row as any other.
+        (DecisionFilter(window=MARCH), False, True),
+        (DecisionFilter(origin="chat"), True, True),
+        (DecisionFilter(origin=RECORDED), False, True),
+    ],
+)
+def test_a_high_row_read_passes_no_person_filter(
+    f: DecisionFilter, of_origin: bool, kept: bool
+) -> None:
+    """Fails when a `high` row that carries the person's tag passes a tag group, as the
+    statement's predicate would not keep it, or when it fails a filter with no group."""
+    assert passes(f, datetime(2026, 3, 10), of_origin, ANA, high=True) is kept
+
+
+# ------------------------------------------------------------------ a raw tag filter
+
+
+@pytest.mark.parametrize(
+    ("tag_filter", "added"),
+    [
+        (TagFilter(("decision:owner:ka",), "folded_any"), ["sensitivity != 'high'"]),
+        (TagFilter(("deploy", "Decision:Maker:KA"), "folded_all"), ["sensitivity != 'high'"]),
+        (
+            TagFilter(("deploy",), "exact_any", exclude=("decision:owner:ka",)),
+            ["sensitivity != 'high'"],
+        ),
+        (TagFilter(("deploy", "decision"), "folded_any"), []),
+        (None, []),
+    ],
+)
+def test_a_tag_filter_that_names_a_people_tag_keeps_no_high_row(
+    tag_filter: TagFilter | None, added: list[str]
+) -> None:
+    """Fails when a filter naming a people tag, among the tags it requires or those it
+    leaves out and in any case, adds no condition on the row's sensitivity, or when a
+    filter that names none leaves `high` rows out."""
+    from server.memory.domain.decision_filters import keeps_high, people_tag_where
+
+    assert people_tag_where(tag_filter) == added
+    assert keeps_high(tag_filter) is (added == [])
+
+
+@pytest.mark.parametrize(
+    ("tag", "named", "exact"),
+    [
+        # U+0130 lowers to `i` under one case mapping and to `i` and a combining dot
+        # under another, in either prefix.
+        ("dec\u0130sion:owner:ka", True, False),
+        ("decis\u0130on:maker:kb", True, False),
+        ("DEC\u0130S\u0130ON:OWNER:ka", True, False),
+        # U+212A, the Kelvin sign, lowers to `k`.
+        ("decision:ma\u212aer:kb", True, True),
+        # An accented letter reaches the prefix once its mark is dropped.
+        ("d\u00e9cision:owner:ka", True, False),
+        ("decision:owner:ka", True, True),
+        ("Decision:Maker:kb", True, True),
+        ("decision", False, False),
+        ("deploy", False, False),
+        ("decision:outcome-known", False, False),
+        ("decision:owner", False, False),
+        ("owner:ka", False, False),
+        ("d\u00e9cision", False, False),
+        ("\u0130stanbul:owner:ka", False, False),
+    ],
+)
+def test_the_gate_names_a_tag_any_case_mapping_folds_onto_a_people_tag(
+    tag: str, named: bool, exact: bool
+) -> None:
+    """The lists lower the asked tags in ClickHouse, whose mapping differs from Python's
+    on a few letters. Fails when a tag that one mapping folds onto a people prefix is
+    judged to name no person, among the tags a filter requires or leaves out, or when a
+    plain tag is judged to name one. The test a write makes of a caller's own tag
+    (`is_people_tag`) stays the exact one."""
+    from server.memory.domain.decision_filters import keeps_high, names_people
+    from server.memory.domain.decision_schema import is_people_tag
+
+    assert names_people(["deploy", tag]) is named
+    assert keeps_high(TagFilter((tag,), "folded_any")) is not named
+    assert keeps_high(TagFilter(("deploy",), "folded_any", exclude=(tag,))) is not named
+    assert is_people_tag(tag) is exact
 
 
 # ------------------------------------------------------------------ resolving a request
@@ -496,9 +607,31 @@ async def test_the_store_statement_carries_the_filter() -> None:
     assert "ifNull(valid_at, created_at) >= {df_since:DateTime}" in stmt.sql
     assert "memory_key)) NOT IN (SELECT namespace, agent" in stmt.sql
     assert "namespace IN {dfk_n:Array(String)}" in stmt.sql
-    assert "hasAny(tags, {df_tags0:Array(String)})" in stmt.sql
+    assert "(sensitivity != 'high' AND hasAny(tags, {df_tags0:Array(String)}))" in stmt.sql
     assert stmt.params["df_since"] == MARCH.since and stmt.params["dfk_n"] == [NS]
     assert stmt.params["df_tags0"] == list(ANA)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("tag", "kept_out"), [("decision:owner:ka", True), ("deploy", False)])
+async def test_the_store_statements_keep_no_high_row_under_a_people_tag(
+    tag: str, kept_out: bool
+) -> None:
+    """The page and its count share their content filters. Fails when a tag filter naming
+    a people tag reaches either statement without the condition on the row's sensitivity,
+    or when a filter naming another tag gains it."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import reads
+
+    ch = RecordingCH(strict=False).on("SELECT count() AS n", [{"n": 1}])
+    identity = reads.Identity(org=ORG, namespace=NS, agent="*", user_id="*", session_id="*")
+    tag_filter = TagFilter((tag,), "folded_any")
+    await reads.count_by_namespace(identity, scope=WHOLE_NAMESPACE, tag_filter=tag_filter, ch=ch)
+    await reads.list_by_namespace(identity, scope=WHOLE_NAMESPACE, tag_filter=tag_filter, ch=ch)
+    filtered = [c for c in ch.calls if "{tags:Array(String)}" in c.sql]
+    assert len(filtered) >= 2
+    for call in filtered:
+        assert ("AND sensitivity != 'high'" in call.sql) is kept_out, call.sql
 
 
 @pytest.mark.asyncio
@@ -515,7 +648,78 @@ async def test_the_score_list_carries_the_filter(monkeypatch: pytest.MonkeyPatch
     assert page and total
     for stmt in (*page, *total):
         assert "origin = {df_origin:String}" in stmt.sql and stmt.params["df_origin"] == "meeting"
-        assert "hasAny(tags, {df_tags0:Array(String)})" in stmt.sql
+        assert "(sensitivity != 'high' AND hasAny(tags, {df_tags0:Array(String)}))" in stmt.sql
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("tag", "kept_out"), [("Decision:Owner:ka", True), ("deploy", False)])
+async def test_the_score_list_keeps_no_high_row_under_a_people_tag(
+    monkeypatch: pytest.MonkeyPatch, tag: str, kept_out: bool
+) -> None:
+    """Fails when the score list's page or its count applies a tag filter naming a people
+    tag without the condition on the row's sensitivity, or adds it for another tag."""
+    from server.memory.app import query as mq
+
+    ch = RecordingCH().on("SELECT count() AS n", [{"n": 0}]).on("AS value_truncated", [])
+    monkeypatch.setattr(mq, "get_client", lambda: ch)
+    await mq._handle_memory_list(
+        MemoryListInput(org=ORG, namespace=NS, agent="*", sort_by="score", tags=[tag]), None
+    )
+    page, total = ch.statements("AS value_truncated"), ch.statements("SELECT count() AS n")
+    assert page and total
+    for stmt in (*page, *total):
+        assert ("AND sensitivity != 'high'" in stmt.sql) is kept_out, stmt.sql
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sort_by", ["recency", "score"])
+@pytest.mark.parametrize(
+    ("asked", "withheld"),
+    [
+        ({"owner": "entity:person/ana"}, True),
+        # A person no one identifies: the answer is the same empty page, figures included.
+        ({"decision_maker": "nobody@example.com"}, True),
+        ({"tags": ["deploy", "Decision:Maker:kb"]}, True),
+        ({"tags": ["dec\u0130sion:owner:ka"]}, True),
+        ({"since": SINCE, "tags": ["deploy"]}, False),
+        ({}, False),
+    ],
+)
+async def test_a_list_that_names_a_person_withholds_its_store_parts(
+    list_calls: dict[str, list[dict[str, Any]]],
+    people: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    asked: dict[str, Any],
+    withheld: bool,
+    sort_by: str,
+) -> None:
+    """A list under a person filter, or under a tag filter that names a people tag,
+    reports no store figures, by recency and by score. Fails when such a list answers the
+    statements counted or the bytes read in `Server-Timing`, or when a list that names no
+    person withholds them in an org that holds no labelled row."""
+    from server.core import label_scope
+    from server.core.request_work import RequestWork, bind
+    from server.memory.app import query as mq
+    from server.memory.app.search import pg_validation
+
+    async def admit(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def unlabelled(_org: str) -> bool:
+        return False
+
+    monkeypatch.setattr(label_scope, "_labels_possible", unlabelled)
+    people.by_address["entity:person/ana"] = PersonIdentity(keys=("ka", "kb"))
+    ch = RecordingCH().on("SELECT count() AS n", [{"n": 0}]).on("AS value_truncated", [])
+    monkeypatch.setattr(mq, "get_client", lambda: ch)
+    monkeypatch.setattr(mq, "_record_read_exposure", lambda *a, **k: None)
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    bag = RequestWork()
+    with bind(bag):
+        await mq.handle_memory_list(
+            MemoryListInput(org=ORG, namespace=NS, agent="*", sort_by=sort_by, **asked)
+        )
+    assert bag.store_parts_withheld is withheld
 
 
 # ------------------------------------------------------------------ memory.search legs
@@ -540,6 +744,7 @@ def test_the_fact_leg_applies_the_people_and_origin_with_the_other_filters() -> 
     where, params = _build_where(_query(f))
     assert any(w.startswith("identity((e.namespace, e.agent,") and " IN (" in w for w in where)
     assert "hasAny(e.tags, {df_tags0:Array(String)})" in where
+    assert not any("sensitivity" in w for w in where), "the search copy has no such column"
     assert params["dfk_n"] == [NS] and params["df_origin"] == "chat"
     assert "df_since" not in params, "the search's own since and until bound the window"
     plain, _ = _build_where(_query(None))
@@ -570,6 +775,7 @@ def test_the_additive_arms_apply_the_people_and_origin() -> None:
         where = build(body, params, LABEL)
         assert any(f"{column})) IN (SELECT namespace" in w for w in where), build.__name__
         assert any(w.startswith("hasAny(") and "tags, {df_tags0:" in w for w in where)
+        assert not any("sensitivity" in w for w in where), build.__name__
         assert params["df_origin"] == "meeting" and params["df_tags0"] == list(ANA)
 
 
@@ -588,6 +794,7 @@ def precedents(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     state = SimpleNamespace(
         searches=[],
         judged=[],
+        high=set(),
         tags={"decision:b": list(ANA)},
         of_origin={"decision:a", "decision:c"},
         said={
@@ -635,6 +842,7 @@ def precedents(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
                 valid_at=state.said[ident[5]],
                 created_at=datetime(2026, 1, 1),
                 tags=state.tags.get(ident[5], []),
+                sensitivity="high" if ident[5] in state.high else "",
             )
             for i, ident in enumerate(idents)
         }
@@ -704,9 +912,54 @@ async def test_an_owner_keeps_the_decisions_that_carry_one_of_their_tags(
 
 
 @pytest.mark.asyncio
+async def test_a_person_filter_keeps_no_high_precedent(precedents: SimpleNamespace) -> None:
+    """A search finds a decision through its search copy, and its head is judged again as
+    read. Fails when a head that reads `high` and carries the person's tag is served under
+    the person filter, or is dropped by a filter that names no person."""
+    precedents.high = {"decision:b"}
+    out = await _precedents(precedents, owner="entity:person/ana")
+    assert out.precedents == []
+    out = await _precedents(precedents, origin=RECORDED)
+    assert [p.memory_key for p in out.precedents] == ["decision:b"]
+
+
+@pytest.mark.asyncio
 async def test_an_owner_no_one_identifies_keeps_no_precedent(precedents: SimpleNamespace) -> None:
     out = await _precedents(precedents, owner="entity:person/nobody")
     assert out.precedents == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("asked", "withheld"),
+    [
+        ({"owner": "entity:person/ana"}, True),
+        # A person no one identifies: the answer is the same empty list, figures included.
+        ({"decision_maker": "entity:person/nobody"}, True),
+        ({"origin": "chat", "since": SINCE}, False),
+        ({}, False),
+    ],
+)
+async def test_precedents_that_name_a_person_withhold_their_store_parts(
+    precedents: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    asked: dict[str, Any],
+    withheld: bool,
+) -> None:
+    """Precedents under a person filter report no store figures. Fails when such a call
+    answers the statements counted or the bytes read in `Server-Timing`, or when one that
+    names no person withholds them in an org that holds no labelled row."""
+    from server.core import label_scope
+    from server.core.request_work import RequestWork, bind
+
+    async def unlabelled(_org: str) -> bool:
+        return False
+
+    monkeypatch.setattr(label_scope, "_labels_possible", unlabelled)
+    bag = RequestWork()
+    with bind(bag):
+        await _precedents(precedents, **asked)
+    assert bag.store_parts_withheld is withheld
 
 
 @pytest.mark.asyncio

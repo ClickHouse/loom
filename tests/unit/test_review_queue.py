@@ -560,6 +560,26 @@ def test_the_page_statement_groups_every_kind_by_decision() -> None:
     )
 
 
+def test_the_owner_inactive_arm_takes_no_high_decision() -> None:
+    """The `owner_inactive` arm feeds the page and its `total`, and takes the decisions
+    the worklist entry counts. Fails when the arm keeps a decision whose sensitivity is
+    `high`, or when the `owner_unadmitted` arm, which names its decisions by id, reads
+    the sensitivity."""
+    sql = store.queue_keys_sql(
+        _filters(kinds=("owner_inactive", "owner_unadmitted")),
+        _NAMES,
+        _KEY_NAMES,
+        after=False,
+        params={},
+        owner_tags=["decision:owner:k1"],
+    )
+    inactive, unadmitted = _cte(sql, "x", "xe").split("UNION ALL")
+    assert "hasAny(tags, {owner_tags:Array(String)})" in inactive
+    assert "sensitivity != 'high'" in inactive
+    assert "sensitivity" not in unadmitted
+    assert sql.count("sensitivity != 'high'") == 1
+
+
 def test_the_page_parameters_bind_the_privacy_causes_and_the_window() -> None:
     p = store.queue_keys_params("o", NS, _filters(), aliases=(), caller="", after=None, limit=20)
     assert p["privacy"] == list(PRIVACY_CAUSES)
