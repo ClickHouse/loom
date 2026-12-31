@@ -89,14 +89,16 @@ class _FiguresCH:
     """A ClickHouse client whose every statement reads one row more in the world with the
     row the caller is not served, and answers no row: the label condition leaves that row
     out after reading it. Each statement's summary is folded into the request as the client
-    folds it."""
+    folds it, and whether the request held its figures back when it was sent is noted."""
 
     def __init__(self, hidden: bool) -> None:
         self.hidden = hidden
         self.statements = 0
+        self.held: list[bool] = []
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         self.statements += 1
+        self.held.append(request_work.store_parts_withheld())
         read = 1 + int(self.hidden)
         request_work.note_ch_summary(
             {"read_rows": read, "read_bytes": 4096 * read, "elapsed_ns": 1_000_000}
@@ -525,20 +527,25 @@ async def test_a_clear_decides_before_it_reads_the_heads_of_its_filter(
     """`memory.clear` reads every live head of its filter whatever the caller is served, on
     either authority, so the bytes and the time its reads take follow a row the caller is
     not served, which no count in its answer gives. In an org that may hold a labelled row
-    the request's `Server-Timing` is the same with and without such a row; in one that
-    holds none, the clear keeps its figures."""
+    the figures are held back before its first statement, since a clear that stops on a
+    contended page files its ledger row then, and the request's `Server-Timing` is the same
+    with and without such a row; in one that holds none, the clear keeps its figures."""
     postgres = authority == "postgres"
     world: list[bool] = []
+    clients: list[_FiguresCH] = []
+    pg_held: list[bool] = []
 
     async def no_rule(*_: Any, **__: Any) -> Callable[[Any], bool]:
         return lambda _head: False
 
     async def heads_in(*_: Any, **__: Any) -> list[Any]:
+        pg_held.append(request_work.store_parts_withheld())
         request_work.note_pg_statement(1.0 + world[-1])
         return []
 
     async def clear(ch: _FiguresCH) -> Any:
         world.append(ch.hidden)
+        clients.append(ch)
         return await lifecycle.bulk_tombstone_scope(org=ORG, namespace=NS, user_id="u", ch=ch)
 
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
@@ -547,6 +554,8 @@ async def test_a_clear_decides_before_it_reads_the_heads_of_its_filter(
     asked = org_labels(True)
     alone, _ = await _timing(clear, hidden=False)
     beside, _ = await _timing(clear, hidden=True)
+    held = pg_held if postgres else [h for ch in clients for h in ch.held]
+    assert held and all(held), held
     assert alone == beside == "app;dur=1"
     assert set(asked) == {ORG}
     org_labels(False)

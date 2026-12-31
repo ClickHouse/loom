@@ -29531,16 +29531,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1136. **Reads that take rows whatever their caller is served, reads keyed by what those
-      found, and reads that apply a scope's condition to the rows its names prune to, hold
-      the request's store figures back before they read** (no migration, no setting, no
+1136. **Twelve reads that can take a row their caller is not served hold the request's store
+      figures back before they read, whatever they find** (no migration, no setting, no
       stored form, no wire field; `request_work.withhold_store_parts_in` and
-      `withhold_store_parts_under`). N decides before the first such read, whatever it
-      finds, by the org check (`decision_sources.edges_of_documents`,
-      `decision_moves.source_keys`, `speaker_preview.speaker_preview`,
-      `projection_failures._retry_belief_sources`, `lifecycle.bulk_tombstone_scope`) or by
-      the scope the caller judges by (`summary_pages.verified_summary_page`,
-      `stewardship.attention`, `reads.live_revisions`, `session_lexical.session_writers`,
+      `withhold_store_parts_under`). N decides by the org check
+      (`decision_sources.edges_of_documents`, `decision_moves.source_keys`,
+      `speaker_preview.speaker_preview`, `projection_failures._retry_belief_sources`,
+      `lifecycle.bulk_tombstone_scope`) or by the scope the caller judges by
+      (`summary_pages.verified_summary_page`, `stewardship.attention`,
+      `reads.live_revisions`, `session_lexical.session_writers`,
       `conflict_candidates.peer_candidates`, `conflicts._foreign_pinned_rows`,
       `bulk_set._bulk_identity_dupes`): `knowledge.inspect`, `knowledge.restore`,
       `knowledge.list`, `knowledge.source.worker_assign_preview`, `erasure.speaker_preview`,

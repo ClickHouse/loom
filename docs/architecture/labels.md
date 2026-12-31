@@ -1242,12 +1242,11 @@ shadow's rows in private work (`namespace_rollback._unseen`), which counts nothi
 `heads_by_ids` decides by its own scope, as above, and `heads_by_ids_for_write` by the org
 check, before the key read on ClickHouse, whose own org check repeats theirs.
 
-Those readers decide only when they are asked a key. A read that takes rows whatever its
-caller is served decides before it reads, whatever it finds, and so does a caller whose keys
-come from such a read: otherwise that read's figures, and whether the keyed read runs at
-all, would follow a row the caller is not served. A read that takes rows under a scope's
-names and applies its condition to the rows those names prune to decides before it reads
-too.
+Those readers decide only when they are asked a key. The reads below decide before they
+read, whatever they find. Each takes rows whatever its caller is served, or takes them under
+a scope's names and applies its condition to the rows those names prune to, or comes first
+in a caller that keys what it reads next by what such a read found: otherwise its figures,
+and whether a keyed read runs at all, would follow a row the caller is not served.
 
 These take the org check (`request_work.withhold_store_parts_in`):
 
