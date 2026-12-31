@@ -205,23 +205,52 @@ async def admit_readable(
     `admit` names one; with `published_history` as well (`admit_review_rows`), either
     answers 503 instead. Those reads' conditions pass over every revision of `namespaces`,
     so the wait runs as private work: it counts in no `Server-Timing` and leaves no span,
-    metric or log record of its own until it ends (`diagnostics.private_work`)."""
+    metric or log record of its own until it ends (`diagnostics.private_work`). Once it
+    ends, a wait that waited for a revision it keeps records its time and outcome in
+    `loom.pg.search_wait_ms`, as `admit_seen` records a wait at the barrier (`_Waited`)."""
     if not pg.enabled() or not namespaces:
         return False
-    with private_work(logs_after=True), op_named():
-        found, held = await _wait_readable(
-            org,
-            namespaces,
-            owed=owed,
-            scope=scope,
-            deadline=deadline,
-            parked=parked,
-            published_history=published_history,
-            marked=marked,
-        )
+    waited = _Waited()
+    try:
+        with private_work(logs_after=True), op_named():
+            found, held = await _wait_readable(
+                org,
+                namespaces,
+                owed=owed,
+                scope=scope,
+                deadline=deadline,
+                parked=parked,
+                published_history=published_history,
+                marked=marked,
+                waited=waited,
+            )
+    except ProjectionBehindError:
+        waited.record(waited.failure)
+        raise
+    waited.record("passed")
     if held:
         note_parked()
     return found
+
+
+class _Waited:
+    """When `admit_readable`'s wait began to wait for a revision it keeps, if it did, and
+    the outcome it records if it fails: `unpublished` when a delivery it waited for parked
+    under `published_history`, else `deadline`. Recorded once the private work ends, which
+    drops a metric recorded inside it. A wait that found nothing to wait for, or refused a
+    parked delivery before waiting, records nothing, as at the barrier."""
+
+    def __init__(self) -> None:
+        self.since: float | None = None
+        self.failure = "deadline"
+
+    def begin(self) -> None:
+        if self.since is None:
+            self.since = time.monotonic()
+
+    def record(self, outcome: str) -> None:
+        if self.since is not None:
+            pg_pipeline.record_search_wait(outcome, _ms_since(self.since))
 
 
 async def _wait_readable(
@@ -234,9 +263,10 @@ async def _wait_readable(
     parked: pg_memory.Parked | None,
     published_history: bool,
     marked: bool,
+    waited: _Waited,
 ) -> tuple[bool, bool]:
     """The wait of `admit_readable`: whether it found a revision, and whether one of them
-    holds a parked delivery."""
+    holds a parked delivery. `waited` begins where it waits."""
     listing = await unconfirmed.listing()
     confirming = listing if listing is not None and not listing.shared else None
     found, deadline = await _readable(
@@ -247,6 +277,7 @@ async def _wait_readable(
         marked=marked or listing is not None,
         parked=parked,
         deadline=deadline,
+        waited=waited,
     )
     held = found.parked
     if held and published_history:
@@ -256,12 +287,14 @@ async def _wait_readable(
         if not u.marker:
             owing.setdefault(u.namespace, []).append(u.seq)
     for namespace, seqs in sorted(owing.items()):
+        waited.begin()
         await wait_searchable(org, namespace, max(seqs), deadline=deadline, owed=owed, seqs=seqs)
         # A wait ends without a delivery that parked while it ran.
         if published_history:
             if await pg_memory.search_backlog(
                 org, namespace, max(seqs), owed, seqs=seqs, include_parked_history=True
             ):
+                waited.failure = "unpublished"
                 raise ProjectionBehindError(_BEHIND)
         elif parked and not held:
             held = await pg_memory.parked_among(org, namespace, seqs, owed, parked)
@@ -274,6 +307,7 @@ async def _wait_readable(
             {namespace: frozenset(marks) for namespace, marks in ids.items()},
             {namespace: frozenset(seqs) for namespace, seqs in owing.items()},
         )
+        waited.begin()
         await wait_kept(org, kept, confirming, deadline=deadline)
     return bool(found.revisions), held
 
@@ -287,11 +321,12 @@ async def _readable(
     marked: bool,
     parked: pg_memory.Parked | None,
     deadline: float,
+    waited: _Waited,
 ) -> tuple[pg_memory.Pending, float]:
     """What `_unpublished` finds, read again until `deadline` while a name holds more owed
     deliveries or markers than it reads, or there are more than it reads in all, and
     `deadline` moved on by the time those reads took. 503 PROJECTION_BEHIND at the
-    deadline."""
+    deadline. A read again is a wait (`waited`)."""
     pause = 0.005
     while True:
         started = time.monotonic()
@@ -299,6 +334,7 @@ async def _readable(
         deadline += time.monotonic() - started
         if found is not None:
             return found, deadline
+        waited.begin()
         if time.monotonic() >= deadline:
             raise ProjectionBehindError(
                 "Too many earlier writes are still being published. Try again shortly."

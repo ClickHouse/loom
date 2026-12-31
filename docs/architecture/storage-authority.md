@@ -2026,16 +2026,17 @@ ClickHouse retrieves and ranks; Postgres says what is current
   before any read (`pg_validation.caller_scope`, which notes nothing on the reply) and
   decides by it alone. Such a namespace is waited for as a read made for a caller waits
   ([waiting for publication](labels.md#waiting-for-publication)): for the revisions the
-  caller reads, on one deadline with the namespaces it overlays, then read sequentially; a
-  parked live head the caller reads is named, and on self-managed replicas only the markers
-  of those revisions are confirmed. That costs three things: every write the caller reads
-  there is waited for, whoever wrote it, rather than overlaid, so a slow publication lane
-  can answer 503 `PROJECTION_BEHIND`; a parked write the caller reads is named but is not
-  scored from its staged vectors; and a scope whose removals could not be read, or
-  number more than `LOOM_LABEL_REMOVALS_MAX` (`summary_unread`), may leave out rows of every
-  namespace, so no search of that org is overlaid. The wait over the revisions the caller
-  reads records no `loom.pg.search_wait_ms` sample. Under ClickHouse alone the search sends
-  no Postgres statement (`tests/unit/test_search_overlay.py`).
+  caller reads, on one deadline with the namespaces it overlays, and read sequentially when
+  it found one; a parked live head the caller reads is named, and on self-managed replicas
+  only the markers of those revisions are confirmed. That costs three things: every write
+  the caller reads there is waited for, whoever wrote it, rather than overlaid, so a slow
+  publication lane can answer 503 `PROJECTION_BEHIND`; a parked write the caller reads is
+  named but is not scored from its staged vectors; and a scope whose removals could not be
+  read, or number more than `LOOM_LABEL_REMOVALS_MAX` (`summary_unread`), may leave out rows
+  of every namespace, so no search of that org is overlaid. The wait over the revisions the
+  caller reads records its `loom.pg.search_wait_ms` sample once it ends, as a wait at the
+  barrier does. Under ClickHouse alone the search sends no Postgres statement
+  (`tests/unit/test_search_overlay.py`).
 - **Barrier.** The other reads of a namespace's rows, `memory.search_trace` among them,
   capture, for each namespace they read, the namespace's current generation, and retrieve
   once every revision through it is published. Usually none is pending, since the lanes send

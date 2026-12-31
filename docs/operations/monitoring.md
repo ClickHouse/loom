@@ -1114,11 +1114,7 @@ waits up to `LOOM_PG_PROJECTION_WAIT_MS` (default 2000 ms) and answers 503
 `PROJECTION_BEHIND` past it; a `memory.set` or `memory.bulk_set` that must measure another
 writer's unpublished revision within its reach waits up to `LOOM_PG_ADMISSION_DEADLINE_MS`
 instead. Only the reads record `loom.pg.search_wait_ms`: a write's wait
-that runs out shows only in `loom.request.errors`. A read's wait for the revisions its
-caller reads in a namespace its label scope narrows (`pg_validation.admit_readable`), a
-search's included, records none either, so `LoomSearchWaitDeadline` misses its 503, which
-shows only in `loom.request.errors`; in an org whose removals could not be read, or number
-more than `LOOM_LABEL_REMOVALS_MAX`, that is every `memory.search` wait.
+that runs out shows only in `loom.request.errors`.
 
 | Objective                                   | Target                                                                                                            | Signal                                                                                                                               |
 | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
