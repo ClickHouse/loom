@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pydantic
@@ -14,7 +15,7 @@ import pytest
 
 from server.auth import fail_closed, reach
 from server.auth.context import set_current_auth
-from server.core import request_work
+from server.core import label_scope, naming, pg, request_work
 from server.core.errors import (
     AuthInsufficientError,
     NotFoundError,
@@ -22,6 +23,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.naming import shadow_of
 from server.core.principals import HUMAN_PREFIX
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.memory.api.models_decision import DecisionReviewInput, DecisionReviewOutput
@@ -33,13 +35,23 @@ from server.memory.domain.decision_people import People
 from server.memory.domain.lineage import CheckFlag, LineageEdge
 from server.memory.domain.review_copy import CHANGED, ERROR_COPY, REFUSAL_COPY
 from server.memory.domain.review_state import upgrade_review_id
-from server.memory.store import MemoryRow
+from server.memory.store import MemoryRow, history, pg_memory
+from server.memory.store.rows import identity_key
 from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates
 from server.transport.arg_check import ignored_block
-from tests.unit.test_decision_review import MID, SHA, T0, _decision, _World
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH
+from tests.unit.test_decision_review import (
+    MID,
+    SHA,
+    T0,
+    _decision,
+    _World,
+    shadow_decision,
+    stored_records,
+)
 from tests.unit.test_memory_verify import _sha, _token
 
 ANA = "human:ana@acme.com"
@@ -126,6 +138,8 @@ class _Op:
             return op.held.get(mid)
 
         async def edges(org: str, keys: Any) -> dict[Any, list[LineageEdge]]:
+            # Stored under the namespace's key, whichever name holds the decision's row.
+            assert not any(naming.is_shadow(k[0]) for k in keys), keys
             return {keys[0]: [op.edge, *op.restating]} if op.edge is not None else {}
 
         async def item_facts(org: str, ns: str, uris: Any) -> dict[str, ItemFacts]:
@@ -140,6 +154,7 @@ class _Op:
             return CallerIds(spellings, frozenset(op.person_keys.get(subject, ())))
 
         async def row_reach(org: str, ns: str, role: Any) -> bool | None:
+            assert not naming.is_shadow(ns), ns  # a grant names no derived shadow
             if op.grant_unread:
                 return None
             return trust.fold_principal(dr.deciding_actor()) in op.writers
@@ -163,7 +178,7 @@ class _Op:
             )
             return version
 
-        async def live_head(org: str, ns: str, mid: str) -> MemoryRow | None:
+        async def live_head(org: str, ns: str, mid: str, **_: Any) -> MemoryRow | None:
             if op.under_lease and world.leases and world.leases[-1].startswith("take"):
                 return op.under_lease.pop(0)
             return world.heads.get(mid)
@@ -278,9 +293,9 @@ async def test_a_per_item_decision_reviewed_with_no_per_item_content_answers_as_
 ) -> None:
     """A decision mined from a mirrored document is held in its namespace's derived shadow
     under a label set that carries the document (a per-item row). decision.review reads it
-    by `live_head_by_id`, whose `WHOLE_NAMESPACE` is the read scope of user and session
-    only: the store keeps the row through the request's label scope, which reads a set that
-    carries items only when the item check admits them. Under `include_per_item: false`
+    by `live_head_by_id`, through the heads read by id, which no read scope of user and
+    session narrows: the store keeps the row through the request's label scope, which reads
+    a set that carries items only when the item check admits them. Under `include_per_item: false`
     the request reads no per-item set (`Rows.NONE`) and its answer has no `applied` to
     count what it leaves out, so no item is checked though the document's list admits the
     caller: the review answers 404 as for an id no namespace holds and writes nothing.
@@ -290,9 +305,8 @@ async def test_a_per_item_decision_reviewed_with_no_per_item_content_answers_as_
     from server.auth.namespace_labels import ShadowSet, ShadowSets
     from server.core import label_scope, naming, per_item_scope
     from server.core.label_scope import ItemRef, ItemsChecked, LabelScope
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE
-    from server.memory import store as memory_repo
     from server.memory.app import id_namespace
+    from server.memory.store import reads
 
     mirror = "acl-" + "a" * 24
     doc = ItemRef(mirror, "https://docs.example.com/plan")
@@ -307,11 +321,9 @@ async def test_a_per_item_decision_reviewed_with_no_per_item_content_answers_as_
     async def read_item_sets(org: str, ids: list[int]) -> list[tuple[int, str, str]]:
         return [(101, doc.mirror, doc.source_uri)] if 101 in ids else []
 
-    async def by_id(memory_id: str, *, org: str, namespace: str, **kw: Any) -> MemoryRow | None:
-        # The store's statement keeps a row as `label_scope.admits` does.
-        assert kw["scope"] is WHOLE_NAMESPACE
-        held = await label_scope.scope(org, [namespace])
-        return mined if memory_id == MID and label_scope.admits(mined, held) else None
+    async def by_ids(org: str, ids: Any, names: str, params: Any, **_: Any) -> list[MemoryRow]:
+        # Every head of the ids under the names read; the read judges each by the scope.
+        return [mined] if MID in ids and shadow in params["lk_n"] else []
 
     async def loader(org: str, targets: Any) -> LabelScope:
         return await namespace_labels._with_shadows(org, LabelScope(targets=targets))
@@ -324,7 +336,7 @@ async def test_a_per_item_decision_reviewed_with_no_per_item_content_answers_as_
         return ItemsChecked(frozenset(items))
 
     monkeypatch.setattr(dr, "live_head_by_id", id_namespace.live_head_by_id)
-    monkeypatch.setattr(memory_repo, "get_by_id", by_id)
+    monkeypatch.setattr(reads, "_clickhouse_rows_by_ids", by_ids)
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(namespace_labels, "_read_item_sets", read_item_sets)
     monkeypatch.setattr(label_scope, "_item_check", admitting)
@@ -379,7 +391,9 @@ async def test_the_answer_notes_its_row_with_the_label_columns_the_fetch_selecte
     op.world.heads[MID] = mined
     _as(BEN)
     with request_work.collect_served() as served:
-        out = await dr._answer(mined, [], None, changed=False, sha=SHA, action="reject")
+        out = await dr._answer(
+            mined, [], None, changed=False, sha=SHA, action="reject", reopening=False
+        )
     assert out.namespace == shadow
     assert served.namespaces == {"ns"} and served.label_sets == {(shadow, 21)}
     assert served.fallback_shadows == set() and served.fallback_targets == set()
@@ -389,7 +403,9 @@ async def test_the_answer_notes_its_row_with_the_label_columns_the_fetch_selecte
     removed = _decision(reach_removed=[entry])
     op.world.heads[MID] = removed
     with request_work.collect_served() as served:
-        await dr._answer(removed, [], None, changed=False, sha=SHA, action="reject")
+        await dr._answer(
+            removed, [], None, changed=False, sha=SHA, action="reject", reopening=False
+        )
     assert served.namespaces == {"ns"} and served.removals == {label_scope.removal_holder(entry)}
     assert served.fallback_targets == set()
 
@@ -567,6 +583,22 @@ async def test_a_later_source_that_speaks_judges_the_review(
     assert op.facts_reads == [["zoom://m"], ["zoom://later"]], "the cited one, then the later"
 
 
+async def test_a_confirm_checks_the_flags_where_no_confirmation_its_readers_fold_stood(
+    op: _Op,
+) -> None:
+    """Carl confirmed a shadow-stored mined decision on a version of it the caller does
+    not read, which no read folds: Ben's confirm is the first its readers fold, so it
+    checks the flags its stating edge serves. Fails when the state before the confirm is
+    folded from every record of the id, which finds Carl's and counts no flag checked."""
+    op.held[MID] = shadow_of("ns")
+    op.world.heads[MID] = _decision(namespace=shadow_of("ns"))
+    op.edge = _edge(flags=2)
+    carl = op.world.add("confirm", CARL, 1)
+    op.world.hidden.add(carl.review_id)
+    out = await _review(BEN)
+    assert out.confirmation.state == "confirmed" and out.check_flags_reviewed == 2
+
+
 async def test_a_recorded_decision_takes_a_writers_confirm_only(op: _Op) -> None:
     op.world.heads[MID] = _decision(agent="claude", source_resource_id="")
     op.writers.clear()
@@ -622,6 +654,383 @@ async def test_a_repeat_confirm_writes_no_record_and_keeps_the_projection(op: _O
     assert len(op.world.records) == 1 and op.head == head
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("via", ["decision.review", "upgrade"])
+@pytest.mark.parametrize("earlier", [0, 100], ids=["older_build", "unread_version"])
+async def test_a_confirm_again_is_recorded_where_the_earlier_one_does_not_fold(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, via: str, earlier: int
+) -> None:
+    """Ben confirmed the content of a shadow-stored decision (`shadow_decision`) on a version
+    the caller does not read, or through a build that stored no version, and the head's
+    attestation columns still name him: the answer folds no record of his, only the
+    columns, so his confirm again records a new one, made on the version he reviews, and
+    the answer folds it. The earlier one is a confirm, or the upgrade record a review
+    stored for those columns, whose id is the one the answer's adopted record takes. Fails
+    when the repeat is decided on every record of the id, which finds the earlier one, or
+    on the upgrade record the answer adopts for the columns, which no record the read
+    holds is: either records nothing and answers unchanged."""
+    head, kept = await shadow_decision(
+        monkeypatch, tmp_path, (earlier, BEN, "confirm", T0, {"via": via}), attested_by=BEN
+    )
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head
+    out = await _review(BEN)
+    assert out.changed and out.confirmation.state == "confirmed"
+    assert [b.actor for b in out.confirmation.by] == [BEN]
+    assert await stored_records(kept) == [("confirm", BEN, earlier), ("confirm", BEN, 200)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("earlier", [0, 100], ids=["older_build", "unread_version"])
+async def test_a_withdraw_takes_back_the_confirm_only_the_columns_stand_for(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, earlier: int
+) -> None:
+    """As above, Ben's confirm is folded from the head's attestation columns alone, the
+    record behind them on a version he does not read or with no version. His withdraw is
+    offered, as the answer shows him confirming, and takes back that record. Fails when
+    the withdraw is judged, like a confirm, without the confirmation the columns stand
+    for, which leaves him nothing to withdraw."""
+    head, kept = await shadow_decision(
+        monkeypatch, tmp_path, (earlier, BEN, "confirm", T0), attested_by=BEN
+    )
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head
+    out = await _review(BEN, "withdraw")
+    assert out.changed
+    assert await stored_records(kept) == [("confirm", BEN, earlier), ("withdraw", BEN, 200)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_withdraw_after_a_withdraw_takes_back_an_older_build_s_later_confirm(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ben confirmed version 200 of a shadow-stored decision and withdrew that confirm, and
+    then confirmed it again through an older build, which stored no version and wrote the
+    head's attestation columns naming him later than his withdraw. The answer folds his
+    confirmation from those columns and offers his withdraw, which takes back the older
+    build's confirm. Fails when the withdraw's repeat is decided on other records than its
+    offer, which finds his earlier withdraw and answers unchanged."""
+    later, last = T0 + timedelta(hours=1), T0 + timedelta(hours=2)
+    head, kept = await shadow_decision(
+        monkeypatch,
+        tmp_path,
+        (200, BEN, "confirm", T0),
+        (200, BEN, "withdraw", later, {"withdraws": "confirm-200"}),
+        (0, BEN, "confirm", last),
+        attested_by=BEN,
+        attested_at=last,
+    )
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head
+    out = await _review(BEN, "withdraw")
+    assert out.changed
+    assert await _withdraw_records(kept) == [
+        ("confirm", 200, ""),
+        ("withdraw", 200, "confirm-200"),
+        ("confirm", 0, ""),
+        ("withdraw", 200, "confirm-0"),
+    ]
+
+
+async def _withdraw_records(kept: KeptCH) -> list[tuple[str, int, str]]:
+    rows = await kept.query_all(
+        "SELECT action, reviewed_version, withdraws FROM loom.decision_reviews ORDER BY at"
+    )
+    return [(r["action"], int(r["reviewed_version"]), r["withdraws"]) for r in rows]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("earlier", [0, 100], ids=["older_build", "unread_version"])
+async def test_a_withdraw_takes_back_the_confirm_a_hidden_withdraw_left_standing(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, earlier: int
+) -> None:
+    """Ben confirmed version 200 of a shadow-stored decision, and withdrew that confirm
+    through an older build, which stored no version, or on a version he no longer reads.
+    His confirm stands in every read of version 200, which offers his withdraw. Fails when
+    the withdraw's target is taken from every record alone, where his earlier withdraw
+    already took the confirm back: the new withdraw names nothing, and the answer still
+    names him confirming, as every retry would."""
+    later = T0 + timedelta(hours=1)
+    head, kept = await shadow_decision(
+        monkeypatch,
+        tmp_path,
+        (200, BEN, "confirm", T0),
+        (earlier, BEN, "withdraw", later, {"withdraws": "confirm-200"}),
+    )
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head
+    out = await _review(BEN, "withdraw")
+    assert out.changed and [c.actor for c in out.confirmation.by] == []
+    assert (await _withdraw_records(kept))[-1] == ("withdraw", 200, "confirm-200")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("status", ["active", "rejected"])
+@pytest.mark.parametrize("earlier", [0, 100], ids=["older_build", "unread_version"])
+async def test_a_withdraw_takes_back_the_mark_a_hidden_withdraw_left_standing(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, earlier: int, status: str
+) -> None:
+    """Ben marked version 200 of a shadow-stored decision wrong, and withdrew that mark
+    through an older build, which stored no version and reopened the decision, or on a
+    version he no longer reads. His mark stands in every read of version 200. Fails when
+    his withdraw is offered on a rejected decision alone, which leaves the mark on the
+    reopened one standing with no way to take it back, or when its target is taken from
+    every record alone, where the earlier withdraw already took the mark back."""
+    later = T0 + timedelta(hours=1)
+    head, kept = await shadow_decision(
+        monkeypatch,
+        tmp_path,
+        (200, BEN, "reject", T0),
+        (earlier, BEN, "withdraw", later, {"withdraws": "reject-200"}),
+    )
+    head = head.model_copy(update={"status": status})
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head
+
+    async def reopen_by_id(org: str, ns: str, mid: str, **kw: Any) -> bool:
+        op.world.heads[mid] = op.world.heads[mid].model_copy(update={"status": "active"})
+        return True
+
+    monkeypatch.setattr(dr, "reopen_by_id", reopen_by_id)
+    out = await _review(BEN, "withdraw")
+    assert out.changed and out.confirmation.marked_wrong is None
+    assert (await _withdraw_records(kept))[-1] == ("withdraw", 200, "reject-200")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("earlier", [0, 100], ids=["older_build", "unread_version"])
+async def test_a_withdraw_after_a_withdrawn_confirm_takes_back_the_mark_left_standing(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, earlier: int
+) -> None:
+    """Ben's mark of version 200 stands in every read of it after a withdraw no reader
+    folds reopened the decision, and he has since confirmed it and withdrawn that confirm.
+    His withdraw is offered for the mark. Fails when a withdraw finds nothing of his to
+    undo but a standing confirmation: it answers as a repeat of his newest record, the
+    withdraw of his confirm, stores nothing, and the mark stays on every retry."""
+    t1, t2, t3 = (T0 + timedelta(hours=h) for h in (1, 2, 3))
+    head, kept = await shadow_decision(
+        monkeypatch,
+        tmp_path,
+        (200, BEN, "reject", T0),
+        (earlier, BEN, "withdraw", t1, {"withdraws": "reject-200"}),
+        (200, BEN, "confirm", t2),
+        (200, BEN, "withdraw", t3, {"withdraws": "confirm-200"}),
+    )
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head
+    out = await _review(BEN, "withdraw")
+    assert out.changed and out.confirmation.marked_wrong is None
+    assert (await _withdraw_records(kept))[-1] == ("withdraw", 200, "reject-200")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_withdraw_by_a_marker_who_is_no_admin_takes_back_their_own_mark_alone(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ben marked version 200 of a shadow-stored decision wrong and took that mark back
+    through an older build, which stored no version and reopened the decision, and Carl
+    marked it wrong through that build again. Ben, who is no namespace admin, reads his
+    own mark standing and is offered its withdraw, which takes back that mark alone.
+    Fails when the withdraw takes the newest mark among every record of the id, Carl's,
+    which Ben cannot read: his withdraw is stored as an admin's and reopens the decision
+    over Carl's mark."""
+    t1, t2 = T0 + timedelta(hours=1), T0 + timedelta(hours=2)
+    head, kept = await shadow_decision(
+        monkeypatch,
+        tmp_path,
+        (200, BEN, "reject", T0),
+        (0, BEN, "withdraw", t1, {"withdraws": "reject-200"}),
+        (0, CARL, "reject", t2),
+    )
+    head = head.model_copy(update={"status": "rejected"})
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head
+    op.writers.discard(BEN)
+    reopened: list[str] = []
+
+    async def reopen_by_id(org: str, ns: str, mid: str, **kw: Any) -> bool:
+        reopened.append(mid)
+        op.world.heads[mid] = op.world.heads[mid].model_copy(update={"status": "active"})
+        return True
+
+    monkeypatch.setattr(dr, "reopen_by_id", reopen_by_id)
+    out = await _review(BEN, "withdraw")
+    assert out.changed and (out.as_admin, out.reopened) == (False, False)
+    assert (await _withdraw_records(kept))[-1] == ("withdraw", 200, "reject-200")
+    rows = await kept.query_all(
+        "SELECT fields FROM loom.decision_reviews WHERE action = 'withdraw' ORDER BY at"
+    )
+    assert list(rows[-1]["fields"]) == []
+    assert reopened == [] and op.head.status == "rejected"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_an_admin_s_withdraw_takes_back_the_mark_they_read_and_leaves_a_hidden_one(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ana, a namespace admin, marked version 200 of a shadow-stored decision wrong and took
+    that mark back through an older build, which stored no version, and Carl marked it
+    wrong through that build again. Ana reads her own mark standing, which her withdraw
+    takes back as her own; Carl's, which she cannot read, stays and keeps the decision
+    rejected. Fails when an admin's withdraw takes the standing mark among every record
+    of the id, Carl's: it is stored as an admin's, reopens the decision over his mark and
+    leaves hers standing in every read of version 200."""
+    t1, t2 = T0 + timedelta(hours=1), T0 + timedelta(hours=2)
+    head, kept = await shadow_decision(
+        monkeypatch,
+        tmp_path,
+        (200, ANA, "reject", T0),
+        (0, ANA, "withdraw", t1, {"withdraws": "reject-200"}),
+        (0, CARL, "reject", t2),
+    )
+    head = head.model_copy(update={"status": "rejected"})
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head
+    op.writers.add(ANA)
+    reopened: list[str] = []
+
+    async def reopen_by_id(org: str, ns: str, mid: str, **kw: Any) -> bool:
+        reopened.append(mid)
+        op.world.heads[mid] = op.world.heads[mid].model_copy(update={"status": "active"})
+        return True
+
+    monkeypatch.setattr(dr, "reopen_by_id", reopen_by_id)
+    out = await _review(ANA, "withdraw")
+    assert out.changed and (out.as_admin, out.reopened) == (False, False)
+    assert out.confirmation.marked_wrong is None
+    assert (await _withdraw_records(kept))[-1] == ("withdraw", 200, "reject-200")
+    rows = await kept.query_all(
+        "SELECT fields FROM loom.decision_reviews WHERE action = 'withdraw' ORDER BY at"
+    )
+    assert list(rows[-1]["fields"]) == []
+    assert reopened == [] and op.head.status == "rejected"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("earlier", [0, 100], ids=["older_build", "unread_version"])
+async def test_a_withdraw_by_a_marker_who_is_no_admin_reopens_where_no_mark_stands(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, earlier: int
+) -> None:
+    """Ben, who is no namespace admin, marked version 200 of a shadow-stored decision wrong
+    and withdrew that mark through an older build, which stored no version, or on a
+    version he no longer reads, and the decision is still rejected. His mark stands in
+    every read of version 200, and no mark stands among every record of the id. His
+    withdraw takes back his mark and reopens the decision. Fails when his withdraw's
+    target is taken from every record alone, where the earlier withdraw already took the
+    mark back, or when it reopens only over a mark standing among every record."""
+    head, kept = await shadow_decision(
+        monkeypatch,
+        tmp_path,
+        (200, BEN, "reject", T0),
+        (earlier, BEN, "withdraw", T0 + timedelta(hours=1), {"withdraws": "reject-200"}),
+    )
+    head = head.model_copy(update={"status": "rejected"})
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head
+    op.writers.discard(BEN)
+    reopened: list[str] = []
+
+    async def reopen_by_id(org: str, ns: str, mid: str, **kw: Any) -> bool:
+        reopened.append(mid)
+        op.world.heads[mid] = op.world.heads[mid].model_copy(update={"status": "active"})
+        return True
+
+    monkeypatch.setattr(dr, "reopen_by_id", reopen_by_id)
+    out = await _review(BEN, "withdraw")
+    assert out.changed and out.confirmation.marked_wrong is None
+    assert (out.status, out.as_admin, out.reopened) == ("active", False, True)
+    assert (await _withdraw_records(kept))[-1] == ("withdraw", 200, "reject-200")
+    rows = await kept.query_all(
+        "SELECT fields FROM loom.decision_reviews WHERE action = 'withdraw' ORDER BY at"
+    )
+    assert list(rows[-1]["fields"]) == [] and reopened == [MID]
+
+
+async def test_a_withdraw_of_a_mark_on_an_active_decision_reopens_nothing(op: _Op) -> None:
+    """Ben marked the decision wrong and a person's edit since set it active again, which
+    leaves his mark standing. He is offered its withdraw, which takes the mark back and
+    answers that it reopened nothing, as does the same withdraw sent again, in its answer
+    and its audit row. Fails when a withdraw that undoes a mark answers `reopened`
+    whatever the decision's status was, or when its repeat does, unchanged, for a
+    withdraw made on an active decision."""
+    mark = op.world.add("reject", BEN, 1)
+    op.world.heads[MID] = op.head.model_copy(
+        update={"actor": CARL, "version": 101, "updated_at": T0 + timedelta(minutes=5)}
+    )
+    out = await _review(BEN, "withdraw")
+    assert out.changed and (out.status, out.reopened) == ("active", False)
+    assert op.world.records[-1].withdraws == mark.review_id
+    again = await _review(BEN, "withdraw")
+    assert (again.changed, again.status, again.reopened) == (False, "active", False)
+    assert again.review_id == out.review_id and len(op.world.records) == 2
+    sent = DecisionReviewInput(org="o", namespace="ns", memory_id=MID, action="withdraw")
+    assert "reopened" not in dr.review_audit_subject(sent, again.model_dump())
+
+
+async def test_under_postgres_a_withdraw_sent_again_reads_its_unpublished_version_in_the_journal(
+    op: _Op, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ben's mark holds the decision rejected at version 100, and his withdraw reopens it.
+    Under the Postgres memory authority version 100 is committed but its publication to
+    ClickHouse's history is still owed: the same withdraw sent again reads that version's
+    status in the journal and answers that it reopened the decision, as the first did.
+    Fails when the repeat reads ClickHouse's history alone, which does not hold the version
+    yet and answers no reopen."""
+    op.world.add("reject", BEN, 1)
+    op.world.heads[MID] = op.head.model_copy(update={"status": "rejected"})
+
+    async def reopen_by_id(org: str, ns: str, mid: str, **kw: Any) -> bool:
+        op.world.heads[mid] = op.world.heads[mid].model_copy(
+            update={"status": "active", "version": 101}
+        )
+        return True
+
+    monkeypatch.setattr(dr, "reopen_by_id", reopen_by_id)
+    first = await _review(BEN, "withdraw")
+    assert (first.changed, first.status, first.reopened) == (True, "active", True)
+    journal: list[tuple[Any, str, int]] = []
+    unpublished: list[dict[str, Any]] = []
+
+    async def status_at_version(key: Any, memory_id: str, version: int) -> str | None:
+        journal.append((key, memory_id, version))
+        return "rejected" if version == 100 else None
+
+    class _History:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> None:
+            unpublished.append(params)  # ClickHouse holds no version 100 yet
+
+    async def read(row: MemoryRow, version: int) -> str:
+        # The authority answers for this read alone: the op's other reads are faked.
+        with monkeypatch.context() as authority:
+            authority.setattr(pg, "enabled", lambda: True)
+            return await history.status_at_version(row, version, ch=_History())
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets)
+
+    monkeypatch.setattr(dr, "status_at_version", read)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg_memory, "status_at_version", status_at_version)
+    again = await _review(BEN, "withdraw")
+    assert (again.changed, again.status, again.reopened) == (False, "active", True)
+    assert journal == [(identity_key(op.head), MID, 100)] and unpublished == []
+
+
+async def test_a_repeat_of_a_withdraw_an_older_build_stored_answers_that_it_reopened(
+    op: _Op,
+) -> None:
+    """Ben marked the decision wrong and withdrew that mark through an older build, which
+    stored no version and reopened the decision. The same withdraw sent again answers as a
+    repeat that reopened it, as that build answered: it offered the withdraw of a mark on a
+    rejected decision alone. Fails when a repeat reads the reopen in the history alone,
+    where version 0 names no version."""
+    mark = op.world.add("reject", BEN, 1)
+    op.world.add("withdraw", BEN, 2, withdraws=mark.review_id)
+    out = await _review(BEN, "withdraw")
+    assert (out.changed, out.status, out.reopened) == (False, "active", True)
+    assert len(op.world.records) == 2
+
+
 async def test_a_decision_marked_wrong_takes_no_review(op: _Op) -> None:
     await _review(ANA)
     op.world.heads[MID] = op.head.model_copy(update={"status": "rejected"})
@@ -648,6 +1057,35 @@ async def test_a_decision_its_sources_are_stating_again_takes_no_review(
         await _review(BEN)
     assert e.value.to_detail()["reason"] == "rederiving"
     assert str(e.value) == ERROR_COPY["rederiving"]
+    assert op.world.records == [] and op.writes == []
+
+
+@pytest.mark.parametrize("read", ["edges", "rederiving"])
+async def test_a_mined_decision_stored_in_the_shadow_is_reviewed_by_its_namespace_s_key(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """A mined decision stored in its namespace's derived shadow: its edges and
+    re-derivations are stored under the namespace's key, where the trust read reads them.
+    A confirm checks the flags its stating edge serves, and while its sources state it
+    again the review is refused 409 before anything is written. Fails when the review
+    reads them under the shadow's key, which holds none."""
+    shadow = shadow_of("ns")
+    op.held[MID] = shadow
+    op.world.heads[MID] = _decision(namespace=shadow)
+    named = ("ns", op.head.agent, "-", "-", op.head.memory_key)
+    op.edge = _edge(flags=2)
+
+    async def edges(org: str, keys: Any) -> dict[Any, list[LineageEdge]]:
+        return {k: [op.edge] for k in keys if k == named}
+
+    monkeypatch.setattr(dr.decision_sources, "edges_of_decisions", edges)
+    if read == "edges":
+        assert (await _review(BEN)).check_flags_reviewed == 2
+        return
+    op.world.rederiving.add(named)
+    with pytest.raises(PreconditionFailedError) as e:
+        await _review(BEN)
+    assert e.value.to_detail()["reason"] == "rederiving"
     assert op.world.records == [] and op.writes == []
 
 
@@ -754,20 +1192,24 @@ async def test_a_running_namespace_erasure_or_an_unread_ledger_refuses(
     assert op.world.records == [] and op.writes == []
 
 
+@pytest.mark.parametrize("stored", ["ns", naming.shadow_of("ns")], ids=["namespace", "shadow"])
 @pytest.mark.parametrize("admin", [True, False])
 async def test_a_confirmer_past_the_spellings_read_refuses_the_review_by_the_callers_role(
-    op: _Op, monkeypatch: pytest.MonkeyPatch, admin: bool
+    op: _Op, monkeypatch: pytest.MonkeyPatch, admin: bool, stored: str
 ) -> None:
     """Fails when decision.review of a decision whose earlier confirmer is past the
     spellings read answers a caller with the admin role on its namespace anything but 409
     `too_many_spellings`, or a writer without it anything but the retryable 503, or
-    stores a record or writes the attestation."""
+    stores a record or writes the attestation; or when the role is asked of the name a
+    decision is stored under in the derived shadow, which no grant names."""
 
     async def row_reach(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
+        assert ns == "ns", ns
         return admin if role >= Role.ADMIN else True
 
     monkeypatch.setattr(dr, "row_reach", row_reach)
-    op.world.heads[MID] = _attested_before_records()
+    op.held[MID] = stored
+    op.world.heads[MID] = _attested_before_records().model_copy(update={"namespace": stored})
     op.world.erasure = "past_bound"
     with pytest.raises(PreconditionFailedError if admin else OverloadedError) as e:
         await _review(BEN)
@@ -794,6 +1236,120 @@ async def test_a_head_moved_under_the_lease_refuses_a_confirm_and_moves_a_withdr
     assert out.sha256_before == OTHER and op.world.records[-1].sha256_before == OTHER
 
 
+@pytest.mark.parametrize("stored", ["ns", naming.shadow_of("ns")], ids=["namespace", "shadow"])
+async def test_a_review_lands_on_the_shared_version_never_the_callers_kept_one(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """A person's kept version of a decision keeps its id beside the shared version, in the
+    derived shadow, and is newer. Fails when any read of the head decision.review takes
+    (`live_head_by_id`, `_head`, a write's read) answers with it, so the person would
+    review their own version, which no other reader is served and the review queue never
+    lists, refused as changed since the hash the queue served; when a served read of the
+    head names any namespace but the one the decision is stored for, whose label scope
+    judges the shadow's rows; or when a write's read names any but the name the row is
+    stored under. The review lands on the shared version, wherever it is stored."""
+    from server.memory import store as memory_repo
+    from server.memory.app import id_namespace
+
+    op.world.heads[MID] = _decision(namespace=stored)
+    op.held[MID] = stored
+    kept = _decision(
+        namespace=naming.shadow_of("ns"),
+        user_id="ben@acme.com",
+        version=op.head.version + 1,
+        value="Decided Keep the Redis session cache.",
+        input_namespaces=[label_scope.kept_entry("ben@acme.com")],
+    )
+    reads: list[tuple[str, str, bool]] = []
+
+    def answering(kind: str) -> Any:
+        async def read(org: str, ns: str, ids: Any, **kw: Any) -> dict[str, MemoryRow]:
+            assert kw.get("strong")
+            reads.append((kind, ns, bool(kw.get("shared"))))
+            return {MID: op.head if kw.get("shared") else kept}
+
+        return read
+
+    async def by_id(memory_id: str, **_: Any) -> MemoryRow | None:
+        reads.append(("by_id", "", False))
+        return kept if memory_id == MID else None
+
+    monkeypatch.setattr(dr, "live_head_by_id", id_namespace.live_head_by_id)
+    monkeypatch.setattr(memory_repo, "get_by_id", by_id)
+    monkeypatch.setattr(memory_repo, "heads_by_ids", answering("served"))
+    monkeypatch.setattr(dr, "heads_by_ids", answering("served"))
+    monkeypatch.setattr(dr, "heads_by_ids_for_write", answering("write"))
+    out = await _review(BEN)
+    assert out.changed and "served" in {kind for kind, _, _ in reads}
+    assert all(shared for _, _, shared in reads), reads
+    assert {ns for kind, ns, _ in reads if kind == "served"} == {"ns"}
+    assert {ns for kind, ns, _ in reads if kind == "write"} <= {stored}
+    assert [w["sha"] for w in op.writes] == [SHA]
+    assert (op.head.namespace, op.head.user_id, op.head.verified_by) == (stored, "-", BEN)
+
+
+async def test_the_shared_head_a_review_reads_is_the_one_noted_for_its_audit_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reader's kept version of a decision keeps its id beside the shared version in the
+    derived shadow, newer, and the request's label scope reads both. Fails when the read
+    of the head a review acts on (`live_head_by_id` with `shared`) notes the kept version,
+    which the review never acts on or serves, for the request's audit rows that name the
+    decision, beside or instead of the shared one."""
+    from server.core.label_scope import LabelScope
+    from server.memory.app import id_namespace
+    from server.memory.store import reads
+
+    shadow = naming.shadow_of("ns")
+    shared = _decision(namespace=shadow, label_set_id=7)
+    kept = _decision(
+        namespace=shadow,
+        user_id="ben@acme.com",
+        version=shared.version + 1,
+        label_set_id=9,
+        input_namespaces=[label_scope.kept_entry("ben@acme.com")],
+    )
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(
+            targets=targets, shadows={naming.shadow_of(t): (7, 9) for t in targets or ()}
+        )
+
+    async def by_id(memory_id: str, **_: Any) -> MemoryRow:
+        return kept  # a read by id serves the reader the newer of the two
+
+    async def by_ids(org: str, ids: Any, names: str, params: Any, **_: Any) -> list[MemoryRow]:
+        return [shared, kept]
+
+    monkeypatch.setattr("server.core.pg.enabled", lambda: False)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(reads, "_row_by_id", by_id)
+    monkeypatch.setattr(reads, "_clickhouse_rows_by_ids", by_ids)
+    with request_work.bind(request_work.RequestWork()):
+        row = await id_namespace.live_head_by_id("o", shadow, MID, shared=True)
+        noted = request_work.row_labels() or {}
+    assert row is not None and (row.user_id, row.version) == ("-", shared.version)
+    assert noted and {label["label_set_id"] for held in noted.values() for label in held} == {7}
+
+
+async def test_a_change_to_the_version_alone_under_the_lease_stops_a_review(op: _Op) -> None:
+    version = 2**60 + 1
+    op.world.heads[MID] = _decision(version=version)
+    op.under_lease = [_decision(version=version + 1)]
+    with pytest.raises(PreconditionFailedError) as e:
+        await _review(BEN, if_version=str(version))
+    assert e.value.to_detail()["current_sha256"] == SHA
+    assert not op.world.records and not op.writes and not op.under_lease
+
+
+@pytest.mark.parametrize("version", [False, 1.5, "", "2.3", "-1", 2**64])
+def test_the_review_version_is_an_exact_unsigned_integer(version: Any) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        DecisionReviewInput(
+            org="o", namespace="ns", memory_id=MID, action="correct", if_version=version
+        )
+
+
 async def test_a_projection_behind_is_said_and_the_repeat_writes_it(op: _Op) -> None:
     await _review(BEN)
     op.fail_writes = [RuntimeError("store down")]
@@ -804,6 +1360,35 @@ async def test_a_projection_behind_is_said_and_the_repeat_writes_it(op: _Op) -> 
     assert any("followup_behind" in n for n in notes)
     again = await _review(BEN, "withdraw")
     assert not again.changed and op.head.verified_by == ""
+
+
+async def test_a_review_cannot_follow_a_restored_copy_under_the_lease(op: _Op) -> None:
+    op.under_lease = [_decision(version=101, agent="another")]
+    with pytest.raises(NotFoundError):
+        await _review(BEN)
+    assert op.world.records == [] and op.writes == []
+
+
+@pytest.mark.parametrize("moved", ["into_shadow", "out_of_shadow"])
+async def test_a_review_answers_as_missing_when_its_head_moved_to_the_other_name(
+    op: _Op, moved: str
+) -> None:
+    """The decision's row read before the lease is stored under one name of its
+    namespace's key, and the head read under the lease under the other: a labelled write
+    moved it between the namespace and its derived shadow, and the review's records were
+    read under the first name. Fails when the guard compares the namespace's key, which
+    both names share: the review goes on, deciding on the records of a name that holds no
+    row."""
+    shadow = shadow_of("ns")
+    if moved == "into_shadow":
+        op.under_lease = [_decision(version=101, namespace=shadow, label_set_id=7)]
+    else:
+        op.held[MID] = shadow
+        op.world.heads[MID] = _decision(namespace=shadow, label_set_id=7)
+        op.under_lease = [_decision(version=101)]
+    with pytest.raises(NotFoundError):
+        await _review(BEN)
+    assert op.world.records == [] and op.writes == []
 
 
 async def test_a_busy_lease_answers_overloaded(op: _Op) -> None:
@@ -842,9 +1427,9 @@ def test_the_audit_row_names_the_review_and_never_the_note() -> None:
 async def test_a_review_names_a_decision_carrying_a_removal_only_to_its_readers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The store's read by id notes the reviewed head: the review's audit row, which names
-    the decision by id, carries its label when it carries a removal, and none when it is
-    plain."""
+    """The store's read of the shared head notes the reviewed head: the review's audit row,
+    which names the decision by id, carries its label when it carries a removal, and none
+    when it is plain."""
     import json
 
     from server.memory.store import reads
@@ -856,12 +1441,12 @@ async def test_a_review_names_a_decision_carrying_a_removal_only_to_its_readers(
     async def namespace_for_id(org: str, mid: str, role: Any, **kw: Any) -> str | None:
         return "ns"
 
-    async def row_by_id(memory_id: str, **kw: Any) -> MemoryRow | None:
+    async def rows_by_ids(org: str, ids: Any, names: str, params: Any, **_: Any) -> list[MemoryRow]:
         reach = (removal,) if removed[0] else ()
-        return _decision().model_copy(update={"reach_removed": reach})
+        return [_decision().model_copy(update={"reach_removed": reach})]
 
     monkeypatch.setattr(dr, "namespace_for_id", namespace_for_id)
-    monkeypatch.setattr(reads, "_row_by_id", row_by_id)
+    monkeypatch.setattr(reads, "_clickhouse_rows_by_ids", rows_by_ids)
     label = {
         "namespace": "ns",
         "input_namespaces": [],

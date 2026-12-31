@@ -1937,6 +1937,10 @@ _UNNOTED_CALLERS = {
     ("server/identity/app/namespace_classification.py", "may_administer"): (
         "decides the claim release and adoption routes, which are no op and store no answer"
     ),
+    ("server/identity/app/admin_account_routes.py", "revoke_subject"): (
+        "takes the org admin path of `/v1/admin/revoke_subject`, a route that is no op and "
+        "stores no answer"
+    ),
     ("server/insights/app/admin_routes.py", "hidden_namespaces"): (
         "filters the listings of admin routes, which store no answer"
     ),
@@ -2002,6 +2006,13 @@ _UNNOTED_CALLERS = {
     ("server/knowledge/app/originals.py", "deletes_namespace"): (
         "calls `scopes.names_namespace` of the erasure domain, which shares only its name "
         "with `authz.names_namespace` and judges no caller"
+    ),
+    ("server/knowledge/app/item_links_read.py", "_unnoted"): (
+        "resolves the finding records and decisions at the ends of the rows a links read "
+        "holds, before the owner check drops some of them, and keeps none of its checks "
+        "(`handler_checks_unnoted`), so none depends on a row the reader may not read; "
+        "each namespace one resolves in is one of the links read's scope, whose plan and "
+        "label scope noted their checks; it admits nobody"
     ),
     ("server/code/app/repo_admin.py", "_inheritance_widening_refusal"): (
         "asks the restricted gate at admin on the op's own namespace, which the role gate "

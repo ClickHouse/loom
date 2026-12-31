@@ -626,7 +626,7 @@ def _labelled_upsert(text: str, declared: str | None) -> Awaitable[Any]:
     )
     body._label_columns = write_labels.label_columns(PLAIN)
     return kh._write_labelled(
-        "knowledge.upsert", kh._Labelled(body, PLAIN, "n", None, ()), duplicate_hints=False
+        "knowledge.upsert", kh._Labelled(body, PLAIN, "n", None), duplicate_hints=False
     )
 
 

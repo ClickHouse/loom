@@ -86,12 +86,12 @@ def mined(m: _Marks, text: _Text, monkeypatch: pytest.MonkeyPatch) -> _Marks:
         head = m.op.head
         identity = (head.agent, head.user_id, head.session_id)
         record = json.dumps(ITEM_RECORD)
-        return [DecisionRecord(head.memory_key, record, T0, False, "rec-1", identity)]
+        return [DecisionRecord(head.memory_key, record, T0, False, "rec-1", identity, version=10)]
 
     async def live_writer_record(org: str, ns: str, key: str, **kw: Any) -> WriterRecord:
         head = m.op.head
         identity = (head.agent, head.user_id, head.session_id)
-        return WriterRecord(*identity, json.dumps(ITEM_RECORD), T0, "derived")
+        return WriterRecord(*identity, json.dumps(ITEM_RECORD), T0, "derived", "rec-1", 10)
 
     monkeypatch.setattr(dr.decision_mirror, "collection_of_id", collection_of_id)
     monkeypatch.setattr(dr.decision_mirror, "admitted_keys", admitted_keys)

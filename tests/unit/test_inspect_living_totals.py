@@ -283,8 +283,10 @@ async def test_listed_documents_carry_marks_read_with_their_owner_columns(
         )
         for uri, deleted in (("doc://live.md", None), ("doc://gone.md", at))
     )
+    for doc in (live, gone):
+        doc._stored_in = "docs"
     await inspect_living.document_living(
-        "acme", "docs", [live, gone], lambda: inspect_living.agent_rules("acme", "docs")
+        "acme", [live, gone], lambda: inspect_living.agent_rules("acme", "docs")
     )
     assert live.marks is not None and [m.state for m in live.marks] == ["changed"]
     assert live.anchors == [] and (gone.anchors, gone.marks) == (None, None)

@@ -934,10 +934,10 @@ async def admitted(org: str, namespace: str, items: Sequence[Mapping[str, Any]])
     its first document's alone, so not once it is purged, whichever writer's record holds
     the key, nor once the extractor holds the key under a new id. The id is read where
     the decision may be stored, never only where its first item is: in the namespace, for
-    every one, as for one moved there from the mirror with its id and key; and, for one
-    first said in a per-item item, in that item's mirror, only while that mirror is the
-    namespace's live one and the current list of the item the decision governs from
-    admits the reader (`decision_sample.served_item_decisions`)."""
+    every one, as for one moved there from the mirror with its id and key; and in the
+    namespace's live mirror, for every one too, whatever its key, as for one a narrowing
+    moved or copied there, only while the current list of the item the decision governs
+    from admits the reader (`decision_sample.served_item_decisions`), as private work."""
 
     def sampled(r: Mapping[str, Any]) -> tuple[str, str]:
         return str(r["memory_key"]), str(r["memory_id"])
@@ -948,7 +948,7 @@ async def admitted(org: str, namespace: str, items: Sequence[Mapping[str, Any]])
         decision_sample.served_item_decisions(
             org,
             namespace,
-            {(str(r["item_namespace"]), *sampled(r)) for r in precision if r["per_item"]},
+            {(str(r["item_namespace"]), *sampled(r)) for r in precision},
         ),
     )
     read = of_namespace | of_items
@@ -1033,8 +1033,8 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
 
     of_namespace = [r for r in precision if not r["per_item"] and not adds(r)]
     own = reviewed(of_namespace, stored=True)
-    # The caller's view of the same items: one whose decision a narrowing moved into the
-    # mirror counts its review only here, for a caller admitted to it there.
+    # The caller's view of the same items: one whose decision the mirror stores, one a
+    # narrowing moved there, counts its review only here, for a caller admitted to it there.
     answered_own = reviewed(of_namespace, stored=False)
     added = reviewed((r for r in precision if adds(r)), stored=False)
     reported = {
@@ -1150,18 +1150,18 @@ async def _caller_items(org: str, namespace: str, items: Sequence[Mapping[str, A
     check of the read, the addresses of the task's per-item items drawn from that mirror
     whose copy the caller's access list admits now, checked as a read that counts them
     (`decision_mirror.counted_copies`), which a report's answer adds for its caller alone,
-    and the keys of the sampled decisions of `items` that the mirror stores and the
-    caller is admitted to (`decision_mirror.counted_records`): those of the namespace's
-    own items, which a narrowing moves into the mirror with their id and key, and those
-    of the per-item items whose copy is admitted. Nothing for a task with no precision
-    item and no per-item item. With several live mirrors, or before every live server
-    reads per-item decisions, no mirror is named and nothing is added: no per-item
-    decision would be read, so each decision a per-item item's gold states would read as
-    missed. A per-item item drawn from another mirror is not added either, for the same
-    reason. A copy past its source's recheck age with no live answer from the source is
-    neither admitted nor refused, and its address, or the key of a decision governed from
-    it, is named unconfirmed. Raises BackendUnavailableError when a check could not read the
-    lists: a count it did not take is never read as a refusal."""
+    and the keys of the sampled decisions of `items` that the mirror stores and the caller
+    is admitted to (`decision_mirror.counted_records`): those of the namespace's own items,
+    whatever their key, as one a narrowing moved or copied there, and those of the per-item
+    items whose copy is admitted. Nothing for a task with no precision item and no per-item
+    item. With several live mirrors, or before every live server reads per-item decisions,
+    no mirror is named and nothing is added: no per-item decision would be read, so each
+    decision a per-item item's gold states would read as missed. A per-item item drawn from
+    another mirror is not added either, for the same reason. A copy past its source's
+    recheck age with no live answer from the source is neither admitted nor refused, and
+    its address, or the key of a decision governed from it, is named unconfirmed. Raises
+    BackendUnavailableError when a check could not read the lists: a count it did not take
+    is never read as a refusal."""
     precision = [r for r in items if r["item_kind"] == "precision" and r["memory_key"]]
     if not precision and not any(r["per_item"] for r in items):
         return _Adding()
@@ -1251,15 +1251,17 @@ async def read_reviews(
 ) -> Reviews:
     """The standing reviews of the decisions the precision items `rows` sampled, at each
     one's memory id where it may be stored, which decides, never the namespace of the
-    document it was first said in: a decision moves between the namespace and its mirror
-    with its id, key and review records (`decision_moves`). Its review in the namespace,
-    for every one, is read as any read of the namespace's rows is. Its review in
-    `mirror`, the namespace's live mirror, is read only for one `in_mirror` passes, one
-    the caller is admitted to there, as private work noted for no audit row
-    (`decision_sample.item_reviews`): what a caller reads of a decision the mirror stores
-    that its list refuses, its statements and `Server-Timing` included, is what it reads
-    with no such decision. Those `withheld` passes, left out because a copy could not be
-    confirmed now, are named in `Reviews.withheld`."""
+    document it was first said in: a widening moves a decision from the mirror into the
+    namespace with its id, key and review records (`decision_moves`), and a narrowing moves
+    one into the mirror with its id and review records, or a part of one under a new id, at
+    a key its part's list origin derives. Its review in the namespace, for every one, is
+    read as any read of the namespace's rows is. Its review in `mirror`, the namespace's
+    live mirror, is read only for one `in_mirror` passes, one the caller is admitted to
+    there, as private work noted for no audit row (`decision_sample.item_reviews`): what a
+    caller reads of a decision the mirror stores that its list refuses, its statements and
+    `Server-Timing` included, is what it reads with no such decision. Those `withheld`
+    passes, left out because a copy could not be confirmed now, are named in
+    `Reviews.withheld`."""
     chosen = list(rows)
     own = [(namespace, str(r["memory_id"])) for r in chosen]
     held = [(mirror, str(r["memory_id"])) for r in chosen if mirror and in_mirror(r)]
@@ -1276,11 +1278,11 @@ async def caller_reviews(
     """The reviews of the precision items `precision` as the caller reads them, under the
     admission a report's answer counts by (`_caller_items`): a decision the namespace's
     live mirror stores, a per-item one or one of the namespace's own items a narrowing
-    moved there, has its review read only while the list of the item it governs from
-    admits the caller now, and, for a per-item item, the copy it was first said in too.
-    Those a copy left out because it could not be confirmed now are named
-    (`Reviews.withheld`). Raises BackendUnavailableError when those lists could not be
-    read."""
+    moved or copied there, whatever its key, has its review read only while the list of
+    the item it governs from admits the caller now, and, for a per-item item, the copy it
+    was first said in too. Those a copy left out because it could not be confirmed now are
+    named (`Reviews.withheld`). Raises BackendUnavailableError when those lists could not
+    be read."""
     adding = await _caller_items(org, namespace, precision)
     return await read_reviews(
         org, namespace, precision, adding.mirror, adding.reads_in_mirror, adding.withheld
@@ -1291,16 +1293,16 @@ async def listed_reviews(
     org: str, namespace: str, precision: Sequence[Mapping[str, Any]]
 ) -> Reviews:
     """The reviews of the precision items `precision`, each listed to the caller now
-    (`admitted`), as labelling reads them: a per-item item of the namespace's live mirror
-    is listed only while the list of the item its decision governs from admits the
+    (`admitted`), as labelling reads them: a decision is listed from the namespace's live
+    mirror, whatever its key, only while the list of the item it governs from admits the
     caller, so its review is read in that mirror too, as private work. No mirror is read
-    for no per-item item."""
+    for no precision item."""
     mirror = ""
-    if any(r["per_item"] for r in precision):
+    if precision:
         mirror = await decision_mirror.item_mirror(org, namespace)
 
     def in_mirror(r: Mapping[str, Any]) -> bool:
-        return bool(r["per_item"]) and r["item_namespace"] == mirror
+        return r["item_namespace"] in (namespace, mirror)
 
     return await read_reviews(org, namespace, precision, mirror, in_mirror)
 

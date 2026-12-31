@@ -696,7 +696,7 @@ def switch(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["source_reads"].append(namespace)
         if state["fail"] == "sources":
             raise RuntimeError("sources unread")
-        return list(state["sources"])
+        return [s for s in state["sources"] if s.namespace == namespace]
 
     async def read_controls(org: str, namespace: str, names: Any, **_: Any) -> dict[str, Any]:
         state["control_reads"].append((namespace, sorted(names)))
@@ -830,6 +830,45 @@ def test_a_document_read_serves_its_map_s_link_only_while_the_switch_is_on(
     )
     got = asyncio.run(_document_discussion(row))
     assert got is not None and got.recording_link == REC
+    switch["rows"]["weekly"] = _controls_row(on=False)
+    got = asyncio.run(_document_discussion(row))
+    assert got is not None and got.recording_link is None
+
+
+def test_a_labelled_recording_serves_its_link_under_its_target_s_switch(
+    stored: dict[str, Any], switch: dict[str, Any]
+) -> None:
+    """A labelled document is stored in its target's derived shadow, where no source is
+    registered. Fails when a recording's link is gated on a source of the shadow, which
+    is never found, so the link is never served, whatever the switch of the source that
+    wrote it says; a document read and a hit read without document fields alike."""
+    from server.knowledge.store.documents import DocumentRow
+
+    shadow = "team~derived"
+    meta = {"source_kind": "recording", "source_name": "weekly", "ingested_format": "transcript"}
+    stored["maps"][(shadow, "zoom://m/1", 2)] = _map(_speakers("Ben"), recording_link=REC)
+    stored["rows"][(shadow, "zoom://m/1")] = _row(shadow, "zoom://m/1", meta)
+    row = DocumentRow(
+        org="acme",
+        namespace=shadow,
+        source_uri="zoom://m/1",
+        doc_id="d",
+        content="x",
+        version=1,
+        revision=2,
+        ingested_at="2026-01-01T00:00:00",
+        title="Weekly",
+        metadata=json.dumps(meta),
+    )
+    hit = _hit(0, 50, ns=shadow)
+    hit._discussion_kind = None
+
+    got = asyncio.run(_document_discussion(row))
+    _attach([hit])
+
+    assert got is not None and got.recording_link == REC
+    assert hit.discussion is not None and hit.discussion.recording_link == REC
+    assert set(switch["source_reads"]) == {"team"}
     switch["rows"]["weekly"] = _controls_row(on=False)
     got = asyncio.run(_document_discussion(row))
     assert got is not None and got.recording_link is None

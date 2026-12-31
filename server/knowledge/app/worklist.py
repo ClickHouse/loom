@@ -403,7 +403,9 @@ async def accountable_people_needed(
             ref=bot,
             revision=None,
             state="accountable_person_inactive",
-            label=group[:LABEL_CHARS],
+            # Whole: no other field of the entry names the group, and a bot's entries on
+            # one source differ in it alone.
+            label=group,
             waiting_since=to_naive_utc(since),
         )
         for source, bot, group, since in rows[:limit]

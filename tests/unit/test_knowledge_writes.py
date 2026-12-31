@@ -352,15 +352,20 @@ def test_a_source_document_carries_its_trunks_repository_tag_else_its_repo_setti
     assert store.documents[-1]["tags"] == ["source-kind:design_doc", "source:decks", *tagged]
 
 
+@pytest.mark.parametrize("erased", ["document_erased", "erasure_unfinished"])
 def test_an_erased_documents_write_requests_an_index_reset(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, erased: str
 ) -> None:
-    """A write whose document an erasure removed deletes its chunks, and its index
+    """A write whose document an erasure removed, or that an unfinished erasure of its
+    namespace held back after its chunks went in, deletes its chunks, and its index
     rows went in first: the namespace's index is asked to be built again, after the
     delete, so the write's vectors do not outlive the erasure there. Fails when the
     request is missing or is made for a write that failed for another reason."""
+    from server.core.errors import ErasureUnfinished
     from server.knowledge.app import chunk_writes
     from server.knowledge.store.pg_documents import DocumentErased
+
+    refusal = DocumentErased() if erased == "document_erased" else ErasureUnfinished("held")
 
     done: list[tuple[str, ...]] = []
 
@@ -378,7 +383,7 @@ def test_an_erased_documents_write_requests_an_index_reset(
     monkeypatch.setattr(chunk_writes, "reset_after_erasure", reset_after_erasure)
     own, now = [("doc://a", 7)], datetime(2026, 1, 1)
 
-    asyncio.run(kh._drop_own_chunks("o", "docs", own, DocumentErased(), now, "m"))
+    asyncio.run(kh._drop_own_chunks("o", "docs", own, refusal, now, "m"))
     assert done == [("delete", "o", "docs"), ("reset", "o", "docs"), ("retire", "o", "docs")]
 
     # any other refusal retires the chunks and requests nothing

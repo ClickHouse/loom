@@ -93,7 +93,8 @@ def surfaces(control_plane_url: str) -> Surfaces:
 
     writer = token("writer")
     for uri, session, holds in DOCUMENTS:
-        text = "Retry a failed deploy twice." if holds else "Deploys run on Tuesdays."
+        # Each document says something of its own: a search folds hits of one text into one.
+        text = f"{'Retry a failed deploy twice' if holds else 'Deploys run on Tuesdays'}: {uri}."
         body = {
             "org": org,
             "namespace": NAMESPACE,

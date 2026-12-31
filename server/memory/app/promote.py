@@ -522,7 +522,7 @@ async def handle_memory_demote(input: MemoryDemoteInput) -> MemoryDemoteOutput:
         return await _demote(input, definition=True)
 
 
-def _demotion(input: MemoryDemoteInput, *, in_pg_commit: bool = False) -> Any:
+def _demotion(input: MemoryDemoteInput, *, at_store_write: bool = False) -> Any:
     """The governance removal of the key's shared copy: a restore to a point before the
     demote would share the memory again, and the record takes the copy out."""
     return governance_journal.removal(
@@ -531,7 +531,7 @@ def _demotion(input: MemoryDemoteInput, *, in_pg_commit: bool = False) -> Any:
         namespace=input.namespace,
         body={"memory_keys": [input.memory_key]},
         actor=writer_actor(),
-        in_pg_commit=in_pg_commit,
+        at_store_write=at_store_write,
     )
 
 
@@ -620,7 +620,7 @@ async def _demote_head(input: MemoryDemoteInput, *, definition: bool) -> MemoryD
     # send outside the claim.
     bound_s = pg.insert_bound_s()
     # The head's commit writes the record.
-    async with _demotion(input, in_pg_commit=True):
+    async with _demotion(input, at_store_write=True):
         async with AsyncExitStack() as stack:
             if definition:
                 # Under the promotions' claim, reading what a promotion before it wrote.

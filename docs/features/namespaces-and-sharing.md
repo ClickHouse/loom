@@ -1523,6 +1523,16 @@ authority `rules_skipped` also names `samples` when Postgres did not answer whic
 sampled keys the authority holds; every sample read from the memory tables is then left
 out. `complete` is false when any of them was skipped.
 
+`healthy` is false when a rule the verdict rests on is in `rules_skipped`, whatever the
+findings say. For `namespace.audit` those rules are the two checks that can grade
+`critical` (`exact_key_store`, `double_encoded_values`), the summary reads they are
+measured against (`summary_live`, `summary_ledger`) and `projection`, so a report made
+while `telemetry_unavailable` warns is not healthy. For `namespace.validate` they are
+every check of severity `error`, with `strict` every check of severity `warning` too,
+and `projection`. A skipped rule that cannot fail the verdict (the index-row scan above
+its cap, an `info` check, the evidence read) leaves `healthy` to the findings and
+`complete` false.
+
 `loom audit-namespace` runs `namespace.audit` from the shell; the
 [optimize a namespace guide](../guides/optimize-namespace.md) turns its findings into a
 reviewed rework plan. Vocabulary is registered with `namespace.register_category`,
@@ -1716,23 +1726,25 @@ item of their label left Loom or as they are kept for a person who left
 `link_suggestion` kind is the
 pending [link and kind suggestions](memory/link-suggestions.md) that a writer accepts or
 rejects with `memory.suggestion_decide`
-([below](#link-suggestions-in-the-worklist)). The `change_request` kind is the memories
-that agents [ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change)
-([below](#change-requests-in-the-worklist)). The `names_replaced` kind is the memories that
-name something a replaced or set-aside decision was about
+([below](#kinds-and-links-loom-suggested-in-the-worklist)). The `change_request` kind is the
+memories that agents
+[ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change)
+([below](#changes-agents-ask-for-in-the-worklist)). The `names_replaced` kind is the
+memories that name something a replaced or set-aside decision was about
 ([below](#names-of-a-replaced-decision-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 misleading memories, changed evidence, changed upstreams, entity suggestions, stale document
 sections, possibly stale terms, reports, answer reports, stale verifications, reviews,
 decisions that wait for review, decisions whose owner left, orphaned decisions, decisions
-whose owner lost access, proposals, link suggestions, change requests, duplicates,
-learnings, drafted answers, proposed live operations, skill drafts, document drafts, suite
-drafts, extractor audits, channels waiting for their notice, channels a propose item
-offered, observed sources where people wait, bindings that need an accountable person,
-sources due an acknowledgement, sources due a declaration, questions, corrections, labelled
-outputs, publication requests, declined publications, memories whose items left, memories
-kept for people who left, then memories that name something of a replaced decision, so what
-is served wrong comes first, then what waits unserved, then what may only need a look.
+whose owner lost access, proposals, kinds and links Loom suggested, changes agents ask for,
+duplicates, learnings, drafted answers, proposed live operations, skill drafts, document
+drafts, suite drafts, extractor audits, channels waiting for their notice, channels a
+propose item offered, observed sources where people wait, bindings that need an accountable
+person, sources due an acknowledgement, sources due a declaration, questions, corrections,
+labelled outputs, publication requests, declined publications, memories whose items left,
+memories kept for people who left, then memories that name something of a replaced decision,
+so what is served wrong comes first, then what waits unserved, then what may only need a
+look.
 The conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
 one, and a conflicted row that none names back is one on its own. Under every other kind
@@ -1965,8 +1977,10 @@ stops counting once its own row names another owner, as when a correction or the
 that recorded it records it again with its new owner as the same agent, user and session,
 or once it is superseded, rejected, conflicted, deleted, expired or past its stated
 validity, or has a known outcome; a decision of the same key another writer records is a
-row of its own and leaves it counted. When the directory cannot be read the kind is in
-`not_listed` with `cause: unavailable`. After each `decision_cascade` pass, the gauge
+row of its own and leaves it counted. A decision a labelled write stored in the
+namespace's derived shadow is not counted, since `decision.review` corrects no decision
+stored there. When the directory cannot be read the kind is in `not_listed` with
+`cause: unavailable`. After each `decision_cascade` pass, the gauge
 `loom.decision.owners_inactive` counts the open
 decisions whose owner left longer than `memory_decision_owner_inactive_alert_days` ago
 in every org of the namespace directory, and
@@ -2360,7 +2374,7 @@ content at two addresses, which `knowledge.dedup_list` lists, are found by group
 live document by its content hash, a read that grows with the namespace's documents, so
 no worklist kind counts them.
 
-#### Link suggestions in the worklist
+#### Kinds and links Loom suggested in the worklist
 
 The `link_suggestion` kind is the pending suggestions of the
 [suggestion pass](memory/link-suggestions.md): that a memory a coding session wrote is a
@@ -2379,8 +2393,10 @@ by its kind and status (`experiment (done)`) and a link by its relation's words 
 key at its other end (`supports hyp:cache`, or `hyp:cache rests on this` for a link into
 the row). `waiting_since` is when the suggestion was made or last refreshed. A
 suggestion the caller may not be shown, because a row it names is unreadable or changed,
-is counted and never listed. An entry carries no text of either row, nor the model's
-reason or quote.
+is counted and never listed. The entries are the first `limit` the caller may be shown
+among the newest 500 pending suggestions: an older one is counted and not listed, and
+`memory.suggestions` reads on to it from its `next_cursor`. An entry carries no text of
+either row, nor the model's reason or quote.
 
 An accept takes the suggestion's `content_sha256` as `approved_sha256`, which no entry
 carries: `loom call memory.suggestions limit:=100` lists the suggestions in the same
@@ -2391,7 +2407,7 @@ share of the namespace's daily cost cap, the cap's last share spent by other wor
 with no cap, the fallback cap); it is null when they are, and on every other kind. `loom
 worklist` prints it as a sentence under the kind.
 
-#### Change requests in the worklist
+#### Changes agents ask for in the worklist
 
 The `change_request` kind is the pinned or protected memories that agents
 [ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change), one entry a
@@ -2649,20 +2665,21 @@ or, while the bound is what holds the cadence below a day, an operator raises th
 #### Bindings that need an accountable person in the worklist
 
 The `accountable_person_needed` kind lists the bindings of the bots enrolled on the
-namespace's sources ([per-item content under an audience bound to a
-bot](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot))
+namespace's sources
+([per-item content under an audience bound to a bot](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot))
 whose accountable person is no longer an active person of the org: their account has no
 verified address, SCIM deactivated one, or a user erasure wrote `<erased>` in their place.
 While a binding's accountable person is inactive the bot reads none of the source's per-item
-items under that binding's group audience. The kind is listed to an admin of the namespace (`listing_role: admin`); a
-writer or a viewer gets it in `not_listed` with `cause: role`.
+items under that binding's group audience. The kind is listed to an admin of the namespace
+(`listing_role: admin`); a writer or a viewer gets it in `not_listed` with `cause: role`.
 
-Each binding is one entry, with `target_kind` `binding`, the source as `target_key`, the
-bot as `ref`, the group audience as `label`, `state` `accountable_person_inactive`, and
-`waiting_since` when the source's registration was last written. No entry names the
-person. A binding leaves the kind when an admin names a new accountable person for it or
-removes it (`settle_op: knowledge.source.update` with `audience_admission`, after its dry
-run; `settle_role: admin`).
+Each source, bot and group audience with such a binding is one entry, with `target_kind`
+`binding`, the source as `target_key`, the bot as `ref`, the group audience as `label`,
+`state` `accountable_person_inactive`, and `waiting_since` when the source's registration
+was last written. Two such bindings of a bot under one group audience on a source are one
+entry, counted once. No entry names the person. A binding leaves the kind when an admin
+names a new accountable person for it or removes it (`settle_op: knowledge.source.update`
+with `audience_admission`, after its dry run; `settle_role: admin`).
 
 #### Sources due an acknowledgement in the worklist
 

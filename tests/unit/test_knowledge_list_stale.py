@@ -17,6 +17,7 @@ import pytest
 
 from server.code.app.repo_scope import Repository
 from server.code.domain.index import repo_documents
+from server.core import naming
 from server.core.errors import CursorOrderChangedError, ValidationError
 from server.core.read_envelope import ReplyBudget, bind_budget
 from server.knowledge.api.models_knowledge import KnowledgeListInput
@@ -51,6 +52,8 @@ from server.transport.mcp_descriptions import (
 )
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_marks_read import CHECKED, NS, URI, _change, _check, _mark, _read
+
+SHADOW = naming.shadow_of(NS)
 
 AT = datetime(2026, 3, 1, 9, 0)
 WIDGETS = Repository("r1", "acme/widgets", "widgets")
@@ -531,7 +534,8 @@ async def test_mine_keeps_responsible_documents(world: World) -> None:
     world.rows = [_row("doc://a.md")]
     out = await document_reads.handle_knowledge_list(_input(mine=True))
     ((_kw, term, params),) = world.asked["list"]
-    assert "mine0" in term and params["mine0"] == [(NS, "doc://a.md")]
+    # The document under either name: the list's label condition decides which it serves.
+    assert "mine0" in term and params["mine0"] == [(NS, "doc://a.md"), (SHADOW, "doc://a.md")]
     (row,) = out.rows
     assert (row.steward, row.responsible) == ("ann", "ann") and out.mine_note == ""
 
@@ -584,7 +588,7 @@ async def test_mine_derives_a_few_namespaces_at_a_time(
     monkeypatch.setattr(stewardship, "listed_attention", attention)
     await document_reads.handle_knowledge_list(_input(mine=True, namespaces=named))
     ((_kw, _term, params),) = world.asked["list"]
-    assert len(params["mine0"]) == len(named) + 1
+    assert len(params["mine0"]) == 2 * (len(named) + 1)  # each under its target and shadow
     assert peak == list_living.ATTENTION_CONCURRENCY
 
 

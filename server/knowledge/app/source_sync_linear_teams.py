@@ -138,7 +138,7 @@ from server.knowledge.app import (
     source_sync_mirror,
 )
 from server.knowledge.app import source_sync as sync
-from server.knowledge.domain import access_list, kinds, source_fields
+from server.knowledge.domain import access_list, failures, kinds, source_fields
 from server.knowledge.domain.discussion import DOCUMENT_MAX_BYTES, ItemMeta
 from server.knowledge.domain.kinds import linear as kind
 from server.knowledge.domain.kinds.issues import EVENT_FIELDS_KEY, NO_HISTORY, IssueHistory
@@ -929,7 +929,7 @@ async def _write(
         return sync.give_up(f, t.result, f"write_refused:{code}")
     except Exception as e:  # noqa: BLE001 — one document's write must not stop the others
         log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], type(e).__name__)
-        return sync.wait(f, t.result, f"write_failed:{type(e).__name__}", type(e).__name__)
+        return sync.wait(f, t.result, failures.failed_reason("write_failed", e), type(e).__name__)
     if out == "written":
         t.written += 1
         t.wrote.setdefault(str(extra[source_fields.SOURCE_CONTAINER]), set()).add(str(f["id"]))

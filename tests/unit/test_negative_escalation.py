@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 import server.memory.app.ops as ops
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value
 from server.memory.api.models_temporal import MemoryOutcomeInput
@@ -397,3 +398,141 @@ async def test_under_postgres_a_head_changed_between_passes_is_not_quarantined(
     out = await ops.handle_memory_outcome(_negative())
     assert out.recorded is True and out.quarantined is False
     assert [[r["session_id"] for r in rows] for rows in commits] == [["s1", "s2"], ["s2"]]
+
+
+SHADOW = "n~derived"
+SHARED_ID = "00000000-0000-0000-0000-0000000000c3"
+
+
+class _ShadowCH(_QuarantineCH):
+    """`_QuarantineCH` over rows of the namespace and its derived shadow: the reject's read
+    keeps to the namespace, identity and key it names, and the quarantine's count records
+    what it read."""
+
+    def __init__(self, rows):
+        super().__init__(ids=[])
+        self.heads = dict(enumerate(rows))
+        self.counted: list[dict] = []
+
+    async def query_one(self, sql, params=None):
+        if "event_type = 'rejection'" in sql:
+            self.counted.append(dict(params or {}))
+        return await super().query_one(sql, params)
+
+    async def query_all(self, sql, params=None):
+        rows = await super().query_all(sql, params)
+        if "FROM loom.memory FINAL" in sql and params and "ns" in params:
+            named = (params["ns"], params["agent"], params["uid"], params["key"])
+            rows = [
+                r
+                for r in rows
+                if (r["namespace"], r["agent"], r["user_id"], r["memory_key"]) == named
+            ]
+        return rows
+
+
+def _wire_shadow(monkeypatch, served, *rows):
+    """The outcome reads `served`; the reject reads `rows` by namespace and id."""
+    import server.memory.store as memory_repo
+    from server.memory.store import lifecycle
+    from server.settings import settings
+
+    ch = _ShadowCH(rows)
+
+    async def served_row(memory_id, **kw):
+        return served
+
+    async def by_id(memory_id, *, namespace, **kw):
+        return next(
+            (r for r in rows if (r.namespace, str(r.memory_id)) == (namespace, memory_id)),
+            None,
+        )
+
+    monkeypatch.setattr(settings, "memory_negative_demote_threshold", 3)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(memory_repo, "get_by_id", served_row)
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(by_id))
+
+    async def current_heads(keys, **kwargs):
+        return {key: _hydrate(row) for key, row in ch.current().items() if key in keys}
+
+    monkeypatch.setattr(
+        "server.memory.store.write_fence.memory_rows_by_identity_keys", current_heads
+    )
+    return ch
+
+
+def _in_shadow(session_id, memory_id, **update):
+    return _session_row(session_id).model_copy(
+        update={"namespace": SHADOW, "memory_id": memory_id, **update}
+    )
+
+
+def _rejected(ch):
+    return [
+        (r["namespace"], r["session_id"], str(r["memory_id"]))
+        for t, rows in ch.inserts
+        if t == "loom.memory"
+        for r in rows
+        if r["status"] == "rejected"
+    ]
+
+
+async def test_a_labelled_row_is_quarantined_where_it_is_stored(monkeypatch):
+    """A labelled row of the shadow: its rejections are counted and recorded under the
+    shadow, and the reject there takes that row alone, not the shadow's copy of its key in
+    another session, which can carry labels the reporter does not read, nor the
+    namespace's row of the same identity and key. Fails when the reject runs in the
+    namespace: the namespace's row is rejected and the labelled one is not."""
+    labelled = _in_shadow("s1", "mid-l1")
+    ch = _wire_shadow(
+        monkeypatch, labelled, labelled, _in_shadow("s2", "mid-l2"), _session_row("s1")
+    )
+    out = await ops.handle_memory_outcome(
+        MemoryOutcomeInput(org="o", namespace="n", memory_id="mid-l1", outcome="negative")
+    )
+    assert out.quarantined is True
+    assert _rejected(ch) == [(SHADOW, "s1", "mid-l1")]
+    assert [c["ns"] for c in ch.counted] == [SHADOW]
+    [event] = [
+        r
+        for t, rows in ch.inserts
+        if t == "loom.memory_usage_events"
+        for r in rows
+        if r["event_type"] == "rejection"
+    ]
+    assert (event["namespace"], event["memory_id"]) == (SHADOW, "mid-l1")
+
+
+async def test_a_kept_version_is_quarantined_alone(monkeypatch):
+    """A person's kept version keeps the shared row's id in the shadow, under its identity.
+    The reject runs under the shadow and takes the kept version alone: the shared row, which
+    every other reader reads, stays. Fails when the reject runs in the namespace: the
+    shared row of that id is rejected in the person's place."""
+    entries = [label_scope.kept_entry("pat")]
+    kept = _in_shadow("-", SHARED_ID, input_namespaces=entries, label_set_id=7)
+    shared = _session_row("-").model_copy(update={"memory_id": SHARED_ID})
+    ch = _wire_shadow(monkeypatch, kept, kept, shared, _in_shadow("s2", "mid-l2"))
+    out = await ops.handle_memory_outcome(
+        MemoryOutcomeInput(org="o", namespace="n", memory_id=SHARED_ID, outcome="negative")
+    )
+    assert out.quarantined is True
+    assert _rejected(ch) == [(SHADOW, "-", SHARED_ID)]
+    assert [c["ns"] for c in ch.counted] == [SHADOW]
+
+
+async def test_a_row_relabelled_before_the_reject_is_not_quarantined(monkeypatch):
+    """The outcome reads a labelled row under one label set, and a relabel before the
+    reject moves the row's head to another set, which the reporter was not served. The
+    reject leaves that head and the answer says nothing was quarantined. Fails when the
+    reject compares the id alone: the relabelled head is rejected for outcomes reported on
+    the version the reporter was served."""
+    served = _in_shadow("s1", "mid-l1", label_set_id=7)
+    relabelled = _in_shadow("s1", "mid-l1", label_set_id=8, version=2)
+    ch = _wire_shadow(monkeypatch, served, relabelled)
+    out = await ops.handle_memory_outcome(
+        MemoryOutcomeInput(org="o", namespace="n", memory_id="mid-l1", outcome="negative")
+    )
+    assert out.recorded is True and out.quarantined is False
+    assert _rejected(ch) == []
+    assert [c["ns"] for c in ch.counted] == [SHADOW]

@@ -95,11 +95,13 @@ def link(
     version: int = 1,
     revision: int = 1,
     removed: bool = False,
+    label_set_id: int = 0,
 ) -> dict[str, Any]:
-    """A version of the link `owner` states to `to`, from the owner's canonical address."""
+    """A version of the link `owner` states to `to`, from the owner's canonical address;
+    `label_set_id` is the owner head's, which the link copies."""
     a = LinkAssertion(relation, canonical(owner), to, Basis.STATED, Authority.LEAD, asserter)
     return link_row(
-        ItemRef(ORG, ns, owner, revision),
+        ItemRef(ORG, ns, owner, revision, label_set_id=label_set_id),
         a,
         writer(user),
         asserted_at=AT,

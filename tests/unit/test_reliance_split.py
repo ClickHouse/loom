@@ -341,7 +341,7 @@ async def test_a_user_scoped_read_counts_only_that_users_rows(monkeypatch) -> No
         ["n"],
     )
     rows_sql, rows_params = ch.calls[0]
-    assert "user_id = {uid:String}" in rows_sql and rows_params["uid"] == "u1"
+    assert "user_id = {user_id:String}" in rows_sql and rows_params["user_id"] == "u1"
     assert fact.reinforcement_count == 4
 
 

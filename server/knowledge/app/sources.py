@@ -3072,6 +3072,13 @@ async def slack_team_ids(org: str, namespace: str) -> tuple[str, ...]:
     return await store.slack_team_ids(org, namespace)
 
 
+async def registered_source_ids(org: str, namespace: str, kind: str, *, limit: int) -> list[str]:
+    """The id of each source the registry holds for the namespace, active or retired: of
+    `kind`, no worker source among them, or of every kind when `kind` is ''
+    (`store.registered_source_ids`)."""
+    return await store.registered_source_ids(org, namespace, kind, limit=limit)
+
+
 async def document_address(org: str, namespace: str, value: str) -> str | None:
     """The address of the stored document `value` names (`document_addresses_in`); None
     when it names none."""
@@ -8934,8 +8941,9 @@ def _added_switch(input: KnowledgeSourceAddInput, response: Mapping[str, Any]) -
 
 
 def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> dict[str, Any]:
-    """What an add's audit row records: the source as stored, never the
-    credential. `loom.audit_log` outlives the source and must hold no secret."""
+    """What an add's audit row records: the source as stored, its items as
+    `source_items_view.audit_items` names them, never the credential. `loom.audit_log`
+    outlives the source and must hold no secret."""
     tier = {**({} if input.tier is None else {"tier": input.tier}), **_override_audit()}
     if input.credential_mode == "crawl":
         return {
@@ -8965,7 +8973,7 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         "namespace": input.namespace,
         "name": response["name"],
         "kind": response["kind"],
-        "items": response["items"],
+        "items": source_items_view.audit_items(response, "items"),
         "include": response["include"],
         "config": response["config"],
         "mine_decisions": _added_switch(input, response),
@@ -9019,7 +9027,8 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
 
 
 def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any) -> dict[str, Any]:
-    """Which source changed and the items added and removed, never the credential."""
+    """Which source changed and the items added and removed
+    (`source_items_view.audit_items`), never the credential."""
     if input.derivation is not None:  # sent alone (`_require_derivation_alone`)
         return {
             "org": input.org,
@@ -9100,8 +9109,8 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         "org": input.org,
         "namespace": input.namespace,
         "name": response["name"],
-        "added": response["added"],
-        "removed": response["removed"],
+        "added": source_items_view.audit_items(response, "added"),
+        "removed": source_items_view.audit_items(response, "removed"),
         "include": response["include"] if input.include is not None else None,
         "mine_decisions": input.mine_decisions,
         **({} if input.recording_links is None else {"recording_links": input.recording_links}),

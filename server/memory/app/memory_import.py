@@ -15,6 +15,7 @@ import server.memory.store as memory_repo
 from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value
+from server.core.pg_lease import PublicationPending
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_bulk import (
     BLACKLISTED,
@@ -39,7 +40,7 @@ from server.memory.api.models_import import (
     _MemoryImportTotals,
 )
 from server.memory.app import labels
-from server.memory.app.bulk_labels import write_labelled
+from server.memory.app.bulk_labels import raise_unknown, write_labelled
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.import_keys import import_key
 from server.memory.domain.labels import LabelSet
@@ -82,20 +83,24 @@ _STORED_AS: dict[str, Reason] = {
 class _Answer(NamedTuple):
     """An entry's outcome, its reason, for an identity_duplicate the key holding it, for a
     refused entry why, as its bulk result's `next` says it, and for a written one what its
-    row's chunk step did with its text (on a dry run, would do)."""
+    row's chunk step did with its text (on a dry run, would do). `word`: a refused entry's
+    reason where `reason` is the general `write_refused`."""
 
     outcome: Outcome
     reason: Reason
     held_by: str = ""
     message: str = ""
     chunks: SetChunks = SetChunks()
+    word: str = ""
 
 
 async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
     """Write the first entry of each text through memory.bulk_set (a later one shares
     its key), unless its key's newest version leaves it as it is, then link the
     registered categories of the entries whose key holds the item. Answers each entry's
-    outcome and the totals."""
+    outcome and the totals. The refusal of a write not yet published is raised once the
+    links are in, naming the entries that were refused; when it does not know what the write
+    stored, the keys are read again for the links, as a repeat of the call would."""
     keys = [import_key(entry.value) for entry in input.entries]
     first: dict[str, int] = {}
     for i, key in enumerate(keys):
@@ -124,10 +129,17 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
             len(unknown),
             unknown[:5],
         )
-    answers, labelled = await _write(input, keys, first, skip)
+    try:
+        answers, labelled, unpublished = await _write(input, keys, first, skip)
+    except PublicationPending as e:  # raised with no answer: only the keys say what is stored
+        stored_now = skip_reasons(
+            await _key_heads(input, list(first), scope), content_shas, sensitivities, valid_tos
+        )
+        answers = {key: _Answer("skipped", stored_now.get(key, "unknown")) for key in first}
+        labelled, unpublished = {}, e
     results: list[_MemoryImportResult] = []
     for i, key in enumerate(keys):
-        outcome, reason, held_by, message, _ = answers[key]
+        outcome, reason, held_by, message, *_ = answers[key]
         label = labelled.get(key) if first[key] == i else None
         stored = outcome == "written" and not input.dry_run
         if first[key] != i:
@@ -146,6 +158,14 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
             )
         )
     await _categorize(input, results, category_ids, stored_links, linkable=linkable)
+    if unpublished is not None:  # a refusal that forbids a retry: the links are in
+        if unpublished.answer is not None:
+            unpublished.naming(
+                (r.index, r.key, answers[r.key].word or r.reason)
+                for r in results
+                if r.outcome == "refused"
+            )
+        raise unpublished
     # Only the first entry of a key is labelled; a repeat is answered as it was.
     applied = sum(input.entries[i].labels is not None for k, i in first.items() if k in labelled)
     out = _output(
@@ -210,10 +230,10 @@ async def _write(
     keys: list[str],
     first: dict[str, int],
     skip: dict[str, Reason],
-) -> tuple[dict[str, _Answer], dict[str, LabelSet]]:
+) -> tuple[dict[str, _Answer], dict[str, LabelSet], PublicationPending | None]:
     """Key → the answer of the first entry of its text: skipped with its `skip` reason,
-    or written through memory.bulk_set, each entry labelled first; and key → the label
-    computed for its entry."""
+    or written through memory.bulk_set, each entry labelled first; key → the label computed
+    for its entry; and the refusal of a write committed but not yet published."""
     answers: dict[str, _Answer] = {}
     pending: list[int] = []
     for key, i in first.items():
@@ -223,13 +243,13 @@ async def _write(
         else:
             pending.append(i)
     if not pending:
-        return answers, {}
+        return answers, {}, None
     # The source exports in any order, and under newest_wins the later of two statements
     # of one attribute in a batch retires the earlier: oldest first, an undated one as said now.
     now = naive_utc_now()
     entries = input.entries
     pending.sort(key=lambda i: entries[i].valid_at or now)  # stable
-    bulk, found = await write_labelled(
+    bulk, found, unpublished = await write_labelled(
         _bulk_input(input, [(entries[i], keys[i]) for i in pending]),
         op=MEMORY_IMPORT,
         dry_run=input.dry_run,
@@ -240,15 +260,17 @@ async def _write(
         # A long item is found by the passages past its excerpt too, as a memory.set value is.
         chunk_long_values=True,
     )
+    raise_unknown(unpublished)
     proposed = set(bulk.proposed)
     for i, result in zip(pending, bulk.written, strict=True):
         key = keys[i]
         answers[key] = _entry_outcome(
             key, result, bulk.identity_duplicates.get(key), proposed=key in proposed
         )
-    return answers, {
+    labelled = {
         keys[i]: label for i, label in zip(pending, found, strict=True) if label is not None
     }
+    return answers, labelled, unpublished
 
 
 def _entry_outcome(
@@ -263,7 +285,8 @@ def _entry_outcome(
         reason: Reason = "proposed" if proposed else _STORED_AS.get(verdict, "")
         return _Answer("written", reason, chunks=result._set_chunks)
     if verdict in REFUSED:
-        return _Answer("refused", _CHECK_OF[verdict], message=result.next)
+        word = result._refusal_word
+        return _Answer("refused", _CHECK_OF[verdict], message=result.next, word=word)
     if verdict in LABEL_REFUSALS:
         return _Answer("refused", cast("Reason", verdict), message=result.next)
     if verdict == "merge":

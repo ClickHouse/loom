@@ -28,3 +28,25 @@ body:
       description: Optional. Release tag or commit (`loom --version`).
     validations:
       required: false
+  - type: dropdown
+    id: how-found
+    attributes:
+      label: How did you find ClickHouse Loom?
+      description: Optional. How you heard of the project. Skip it if you would rather not say.
+      options:
+        - Search engine
+        - An AI assistant or coding agent suggested it
+        - A list or directory (awesome list, MCP registry, plugin marketplace)
+        - ClickHouse docs, blog or website
+        - A colleague or my team
+        - A post, talk or video
+        - Other
+    validations:
+      required: false
+  - type: input
+    id: where-exactly
+    attributes:
+      label: Where exactly?
+      description: Optional. The page, list, post or question that led here.
+    validations:
+      required: false

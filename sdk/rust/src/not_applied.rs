@@ -69,11 +69,12 @@ fn sent(payload: &Value, field: &str, audience_header: bool) -> bool {
 }
 
 /// What the check reads of an answer object: the names `ignored_args` holds and the
-/// top-level fields that are not null. Every other value is skipped, never built.
+/// top-level fields that are not null, plus an explicit acknowledgment of a preview.
 #[derive(Default)]
 pub(crate) struct Shown {
     ignored: Vec<String>,
     given: HashSet<String>,
+    dry_run: bool,
 }
 
 impl<'de> Deserialize<'de> for Shown {
@@ -98,6 +99,12 @@ impl<'de> Deserialize<'de> for Shown {
                                     _ => None,
                                 })
                                 .collect();
+                        }
+                    } else if key == "dry_run" {
+                        let flag = map.next_value::<Value>()?;
+                        shown.dry_run = flag == Value::Bool(true);
+                        if !flag.is_null() {
+                            shown.given.insert(key);
                         }
                     } else if map.next_value::<Option<IgnoredAny>>()?.is_some() {
                         shown.given.insert(key);
@@ -153,10 +160,17 @@ pub(crate) fn message(op: &str, fields: &[String], stored: bool) -> String {
     )
 }
 
+fn decision_preview(op: &str, request: &Value, answer: &Shown) -> bool {
+    op == "decision.review"
+        && request.get("dry_run") == Some(&Value::Bool(true))
+        && answer.dry_run
+        && !answer.ignored.iter().any(|name| name == "dry_run")
+}
+
 /// [`Error::NotApplied`] when the answer of `op` shows a field of its `APPLIED_FIELDS` row
 /// that `request` sent was not applied. `None` for an operation with no row, a request that
 /// sent none of its fields, and an answer that is not a JSON object, which the caller
-/// reports. `stored` is true unless the operation is read-only.
+/// reports. Reads and acknowledged decision previews store nothing.
 pub(crate) fn not_applied(
     op: &str,
     request: &Value,
@@ -189,7 +203,7 @@ pub(crate) fn not_applied(
     Some(Error::NotApplied {
         op: op.into(),
         fields: missing.iter().map(|field| bare(field).to_owned()).collect(),
-        stored: !read_only,
+        stored: !read_only && !decision_preview(op, request, &answer),
     })
 }
 
@@ -319,12 +333,14 @@ mod vectors {
                 continue;
             };
             assert_eq!(missing, raises.fields, "{}", vector.name);
+            let stored =
+                !vector.read_only && !decision_preview(&vector.op, &vector.payload, &answer);
             let error = Error::NotApplied {
                 op: vector.op.clone(),
                 fields: missing,
-                stored: !vector.read_only,
+                stored,
             };
-            assert_eq!(!vector.read_only, raises.stored, "{}", vector.name);
+            assert_eq!(stored, raises.stored, "{}", vector.name);
             assert_eq!(error.category(), ErrorCategory::Dependency);
             assert_eq!(error.retryable(), !raises.stored, "{}", vector.name);
             if let Some(message) = &raises.message {

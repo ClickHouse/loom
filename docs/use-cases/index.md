@@ -13,9 +13,13 @@ does for that need and where to start.
 | Add persistent memory to an agent application                                                                   | [Python SDK tutorial](../getting-started/first-agent.md)                            |
 | Share memory with namespace grants and separately scoped credentials                                            | [Team memory access](../features/namespaces-and-sharing.md#membership-and-grants)   |
 | Set retention rules and verify an agent-memory erasure                                                          | [Retention and erasure](../features/memory/retention-and-erasure.md)                |
+| Prove what an agent was served, and that a user's data was erased                                               | [Audit and erasure](audit-and-erasure.md)                                           |
 | Internal docs search linked to code                                                                             | [Document search](document-search.md)                                               |
 | Turn sources and agent lessons into reusable knowledge                                                          | [Knowledge factory](knowledge-factory.md)                                           |
+| Give an analytics agent metric names and the tables behind them                                                 | [Analytics agents](analytics-agents.md)                                             |
+| Share, review and version agent skills across a team                                                            | [Team skills](team-skills.md)                                                       |
 | Reuse procedures and review their outcomes                                                                      | [Procedural memory](../features/memory/procedures-and-learnings.md)                 |
+| Remember past incidents and runbooks for an on-call agent                                                       | [Incident memory](incident-memory.md)                                               |
 | Move shared agent memory as Markdown                                                                            | [Memory portability](../features/integrations/okf.md#test-agent-memory-portability) |
 | A code index and code intelligence for coding agents                                                            | [Code index](code-intelligence.md)                                                  |
 | ClickHouse Loom versus code index and code graph tools                                                          | [Code index and code graph tools](../guides/best-code-index-for-coding-agents.md)   |
@@ -23,17 +27,22 @@ does for that need and where to start.
 | What the code index gives per language (C++, Python, TypeScript, Go, Rust, Java, C#, PHP, Kotlin, Swift, Scala) | [Code index by language](code-intelligence-by-language.md)                          |
 | Detecting stale memories after code changes                                                                     | [Memory linked to code](memory-linked-to-code.md)                                   |
 | Recording engineering decisions for coding agents                                                               | [Decisions](decisions.md)                                                           |
+| Tribal knowledge for a new engineer and their coding agent                                                      | [Onboarding](onboarding.md)                                                         |
 | Linked requirements, hypotheses, experiments and decisions, and what rests on an assumption a test refuted      | [Development knowledge](development-knowledge.md)                                   |
 | Several people and their agents, each with a token                                                              | [Team namespaces](team-namespaces.md)                                               |
 | A local memory server with no Docker                                                                            | [Loom Lite](loom-lite.md)                                                           |
 | Lower model cost for coding agents                                                                              | [Coding-agent cost](coding-agent-cost.md)                                           |
+| Is this test flaky or did my change break it?                                                                   | [Flaky tests and regressions](flaky-tests-and-regressions.md)                       |
+| Self-hosted context for coding agents that passes a security review                                             | [Security review](security-review-for-regulated-teams.md)                           |
 | Software-factory memory and handoffs between implementation and review agents                                   | [Software factory memory](multi-agent.md)                                           |
 | See and coordinate parallel coding agents on one repository                                                     | [Parallel coding agents](parallel-coding-agents.md)                                 |
 | Hand work to another agent through a durable task inbox (experimental API)                                      | [Task inboxes](../features/tasks-and-decisions.md#task-inbox)                       |
 | Memory, recall, audit and erasure for autonomous agents                                                         | [Autonomous agents](autonomous-agents.md)                                           |
 | Inspect agent runs, memory provenance, request latency and model costs                                          | [AI agent observability](runs-and-pr-history.md#observe-an-ai-agent-run)            |
 | Agent session and run history linked to pull requests                                                           | [Runs and PR history](runs-and-pr-history.md)                                       |
+| Past review comments and conventions for a code review agent                                                    | [Code review agents](code-review-agents.md)                                         |
 | Self-hosted agent memory on ClickHouse, with Docker or Kubernetes                                               | [Self-hosted on ClickHouse](self-hosted-clickhouse.md)                              |
+| Coding agent memory and a code index with no outbound network                                                   | [Air-gapped](air-gapped.md)                                                         |
 | Compare memory tools for coding agents, and when another tool fits                                              | [Comparison](../guides/compare-coding-agent-memory.md)                              |
 | Memory for several coding agents on one codebase                                                                | [Several agents, one codebase](../guides/best-memory-for-multiple-agents.md)        |
 

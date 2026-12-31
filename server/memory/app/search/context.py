@@ -89,6 +89,9 @@ class SearchContext:
     # Under `entity_type`: where the type resolved and the entity names each namespace's
     # legs bind (`type_check.settle`); None without one.
     type_scope: TypeScope | None = None
+    # Whether the vector legs are noted for the answer's coverage and the ledger row
+    # (`SearchQuery.reports_vector_leg`): those of a section of its own are not.
+    reports_vector_legs: bool = True
     # --- graph-mode expansion maps (built once, then read) ---
     graph_expanded_by_ns: dict[str, list[str]] = field(default_factory=dict)
     # neighbour -> [seed, ..., neighbour] per namespace; filled by fetch_graph_neighbors
