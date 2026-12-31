@@ -32646,6 +32646,61 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_namespace_list.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1242. **A read of a document's marks at its address holds the request's store figures back
+      under a scope whose condition reads a label column, and under the plain filter where
+      the org may hold a labelled row** (no migration, no setting, no stored form, no wire
+      field; `document_marks.open_reads` and `history_reads` call
+      `request_work.withhold_store_parts_under` or `withhold_store_parts_in`, and
+      `links_read.derived_from` reads the open marks of every document it lists). N holds
+      back the statement count, rows and bytes read of a request that reads a page's open
+      marks or a history's episodes, at a shadow's address under a scope that reads a label
+      column, and at any address in an org that may hold a labelled row: `knowledge.get`,
+      `knowledge.outline`, `knowledge.search`, `knowledge.list`, `knowledge.covering`,
+      `knowledge.synthesize`, `knowledge.inspect` and `memory.for_file` among them. Its
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them. It
+      reads no episode at a shadow's address and serves every open row there, as the rule
+      that serves a shadow document's mark episodes to the readers of its version says,
+      which also says where the two builds' answers differ. So while both builds serve, the
+      figures N-1 reports for such a request still grow with the open rows a document of a
+      set the caller does not read left in the shadow, at the shadow's address or at a
+      target's beside it. N's `knowledge.inspect` reads the open marks of the listed
+      documents for a report none of whose listed documents has an edge, a statement N-1
+      does not send. Both builds write the same rows. A rollback needs no step.
+      `tests/unit/test_shadow_mark_reads_store_figures.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1243. **`namespace.rollback` reads a batch again when a head of its keys moved between
+      the batch's read and its write** (no migration, no setting, no wire field; no
+      stored row changes shape). In an apply that writes each key only over the head its
+      plan read, the call's writes of a name whose rows the caller may not read whole and
+      every write of the task that writes the keys whose head the caller does not read, a
+      batch's heads are compared, before its admission and on either authority, with
+      those N read (`write_fence.checked_write` and `pg_memory.Admission` with
+      `heads_first`), so a head written between the read and the write refuses the commit
+      before a required suite, the review rule or a protection judges it, and N reads the
+      batch again and leaves that key, counted under `skipped_already_gone` in the call.
+      N answers 503 `ADMISSION_CONTENDED` once a batch's heads keep changing past
+      `LOOM_PG_ADMISSION_ROUNDS` reads, and at once, as N-1 does, under the Postgres
+      authority, when the organisation's blacklist or grants change while a batch is
+      written. N-1 compares those heads after its admission: it reads the batch again for
+      a head deleted since that it writes a live row over and for a head protected since,
+      and answers 503 `ADMISSION_CONTENDED` for any other such head after the batches
+      before it landed, its task leaves the rest of that page and records that it did not
+      complete, and its admission can refuse the batch 409 `CHECKS_REQUIRED` or 403 by
+      that head. N names in `sample`, `held` and a late 409 no key whose head is not the
+      one the plan read; N-1 names such a key when the caller reads that head, so whether
+      it is named follows that head's label. N's task neither checks such a key nor
+      counts it under `left`; N-1's task can count it under `left` and audit it under
+      that head's label. While both builds serve, a rollback raced by such a write can
+      answer 503 or other counts, names and refusals by the replica that served it.
+      Neither build writes over the moved head, and N-1 writes none of that batch's other
+      keys until the rollback is sent again. The rows of either build are rows of the
+      other's shape. No operator step is needed and a rollback needs none; a rollback
+      refused with that 503 is sent again. `tests/unit/test_rollback_readable_totals.py`
+      and `tests/unit/test_rollback_removal_totals.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 1242. **A legal hold's counts go whole only to a caller whose labels hide no document of
       its namespace, and a source's hold count covers the documents its caller is served**
       (no migration, no setting, no stored form; wire fields `counts_withheld` on a hold
