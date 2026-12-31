@@ -30424,8 +30424,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_label_reached_erase.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1114. **A held value's decision applies only to a writer that reads the document version
-      it was made on** (`533_held_item_labels.sql` and the content shards'
+1161. **A held value's decision applies only to a writer that reads the document version
+      it was made on** (`540_held_item_labels.sql` and the content shards'
       `018_held_item_labels.sql`; no setting, no wire field; `held_items.decisions_for`,
       `held_items.held_by_ref`). The migrations add `label_set_id`, `reach_removed` and
       `label_carried` to `knowledge_held_items`. N stores each held row a write stores
