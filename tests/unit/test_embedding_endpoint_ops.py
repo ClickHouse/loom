@@ -121,8 +121,10 @@ def _set(**body: Any) -> Any:
     )
 
 
-def _read(org: str = "acme") -> Any:
-    return asyncio.run(handler.handle_org_embedding_endpoint(OrgEmbeddingEndpointInput(org=org)))
+def _read(org: str = "acme", role: str = "served") -> Any:
+    return asyncio.run(
+        handler.handle_org_embedding_endpoint(OrgEmbeddingEndpointInput(org=org, role=role))
+    )
 
 
 def _admin(**body: Any) -> Any:
@@ -196,6 +198,65 @@ def test_an_empty_url_clears_the_route_and_its_key(table, verify, org_admin) -> 
     assert out.state == "none" and not out.has_key
 
 
+def test_the_read_names_the_model_and_width_the_endpoint_must_answer(
+    table, org_admin, settings_override, monkeypatch
+) -> None:
+    """Fails when an org admin, before the first save, cannot learn the model name its
+    server must answer as and the width of its vectors, or when a deployment no route can
+    stand in for names one."""
+    from server.embedding import embedder
+    from server.settings import settings
+
+    monkeypatch.setattr(embedder, "get_embedder", lambda: FakeNGramEmbedder(dim=8))
+    monkeypatch.setattr(embedder, "served_refusal", lambda: None)
+    out = _read()
+    assert (out.state, out.model, out.dims) == ("none", "fake-ngram-8", 8)
+    missing = embedder.EmbedderKeyMissing("text-embedding-3-large", "openai", "no key")
+    monkeypatch.setattr(embedder, "served_refusal", lambda: missing)
+    out = _read()
+    assert (out.model, out.dims) == ("", 0)
+    monkeypatch.setattr(embedder, "served_refusal", lambda: None)
+    settings_override(embedding_model="bedrock:amazon.titan-embed-text-v2:0")
+    out = _read()
+    assert (out.model, out.dims) == ("", 0)
+    settings_override(embedding_model="text-embedding-3-large")
+    monkeypatch.setattr(type(settings), "gateway_required", lambda self: True)
+    out = _read()
+    assert (out.model, out.dims) == ("", 0)
+
+
+def test_the_content_route_names_its_model_and_never_fails_on_refused_settings(
+    table, org_admin, settings_override, monkeypatch
+) -> None:
+    """Fails when the content route's read does not name the content endpoint's model, or
+    when a content model the boot allows without content namespaces (an empty one under
+    the compatible provider) fails its read or a clear of it, or a set of it answers
+    anything but a refusal that names the setting."""
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    settings_override(
+        content_embedding_provider="compatible",
+        content_embedding_model="bge-m3",
+        content_embedding_base_url="https://content.example/v1",
+        content_embedding_max_input_tokens=8192,
+    )
+    out = _read(role="content")
+    assert (out.state, out.model, out.dims) == ("none", "bge-m3", 1024)
+    settings_override(content_embedding_model="")
+    out = _read(role="content")
+    assert (out.state, out.model, out.dims) == ("none", "", 0)
+    out = _set(role="content", base_url="", api_key=None)
+    assert (out.state, out.model) == ("none", "")
+    assert table.rows["acme", "content"]["base_url"] == ""
+    table.rows["acme", "content"]["base_url"] = URL
+    out = _read(role="content")
+    assert (out.state, out.model, out.dims) == ("not_verified", "", 0)
+    with pytest.raises(ValidationError, match="LOOM_CONTENT_EMBEDDING_MODEL") as refused:
+        _set(role="content", api_key=None)
+    assert refused.value.extra["reason"] == "embedding_route_refused"
+
+
 def test_only_an_org_admin_on_its_own_token_sets_or_reads_the_route(table, verify, org_admin):
     org_admin["reach"] = False
     with pytest.raises(AuthInsufficientError):
@@ -225,6 +286,19 @@ def test_a_concurrency_past_the_deployments_bound_is_refused(
     settings_override(embedding_route_max_concurrency=8)
     with pytest.raises(ValidationError, match="at most 8"):
         _set(concurrency=9)
+
+
+def test_a_route_saved_before_the_bound_was_lowered_reads_and_tests_at_the_bound(
+    table, verify, org_admin, settings_override
+) -> None:
+    settings_override(embedding_route_max_concurrency=16)
+    _set(concurrency=16)
+    settings_override(embedding_route_max_concurrency=8)
+    out = _read()
+    assert out.concurrency == 8
+    # A Test sends back the concurrency it read, which the save takes.
+    again = _set(concurrency=out.concurrency, api_key=None)
+    assert again.concurrency == table.rows["acme", "served"]["concurrency"] == 8
 
 
 @pytest.mark.parametrize(

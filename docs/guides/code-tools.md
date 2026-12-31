@@ -1765,9 +1765,14 @@ call graph; an empty edge list does not prove that no callers exist.
 be an integer of at least 256. Both SDKs count UTF-16 code units in the JSON
 returned to the model. The examples above raise this limit to 12000.
 
-Code responses remain valid JSON. If needed, the client removes whole bodies, retaining
-their pointers and marking them `elided`, then removes whole evidence rows. A
-`client_truncation` block reports `omitted_bodies`, `omitted_rows` by section,
+Code responses remain valid JSON. When needed, the client removes whole bodies from
+the end of the list, marking each pointer `elided`, then drops whole rows. When an
+oversized search hit leaves room, the client tries to restore named matches and
+the top text and vector matches in result order. It skips a body when its
+`callees` list names another elided result. A wrapper alone can leave out the
+check that decides the result. Missing call annotations can hide that link.
+
+The `client_truncation` block reports `omitted_bodies`, `omitted_rows` by section,
 `reason: "max_result_chars"` and `insufficient: true`. These client omissions make the
 evidence incomplete even if the preserved server `epistemic` value says `exact`.
 Do not infer absence from omitted evidence. Increase the application budget or read the
