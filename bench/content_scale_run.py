@@ -411,8 +411,9 @@ def calibrated(found: Mapping[str, Any]) -> corpus.Spec:
 
 
 def drawn(args: argparse.Namespace) -> dict[str, Any]:
-    """What sets a run's documents, readers, queries, truth and writer beside the generator:
-    a resumed run must be given the same."""
+    """What sets a run's documents, readers, queries, truth and writer beside the generator,
+    and the lexical weight the build searches at: a resumed run must be given the same. No
+    flag sets the weight, so a file saved at another one needs a fresh run."""
     return {
         "documents": args.documents or gates.RUNGS["L"].documents,
         "seed": args.seed,

@@ -304,28 +304,27 @@ def test_rung_l_draws_from_the_rigs_generator_and_saves_after_each_row(tmp_path,
     assert cli.main(["run", "--rig", other_rig, "--out", str(out), "--resume"]) == 2
     missing = str(tmp_path / "none.json")
     assert cli.main(["run", "--rig", rig_out, "--out", missing, "--resume"]) == 2
-    # A different or unrecorded weight makes the saved search rows incomparable.
-    found["drawn"]["lexical_weight"] = 1.0 if rig.LEXICAL_WEIGHT != 1.0 else 0.5
-    out.write_text(json.dumps(found))
-    assert cli.main([*first, "--resume"]) == 2
-    del found["drawn"]["lexical_weight"]
-    out.write_text(json.dumps(found))
-    assert cli.main([*first, "--resume"]) == 2
     assert len(seen) == 2
 
 
+SAME_DRAW = ["--documents", "10", "--queries", "5"]
+
+
 @pytest.mark.parametrize(
-    ("changed", "why"),
+    ("changed", "edited", "why"),
     [
-        (["--documents", "11", "--queries", "5"], "other documents"),
-        (["--documents", "10", "--queries", "6"], "other queries"),
-        (["--documents", "10", "--queries", "5", "--seed", "1"], "other seed"),
-        (["--documents", "10", "--queries", "5", "--ingest-rate", "2"], "other ingest_rate"),
-        ([], "other documents, queries"),
+        (["--documents", "11", "--queries", "5"], {}, "other documents"),
+        (["--documents", "10", "--queries", "6"], {}, "other queries"),
+        ([*SAME_DRAW, "--seed", "1"], {}, "other seed"),
+        ([*SAME_DRAW, "--ingest-rate", "2"], {}, "other ingest_rate"),
+        ([], {}, "other documents, queries"),
+        # No flag sets the weight: a run saved at another one, or with none, is refused.
+        (SAME_DRAW, {"lexical_weight": rig.LEXICAL_WEIGHT + 0.5}, "other lexical_weight"),
+        (SAME_DRAW, {"lexical_weight": None}, "other lexical_weight"),
     ],
 )
 def test_a_resumed_run_of_another_draw_is_refused(
-    tmp_path, capsys, monkeypatch, changed, why
+    tmp_path, capsys, monkeypatch, changed, edited, why
 ) -> None:
     async def rung_l(args: Any, spec: corpus.Spec, save: Any, kept: Any) -> dict[str, Any]:
         saved = {"rung": "L", "spec": asdict(spec), "drawn": run.drawn(args), "searches": []}
@@ -335,7 +334,15 @@ def test_a_resumed_run_of_another_draw_is_refused(
     monkeypatch.setattr(run, "rung_l", rung_l)
     rig_out, out = _rig(tmp_path, PASSED), tmp_path / "l.json"
     base = ["run", "--rig", rig_out, "--out", str(out)]
-    assert cli.main([*base, "--documents", "10", "--queries", "5"]) == 0
+    assert cli.main([*base, *SAME_DRAW]) == 0
+    # `edited` replaces keys of the saved draw, and None drops one.
+    found = json.loads(out.read_text())
+    for key, value in edited.items():
+        if value is None:
+            del found["drawn"][key]
+        else:
+            found["drawn"][key] = value
+    out.write_text(json.dumps(found))
 
     def no_run(*args: Any) -> None:
         raise AssertionError("a refused resume loads nothing")
