@@ -534,3 +534,17 @@ def test_unrelated_dynamic_plugin_keeps_static_commands() -> None:
     assert package.resolved_scripts(scripts, {"lib/parcel/cli.py"}) == {
         "lib/parcel/cli.py": {"lib.parcel.cli::send": "setup.py:2"}
     }
+
+
+@pytest.mark.parametrize(
+    ("directory", "init"), [("lib/parcel", "lib/parcel/__init__.py"), (".", "__init__.py")]
+)
+def test_named_package_target_uses_only_its_initializer(directory: str, init: str) -> None:
+    scripts = package.python_scripts(
+        {
+            "pyproject.toml": '[project.scripts]\nship = "parcel:main"\n'
+            f'[tool.setuptools]\npackage-dir = {{parcel = "{directory}"}}'
+        }
+    )
+    assert not package.resolved_scripts(scripts, {"lib/parcel.py", "parcel.py"})
+    assert list(package.resolved_scripts(scripts, {init, "lib/parcel.py"})) == [init]
