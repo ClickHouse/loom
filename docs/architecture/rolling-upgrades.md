@@ -30020,6 +30020,91 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_head_write_work.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1149. **A links read asks no reach for a row its label scope drops and keeps a check's
+      notes only for a row it keeps, and an issue's keys take the aliases of the item at
+      its address only where the caller may read it** (no migration, no setting, no wire
+      field; no stored row changes shape; `item_links_read.visible`,
+      `link_targets.readable_rows`, `reach.withheld_held`,
+      `item_links_read.address_keys`). N's check of the rows a links read found asks the
+      gate for the caller's reach only of the rows its label scope admits; N-1 asks it of
+      every ordinary row, so a row the label scope drops (a derived shadow's row of a set
+      the caller lacks, a row with a removal entry it does not hold) runs the gate on its
+      namespace there. N holds back what each check of those rows notes until the withheld
+      copies are read, which it also reads in a namespace the request's audience cut, and
+      notes it only for a namespace with a row that read keeps; N-1 notes every check. So
+      a dropped row, or one withheld from reads, leaves on N-1 alone a
+      `namespace.platform_access` audit row and a check the stored answer of an idempotent
+      call records, for an operator a platform grant admits on its namespace, and the
+      audience's cut of that namespace, which marks the reply's coverage; a dropped row
+      also reads the namespace's withheld copies on N-1 alone. N checks the pages
+      `knowledge.inspect` lists as built from a document, the documents resting on a
+      decision and the replacers `links_read.serve` serves to a get, a search page or a
+      list the same way, and counts those checks and withheld-copies reads in no part of
+      the request; N-1 counts them. N-1 checks a replacer as an address a page names, so a
+      withheld replacer leaves its namespace's audit pair, recorded check and audience
+      cut, and counts its gate and withheld-copies statements, on N-1 alone. A read that
+      checks addresses a caller or a stored link names, such as `knowledge.inspect`'s text
+      check or a confirm, notes every check that admits on both. The keys of an issue a
+      closure or a bisect reads the links at take, on N, the aliases of the item stored at
+      its address only when the caller may read that item live, and on N-1 those of
+      whatever item is stored there; so a readable `fixes` or `caused_by` link toward the
+      alias of an item the caller may not read, a deleted one included, adds a change to
+      the closure or names a cause on N-1 and not on N. N reads that item's aliases as the
+      request's own work, and only for an item the caller may read. Every read of links
+      takes the first two: `knowledge.get` with `links`, a search's link expansion and
+      link filters, the decision chain, a tracker's edges and item graph over Loom's
+      store, the mention reads of entity suggestions and address decisions, a source
+      profile's and an extractor audit's link reads, `code.bisect_candidates` and the
+      closing reads. While both serve, a request's answer, audit rows, recorded checks,
+      coverage and figures follow the build that served it. A rollback needs no step.
+      `tests/unit/test_item_links_labelled.py`, `tests/unit/test_links_read.py`,
+      `tests/unit/test_resting_documents.py`, `tests/unit/test_check_texts.py`,
+      `tests/unit/test_bisect_causes.py` and `tests/unit/test_code_closing.py` check N's
+      side; the mixed-version gate does not check this rule.
+
+1150. **A document's replacer that a label hides from the reader is named nowhere,
+      and the replacers are read as private work** (no migration, no setting,
+      no wire field; no stored row changes shape; `links_read._replacers`,
+      `links_read._naming`, `links_read.superseded`, `documents.label_hidden`,
+      `namespace_labels.judged_apart`). N judges each replacer the reverse read found
+      by the label condition on its newest row, a deleted one included, before any
+      other read of it, and leaves out a hidden one (a derived shadow's row of a set
+      the reader lacks, a row that carries a removal the reader does not hold) with
+      its edges. N-1 counts the reverse read in the request, checks every replacer's
+      reach and reads the titles of every replacer as counted work beside the titles
+      of the addresses a page's edges name; its live read leaves a hidden replacer
+      out of `replaced_by`, but a `replaced` close in a mark's history names it: as
+      `readable: false` when it is stored in a shadow, and by its address when it
+      carries a removal in a namespace the reader reads, whose reach check then also
+      leaves that namespace's `namespace.platform_access` audit row, recorded check
+      and audience cut for the request. N-1's titles read, and a search's `current`
+      prior, which N-1 reads as counted work too, also leave what the label scope of
+      each replacer's namespace notes, whether or not the reader may read the replacer:
+      the platform grants that admitted its checks, the checks of its lapsed removals,
+      the sets it lets in on the run's record, the mark of a read of a mirror its
+      item checks make, a `degraded` entry they note and a per-item count they leave
+      incomplete, which takes the count off the `include_per_item` entry. N names a
+      hidden replacer neither way and runs no reach check or titles read for it; it
+      counts neither the reverse read nor any replacer's read in `Server-Timing` or
+      the ledger row, its label check and the search prior's read among them; and what
+      the label check's scopes, the read of whether a replacer the reader may not read
+      is live and the search prior's read note stays apart from the request, so only
+      the titles read of a replacer the reader reads notes its namespace's scope. A
+      check that could not be verified marks the answer the server's on both. When
+      a read of the replacers fails, N-1 serves the page without its links and notes
+      `knowledge: links_unread`, and when a search's `current` prior cannot read the
+      replacers it notes `knowledge: replacers_unread`; N takes the replacers as hidden
+      when its label check fails, and does as N-1 does when a reach check or titles
+      read of a replacer it keeps fails. Where its label check or the search prior's
+      read fails, N marks the answer the server's. A replacer the label condition keeps
+      and the reader may not read, a shadow's one whose set the reader holds among
+      them, is `readable: false` on both. While both serve, a history's `replaced`
+      closes, the audit rows, recorded checks, run records, mirror marks, `degraded`
+      entries, `include_per_item` counts and coverage of a read with replacers, and
+      the request's figures follow the build that served it. A rollback needs no step.
+      `tests/unit/test_links_read.py` and `tests/unit/test_links_read_replaces.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 1149. **A read at a past time leaves out another person's kept version of a key** (no
       migration, no setting, no wire field, no stored form; `label_scope.unkept_and`). N's
       statements behind `memory.get`, `memory.list`, `memory.history`, `memory.search`,
