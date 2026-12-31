@@ -193,7 +193,12 @@ async def sync(side_: Side, fenced: Iterable[Fenced], seconds: float) -> None:
                 settings={
                     "max_execution_time": max(1, int(seconds)),
                     "receive_timeout": max(1, int(seconds)),
-                    "distributed_ddl_output_mode": "throw",
+                    # 'none' fails as 'throw' does for a server that did not finish,
+                    # whatever a profile says, but sends no status rows first: an error
+                    # after them comes mid-body over HTTP, which the client takes for a
+                    # dropped connection and sends the statement again
+                    # (`org_content.drop_cache`).
+                    "distributed_ddl_output_mode": "none",
                     "distributed_ddl_task_timeout": max(1, int(seconds)),
                 },
             )

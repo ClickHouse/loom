@@ -453,8 +453,8 @@ async def test_a_cluster_syncs_every_replica_and_reads_the_scans_host() -> None:
     for kind, _, settings in ch.calls:
         if kind == "raw_bytes":
             # Query-level settings: SYSTEM … ON CLUSTER takes no SETTINGS clause.
-            assert settings["distributed_ddl_output_mode"] == "throw"
-            assert settings["distributed_ddl_task_timeout"] == settings["receive_timeout"]
+            assert settings["distributed_ddl_output_mode"] == "null_status_on_timeout"
+            assert settings["distributed_ddl_task_timeout"] == settings["receive_timeout"] - 3
     assert "WHERE cluster = {c:String} AND is_local" in ch.sql("raw_stream")[0]
 
 
@@ -750,18 +750,35 @@ async def test_a_postgres_server_that_never_answers_refuses_as_the_budget(
 
 
 async def test_a_sync_that_does_not_finish_names_its_hosts_not_the_budget() -> None:
-    timeout = "Code: 159. DB::Exception: Distributed DDL task is not finished on 1 of 2 hosts"
-    ch = FakeCH().on(
-        "SYSTEM SYNC REPLICA",
-        [{"host": "ch-0", "port": 9000, "status": "0", "error": ""}, {"exception": timeout}],
-    )
+    """Fails when the sync sends 'throw' with the DDL bound at the statement's: the client
+    asks for the whole body, so the error of a host that did not finish comes with no row as
+    the budget runs out, and the refusal blames the budget, or names every host, the one
+    that finished included."""
+    unfinished = [
+        {"host": "ch-0", "port": 9000, "status": "0", "error": ""},
+        {"host": "ch-1", "port": 9000, "status": None, "error": None},
+    ]
+    ch = FakeCH().on("SYSTEM SYNC REPLICA", unfinished)
     ch.on("SYSTEM FLUSH", _cluster_status("ch-0", "ch-1"))
     tables = TableList(clickhouse=[Table("loom", "memory", "ReplicatedMergeTree")])
     with pytest.raises(Refused) as refused:
         await cell_scan.scan(ch, tables, TWO, Budget(600))
     (refusal,) = refused.value.refusals
-    assert refusal.reason.startswith("SYSTEM SYNC REPLICA did not finish on ch-1: Code: 159.")
-    assert "--scan-budget" not in refusal.reason
+    assert refusal.reason == "SYSTEM SYNC REPLICA did not finish on ch-1"
+    sent = [s for k, sql, s in ch.calls if k == "raw_bytes" and "SYNC REPLICA" in sql][0]
+    assert sent["distributed_ddl_output_mode"] == "null_status_on_timeout"
+    assert sent["distributed_ddl_task_timeout"] == sent["max_execution_time"] - 3
+    # With the budget spent by the time it answers, the budget refuses.
+    clock = _Clock()
+
+    def spend(*_: Any) -> list[dict[str, Any]]:
+        clock.t += 600
+        return unfinished
+
+    ch = FakeCH().on("SYSTEM SYNC REPLICA", spend)
+    ch.on("SYSTEM FLUSH", _cluster_status("ch-0", "ch-1"))
+    with pytest.raises(Refused, match="clickhouse loom.memory: the scan ran out of --scan-budget"):
+        await cell_scan.scan(ch, tables, TWO, Budget(600, clock))
     # On one host, that host.
     ch = FakeCH().on("SYSTEM", _DatabaseError("Code: 159. DB::Exception: Timeout exceeded"))
     with pytest.raises(

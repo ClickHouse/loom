@@ -661,7 +661,11 @@ async def end_statements(client: Any, process: str, cluster: str) -> None:
         await client.execute(
             f"KILL QUERY ON CLUSTER {ch_names.quote(cluster)} {where} SYNC",
             params,
-            settings={"distributed_ddl_output_mode": "throw"},
+            # 'none' fails as 'throw' does for a server that did not finish, whatever a
+            # profile says, but sends no status rows first: an error after them comes
+            # mid-body over HTTP, which the client takes for a dropped connection and sends
+            # the statement again (`org_content.drop_cache`).
+            settings={"distributed_ddl_output_mode": "none"},
         )
         processes = f"clusterAllReplicas('{cluster}', system.processes)"
     else:

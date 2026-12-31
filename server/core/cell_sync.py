@@ -48,9 +48,10 @@ def _on_cluster(topology: Topology) -> str:
 async def _system(ch: Any, sql: str, topology: Topology, budget: Budget, subject: str) -> None:
     """A SYSTEM statement bounded by what is left of `budget`. On several hosts it carries
     `ON CLUSTER` (`_on_cluster`) and each host's status is read back: every listed host must
-    answer, each with status 0 (pinned with `distributed_ddl_output_mode = 'throw'`, so a
-    profile's `never_throw` hides none). One that does not finish in time refuses as the
-    budget when the budget is spent, else with the server's error and the hosts it did not
+    answer, each with status 0. The output mode is pinned (`null_status_on_timeout`), so a
+    profile's mode changes nothing: a host that does not finish in time answers a NULL
+    status, and one that fails raises its own error, which names it. One that does not
+    finish refuses as the budget when the budget is spent, else naming the hosts it did not
     finish on: a replica that cannot sync."""
     seconds = max(1, int(budget.require(subject)))
     # `receive_timeout` bounds SYNC REPLICA's own wait.
@@ -64,8 +65,13 @@ async def _system(ch: Any, sql: str, topology: Topology, budget: Budget, subject
             sql,
             settings={
                 **bounds,
-                "distributed_ddl_output_mode": "throw",
-                "distributed_ddl_task_timeout": seconds,
+                # A row for each host, NULL for one that did not finish in time: the client
+                # asks for the whole body (`wait_end_of_query`), so an error would come with
+                # none of the rows. The DDL wait checks its bound between polls up to a
+                # second apart and counts it from when Keeper queued the task, so its bound
+                # ends three seconds inside the statement's.
+                "distributed_ddl_output_mode": "null_status_on_timeout",
+                "distributed_ddl_task_timeout": max(1, seconds - 3),
                 "default_format": "JSONEachRow",
             },
         )
@@ -81,6 +87,11 @@ async def _system(ch: Any, sql: str, topology: Topology, budget: Budget, subject
         raise Refused(
             [Refusal(subject, f"{what} did not finish on {unfinished}: {error_line(e)}")]
         ) from e
+    late = sorted(str(r.get("host")) for r in rows if r.get("status") is None)
+    if late:
+        if budget.left() <= 1:
+            raise Refused([_out_of_budget(subject, budget.seconds)])
+        raise Refused([Refusal(subject, f"{what} did not finish on {', '.join(late)}")])
     failed = [r for r in rows if int(r["status"]) != 0]
     if failed:
         raise Refused(

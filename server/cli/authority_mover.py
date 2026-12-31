@@ -2666,9 +2666,11 @@ async def _set_hosts(ch: Any, cluster: str, user: str, hosts: Hosts) -> None:
     """Give `user` the host lists `hosts` on every server, which must each take it."""
     sql = hosts_statement(user, hosts, cluster)
     with _answered(f"`{sql}`"):
-        await ch.execute(
-            sql, settings={"distributed_ddl_output_mode": "throw"} if cluster else None
-        )
+        # 'none' fails as 'throw' does for a server that did not finish, whatever a profile
+        # says, but sends no status rows first: an error after them comes mid-body over
+        # HTTP, which the client takes for a dropped connection and sends the statement
+        # again (`org_content.drop_cache`).
+        await ch.execute(sql, settings={"distributed_ddl_output_mode": "none"} if cluster else None)
 
 
 # The whole row: a copy that a pass of an earlier build bound has no fence columns yet, and
