@@ -529,7 +529,7 @@ async def test_a_projection_still_behind_leaves_the_record_and_says_so(
         raise RuntimeError("down")
 
     world.heads[MID] = _decision()
-    monkeypatch.setattr(dr, "_reread", broken)
+    monkeypatch.setattr(dr, "sync_projection", broken)
     with degradations.scoped():
         await dr.on_stewardship(_decision(), result="needs_evidence", actor="human:steward")
         notes = degradations.current()
@@ -1091,6 +1091,7 @@ async def shadow_decision(
     *records: tuple[Any, ...],
     attested_by: str = "",
     attested_at: datetime = T0,
+    unheld: tuple[str, ...] = (),
 ) -> tuple[MemoryRow, KeptCH]:
     """A decision stored in its namespace's derived shadow at version 200 under the set 7,
     which the caller reads, whose key held version 100 of the same text under the set 8,
@@ -1101,7 +1102,8 @@ async def shadow_decision(
     where the history's statement reads each version's status (both `active`).
     With `attested_by`, the head's attestation columns name that actor at its content and
     `attested_at`, as the projection of an older build, or a share or relabel of a kept
-    version, writes them. The head, and the store."""
+    version, writes them. With `unheld`, the caller does not hold those removal entries of
+    the namespace. The head, and the store."""
     shadow = shadow_of("ns")
     attested = (
         {"verified_by": attested_by, "verified_sha256": SHA, "verified_at": attested_at}
@@ -1146,7 +1148,12 @@ async def shadow_decision(
             )
         )
     await _INSERT_RECORDS(rows, ch=kept)
-    scope = LabelScope(targets=("ns",), shadows={shadow: (7,)}, loaded={shadow: frozenset({7, 8})})
+    scope = LabelScope(
+        targets=("ns",),
+        shadows={shadow: (7,)},
+        loaded={shadow: frozenset({7, 8})},
+        unheld={"ns": unheld} if unheld else {},
+    )
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return replace(scope, targets=targets)
@@ -1377,23 +1384,37 @@ ANA = "human:ana@x"
 CARL = "human:carl@x"
 
 
-async def _beside(kept: KeptCH, head: MemoryRow, version: int, actor: str, action: str) -> None:
-    """A record of `action` by `actor` made on version `version` of another row key of the
-    head's id, a person's version beside the shared one under the head's own label set,
-    with that version in the history."""
+ENTRY = "hr#3:declassified"
+
+
+async def _record_on(
+    kept: KeptCH,
+    head: MemoryRow,
+    version: int,
+    actor: str,
+    action: str,
+    *,
+    user_id: str = "-",
+    removed: tuple[str, ...] = (),
+) -> None:
+    """A record of `action` by `actor` made on version `version` of the head's id under its
+    label set, on the head's row key or, with `user_id`, on a person's version beside the
+    shared one, that version carrying the removal entries `removed`, with that version in
+    the history."""
     ident = {"namespace": head.namespace, "agent": head.agent, "memory_key": head.memory_key}
-    ident |= {"user_id": "ben", "session_id": "-"}
+    ident |= {"user_id": user_id, "session_id": "-"}
     content = {"memory_type": "decision", "value": VALUE, "content_sha256": SHA}
+    stored = {**ident, **content, "org": "o", "memory_id": MID, "version": version}
     await kept.insert(
         "loom.memory_versions",
-        [{**ident, **content, "org": "o", "memory_id": MID, "version": version, "label_set_id": 7}],
+        [{**stored, "label_set_id": 7, "reach_removed": list(removed)}],
     )
     row = store.record_row(
         "o",
         ident,
         MID,
         at=T0,
-        review_id=f"{action}-beside",
+        review_id=f"{action}-{version}",
         action=action,
         via="memory.verify",
         actor=actor,
@@ -1409,19 +1430,25 @@ async def _hidden_world(
 ) -> tuple[MemoryRow, KeptCH]:
     """`shadow_decision` with `records`, and with Ben's confirm of its content where no
     reader of version 200 reads it (`hidden`): on version 100, stored under another label
-    set than the head's, through a build that stored no version, on a version of another
-    row key of the id, or nowhere ("none")."""
+    set than the head's; through a build that stored no version; on a version of another
+    row key of the id; on version 150 under the head's label set, which carries a removal
+    entry version 200 does not and the caller does not hold; or nowhere ("none")."""
     earlier = {
         "other_label_set": [(100, BEN, "confirm", T0)],
         "older_build": [(0, BEN, "confirm", T0)],
     }
-    head, kept = await shadow_decision(monkeypatch, path, *earlier.get(hidden, []), *records)
+    unheld = (ENTRY,) if hidden == "removal_entry" else ()
+    head, kept = await shadow_decision(
+        monkeypatch, path, *earlier.get(hidden, []), *records, unheld=unheld
+    )
     if hidden == "other_row_key":
-        await _beside(kept, head, 300, BEN, "confirm")
+        await _record_on(kept, head, 300, BEN, "confirm", user_id="ben")
+    if hidden == "removal_entry":
+        await _record_on(kept, head, 150, BEN, "confirm", removed=(ENTRY,))
     return head, kept
 
 
-HIDDEN = ["none", "other_label_set", "older_build", "other_row_key"]
+HIDDEN = ["none", "other_label_set", "older_build", "other_row_key", "removal_entry"]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1478,17 +1505,24 @@ async def test_a_stewards_result_clears_nothing_its_caller_does_not_read(
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-@pytest.mark.parametrize("op", ["verify", "steward"])
+@pytest.mark.parametrize("op", ["verify", "steward", "steward_correction"])
 @pytest.mark.parametrize("hidden", [False, True], ids=["none", "past_the_limit"])
 async def test_records_the_caller_does_not_read_take_no_part_in_the_record_limit(
-    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, op: str, hidden: bool
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    op: str,
+    hidden: bool,
 ) -> None:
     """A shadow-stored decision holds one record its caller reads, Carl's confirm of version
     200, and, past the record limit (2 here), records of version 100, under another label
     set than the head's. Ana's memory.verify and stewardship.review confirm it, and Carl
-    stays the projected confirmer, as with no record of version 100. Fails when the
-    limit counts every record of the id, which refuses the review 400
-    `review_history_full`."""
+    stays the projected confirmer; a steward's correction request clears Carl's confirm
+    and its projection, which no memory.verify follows, finds the empty columns agreeing;
+    each as with no record of version 100. Fails when the limit counts every record of
+    the id, which refuses the review 400 `review_history_full`, or when the projection
+    reads them again and gives up past it."""
     monkeypatch.setattr(store, "MAX_RECORDS_PER_DECISION", 2)
     later = T0 + timedelta(hours=1)
     unread = (
@@ -1500,9 +1534,15 @@ async def test_records_the_caller_does_not_read_take_no_part_in_the_record_limit
         monkeypatch, tmp_path, *unread, (200, CARL, "confirm", later)
     )
     world.heads[MID] = head
+    writes = _writes(monkeypatch)
     if op == "verify":
         plan = await dr.on_verify(head, actor=ANA, revoke=False, sha=SHA)
         assert plan.projection.actor == CARL
-    else:
+    elif op == "steward":
         assert not await dr.on_stewardship(head, result="confirmed", actor=ANA)
+    else:
+        assert not await dr.on_stewardship(head, result="correction_requested", actor=ANA)
+        assert (await stored_records(kept))[-1] == ("cleared", ANA, 200)
+        assert writes == [] and "projection of" not in caplog.text
+        return
     assert (await stored_records(kept))[-1] == ("confirm", ANA, 200)

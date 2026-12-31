@@ -54,8 +54,8 @@ Pair = tuple[str, str]  # (namespace, memory_id)
 class Apart(NamedTuple):
     """A decision stored in a derived shadow, as `records_of` reads its records: the name
     and identity its row is stored under, its id, the version of it the request was
-    served (0: none known), and the label set that version carries, which `records_of`
-    reads by with `head_set`."""
+    served (0: none known), and the label set and removal entries that version carries,
+    which `records_of` reads by with `head_set`."""
 
     namespace: str
     agent: str
@@ -65,6 +65,7 @@ class Apart(NamedTuple):
     memory_id: str
     served: int
     label_set_id: int = 0
+    removed: tuple[str, ...] = ()
 
 
 class RecordsTooMany(ValueError):
@@ -204,9 +205,10 @@ LIMIT {{read_plus_one:UInt32}}
 # At `/*readable*/`, with decisions stored in a derived shadow (`records_of`'s `apart`):
 # a record of one of them only when made on the version of its row the request was served
 # or on one the request's label scope admits (`{in_label}`, `label_scope.where_stored`),
-# or with `head_set` on one under the label set of the version served (`_HEAD_SET_SQL`),
-# each matched on the record's own row key too, so a record of another row key of the id
-# (a person's kept version) folds for no other row holding the same version number.
+# or with `head_set` on one under the label set of the version served that carries no
+# removal entry it does not (`_HEAD_SET_SQL`), each matched on the record's own row key
+# too, so a record of another row key of the id (a person's kept version) folds for no
+# other row holding the same version number.
 # The scope's term names no table, so it lets in no version an open publication request
 # names, which only a read of the live heads does (`label_scope.REQUESTED_TABLES`), as no
 # history read admits one. Version 0, which a build before migration 535 stores, names
@@ -224,10 +226,16 @@ _READABLE_SQL: Final = """
              AND memory_id IN {ids:Array(UUID)}))
 """
 # `{in_label}` with `head_set`: the versions of each row key under the label set of its
-# version served, which every reader of that version reads.
+# version served that carry no removal entry that version does not carry, which every
+# reader of that version reads: a reader holds each entry of the version it reads, and a
+# version carrying another entry is left out for a reader who does not hold that one. The
+# entries are looked up by the row's id, once its row key and label set matched, and only
+# for a version that carries one.
 _HEAD_SET_SQL: Final = (
     "(namespace, agent, user_id, session_id, memory_key, memory_id, label_set_id)"
     " IN {sets:Array(Tuple(String, String, String, String, String, UUID, UInt64))}"
+    " AND (empty(reach_removed) OR hasAll(arrayElement({set_removed:Array(Array(String))},"
+    " indexOf({set_ids:Array(UUID)}, memory_id)), reach_removed))"
 )
 
 
@@ -258,10 +266,11 @@ async def records_of(
     so each of their records is read only where its `reviewed_version` is the version the
     request was served or one of that row the request's label scope admits
     (`_READABLE_SQL`); with `head_set`, one of that row under the label set the version
-    served carries (`Apart.label_set_id`), whoever asks: the records every reader of that
-    version reads, which a write over it folds. The test runs in the statement, so the
-    cap and the bound count no other record. A decision whose id is no UUID has no
-    records and is left out of that test too."""
+    served carries (`Apart.label_set_id`) that carries no removal entry it does not
+    (`Apart.removed`), whoever asks: the records every reader of that version reads, which
+    its projection folds. The test runs in the statement, so the cap and the bound count
+    no other record. A decision whose id is no UUID has no records and is left out of that
+    test too."""
     client = ch or _default_client()
     apart = [
         a._replace(memory_id=mid, served=int(a.served or 0))
@@ -277,7 +286,14 @@ async def records_of(
             "ids": sorted({a.memory_id for a in apart}),
         }
         if head_set:
+            # An id named twice with other entries keeps those both name.
+            removed: dict[str, set[str]] = {}
+            for a in apart:
+                held = set(a.removed)
+                removed[a.memory_id] = removed.get(a.memory_id, held) & held
             extra["sets"] = sorted({(*a[:5], a.memory_id, a.label_set_id) for a in apart})
+            extra["set_ids"] = sorted(removed)
+            extra["set_removed"] = [sorted(removed[m]) for m in extra["set_ids"]]
             in_label = _HEAD_SET_SQL
         else:
             in_label = await label_scope.where_stored(

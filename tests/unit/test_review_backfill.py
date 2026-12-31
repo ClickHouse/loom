@@ -18,16 +18,21 @@ from server.memory.app import verify as mv
 from server.memory.app.log_once import LogOnce
 from server.memory.domain.lineage import LineageEdge
 from server.memory.store import MemoryRow
+from server.memory.store import decision_reviews as store
 from tests.unit.clickhouse_local import CLICKHOUSE
 from tests.unit.test_decision_review import (
     ANA,
+    BEN,
+    CARL,
     HIDDEN,
     MID,
     SHA,
     T0,
     _decision,
     _hidden_world,
+    _record_on,
     _World,
+    shadow_decision,
 )
 
 OTHER = "33333333-3333-4333-8333-333333333333"
@@ -315,6 +320,53 @@ async def test_the_leg_projects_no_confirm_the_head_s_readers_do_not_read(
     leg.reviewed = [(head.namespace, MID)]
     assert (await leg.run()).reconciled == 0
     assert leg.writes == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_leg_projects_a_confirm_of_another_version_under_the_head_s_label_set(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ana confirmed version 150 of a shadow-stored decision, under the label set of version
+    200, its head, and carrying no removal entry the head does not: every reader of the
+    head reads that confirm, and the head's attestation names her. The leg finds the head
+    agreeing with its records and writes nothing. Fails when the projection folds only the
+    records made on the version served, which projects nobody and empties the head's
+    `verified_by`."""
+    head, kept = await shadow_decision(monkeypatch, tmp_path)
+    await _record_on(kept, head, 150, ANA, "confirm")
+    attested = {"verified_by": ANA, "verified_sha256": SHA, "verified_at": T0}
+    leg.heads[(head.namespace, MID)] = head.model_copy(update=attested)
+    leg.reviewed = [(head.namespace, MID)]
+    assert (await leg.run()).reconciled == 0
+    assert leg.writes == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("hidden", [False, True], ids=["none", "past_the_limit"])
+async def test_the_leg_converges_a_shadow_decision_past_the_limit_over_its_head_s_records(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hidden: bool
+) -> None:
+    """A shadow-stored decision holds Carl's confirm of version 200, which its empty
+    attestation columns do not name yet (a projection a review left behind), and, past the
+    record limit (2 here), records of version 100, under another label set. The leg
+    projects Carl onto the head from the records every reader of it reads, as a review of
+    it folds them, and as with no record of version 100. Fails when the leg skips a
+    decision past the limit among every record of its id, which leaves the projection
+    behind for good."""
+    monkeypatch.setattr(store, "MAX_RECORDS_PER_DECISION", 2)
+    unread = (
+        [(100, BEN, "confirm", T0), (100, BEN, "withdraw", T0, {"withdraws": "confirm-100"})]
+        if hidden
+        else []
+    )
+    later = T0 + timedelta(hours=1)
+    head, _kept = await shadow_decision(
+        monkeypatch, tmp_path, *unread, (200, CARL, "confirm", later)
+    )
+    leg.heads[(head.namespace, MID)] = head
+    leg.reviewed = [(head.namespace, MID)]
+    assert (await leg.run()).reconciled == 1
+    assert [w["actor"] for w in leg.writes] == [CARL]
 
 
 async def test_the_reconcile_pages_by_keyset_across_passes(

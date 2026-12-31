@@ -1188,6 +1188,59 @@ async def test_a_review_projects_no_confirm_the_head_s_readers_do_not_read(
     assert out.changed and op.head.verified_by == ""
 
 
+class _Refused(Exception):
+    """The protection check's refusal (423), as a fake raises it."""
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("hidden", HIDDEN)
+async def test_a_withdraw_ending_the_verification_the_head_s_readers_read_is_refused(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hidden: str
+) -> None:
+    """Carl's confirm of version 200 is the person's own verification that the columns of a
+    protected shadow-stored decision name, and Ben confirmed it where no reader of version
+    200 reads that (`_hidden_world`). Carl's withdraw would leave no person's own
+    verification among the records the head's readers read, so the protection check
+    refuses it (423) before a record is stored, as with no record of Ben's. Fails when the
+    check projects every record of the id, where Ben's confirm still stands: the withdraw
+    is stored, and its projection writes Ben into the `verified_by` every reader of the
+    head is served."""
+    head, kept = await _hidden_world(monkeypatch, tmp_path, hidden, (200, CARL, "confirm", T0))
+    attested = {"verified_by": CARL, "verified_sha256": SHA, "verified_at": T0}
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head.model_copy(update=attested)
+    refused: list[str] = []
+
+    async def refuse_early(heads: Any, action: str) -> None:
+        refused.append(action)
+        raise _Refused
+
+    monkeypatch.setattr(dr.protection_gate, "refuse_early", refuse_early)
+    before = await stored_records(kept)
+    with pytest.raises(_Refused):
+        await _review(CARL, "withdraw")
+    assert (refused, await stored_records(kept)) == (["unverify"], before)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("hidden", HIDDEN)
+async def test_a_later_confirm_keeps_the_confirm_of_a_version_the_head_s_readers_read(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hidden: str
+) -> None:
+    """Carl confirms version 200 of a shadow-stored decision, whose projection writes version
+    201 under the same label set, and Ben then confirms version 201. Carl, who confirmed
+    first, on a version every reader of the head reads, stays the projected confirmer,
+    whatever was confirmed where no reader of it reads (`_hidden_world`). Fails when the
+    projection folds only the records made on the version served, which projects Ben."""
+    head, _kept = await _hidden_world(monkeypatch, tmp_path, hidden)
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head
+    assert (await _review(CARL)).changed
+    assert (op.head.version, op.head.verified_by) == (201, CARL)
+    assert (await _review(BEN)).changed
+    assert op.head.verified_by == CARL
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.parametrize("hidden", [False, True], ids=["none", "past_the_limit"])
 async def test_records_the_caller_does_not_read_take_no_part_in_the_record_limit(
