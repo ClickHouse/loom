@@ -82,12 +82,13 @@ NO_PROPOSALS = {
     "overridden_since": None,
     "overridden_unavailable": "",
 }
-# A section with no finding. Only `stale` ever sets `citing_unavailable`.
+# A section with no finding. Only `stale` ever sets the last two.
 NO_FINDINGS: dict[str, Any] = {
     "items": [],
     "unavailable": "",
     "partial": None,
     "citing_unavailable": "",
+    "links_unavailable": "",
 }
 # No report is open: the counts were read, and each is zero.
 NO_REPORTS: dict[str, Any] = {

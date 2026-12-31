@@ -8111,6 +8111,9 @@ fn default_curator_flagged_partial() -> Option<CuratorCode> {
 fn default_curator_flagged_citing_unavailable() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_curator_flagged_links_unavailable() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_curator_reports_missing() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -8154,6 +8157,9 @@ fn default_curator_findings_partial() -> Option<CuratorCode> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_curator_findings_citing_unavailable() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_findings_links_unavailable() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_curator_status_output_stale() -> Option<CuratorFindings> {

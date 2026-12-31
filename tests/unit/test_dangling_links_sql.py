@@ -228,3 +228,49 @@ async def test_the_listing_keeps_orgs_and_namespaces_apart(local: KeptCH) -> Non
     assert await _found(local, org="o", namespace="other") == []
     assert await _found(local, org="p", namespace="team") == [("p", "team", "depends_on", 2)]
     assert len(await integrity.dangling_links(limit=1, ch=local)) == 1
+
+
+async def test_the_ends_are_a_served_memory_and_the_gone_one_it_is_linked_to(
+    local: KeptCH,
+) -> None:
+    """A pair is listed once, from either direction; a retired, expired or missing memory
+    at the other end lists none, nor does another namespace's or org's."""
+    await local.insert(
+        "loom.memory",
+        [
+            memory("live", status="active"),
+            memory("disputed", status="conflicted"),
+            memory("retired", status="superseded"),
+            memory("expired", status="active", expires_at=PAST),
+            memory("deleted", **GONE),
+            memory("moved", 1, **GONE, duplicate_of=_id(2)),
+            memory("new-home", 2, status="active"),
+            memory("live", namespace="other", status="active"),
+            memory("deleted", namespace="other", **GONE),
+            memory("live", org="p", status="active"),
+            memory("deleted", org="p", **GONE),
+        ],
+    )
+    await local.insert(
+        "loom.operator_edges",
+        [
+            link("live", "deleted"),
+            link("live", "deleted", "caused", author="bo"),
+            link("deleted", "live", "supports"),
+            link("deleted", "disputed"),
+            link("live", "expired"),
+            link("retired", "deleted"),
+            link("deleted", "expired"),
+            link("an entity", "deleted"),
+            link("live", "moved"),
+            link("live", "never written"),
+            link("new-home", "deleted", tombstoned_at=PAST),
+            link("live", "deleted", namespace="other"),
+            link("live", "deleted", org="p"),
+        ],
+    )
+    served = ("active", "conflicted")
+    found = await integrity.dangling_link_ends("o", "team", statuses=served, limit=20, ch=local)
+    assert found == [("disputed", "deleted"), ("live", "deleted"), ("live", "expired")]
+    cut = await integrity.dangling_link_ends("o", "team", statuses=served, limit=2, ch=local)
+    assert cut == found[:2]

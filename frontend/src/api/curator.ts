@@ -101,6 +101,8 @@ export interface CuratorFindings {
   /** On the stale section, why no fact is listed for its cited document: `too_large`,
    *  `unavailable`, or "" when those facts were judged. */
   citing_unavailable?: string;
+  /** On `stale` alone: why no fact is listed for a link to a deleted or expired memory. */
+  links_unavailable?: string;
 }
 
 /** A document of the namespace with an open incorrect or outdated report: how many, and

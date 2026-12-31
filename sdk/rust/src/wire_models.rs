@@ -49093,6 +49093,8 @@ pub struct CuratorFlagged {
     pub partial: Option<CuratorCode>,
     #[serde(default = "default_curator_flagged_citing_unavailable")]
     pub citing_unavailable: String,
+    #[serde(default = "default_curator_flagged_links_unavailable")]
+    pub links_unavailable: String,
     #[serde(default = "default_curator_flagged_reports")]
     pub reports: Option<CuratorReports>,
     #[serde(default = "default_curator_flagged_corrections_unavailable")]
@@ -49110,6 +49112,8 @@ pub struct CuratorFindings {
     pub partial: Option<CuratorCode>,
     #[serde(default = "default_curator_findings_citing_unavailable")]
     pub citing_unavailable: String,
+    #[serde(default = "default_curator_findings_links_unavailable")]
+    pub links_unavailable: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

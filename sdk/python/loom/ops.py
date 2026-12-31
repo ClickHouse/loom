@@ -20310,6 +20310,7 @@ class CuratorFlagged(TypedDict, total=False):
     unavailable: NotRequired[str]
     partial: NotRequired[Optional["CuratorCode"]]
     citing_unavailable: NotRequired[str]
+    links_unavailable: NotRequired[str]
     reports: NotRequired[Optional["CuratorReports"]]
     corrections_unavailable: NotRequired[bool]
 
@@ -20388,6 +20389,7 @@ class CuratorFindings(TypedDict, total=False):
     unavailable: NotRequired[str]
     partial: NotRequired[Optional["CuratorCode"]]
     citing_unavailable: NotRequired[str]
+    links_unavailable: NotRequired[str]
 
 
 class CuratorPrimer(TypedDict, total=False):

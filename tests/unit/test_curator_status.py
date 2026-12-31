@@ -59,6 +59,7 @@ from server.memory.app import (
     curator_citing,
     curator_draft_status,
     curator_drafts,
+    curator_links,
     curator_opinions,
     curator_questions,
     curator_status,
@@ -508,6 +509,8 @@ def _store(
     oldest: datetime | None = None,
     targets: list[ReportedTarget] | Exception | None = None,
     kept: list[Any] | Exception | None = None,
+    dangling: list[tuple[str, str]] | Exception | None = None,
+    unserved: tuple[str, ...] = (),
 ) -> list[str]:
     """Answer the handler's reads from lists: `open_reports` as the namespace's open
     reports that are missing knowledge, incorrect and outdated, and `open_removals` as its
@@ -778,6 +781,21 @@ def _store(
 
     monkeypatch.setattr(curator_citing.decision_sources, "kept_edges", kept_edges)
 
+    async def dangling_link_ends(
+        org: str, ns: str, *, statuses: tuple[str, ...], limit: int
+    ) -> list[tuple[str, str]]:
+        assert (org, ns, statuses) == (ORG, NS, ("active", "conflicted"))
+        if isinstance(dangling, Exception):
+            raise dangling
+        return sorted(dangling or [])[:limit]
+
+    async def unserved_ends(org: str, ns: str, keys: set[str]) -> set[str]:
+        assert keys, "no label is read for a namespace with no dangling link"
+        return keys & set(unserved)
+
+    monkeypatch.setattr(curator_links.integrity, "dangling_link_ends", dangling_link_ends)
+    monkeypatch.setattr(curator_links, "unserved_ends", unserved_ends)
+
     async def revisions_for(
         org: str, ns: str, samples: list[dict[str, Any]], *, scope: Any, for_update: bool = False
     ) -> dict[str, dict[str, Any]]:
@@ -939,6 +957,7 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             "unavailable": "",
             "partial": None,
             "citing_unavailable": "",
+            "links_unavailable": "",
             # No report is open: the counts were read, and each is zero.
             "reports": {
                 "missing": 0,
@@ -953,7 +972,13 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             # No reported fact is listed, so no correction was looked for.
             "corrections_unavailable": False,
         },
-        "stale": {"items": [], "unavailable": "", "partial": None, "citing_unavailable": ""},
+        "stale": {
+            "items": [],
+            "unavailable": "",
+            "partial": None,
+            "citing_unavailable": "",
+            "links_unavailable": "",
+        },
         "primer": {
             "guide_tokens": 0,
             "guide_budget_tokens": 200,
@@ -963,9 +988,21 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             "over": False,
             "unavailable": "",
         },
-        "pin": {"items": [], "unavailable": "", "partial": None, "citing_unavailable": ""},
+        "pin": {
+            "items": [],
+            "unavailable": "",
+            "partial": None,
+            "citing_unavailable": "",
+            "links_unavailable": "",
+        },
         # No pin, so nothing to lift: the namespace's usage labels are not asked about.
-        "unpin": {"items": [], "unavailable": "", "partial": None, "citing_unavailable": ""},
+        "unpin": {
+            "items": [],
+            "unavailable": "",
+            "partial": None,
+            "citing_unavailable": "",
+            "links_unavailable": "",
+        },
         # The mode is not `assist`: no pass stored an opinion, and none is read.
         "opinions": {"items": [], "withheld": [], "unavailable": "", "request": None},
         # No cap and nothing spent.
@@ -1648,6 +1685,8 @@ _READS = (
     (store, "cited_evidence"),
     (curator_citing, "head_states"),
     (curator_citing.decision_sources, "kept_edges"),
+    (curator_links.integrity, "dangling_link_ends"),
+    (curator_links, "unserved_ends"),
     (store, "usage_labelled"),
     (store, "used_since"),
     (curator_status, "statuses_by_ids"),
@@ -3560,6 +3599,75 @@ async def test_a_failed_head_read_is_not_nothing_stale(monkeypatch: pytest.Monke
     assert counted == {"stale": (2, "")}
 
 
+async def test_a_served_fact_with_a_link_to_a_gone_memory_is_listed_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the fact is not listed beside its other reason, once for all the gone
+    memories its links name, or names a write."""
+    _store(
+        monkeypatch,
+        rows=[_row(1, "a"), _row(2, "b"), _row(3, "c", status="superseded")],
+        links=[_link(1, "a", "src/app.py")],
+        dangling=[("b", "gone-2"), ("b", "gone-1"), ("a", "gone-1"), ("c", "gone-1")],
+    )
+    stale = (await _status(sections=["stale"])).stale
+    assert stale is not None and stale.links_unavailable == ""
+    assert [(i.memory_key, i.code, i.count, i.ref) for i in stale.items] == [
+        ("a", "stale_link", 0, "src/app.py"),
+        ("a", "dangling_link", 1, "memory:gone-1"),
+        ("b", "dangling_link", 2, "memory:gone-1"),
+    ]
+    assert [i.apply is None for i in stale.items] == [False, True, True]
+    for limit in (1, 2, 20):
+        listed = (await _status(sections=["stale"], limit=limit)).stale
+        assert listed is not None and len(listed.items) == min(limit, 3)
+        counted = await curator_status.count_sections(ORG, NS, ["stale"], limit)
+        assert counted == {"stale": (min(limit, 3), "")}
+
+
+async def test_a_link_with_an_end_the_request_is_not_served_is_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a finding names, or counts, a gone memory the caller could not read, or
+    lists the fact at an end it is not served."""
+    _store(
+        monkeypatch,
+        rows=[_row(1, "a"), _row(2, "b"), _row(3, "c")],
+        dangling=[("a", "hidden"), ("a", "open"), ("b", "hidden"), ("c", "open")],
+        unserved=("hidden", "c"),
+    )
+    stale = (await _status(sections=["stale"])).stale
+    assert stale is not None
+    assert [(i.memory_key, i.count, i.ref) for i in stale.items] == [("a", 1, "memory:open")]
+
+
+async def test_links_that_were_not_judged_are_not_nothing_dangling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails unless a link read that raises, or that reaches the cap, is said on the
+    section, which keeps its other findings."""
+    pairs = [("b", f"gone-{n}") for n in range(store.SCAN_CAP + 1)]
+    for answer, code, noted in (
+        (BackendUnavailableError("the store did not answer"), "unavailable", True),
+        (pairs, "too_large", False),
+        (pairs[: store.SCAN_CAP], "", False),
+    ):
+        _store(
+            monkeypatch,
+            rows=[_row(1, "a"), _row(2, "b")],
+            links=[_link(1, "a", "src/app.py")],
+            dangling=answer,
+        )
+        degradations.begin()
+        stale = (await _status(sections=["stale"])).stale
+        assert stale is not None
+        assert (stale.links_unavailable, stale.citing_unavailable) == (code, "")
+        found = [i.code for i in stale.items]
+        assert found == ["stale_link"] + ([] if code else ["dangling_link"])
+        notes = [note.split(" (")[0] for note in degradations.current()]
+        assert notes == (["curator.status: links_unread"] if noted else [])
+
+
 async def test_past_the_scan_cap_no_citing_fact_is_listed_and_the_section_says_so(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3767,10 +3875,11 @@ async def test_the_locate_lists_the_served_namespace_wide_citing_facts_newest_fi
 
 async def _one_finding_per_code(monkeypatch: pytest.MonkeyPatch) -> list[CuratorFinding]:
     """The report's findings for a namespace that holds one fact for each code, in the
-    order the report lists them: rows 9, 1, 2, 4, 3, 8, 5, 6 and 7. Row 5 is served
+    order the report lists them: rows 9, 1, 2, 4, 3, 8, 10, 5, 6 and 7. Row 5 is served
     often, row 6 is a pin nobody used, row 7 a used pin larger than the pinned budget,
-    row 8 cites a document that is gone and row 9 has an open report."""
-    live = [_row(n, key) for n, key in enumerate("abcdefghi", start=1)]
+    row 8 cites a document that is gone, row 9 has an open report and row 10 a link to a
+    memory that is gone."""
+    live = [_row(n, key) for n, key in enumerate("abcdefghij", start=1)]
     _store(
         monkeypatch,
         open_reports=(0, 1, 0),
@@ -3784,6 +3893,7 @@ async def _one_finding_per_code(monkeypatch: pytest.MonkeyPatch) -> list[Curator
         pinned=[(6, 40), (7, 4000)],
         used={7: 3},
         citing=[_cites(8, ("handbook/returns", _sha(80)))],
+        dangling=[("j", "gone")],
     )
     out = await _status()
     lists = (out.flagged, out.stale, out.pin, out.unpin)
@@ -3796,7 +3906,11 @@ async def test_every_apply_names_a_registered_op_with_its_declared_role(
     items = await _one_finding_per_code(monkeypatch)
     assert sorted(i.code for i in items) == sorted(codes.FINDING_TITLES)
     row = {"namespace": NS, "agent": "writer", "user_id": "-", "session_id": "-"}
-    for n, item in zip((9, 1, 2, 4, 3, 8, 5, 6, 7), items, strict=True):
+    for n, item in zip((9, 1, 2, 4, 3, 8, 10, 5, 6, 7), items, strict=True):
+        if item.code == "dangling_link":
+            # Only a link's author retracts it, so the report names no write.
+            assert item.apply is None
+            continue
         assert item.apply is not None
         op = OPERATIONS_BY_NAME[item.apply.op]
         fields = op.input_model.model_fields

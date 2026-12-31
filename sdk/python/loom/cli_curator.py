@@ -1247,6 +1247,9 @@ def _findings(
         # The stale section lists its other facts and none for its cited document.
         code = _line(section["citing_unavailable"])
         out.append(f"  facts that cite a document: not computed ({code})")
+    if section.get("links_unavailable"):
+        code = _line(section["links_unavailable"])
+        out.append(f"  facts linked to a deleted or expired memory: not computed ({code})")
     if name == "flagged" and section.get("corrections_unavailable"):
         # No row then names a correction, which is not a fact with none.
         out.append("  prepared corrections: not read")

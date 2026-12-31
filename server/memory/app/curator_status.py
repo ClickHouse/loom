@@ -4,7 +4,8 @@ report that they are incorrect or outdated, a harm report or a failed graded run
 the namespace's open problem reports in counts and its reported documents
 (`report_counts`), and the served facts whose linked code or source document
 changed, those whose cited document holds another title or text or is gone included
-(`curator_citing`); each finding names `memory.update_by_id`, guarded by the fact's
+(`curator_citing`), and those with a link to a memory that is gone (`curator_links`),
+which name no write; each other finding names `memory.update_by_id`, guarded by the fact's
 current content hash, for a person to run under their own name. A reported fact also
 carries the newest correction on its report, whoever opened it, in an id and codes. The
 primer measures the
@@ -87,6 +88,7 @@ from server.memory.app import curator_draft_status, curator_opinions, stewardshi
 from server.memory.app import curator_gates as gates
 from server.memory.app.code_link_reads import stale_links
 from server.memory.app.curator_citing import CitingFinding, stale_citing
+from server.memory.app.curator_links import LinkFinding, dangling
 from server.memory.app.finding_evidence import revisions_for
 from server.memory.app.receipt_reads import broad_readers
 from server.memory.app.search import pg_validation
@@ -141,13 +143,15 @@ class _Listed:
 class _Section:
     """The facts a section lists, cut to its limit, or why it lists none. `partial` is
     the code of what a listed section leaves out, and `citing_unavailable` why the
-    `stale` section lists no fact for its cited document. `reports` is the namespace's
+    `stale` section lists no fact for its cited document, `links_unavailable` why it
+    lists none for a link to a memory that is gone. `reports` is the namespace's
     open problem reports, which the `flagged` section alone carries."""
 
     listed: tuple[_Listed, ...] = ()
     unavailable: str = ""
     partial: str = ""
     citing_unavailable: str = ""
+    links_unavailable: str = ""
     reports: CuratorReports | None = None
     # A source change can have several candidate rows until we read its revision.
     reason_count: int | None = None
@@ -708,11 +712,13 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
     is gone, newest write first, less those the tag already lists. `stale_links` lists
     only served facts, and only links into repositories the caller may read. The facts
     of the third kind are all listed or none: where they were not all judged the
-    section says why and keeps the other two kinds."""
-    links, tagged, (citing, citing_unavailable) = await asyncio.gather(
+    section says why and keeps the other kinds. Last, under the same rule, the facts with
+    a link to a memory that is gone, in key order; such a fact is listed beside any other
+    reason it has."""
+    links, tagged, (citing, citing_unavailable, gone, links_unavailable) = await asyncio.gather(
         stale_links(org, ns, limit=limit),
         store.rows_tagged(org, ns, SOURCE_CHANGED_TAG, statuses=SERVED_STATUSES, limit=limit),
-        _citing(org, ns),
+        _citing_then_linked(org, ns),
     )
     listed = [
         _Listed(
@@ -752,12 +758,43 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
     # Each code link counts once. A tag and a citation share one source change.
     reasons = [str(link["memory_id"]) for link in links]
     reasons.extend(dict.fromkeys(item.memory_id for item in listed[len(links) :]))
+    listed += [
+        _Listed(
+            f.memory_id,
+            codes.DANGLING_LINK,
+            count=f.count,
+            ref=codes.linked_memory_ref(f.gone_key),
+            at_key=f.at_key,
+        )
+        for f in gone
+    ]
+    reasons.extend(f.memory_id for f in gone)
     selected = set(reasons[:limit])
     return _Section(
         tuple(item for item in listed if item.memory_id in selected),
         citing_unavailable=citing_unavailable,
+        links_unavailable=links_unavailable,
         reason_count=min(limit, len(reasons)),
     )
+
+
+async def _citing_then_linked(
+    org: str, ns: str
+) -> tuple[list[CitingFinding], str, list[LinkFinding], str]:
+    """`_citing`, then `_linked`: one after the other, so the section holds no more
+    connections than the wider of the two."""
+    return *await _citing(org, ns), *await _linked(org, ns)
+
+
+async def _linked(org: str, ns: str) -> tuple[list[LinkFinding], str]:
+    """The facts with a link to a memory that is gone, and '' when every such link was
+    judged; none, and the code that says why, as for `_citing`."""
+    try:
+        findings, cut = await dangling(org, ns, store.SCAN_CAP)
+    except Exception as e:  # noqa: BLE001 — a failed link read is said, never shown as nothing dangling
+        degradations.partial("curator.status", "links_unread", e)
+        return [], codes.LINKS_UNAVAILABLE
+    return ([], codes.TOO_LARGE) if cut else (findings, "")
 
 
 async def _citing(org: str, ns: str) -> tuple[list[CitingFinding], str]:
@@ -1026,6 +1063,7 @@ def _findings(
         unavailable=section.unavailable,
         partial=partial,
         citing_unavailable=section.citing_unavailable,
+        links_unavailable=section.links_unavailable,
     )
 
 
@@ -1082,6 +1120,10 @@ def _apply(org: str, ns: str, code: str, revision: Mapping[str, Any]) -> TuneApp
     # An ID edit can address another key. Even a key-based unpin may reach
     # a different copy under the writer's own labels.
     if revision.get("ambiguous_id"):
+        return None
+    # A link is retracted by the person who wrote it, one author at a time, and a new text
+    # for the fact leaves the link in place: no one write fixes the finding.
+    if code == codes.DANGLING_LINK:
         return None
     # '' for a fact whose hash a report does not cite (high sensitivity, a value over
     # the report's hash bound): an empty `if_match_sha256` guards nothing, so such a

@@ -1046,6 +1046,7 @@ async def test_other_text_in_the_cited_document_lists_the_fact_as_source_changed
         "unavailable": "",
         "partial": None,
         "citing_unavailable": "",
+        "links_unavailable": "",
     }
 
     await _write_document(org, team, OTHER_TEXT)

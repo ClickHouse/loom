@@ -48,11 +48,12 @@ STATUS_SECTIONS: tuple[StatusSection, ...] = get_args(StatusSection)
 PROBLEM_REPORTED = "problem_reported"
 HARM_REPORTED = "harm_reported"
 GRADED_FAILS = "graded_fails"
-# stale: a fact whose linked code changed, whose source document changed, or whose
-# source document has no live head
+# stale: a fact whose linked code changed, whose source document changed, whose source
+# document has no live head, or with a link to a memory that is gone
 STALE_LINK = "stale_link"
 SOURCE_CHANGED = "source_changed"
 SOURCE_GONE = "source_gone"
+DANGLING_LINK = "dangling_link"
 # pin: a fact that is not pinned and is served day after day, or to several readers
 SERVED_OFTEN = "served_often"
 # unpin: a pinned fact with no `used` label, or one of the least used while the pinned
@@ -81,6 +82,7 @@ FINDING_TITLES: dict[str, str] = {
     STALE_LINK: "Linked code changed",
     SOURCE_CHANGED: "Source document changed",
     SOURCE_GONE: "Source document gone",
+    DANGLING_LINK: "Linked memory deleted or expired",
     SERVED_OFTEN: (
         f"Served on {PIN_MIN_DAYS} or more of the last {PIN_WINDOW_DAYS} days, or to "
         f"{PIN_MIN_READERS} or more readers in them; "
@@ -110,6 +112,8 @@ BREADTH_UNREAD_TITLE = (
 # failed. The section then lists its other kinds and none of these, as it does at the
 # scan cap, where the code is `too_large`.
 CITING_UNAVAILABLE = "unavailable"
+# The same for the facts with a link to a memory that is gone.
+LINKS_UNAVAILABLE = "unavailable"
 
 # The one write that fixes a flagged or stale fact, and what keeps it from overwriting a
 # change made since the report.
@@ -142,6 +146,11 @@ def cited_document_ref(namespace: str, key: str) -> str:
     """Where a fact points whose source document is in another namespace than the one
     read: the document in the form a citation names it."""
     return f"knowledge:{namespace}/{key}"
+
+
+def linked_memory_ref(key: str) -> str:
+    """Where a fact with a link to a memory that is gone points: that memory."""
+    return f"memory:{key}"
 
 
 def citation_state(doc_sha256: str, head_sha256: str | None) -> str:

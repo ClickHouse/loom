@@ -78,6 +78,10 @@ _KEPT_KEYS = (
     "leaves out a second version that condition admits"
 )
 _OPERATOR = "called only by the CLI, an operator's tool"
+_LINK_ENDS = (
+    "the keys at the two ends of a stored link, read for the CLI's counts, or for a report "
+    "that shows a key only after `link_ends.unserved_ends` judged both ends by their labels"
+)
 _PERSON_ERASURE = (
     "a person erasure's or an attribution opt-out's read of the documents it previews, "
     "rewrites or deletes, of the turns it deletes beside an erased fact, or of the decisions "
@@ -919,12 +923,18 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.reextract:_fact_classes",
             "server.memory.app.sensitivity_sweep:high_with_embedding_count",
             "server.memory.store.embeddings:divergent_namespaces",
-            "server.memory.store.integrity:dangling_links",
             "server.memory.store.integrity:dim0_with_vector_rows",
             "server.memory.store.integrity:drift_sample",
             "server.memory.store.pg_memory:held_in",
         ),
         _OPERATOR,
+    ),
+    **dict.fromkeys(
+        (
+            "server.memory.store.integrity:_dangling_ctes",
+            "server.memory.store.integrity:dangling_link_ends",
+        ),
+        _LINK_ENDS,
     ),
     **dict.fromkeys(
         (

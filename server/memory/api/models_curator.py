@@ -168,8 +168,8 @@ class CuratorFinding(BaseModel):
     # The session that holds the fact, or "-" when it belongs to no session.
     session_id: str | None = None
     # Why the fact is listed: `problem_reported`, `harm_reported`, `graded_fails`,
-    # `stale_link`, `source_changed`, `source_gone`, `served_often`, `unused_pin` or
-    # `over_budget_pin`.
+    # `stale_link`, `source_changed`, `source_gone`, `dangling_link`, `served_often`,
+    # `unused_pin` or `over_budget_pin`.
     code: str
     # The code in words, the same on every surface.
     title: str
@@ -177,7 +177,8 @@ class CuratorFinding(BaseModel):
     # how many harm reports or failed runs, the days of the last 7 the
     # served-read log holds for it (`served_often`: below 3 for a fact listed for its
     # readers alone, and 0 when every read of it was one the log leaves out) or its
-    # `used` labels of the last 30 days (`over_budget_pin`); 0 for a code that counts
+    # `used` labels of the last 30 days (`over_budget_pin`), or how many deleted or
+    # expired memories its links name (`dangling_link`); 0 for a code that counts
     # nothing.
     count: int = 0
     # For `served_often`, from the read record of the last 7 days: the distinct readers
@@ -194,7 +195,8 @@ class CuratorFinding(BaseModel):
     # file and definition; for a fact whose cited document changed (`source_changed`)
     # or has no live head (`source_gone`), `document:` and the document's address, or
     # `knowledge:<namespace>/<address>` for a mined decision's document in another
-    # namespace.
+    # namespace; for `dangling_link`, `memory:` and the key of the first deleted or
+    # expired memory its links name.
     ref: Annotated[str, CONTENT] = ""
     # The write that applies the finding. For a flagged or stale fact and for a pin
     # candidate it carries the content hash memory.get serves for the fact, and leaves
@@ -235,6 +237,11 @@ class CuratorFindings(BaseModel):
     # documents could not be read. `items` then holds the other stale facts. "" when
     # those facts were judged.
     citing_unavailable: str = ""
+    # On `stale` alone, why no fact is listed for a link to a deleted or expired memory:
+    # `too_large` when there are more of them than the section reads, `unavailable` when
+    # the links could not be read. `items` then holds the other stale facts. "" when the
+    # links were judged.
+    links_unavailable: str = ""
 
 
 class CuratorReportedDocument(BaseModel):
@@ -739,7 +746,8 @@ class CuratorStatusOutput(AudienceEcho):
     flagged: CuratorFlagged | None = None
     # Served facts with a stale code link, newest check first, then those tagged
     # `source-changed`, newest write first, then those whose cited document changed or
-    # is gone, newest write first.
+    # is gone, newest write first, then those with a link to a deleted or expired
+    # memory, in key order.
     stale: CuratorFindings | None = None
     # The tokens the guide and the pinned facts spend of the startup context's budgets.
     primer: CuratorPrimer | None = None

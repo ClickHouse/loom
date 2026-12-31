@@ -30,6 +30,7 @@ the list is above 0 on ordinary data, and no gauge or exit code reads it.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from server.core import naming
@@ -211,41 +212,22 @@ _SUCCESSOR = "if(superseded_by != '', superseded_by, duplicate_of)"
 SUCCESSOR_HOPS = 16  # not a setting: ends the walk if stored rows name each other
 
 
-async def dangling_links(
-    *,
-    limit: int,
-    org: str | None = None,
-    namespace: str | None = None,
-    ch: _CHClient | None = None,
-) -> list[dict[str, Any]]:
-    """Per (org, namespace, relation), how many live links of `loom.operator_edges` end at
-    a memory that is gone, most first: a link counts once, whoever and however many wrote
-    it and whichever of its ends is gone.
-
-    A key is gone when `loom.memory` holds rows at it, in the namespace or in its derived
-    shadow, and none is present. A key no row holds is not judged: a link may name an
-    entity, or a session's digest (`summary:<session>`), which another table holds. A digest
-    key can also be the key of a deleted memory: with no undeleted row there, the key names
-    the digest (`memory/app/link_ends.py`), and is gone only when no live digest is. An
-    expired memory still holds its key. Nor is a key gone whose row names a present one in
-    its place, since reads follow a link to the memory that was moved. The named row is
-    looked up in the same org and namespace, its derived shadow included: two namespaces can
-    hold one id, as after a snapshot restore.
-
-    Skip indexes are off: ClickHouse would test every link's end against the ngram index
-    on `memory_key`, which takes far longer than reading the keys."""
-    ch = ch or _default_client()
+def _link_scopes(org: str | None, namespace: str | None) -> tuple[str, str, dict[str, Any]]:
+    """The conditions `_dangling_ctes` takes for the links and for the rows at their ends,
+    and the parameters the two name."""
     edge_scope, params = _scope(org, namespace)
     row_scope = " AND org = {org:String}" if org else ""
     if namespace:
         row_scope += " AND namespace IN {names:Array(String)}"
         params["names"] = naming.key_names(namespace)
-    params |= {"lim": int(limit), "hops": SUCCESSOR_HOPS}
+    return edge_scope, row_scope, params | {"hops": SUCCESSOR_HOPS}
+
+
+def _dangling_ctes(edge_scope: str, row_scope: str) -> str:
+    """The CTEs of a `WITH RECURSIVE` that judge the ends of the live links: `links`, each
+    link once, and `dangling`, the keys that are gone (`dangling_links` says which)."""
     target = naming.target_sql()
-    return await ch.query_all(
-        f"""
-        WITH RECURSIVE
-        links AS (
+    return f"""links AS (
             SELECT DISTINCT org, namespace, from_key, to_key, relation
             FROM loom.operator_edges FINAL
             WHERE tombstoned_at IS NULL {edge_scope}
@@ -287,7 +269,39 @@ async def dangling_links(
             SELECT org, target, memory_key FROM gone
             WHERE undeleted
                OR (org, target, memory_key) NOT IN (SELECT org, target, digest_key FROM digests)
-        )
+        )"""
+
+
+async def dangling_links(
+    *,
+    limit: int,
+    org: str | None = None,
+    namespace: str | None = None,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Per (org, namespace, relation), how many live links of `loom.operator_edges` end at
+    a memory that is gone, most first: a link counts once, whoever and however many wrote
+    it and whichever of its ends is gone.
+
+    A key is gone when `loom.memory` holds rows at it, in the namespace or in its derived
+    shadow, and none is present. A key no row holds is not judged: a link may name an
+    entity, or a session's digest (`summary:<session>`), which another table holds. A digest
+    key can also be the key of a deleted memory: with no undeleted row there, the key names
+    the digest (`memory/app/link_ends.py`), and is gone only when no live digest is. An
+    expired memory still holds its key. Nor is a key gone whose row names a present one in
+    its place, since reads follow a link to the memory that was moved. The named row is
+    looked up in the same org and namespace, its derived shadow included: two namespaces can
+    hold one id, as after a snapshot restore.
+
+    Skip indexes are off: ClickHouse would test every link's end against the ngram index
+    on `memory_key`, which takes far longer than reading the keys."""
+    ch = ch or _default_client()
+    edge_scope, row_scope, params = _link_scopes(org, namespace)
+    params["lim"] = int(limit)
+    return await ch.query_all(
+        f"""
+        WITH RECURSIVE
+        {_dangling_ctes(edge_scope, row_scope)}
         SELECT org, namespace, relation, count() AS n
         FROM links
         WHERE (org, namespace, from_key) IN (SELECT org, target, memory_key FROM dangling)
@@ -301,12 +315,49 @@ async def dangling_links(
     )
 
 
+async def dangling_link_ends(
+    org: str,
+    namespace: str,
+    *,
+    statuses: Sequence[str],
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str]]:
+    """Up to `limit` pairs of a key that a present memory in one of `statuses` holds and a
+    key that is gone (`dangling_links`) at the other end of a live link, in key order: a
+    pair once, whatever the relation, the direction and the writers of its links.
+
+    The keys are not judged against a label scope: the caller leaves out those the request
+    is not served (`link_ends.unserved_ends`) before it shows one."""
+    ch = ch or _default_client()
+    edge_scope, row_scope, params = _link_scopes(org, namespace)
+    params |= {"lim": int(limit), "statuses": list(statuses)}
+    rows = await ch.query_all(
+        f"""
+        WITH RECURSIVE
+        {_dangling_ctes(edge_scope, row_scope)}
+        SELECT DISTINCT tupleElement(ends, 1) AS held_key, tupleElement(ends, 2) AS gone_key
+        FROM links ARRAY JOIN [(from_key, to_key), (to_key, from_key)] AS ends
+        WHERE (org, namespace, gone_key) IN (SELECT org, target, memory_key FROM dangling)
+          AND (org, namespace, held_key) IN (
+            SELECT org, {naming.target_sql()}, memory_key FROM loom.memory FINAL
+            WHERE {_PRESENT} AND status IN {{statuses:Array(String)}} {row_scope})
+        ORDER BY held_key, gone_key
+        LIMIT {{lim:UInt32}}
+        SETTINGS use_skip_indexes = 0
+        """,
+        params=params,
+    )
+    return [(str(r["held_key"]), str(r["gone_key"])) for r in rows]
+
+
 __all__ = [
     "ACTIVE_PAST_VALID_TO_SQL",
     "DIM0_WITH_VECTOR_SQL",
     "GAUGES",
     "HIGH_WITH_EMBEDDING_SQL",
     "TOMBSTONE_STATUS_DRIFT_SQL",
+    "dangling_link_ends",
     "dangling_links",
     "dim0_with_vector_rows",
     "drift_sample",
