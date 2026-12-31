@@ -291,9 +291,9 @@ async def test_a_kind_s_rows_are_kept_and_cut_in_the_statement_as_under_clickhou
     statement keeps: by default a head in a served status that has neither expired (a
     demoted one still serves) nor passed its validity, with `held` every head that holds
     its value; at most `KIND_HEADS_PER_KEY` a key, by identity, the identity named first
-    leading its key. The cut is six here, which every held head of `h` fits in, so either
-    read cut short fails. Fails when the statement filters or cuts otherwise, or cuts
-    before it filters."""
+    leading its key. The cut is six here, which every held head of `h` fits in. Fails when
+    the statement filters or cuts otherwise, or cuts before its status filter; the unit pin
+    test holds the expiry and validity test inside the ranked rows."""
     later = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=365)
     org = unique_org("kind-heads-cut-pg")
     rows: list[dict[str, Any]] = [
