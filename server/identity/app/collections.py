@@ -46,6 +46,7 @@ from server.identity.app import (
     answer_defaults,
     attribution_settings,
     decision_categories,
+    embedding_route_opt_in,
     facet_grouping,
     label_settings,
     namespace_lifecycle,
@@ -554,20 +555,22 @@ async def _page_rules(org: str, namespaces: list[str]) -> dict[str, DocumentRule
 
 
 # The directory columns of a page's settings: the archive, the person grouping, the
-# decision categories, upload mining and the per-item limits.
+# decision categories, upload mining, the embedding route's host and the per-item limits.
 _PAGE_SETTINGS = (
     *namespaces_repo.LIFECYCLE_COLUMNS,
     "facet_person_grouping",
     decision_categories.FIELD,
     upload_mining.FIELD,
+    embedding_route_opt_in.FIELD,
     *LIMIT_NAMES,
 )
 
 
 async def _page_settings(org: str, namespaces: list[str]) -> dict[str, dict[str, Any]]:
-    """The archive, the person grouping, the decision categories, upload mining and the
-    per-item limits of each of the page's collections, as the caller is served them, from
-    one directory read; none when the read fails, noted: a list answers without them."""
+    """The archive, the person grouping, the decision categories, upload mining, the
+    embedding route's host and the per-item limits of each of the page's collections, as
+    the caller is served them, from one directory read; none when the read fails, noted: a
+    list answers without them."""
     try:
         with own_write_reads():  # settings set on another replica a moment ago
             rows = await namespaces_repo.directory_columns(org, namespaces, _PAGE_SETTINGS)
@@ -582,6 +585,7 @@ async def _page_settings(org: str, namespaces: list[str]) -> dict[str, dict[str,
             "facet_person_grouping": facet_grouping.policy_of(rows[ns]),
             **decision_categories.stored(rows[ns]),
             **upload_mining.stored(rows[ns]),
+            **embedding_route_opt_in.stored(rows[ns]),
             **per_item_limits.stored_of(rows[ns]),
         }
         for ns, lifecycle in lifecycles.items()

@@ -650,16 +650,29 @@ hidden value:
   grep line cut around its match, a title a labelled list or a declassification's dry run
   cut to its answer's bound) also masks the part of a value it begins or ends with on each
   cut side, at least three characters, as the cut can split a value in two; a whole value
-  such as a title or a tag masks only whole spellings. Spellings that overlap in a text
-  read as one `masked`, as does the part masked on a cut side with a spelling it overlaps,
-  and the text is counted under the class of each that does not lie inside another. A
-  spelling that values of two classes share is counted under one of the two; in one item,
-  under the class of the value stored in that spelling rather than of a value it is a form
-  of. A person value also matches its handle, an address its key. Each spelling is looked
-  for as stored, with every run of whitespace read as one space, in that form without the
-  inline markup, the closing `#` run and the heading id a heading is cleaned of, in it
-  also without the opening `#` run or `<hN>` tags of a spelling that is a heading line, in
-  each cleaned form without any `*` or backtick, as a heading spells it, and in the form a
+  such as a title or a tag masks only whole spellings. A text that spells headings as they
+  are cleaned (a section's path and address, an outline's entry, a stale section's label
+  with the texts of its document's open drafts, the location a covering row or a line of
+  the file hook names a section by) is read without the word edge, as a cleaned heading
+  can spell a value with a letter beside it: a spelling is found wherever its characters
+  stand, the part a cut side holds included, and each word it stands in reads `masked`
+  with it. A line of the file hook is composed around its location as so read, past the
+  words that name a copied repository's file by its field, and the line is then read by
+  whole words, the words and fence markers Loom adds to it included. Spellings that
+  overlap in a text read as one `masked`, as does the part masked on a cut side with a
+  spelling it overlaps, and the text is counted under the class of each that does not lie
+  inside what another reads `masked`. A spelling that values of two classes share is
+  counted under one of the two; in one item, under the class of the value stored in that
+  spelling rather than of a value it is a form of. A person value also matches its handle,
+  an address its key. Each spelling is looked for as stored, with every run of whitespace
+  read as one space, in that form without the inline markup, the closing `#` run and the
+  heading id a heading is cleaned of, in it also without the opening `#` run or `<hN>`
+  tags of a spelling that is a heading line or the one `<hN>` tag a spelling begins or
+  ends with, in the text after the first `>` of a spelling that begins inside the
+  attributes of a tag (the text before that `>` holds `=` or a quote and no `<`), in each
+  of these as a heading is cleaned that closes a bracket the spelling leaves open at its
+  start, at its end or at both, in each cleaned form without any `*` or backtick and
+  without any `*`, backtick, `<` or `>`, as a heading spells it, and in the form a
   [citation check](../features/knowledge.md#checking-a-quote) compares text in, as the
   passage around a quote spells it; a form shorter than three characters is not looked
   for, and a text that holds a form longer than 1,024 characters reads `masked` whole. A
@@ -669,13 +682,14 @@ hidden value:
   script written without spaces between words (Han ideographs, hiragana, katakana and its
   half-width forms, Thai, Lao, Khmer, Myanmar) is a word by itself, so a spelling is found
   beside one and anywhere in such text, as is the part of a value on a cut side. A whole
-  word is read in the text served, a heading's as it is cleaned; the passage around a
-  quote of an item that holds such a spelling is also read in the stored words it was cut
-  from, and reads `masked` whole where it does not read as those words do once masked and
-  compared, where they cannot be placed, and where they run past 16,384 characters. A text
-  that holds a spelling and, counted together, more than 137,468 distinct characters of
-  those scripts and private-use characters reads `masked` whole, and when the item's
-  values are more than one read takes, its texts read `masked` whole;
+  word is read in the text served, except in a text that spells cleaned headings; the
+  passage around a quote of an item that holds such a spelling is also read in the stored
+  words it was cut from, and reads `masked` whole where it does not read as those words do
+  once masked and compared, where they cannot be placed, and where they run past 16,384
+  characters. A text read by whole words that holds a spelling and, counted together, more
+  than 137,468 distinct characters of those scripts and private-use characters reads
+  `masked` whole, and when the item's values are more than one read takes, its texts read
+  `masked` whole;
 - a model nested in the answer that names another item (a link's node, a replacing or
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
@@ -1257,6 +1271,40 @@ this granule size. Under the Postgres authority it reads the subject's rows alon
 head's `(lower(subject), org)` index. There a group change re-reads, per principal that
 asks, the groups listing that principal, on the member rows' `(org, member)` index, in
 place of the org's groups, and the tree comes from its head.
+
+So what a grant map or an org value reads depends on other principals' rows, and whether a
+request reads it at all on their changes since the last read. Other reads of the access
+path do too:
+
+- the gate's read of one namespace's grants (`authz.read_grant_role`), for a check that
+  holds no known grant there: a delegated token's creator, a flat token on a namespace
+  it holds no grant on, a service account that inherits. It takes in every principal's
+  grants there, and under ClickHouse-only the rest of their granules;
+- every read of a subject's accounts and aliases (`aliases._rows`, `aliases._tie_rows`,
+  `aliases.account_handles`, `alias_rows.admitted`, `alias_rows.holders_of` and
+  `aliases.held_by_loom_principal` with its namespaces), whatever reads it: the spellings
+  the gate ties to a subject, the login handle an address folds onto, the spellings a
+  join, an inheriting service account's creator or a revocation reaches, the alias holders
+  a grant listing folds, the accounts that hold a user's spellings, and whether an account
+  holds an address a namespace admin's export of a person names, among others. Under
+  ClickHouse-only each reads every account of the org, or every alias;
+- the org's namespace kinds (`namespace_kinds`), which under ClickHouse-only read every
+  namespace of the org, and the registry snapshots the Postgres authority keeps of an
+  org's kinds and classification (`registry_snapshots.OrgSnapshots`), filled as the
+  process caches of [query attribution](clickhouse.md#query-attribution) are;
+- under ClickHouse-only, the read of the namespaces a flat or delegated token's grants
+  name, which scans the org's grants as a grant map does.
+
+Each is the private work of the request that starts it (`ch.uncounted_in_request`): it
+counts in no `ch` or `pg` part of `Server-Timing` and in no `out_ch_*` or `out_pg_*` figure
+of the request's ledger row, and its statements carry the first word of the query tag in
+`log_comment`, the op or a tag the read sets itself, with no request id. A request that
+joins the read or is served the cached value counts nothing either. The request's `app` and
+`handler` times include the wait, and a failure reaches the request as it does outside
+private work. An org-wide scope's restricted verdicts take the caller's grant map, read
+once, and when the map is read, read no namespace's grants. A worker pass or a CLI
+run counts what it reads and waits for; a grant-cache read-ahead runs with no work bag
+bound, so nothing counts it.
 
 ## Erasure
 
