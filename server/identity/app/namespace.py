@@ -89,6 +89,7 @@ from server.identity.app import (
     attribution_settings,
     capture_switches,
     decision_categories,
+    embedding_route_opt_in,
     facet_grouping,
     label_settings,
     namespace_classification,
@@ -445,6 +446,9 @@ def registry_row(
         # An omitted switch keeps the stored one (`upload_mining.patch_of`).
         **upload_mining.stored(existing),
         **upload_mining.patch_of(input),
+        # An omitted host keeps the stored one (`embedding_route_opt_in.patch_of`).
+        **embedding_route_opt_in.stored(existing),
+        **embedding_route_opt_in.patch_of(input),
         # Changed only by a confirmed opt-out change (`attribution_settings`), which the
         # handler sets on this row; every other write carries the stored list.
         "attribution_opt_out": str((existing or {}).get("attribution_opt_out") or "[]"),
@@ -843,7 +847,8 @@ async def require_admin_of_existing(
     `owner_may_complete=False` refuses the auto-registered owner who holds no admin. A
     restore passes it, since it writes grants (completing the registration grants
     nothing); so does a change of the attribution opt-out list, which only an admin
-    reads, of a label setting, of the decision categories or of upload mining."""
+    reads, of a label setting, of the decision categories, of upload mining or of the
+    embedding route's host."""
     from server.auth.context import current_auth
 
     auth = current_auth()
@@ -1295,7 +1300,8 @@ async def _admit_registration_update(
     """Check access and ownership before planning a change to an existing namespace."""
     # Only an admin reads the attribution opt-out list (`namespace.get`), so only
     # an admin changes it, label settings, the rule for writer proposals, the decision
-    # categories or upload mining. An owner completing registration may have no grant.
+    # categories, upload mining or the embedding route's host. An owner completing
+    # registration may have no grant.
     await require_admin_of_existing(
         existing,
         input.org,
@@ -1306,7 +1312,8 @@ async def _admit_registration_update(
         and not label_settings.sent(input)
         and input.writer_proposals is None
         and not decision_categories.patch_of(input)
-        and not upload_mining.patch_of(input),
+        and not upload_mining.patch_of(input)
+        and not embedding_route_opt_in.patch_of(input),
     )
     # The check admitted the caller on this namespace: its history rules judge the
     # update before a row is written, and the call's ledger row is filed there. A
@@ -1388,6 +1395,15 @@ async def handle_namespace_register(
         await answer_defaults.admit(row[answer_defaults.FIELD], existing, ch)
         await decision_categories.admit(decision_categories.patch_of(input), ch)
         await upload_mining.admit(upload_mining.patch_of(input), ch)
+        await embedding_route_opt_in.admit(
+            input.org,
+            input.namespace,
+            embedding_route_opt_in.patch_of(input),
+            ch,
+            # A namespace this call restricts or labels takes a consent from now on.
+            kept_apart=row["classification"] == "restricted"
+            or bool(label_settings.sent(input).get("default_label")),
+        )
         for switch in capture_switches.SWITCHES:
             await switch.admit(input, existing, ch)
         # Each rule this call changes: its stored value before, and the person who did it.
@@ -1507,6 +1523,7 @@ async def _after_registered(
     """What follows a registered row: this process's caches, the router's email index,
     the creator's admin grant and, under ClickHouse alone, the tag registry's rows."""
     retention_stamp.forget(input.org, input.namespace)
+    embedding_route_opt_in.written(input.org, embedding_route_opt_in.patch_of(input))
     if not pg.enabled():
         # The claim cap reads which accounts tie a person's spellings from this table.
         await grant_cache.changed(input.org)
@@ -1820,6 +1837,7 @@ _GET_COLUMNS = (
     "assistant_default_namespaces",
     "decision_categories",
     upload_mining.FIELD,
+    embedding_route_opt_in.FIELD,
     *LIMIT_NAMES,
     "created_at",
     "updated_at",
@@ -1868,6 +1886,7 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
                assistant_default_namespaces,
                decision_categories,
                mine_uploads,
+               embedding_route_host,
                recall_per_item, bulk_per_item,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
@@ -1991,6 +2010,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         archived_down_rank_factor=float32_shown(row.get("archived_down_rank_factor")),
         decision_categories=list(row.get("decision_categories") or []),
         mine_uploads=upload_mining.stored(row)[upload_mining.FIELD],
+        embedding_route_host=embedding_route_opt_in.stored(row)[embedding_route_opt_in.FIELD],
         assistant_default_namespaces=defaults,
         # A deployment bound every reader of the namespace may see; it names no member.
         assistant_max_namespaces=int(settings.assistant_max_namespaces),

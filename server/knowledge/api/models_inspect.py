@@ -905,7 +905,9 @@ class KnowledgeInspectOutput(AudienceEcho):
     # With `decisions_of`: one per address, in request order; empty otherwise.
     removal_effects: list[RemovalEffect] = Field(default_factory=list)
     # The namespace report: decisions retired, deleted for good and kept after their
-    # document was removed; null with `source_uri` or `decisions_of`, or when unread.
+    # document was removed, of those whose row you can read (`deleted` reads 0 when your
+    # labels leave rows of the namespace out); null with `source_uri` or `decisions_of`,
+    # or when unread.
     cascade: CascadeCounts | None = None
     # Sections not read or read in part (under the Postgres authority, also what a read
     # section may miss), as "section: reason"; an unread section's fields are null or

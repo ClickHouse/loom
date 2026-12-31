@@ -74,10 +74,16 @@ def _plan(input: KnowledgeQueryInput) -> dict[str, Any]:
 async def _live_versions(input: KnowledgeQueryInput, uris: list[str]) -> dict[str, int]:
     """Each source's live document version. A copy of an assigned source nobody
     verified within the bound is not read, nor a document the label condition leaves
-    out: their datasets answer as those of a source with no live document."""
+    out: their datasets answer as those of a source with no live document. The withhold's
+    tags read and the versions read take every row at an address whatever label columns
+    it carries, so the request holds its store figures back by the target's scope and the
+    org before them (`documents.judged_scope`)."""
+    scope = await documents_repo.judged_scope(input.org, input.namespace)
     served = await copy_freshness.served(input.org, input.namespace, uris)
     versions = await documents_repo.live_versions(input.org, input.namespace, served)
-    hidden = await documents_repo.label_hidden(input.org, input.namespace, list(versions))
+    hidden = await documents_repo.label_hidden(
+        input.org, input.namespace, list(versions), scope=scope
+    )
     return {uri: version for uri, version in versions.items() if uri not in hidden}
 
 
