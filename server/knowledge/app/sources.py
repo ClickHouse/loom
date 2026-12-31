@@ -2026,27 +2026,34 @@ async def _fill_access_counts(
         entry.access_stale = stale.get(s.source_id, 0)
 
 
-# The budget shape of a source list whose request holds its store figures back
+# The budget shape of an admin's source list whose request holds its store figures back
 # (OP_SHAPE_BUDGETS_P99_MS).
 HELD_LABELS_SHAPE: Final = "held_labels"
 
 
 async def _count_held(
-    org: str, namespace: str, found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry]
+    org: str,
+    namespace: str,
+    found: list[KnowledgeSource],
+    entries: list[KnowledgeSourceEntry],
+    *,
+    admin: Callable[[], Awaitable[bool]],
 ) -> None:
     """Set `held_now` of every listed namespace source to the values its documents hold
-    aside, counted to one past a held list's page: one grouped statement for the list.
-    It counts no value of a document whose newest row the caller's labels hide, as the
-    held list lists none (`held_items.held_counts`). The statement reads past those
-    values, so the request's store figures are held back before it by the caller's scope
-    and the org (`documents.judged_scope`). Where they are held back, the request is
-    priced as the `held_labels` shape, since the count may then read its documents'
-    labels: noted by the hold, not by whether the scope leaves a row out, the shape tells
-    nothing the hold hides. A mirrored source's stays None: its held list leaves out the
-    documents a reader may not read, and a count would tell of them. A failed read, the
-    scope's included, and a count past its rows budget leave every one None."""
+    aside, counted to one past a held list's page: one grouped statement for the list,
+    sent only for a namespace `admin`, who alone may list them (`knowledge.source.held`).
+    Any other caller costs no statement and is answered None. It counts no value of a
+    document whose newest row the caller's labels hide, as the held list lists none
+    (`held_items.held_counts`). The statement reads past those values, so the request's
+    store figures are held back before it by the caller's scope and the org
+    (`documents.judged_scope`). Where they are held back, the request is priced as the
+    `held_labels` shape, since the count may then read its documents' labels: noted by
+    the hold, not by whether the scope leaves a row out, the shape tells nothing the hold
+    hides. A mirrored source's stays None: its held list leaves out the documents a reader
+    may not read, and a count would tell of them. A failed read, the scope's included,
+    and a count past its rows budget leave every one None."""
     names = [s.name for s in found if s.access == domain.NAMESPACE_ACCESS]
-    if not names:
+    if not names or not await admin():
         return
     try:
         scope = await documents_repo.judged_scope(org, namespace)
@@ -2503,7 +2510,13 @@ async def handle_knowledge_source_list(
     await _fill_access_counts(
         input.org, input.namespace, found, entries, states, viewer, now, op="knowledge.source.list"
     )
-    await _count_held(input.org, input.namespace, found, entries)
+    await _count_held(
+        input.org,
+        input.namespace,
+        found,
+        entries,
+        admin=lambda: viewer.admin_in(input.org, input.namespace),
+    )
     mail = await _mail_cards(found, viewer, synced, op="knowledge.source.list")
     await _fill_mailboxes(found, entries, states, viewer, mail, cards.contracts)
     await legal_holds.fill_sources(input.org, input.namespace, entries)

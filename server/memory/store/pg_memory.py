@@ -5222,14 +5222,15 @@ async def usage_rows(
 ) -> list[dict[str, Any]]:
     """`memory.search`'s `include_usage` rows from the heads, by (org, namespace,
     memory_key): for each (namespace, memory_key) with a live head, every live head's
-    memory_id (`mids`) and the greatest `pinned`, `evidence_count` (a head's counter row's
-    when greater) and `reinforcement_count` (`reinforcement_base`) over them. Only the
-    heads of `user_id`, of `session_id` and of the sessions in `session_ids` count when
-    given, inside the request's label scope with no version an open publication request
-    lets in, which no search serves (`label_scope.without_requested`): the copies the
-    reader may see. The three are required, so no caller counts every user's or session's
-    heads by leaving them out. A set none of whose sessions Postgres can store names no
-    head. None of those fields is sealed, so the rows are not opened."""
+    memory_id (`mids`), each head's (agent, user_id, memory_id) (`copies`) and the greatest
+    `pinned`, `evidence_count` (a head's counter row's when greater) and
+    `reinforcement_count` (`reinforcement_base`) over them. Only the heads of `user_id`, of
+    `session_id` and of the sessions in `session_ids` count when given, inside the
+    request's label scope with no version an open publication request lets in, which no
+    search serves (`label_scope.without_requested`): the copies the reader may see. The
+    three are required, so no caller counts every user's or session's heads by leaving
+    them out. A set none of whose sessions Postgres can store names no head. None of those
+    fields is sealed, so the rows are not opened."""
     namespaces = [ns for ns in namespaces if not pg.unstorable(ns)]
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     sessions = pg.storable(session_ids)
@@ -5250,6 +5251,7 @@ async def usage_rows(
     # store it as 1 or as true.
     sql = f"""
 SELECT c.namespace, c.memory_key, array_agg(c.memory_id::text) AS mids,
+       array_agg(ARRAY[c.agent, c.user_id, c.memory_id::text]) AS copies,
        coalesce(bool_or((c.row->>'pinned')::boolean), false)::int AS pinned,
        max(greatest(coalesce((c.row->>'evidence_count')::bigint, 1), uc.folded_evidence))
          AS evidence_count,
@@ -5257,7 +5259,11 @@ SELECT c.namespace, c.memory_key, array_agg(c.memory_id::text) AS mids,
 FROM loom.memory_current c {_COUNTERS}
 WHERE {where}
 GROUP BY c.namespace, c.memory_key"""
-    return [dict(r) for r in await pg.fetch(sql, *args)]
+    # Each copy arrives as one (agent, user_id, memory_id) array of a two-dimensional one.
+    return [
+        {**dict(r), "copies": [tuple(copy) for copy in r["copies"]]}
+        for r in await pg.fetch(sql, *args)
+    ]
 
 
 async def live_versions(

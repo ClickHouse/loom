@@ -137,6 +137,7 @@ DECISION_PURGE_TABLES: Final = {
     ),
     "loom.memory_doc_stats": "lexical statistics, by identity and key",
     "loom.memory_reinforcement": "reinforcement rows, by agent, user and key",
+    "loom.memory_folds": "folded rows, one per memory, by agent, user and key",
     "loom.entity_type_rows": "entity type rows, by memory_id",
     "loom.entity_edge_rows": "ALTER TABLE ... DELETE by memory_id (projection by_fact)",
     "loom.entity_triple_rows": "ALTER TABLE ... DELETE by memory_id (projection by_fact)",
@@ -245,6 +246,9 @@ DERIVED_PURGE_TABLES: Final = {
     "loom.memory_reinforcement": (
         "reinforcement rows, by agent, user and key, at a key no kept row holds under them"
     ),
+    "loom.memory_folds": (
+        "folded rows, by agent, user and key, at a key no kept row holds under them"
+    ),
     "loom.entity_vectors": (
         "by the identity's agent and user and the key, at a key no kept row holds under them"
     ),
@@ -348,6 +352,7 @@ _DELETES: Final = (
     ),
     ("loom.memory_doc_stats", _MINE),
     ("loom.memory_reinforcement", _BY_USER),
+    ("loom.memory_folds", _BY_USER),
     ("loom.entity_type_rows", _IDS),
 )
 # The key-link tables, for the keys no other identity holds: a link names a key, no

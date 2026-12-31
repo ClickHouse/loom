@@ -135,9 +135,9 @@ def _removals(ch_client: Any, org: str, target: str, removed: str, *, beside: in
 
 
 def _adopted_everywhere(stored_at: float) -> None:
-    """Until every process of the server reads the removals stored at `stored_at`: each keeps
-    the org's removals for one cache life, and the first read that hides a row shows only
-    that the process it reached read them."""
+    """Until every process of the server reads the removals or label sets stored at
+    `stored_at`: each keeps the org's for one cache life, and the first read that hides a row
+    shows only that the process it reached read them."""
     time.sleep(max(0.0, stored_at + _ADOPTED_S - time.monotonic()))
 
 

@@ -2164,7 +2164,7 @@ ClickHouse retrieves and ranks; Postgres says what is current
   delivery is still owed. The usage fold raises the counters in
   `loom.memory_usage_counters` at once, since they need only the live head the pick named.
   Its ClickHouse writes, the counters in `loom.memory` and the boost in
-  `loom.memory_reinforcement`, need the row in `loom.memory`, so a fold pass that runs
+  `loom.memory_folds`, need the row in `loom.memory`, so a fold pass that runs
   before the delivery skips them. Each pass starts from the earliest total whose recall,
   evidence or last recall is ahead of its ClickHouse row, so a skipped recall or evidence
   credit lands there on the first pass after the delivery. A skipped `used`, `used_cited`
@@ -3060,7 +3060,8 @@ ClickHouse just before one: for that time the fences that leave abandoned sagas 
 completed row is swept after `LOOM_ERASURE_LEDGER_DAYS`, an unfinished one only once
 ClickHouse's ledger TTL (90 days) would drop it, since ClickHouse's fences hold on it until
 then. Under the ClickHouse authority each fence reads `loom.erasure_requests` with `FINAL`
-and sequential consistency.
+and sequential consistency, a decision statement with the query condition cache off
+([decision statements](clickhouse.md#decision-statements)).
 
 A head is served by its `value` text, and the checks of a commit that hash the value it
 holds (the review rule, a required suite) take that text alone
