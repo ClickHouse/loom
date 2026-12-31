@@ -3694,7 +3694,16 @@ before their evidence rows (`labels.erased_since`), and its raw-turn chunks are 
 after the embedding call, before their insert, against the entries of their label set
 (`labels.set_erased_since`), as a retry of a failed chunk write is: a turn's label that
 moved stores no evidence row and no chunk and notes `projection_skipped`, and the retry
-gives its failure up as `label_erased`. A source worker's `put_batch` stores each entry's
+gives its failure up as `label_erased`. The chunks' set is read from this process's copy
+of the shadow's live sets, or alone by id when the copy lacks it
+(`namespace_labels.live_sets_by_id`). A set the shadow holds no more counts as moved: only
+an erasure deletes a set from a shadow (one of the shadow's target, of a person the set's
+entries name, or of the org), and no read serves a row of a deleted set. When the label
+state cannot be read right before the insert, the turns stored apart are skipped for good
+with `label state unread`, since an evidence row has no retry, and with no evidence ids
+the capture stores none of their raw-turn chunks either; a chunk check that cannot read
+it refuses retryable instead, so the capture records the failure and its retry stores the
+chunks once the state reads. A source worker's `put_batch` stores each entry's
 label state right before the bulk write stores its rows, past the page fetches and the
 embedding call (`SourceBatch.before_store`), so a moved entry refuses the batch there with
 nothing stored.
@@ -7601,6 +7610,13 @@ document leaves only through that shard's own steps, under its namespace's write
 and document keys ([content shards](content-shards.md)), which an erasure of another
 namespace does not take. Such a document stays, served to no one once the incarnation
 moved, until an erasure of its own namespace drops it.
+
+A capture's turns stored apart stay too: their evidence rows (`loom.memory_evidence`)
+carry no label column and are not among the tables the step reaches
+(`steps_labels.REACH_TABLES`), so an erasure of a name their label names erases the facts
+and the raw-turn chunks that copy them and leaves the turns, which no read serves once
+those facts are gone, until an erasure of the target's namespace, the session or the
+person.
 
 `namespace.delete`, which keeps the data for a restore, moves no incarnation. A user
 erasure deletes the label sets that hold a person entry of the user, plain, kept or in a

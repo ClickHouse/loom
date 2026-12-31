@@ -48,8 +48,8 @@ COLUMNS = {"label_set_id": SET_ID, "reach_removed": []}
 
 class Incarnations:
     """`namespace_labels.facts` over `now`, which an erasure moves; each read is counted.
-    `loaded` is this process's copy of the shadow's live sets and `stored` every live set a
-    read by id finds."""
+    `loaded` is this process's copy of the shadow's live sets, each read of it counted in
+    `copies`, and `stored` every live set a read by id finds."""
 
     def __init__(self) -> None:
         self.now: dict[str, int] = {}
@@ -57,12 +57,14 @@ class Incarnations:
         self.loaded = ShadowSets((ShadowSet(SET_ID, ("r1#0",)),))
         self.stored: dict[int, ShadowSet] = {SET_ID: ShadowSet(SET_ID, ("r1#0",))}
         self.by_id: list[list[int]] = []
+        self.copies = 0
 
     async def __call__(self, org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         self.reads.append(list(names))
         return {n: NamespaceLabelFacts(incarnation=self.now.get(n, 0)) for n in names}
 
     async def shadow_sets(self, org: str, shadows: Any) -> dict[str, ShadowSets]:
+        self.copies += 1
         return {s: self.loaded for s in shadows}
 
     async def live_sets_by_id(self, org: str, shadow: str, ids: Any) -> tuple[ShadowSet, ...]:
@@ -217,11 +219,12 @@ async def test_a_set_the_loaded_copy_lacks_is_read_by_id(
     incarnations.now.clear()
     del incarnations.stored[later]
     assert await labels.set_erased_since("o", SHADOW, columns) is True
-    assert incarnations.by_id == [[later]] * 3
+    # Each check read the copy once and the set by id once, never the whole shadow again.
+    assert (incarnations.copies, incarnations.by_id) == (3, [[later]] * 3)
     # A set the copy holds is judged without a read by id.
     incarnations.loaded = ShadowSets((ShadowSet(SET_ID, ("r1#0",)),), capped=capped)
     assert await labels.set_erased_since("o", SHADOW, COLUMNS) is False
-    assert len(incarnations.by_id) == 3
+    assert (incarnations.copies, len(incarnations.by_id)) == (4, 3)
 
 
 @pytest.mark.parametrize("unread", ["shadow_sets", "live_sets_by_id", "facts"])
@@ -230,7 +233,7 @@ async def test_a_chunk_label_whose_state_cannot_be_read_stores_nothing(
 ) -> None:
     """Fails when chunks stored apart are inserted, or the write is taken as erased, while
     their label set or the incarnations its entries name cannot be read: the write is
-    refused retryable (`LABEL_STATE_TEXT`) and its failure recorded for the retry."""
+    refused retryable (`LABEL_STATE_TEXT`)."""
 
     async def down(*_: Any, **__: Any) -> Any:
         raise LabelStateUnavailable("the label state is unreachable")
