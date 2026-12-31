@@ -72,9 +72,11 @@ time the batch its deadline cuts has to answer before the last commit's reserve:
 claim of 390 s or more an answer at its first try lands before the reserve, and in a
 shorter one an answer slower than half the reading time can outlast it. A wait an entry
 asks that would end past that deadline ends the turn as a rate limit does, and past it
-no batch is sent again, for a split, a failed entry or a wait (`_Turn._flush`). The absence
-check after a listing that completed sends no batch and keeps that time, and so does a
-turn that binds a revision of the spec, which lists nothing. A reader failure that ends
+no batch is sent again, for a split, a failed entry or a wait, nor any batch once a call
+of the turn answered past it (`_Turn._flush`). The claim lists `batch_past_refusals`, so
+a server that reads it answers a batch past an entry refused for its own document. The
+absence check after a listing that completed sends no batch and keeps that time, and so
+does a turn that binds a revision of the spec, which lists nothing. A reader failure that ends
 the turn sends the batch too, except when the binding is gone or its access revoked:
 what the turn read is stored as its puts would have stored it. A batch is sent under its
 own idempotency key, a digest of the claim and the batch's number in the turn: a call
@@ -1319,6 +1321,9 @@ class _Turn(_Paced):
         self._pending_bytes = 0
         self._pending_threads = 0
         self._batch_bytes = min(BATCH_BYTES, limits.max_put_bytes or BATCH_BYTES)
+        # Whether a batch of the turn answered past its deadline: the time kept for one
+        # call after it is spent, so no later call starts past the deadline (`_flush`).
+        self._answered_late = False
         # The uploads to ids with no copy the turn queued for a batch, and the new
         # copies the claim says the source may still keep: the first such upload goes
         # at once, and so does the first past that room.
@@ -1978,8 +1983,9 @@ class _Turn(_Paced):
         except _Spent:
             # The page that was cut is listed again by the next turn: its checkpoint is
             # not committed, what its documents showed is. Its uploads are sent, in the
-            # time a batching turn keeps for its last batch, but those the deadline
-            # leaves unsent by put after a 404 (`_flush`).
+            # time a batching turn keeps for its last batch, but those `_flush` drops at
+            # the deadline: a put after a 404, or a call after its first or after one
+            # that answered past the deadline.
             with contextlib.suppress(_Spent):
                 await self._flush()
             if self._observed:
@@ -2497,29 +2503,33 @@ class _Turn(_Paced):
         and count each entry's answer as a put's. A call refused whole for its size or
         an entry's field is sent again in halves until the entry at fault goes alone and
         is counted as its put would be; so is what an answer left after `BATCH_SPLIT`.
-        An entry answered `failed` for itself is counted, and the rest go in the next
-        call: whole after the flush's first such entry, and after a later one half of
-        what its call left, each call answered whole then letting the next take twice
-        as many. The server decides every entry of a call before it answers the first
-        that fails, so a run of n such entries sent whole again after each would cost it
-        n(n+1)/2 decisions; this way a flush costs it a few times its uploads. One
+        An entry answered `failed` for itself is counted (`_settle_batch`). A server that
+        read the claim's `batch_past_refusals` answers past it, so the call goes on. One
+        that ends the call there (a server without the word, or a refusal of its write's
+        own checks) has the rest go in the next call: whole after the flush's first such
+        stop, and after a later one half of what its call left, each call answered whole
+        then letting the next take twice as many. Such a server decides every entry of a
+        call before it answers the first that fails, so a run of n such entries sent whole
+        again after each would cost it n(n+1)/2 decisions; this way a flush costs it a
+        few times its uploads, in up to about twice as many calls as such entries. One
         answered `failed` with a wait, for a dependency that cannot answer now, is
         waited for once a flush when the wait ends by the turn's deadline, and a second
         wait, or one past the deadline, ends the turn as a rate limit does. A call after
-        the flush's first starts before the turn's deadline: past it, the time left is
-        that of one call, and `_Spent` drops the rest and the page is read again. A
-        server that does not serve the op takes these uploads, and the turn's later
-        ones, by put, as the put lane sends them: none past the turn's deadline."""
+        the flush's first, and any call once one of the turn answered past the deadline,
+        starts before the deadline: past it, the time left is that of one call, and
+        `_Spent` drops the rest and the page is read again. A server that does not serve
+        the op takes these uploads, and the turn's later ones, by put, as the put lane
+        sends them: none past the turn's deadline."""
         pending = self._pending
         self._pending, self._pending_ids, self._pending_bytes = [], set(), 0
         self._pending_threads = 0
         take, waited, calls = len(pending), False, 0
-        # Whether an entry of the flush failed for itself, and whether `take` doubles
-        # after a call answered whole: once a later such entry halved it, and not after
-        # a split, whose parts follow at the size that fit.
-        failed_alone = grows = False
+        # Whether a call of the flush ended at an entry failed for itself, and whether
+        # `take` doubles after a call answered whole: once a later such stop halved it,
+        # and not after a split, whose parts follow at the size that fit.
+        stopped_alone = grows = False
         while pending:
-            if calls and self._now() >= self._deadline:
+            if (calls or self._answered_late) and self._now() >= self._deadline:
                 raise _Spent
             calls += 1
             batch = pending[:take]
@@ -2546,9 +2556,24 @@ class _Turn(_Paced):
                     del pending[0]
                     take = len(pending)
                 continue
+            finally:
+                self._answered_late = self._answered_late or self._now() >= self._deadline
             results = _read(answer, "results", list)
             done = self._settle_batch(batch, results)
             del pending[:done]
+            # The call ended at an entry failed for itself: nothing after it in the call
+            # was attempted, or nothing followed it.
+            if (
+                done
+                and _alone(results[done - 1])
+                and (done == len(batch) or results[done].get("status") == "not_attempted")
+            ):
+                if stopped_alone:
+                    take, grows = max(1, (len(batch) - done) // 2), True
+                else:
+                    take = len(pending)
+                stopped_alone = True
+                continue
             if done == len(batch):
                 if grows:
                     take = min(2 * take, len(pending))
@@ -2557,15 +2582,7 @@ class _Turn(_Paced):
             if failed.get("status") != "failed":
                 raise LoomError("UNREADABLE")
             error, wait = answered_error(failed.get("error_code")), failed.get("retry_after_s")
-            if error.code in _ONE_PUT:  # that document alone
-                self._fail(error.code.lower())
-                del pending[0]
-                if failed_alone:
-                    take, grows = max(1, (len(batch) - done - 1) // 2), True
-                else:
-                    take = len(pending)
-                failed_alone = True
-            elif error.code == _BATCH_SPLIT and len(batch) > 1:
+            if error.code == _BATCH_SPLIT and len(batch) > 1:
                 take, grows = (len(batch) - done + 1) // 2, False
             elif type(error) is LoomError and type(wait) is int and wait > 0:
                 # A dependency of the write cannot answer now. A wait that ends past the
@@ -2580,15 +2597,21 @@ class _Turn(_Paced):
 
     def _settle_batch(self, batch: list[_Upload], results: list[Any]) -> int:
         """Settle the uploads of `batch` that `results`, a put_batch answer's, answered
-        before its first entry that failed or was not attempted: their number."""
+        before its first entry that was not attempted or failed for another reason than
+        its own document: their number. An entry answered `failed` for its own document
+        (`_alone`) is counted failed under its code, as its put's refusal would be, and
+        is not sent again in the turn."""
         if len(results) != len(batch):
             raise LoomError("UNREADABLE")
         done = 0
         for one, result in zip(batch, results, strict=True):
             status = result.get("status") if isinstance(result, dict) else None
-            if status in ("failed", "not_attempted"):
+            if code := _alone(result):
+                self._fail(code)
+            elif status in ("failed", "not_attempted"):
                 break
-            self._settle(status, one, result)
+            else:
+                self._settle(status, one, result)
             done += 1
         return done
 
@@ -2892,6 +2915,16 @@ class _Turn(_Paced):
 def _answered(count: object) -> int:
     """A count a put's answer holds: a whole number above 0, else 0."""
     return count if type(count) is int and count > 0 else 0
+
+
+def _alone(result: object) -> str:
+    """The code, in lower case, of a batch entry answered `failed` for its own document
+    (`_ONE_PUT`), which the turn counts failed and does not send again; '' for any other
+    answer."""
+    if not isinstance(result, dict) or result.get("status") != "failed":
+        return ""
+    code = answered_error(result.get("error_code")).code
+    return code.lower() if code in _ONE_PUT else ""
 
 
 def _media_count(media_type: str) -> str:

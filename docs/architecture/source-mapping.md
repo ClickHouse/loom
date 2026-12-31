@@ -1328,13 +1328,14 @@ A turn, in order:
    (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, 600 by default) keeps the whole 180
    seconds, so a call answered at its first try lands before them; a shorter one keeps
    half its reading time, which a slower answer can outlast. An entry's wait that would
-   end after the turn stops reading ends the turn as a rate limit does, and no call of a
-   flush but its first, sent again for a split, a failed entry or a wait, starts after
-   it: the page is not committed, and the next turn reads what was not sent. A client
-   wait can still outlast the claim. The turn then ends `lost`, and the next turn finds
-   in `stored` what was written. When the uploads reach the bound while
-   a batch holds some of them, the batch is sent and the bound read again, so a mirrored
-   refresh spends none of it, as by `put`. The page that was cut is not committed, so
+   end after the turn stops reading ends the turn as a rate limit does. No call of one
+   send of the queue but its first, sent again for a split, a failed entry or a wait,
+   starts after it, and no call at all once a call of the turn answered after it, which
+   spent the time kept for one call: the page is not committed, and the next turn reads
+   what was not sent. A client wait can still outlast the claim. The turn then ends
+   `lost`, and the next turn finds in `stored` what was written. When the uploads reach
+   the bound while a batch holds some of them, the batch is sent and the bound read
+   again, so a mirrored refresh spends none of it, as by `put`. The page that was cut is not committed, so
    the next turn lists it again, and the turn ends with `listing: partial`. A reader
    that stops at its own bound leaves `more` true on its last page. That page is
    committed, and the turn ends with `listing: partial` too, so the source is due again

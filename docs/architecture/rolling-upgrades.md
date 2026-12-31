@@ -31751,6 +31751,36 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_change_read_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1209. **A `put_batch` call of a turn whose claim listed `batch_past_refusals` goes on past
+      an entry refused for its own document** (no migration, no setting, no stored column,
+      no op field; `source_worker_turns.PAST_REFUSALS_FEATURE`,
+      `ingest_lane.ALONE_CODES`). N's worker lists the word among a claim's `features`,
+      and N's claim records it for its own turn in the sync state
+      (`batch_past_refusals_turn`, naming the claim's holder), which the source's next
+      claim drops: one more sync-state write for a claim that recorded nothing else. N
+      answers each `put_batch` call of that turn past an entry its plan, the screen, its
+      address, its label or a thread's own write refuses with `VALIDATION_FAILED`,
+      `SOURCE_ADDRESS_TAKEN` or `CHECKS_REQUIRED` and no wait: the entry answers its
+      `failed` code, nothing of it is written, and every other entry is decided and
+      written as in a call without it. A refusal of the bulk write's own checks still ends
+      the call on both builds. N counts a new copy against the source's cap once its label
+      admits it, where N-1 counts it before the label; a call that stops at the label
+      decides nothing after it, so both builds answer such a call the same. N-1 ignores the
+      word, records nothing and ends every call at its first failure, so a call of the
+      turn that N-1 serves gets that answer, and N reads the record only for the turn
+      whose claim wrote it, so a turn N-1 claimed gets it from N too. N's worker reads
+      both answers: an entry answered `failed` for its own document is counted, and a call
+      that ends at one has the rest sent again, whole after the first stop and then
+      halving and doubling, as does an N-1 worker, which lists no word. While both builds
+      serve, such calls still cost up to about twice as many calls as refused entries. The
+      claim's `features` description is the only wire change. A rollback leaves the
+      record in the sync state, which N-1 reads nowhere and keeps; it names a holder no
+      later turn has, and N's next claim drops it.
+      `tests/unit/test_source_worker_put_batch.py`,
+      `source_worker/tests/test_sync_batches.py` and
+      `source_worker/tests/test_sync_qualify_turn.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

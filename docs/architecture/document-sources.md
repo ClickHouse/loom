@@ -1741,7 +1741,16 @@ first that fails: that entry answers `failed` with the `error_code`, `reason` an
 `retry_after_s` a `put` of it would have been refused with
 (`SOURCE_ADDRESS_TAKEN`, `CHECKS_REQUIRED`, `VALIDATION_FAILED` with the reason
 `secret_refused`, and so on), and every later entry answers `not_attempted` and is not
-written. The failed entry's `category` and `retryable` are the class the HTTP body of a
+written. In a turn whose claim listed `batch_past_refusals` among its `features`, the
+call goes on past an entry refused for its own document with no wait
+(`VALIDATION_FAILED`, `SOURCE_ADDRESS_TAKEN` or `CHECKS_REQUIRED`) by its plan, the
+screen, its address, its label or a thread's own write: that entry answers its `failed`
+code, nothing of it is written, it takes none of the source's room, and every other
+entry is decided and written as in a call without it. A refusal of the bulk write's own
+checks, such as one a required suite holds, still ends the call. The claim records the
+word for its own turn in the sync state, and the source's next claim drops the record,
+so a turn whose worker does not list the word gets the answer that stops. The failed
+entry's `category` and `retryable` are the class the HTTP body of a
 `put_batch` call refused with that error carries
 ([the error envelope](../reference/errors.md#the-error-envelope-over-http)), except that
 a dependency that cannot answer now is `dependency` and retryable whatever its code, and
@@ -1762,8 +1771,8 @@ address and the source's cap admits its copy, or may once the keep-out read reti
 copy of the batch (a `put` of the original checks both before its extraction), one read
 of the person erasures' keep-out entries, one screen of every text, and then, entry by
 entry, the address another writer holds, the source's cap (each new copy of the call
-counted, the turn's access probe never, as for `put`), the `unchanged` rule and the
-entry's label. Each run of entries after a thread takes its own keep-out read and
+that its label admits counted, the turn's access probe never, as for `put`), the
+`unchanged` rule and the entry's label. Each run of entries after a thread takes its own keep-out read and
 screen. A copy a person erasure's keep-out holds is retired when the keep-out entries
 are read, as a `put` retires it before its screen, and stays retired when an earlier
 entry then ends the batch: its entry answers `not_attempted`, and `unchanged` when the
@@ -1822,17 +1831,23 @@ key, and one answered `IDEMPOTENT_IN_PROGRESS` while its first copy still runs a
 again at doubling waits for 180 s in all. A call refused whole with 413 or 422, or an
 entry answered `BATCH_SPLIT`, is sent again in halves until the entry at fault goes
 alone and is counted as its `put` would be. An entry answered `failed` with a code that
-names its own document is counted `failed` and the rest go in the next call, whole after
-the first such entry of a flush. After a later one the next call takes half of what its
-call left, and each call answered whole lets the next take twice as many: Loom decides
-every entry of a call before it answers the first that fails, so a run of n such
-entries, as when a label the source's copy cannot carry refuses each, costs it a few
-times n decisions and not n(n+1)/2. One with `retry_after_s` is waited for once, and a
-second such wait, or one that would end after the turn stops reading, ends the turn as a
-rate limit does. No call of a flush but its first starts after the turn stops reading:
-the page is not committed, and the next turn reads what was not sent. A 404 for the op
-sends the queue, and the rest of the turn, by `put`, none past the turn's deadline. A batch of up
-to 500 uploads spends one token of the `source.worker.write` bucket, as one `put` does.
+names its own document is counted `failed`, as its `put` would be. Every claim lists
+`batch_past_refusals`, so a server that reads the word answers the rest of the call past
+such an entry, and one send of the queue costs one call however many it refuses. A
+server that ends the call there (an earlier build) gets the rest in the next call, whole
+after the first such stop in one send of the queue. After a later one the next call
+takes half of what its call left, and each call answered whole lets the next take twice
+as many: such a server decides every entry of a call before it answers the first that
+fails, so a run of n such entries, as when a label the source's copy cannot carry
+refuses each, costs it a few times n decisions in up to about 2n calls, and not
+n(n+1)/2 decisions in n calls. One with `retry_after_s` is waited for once, and a second
+such wait, or one that would end after the turn stops reading, ends the turn as a rate
+limit does. No call of a send but its first starts after the turn stops reading, and no
+call at all once a call of the turn answered after that: the time kept for one call is
+spent. The page is not committed, and the next turn reads what was not sent. A 404 for
+the op sends the queue, and the rest of the turn, by `put`, none past the turn's
+deadline. A batch of up to 500 uploads spends one token of the `source.worker.write`
+bucket, as one `put` does.
 
 **Throughput.** The default `source.worker.write` bucket admits a namespace 0.5 calls a
 second after a burst of 40, 1,800 calls an hour. 100,000 documents in `put_batch` calls
