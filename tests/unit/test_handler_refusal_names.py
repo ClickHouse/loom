@@ -1368,10 +1368,9 @@ def test_an_org_update_refusal_names_the_org_through_the_rule(
         return {"version": 3}
 
     monkeypatch.setattr(org_ops, "_admin", lambda **kwargs: "admin")
-    monkeypatch.setattr(org_ops, "current_caller", lambda: ("alice", org))
     monkeypatch.setattr(org_ops.org_admin_changes, "org_here", _row)
     change, words = _UPDATES[text]
-    with pytest.raises(LoomServerError) as refused:
+    with acting_as(principal(org=org)), pytest.raises(LoomServerError) as refused:
         asyncio.run(org_ops.handle_update(OrgUpdateInput(name=org, version=1, **change)))
     _reads(refused.value.message, words.format(org=quoted_name(org)), org)
 

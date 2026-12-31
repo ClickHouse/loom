@@ -33,7 +33,7 @@ from server.auth import aliases, namespace_labels, reach
 from server.auth import context as auth_context
 from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo
-from server.core import diagnostics, label_scope, naming, pg, request_work
+from server.core import diagnostics, label_scope, pg, request_work
 from server.core.datetimes import as_aware_utc
 from server.core.errors import (
     LabelTooWideError,
@@ -85,7 +85,7 @@ from server.memory.store.rows import identity_key, version_time
 from server.observability import audit, metrics, run_context
 from server.operations.base import Role
 from server.settings import settings
-from tests.unit.memory_store import MemoryStore, wire_memory_store
+from tests.unit.memory_store import MemoryStore, read_both_names, wire_memory_store
 
 ORG, NS, SHADOW = "acme", "c", "c~derived"
 OLD, NEW, UP = "deploy/old", "deploy/new", "assumption/freeze"
@@ -240,19 +240,6 @@ def store(monkeypatch: pytest.MonkeyPatch, recorded: Recorded) -> MemoryStore:
         request_work.note_admitted(shadows, {})
         return label_scope.LabelScope(targets=targets, shadows=shadows, kept={SHADOW: KEPT_SETS})
 
-    async def get_by_key(identity: mr.Identity, memory_key: str, **kw: Any) -> Any:
-        # The key read over the target and the shadow rows the request may read.
-        held = await label_scope.scope(identity.org, [naming.target_of(identity.namespace)])
-        found = [
-            row
-            for name in naming.key_names(identity.namespace)
-            if (
-                row := await read(identity.model_copy(update={"namespace": name}), memory_key, **kw)
-            )
-            and label_scope.admits(row, held)
-        ]
-        return max(found, key=lambda r: (r.tombstoned_at is None, r.version), default=None)
-
     async def ready() -> bool:
         return True
 
@@ -268,10 +255,9 @@ def store(monkeypatch: pytest.MonkeyPatch, recorded: Recorded) -> MemoryStore:
     async def unnamed(*_a: Any, **_kw: Any) -> None:
         return None
 
-    read = store.get_by_key
     monkeypatch.setattr(labels, "items_of_set", items_of_set)
     monkeypatch.setattr(label_scope, "_loader", loader)
-    monkeypatch.setattr(mr, "get_by_key", get_by_key)
+    read_both_names(monkeypatch, store)
     monkeypatch.setattr(labels, "per_item_ready", ready)
     monkeypatch.setattr(labels, "item_set_for", item_set)
     monkeypatch.setattr(namespace_labels, "label_person_writes", no)

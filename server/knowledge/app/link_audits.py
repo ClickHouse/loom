@@ -33,12 +33,11 @@ from functools import cached_property, partial
 from itertools import batched, islice
 from typing import Any, Final
 
-from server.auth.context import current_auth, org_quota_key
+from server.auth.context import caller_in, current_auth, org_quota_key
 from server.core import ch_params, label_scope
 from server.core.ch import query_tag, sequential_reads, set_quota_key, uncounted_in_request
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.core.field_classes import MASKED, Masking
-from server.core.principals import subject_in
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.identity.app.namespace_ontology import load_relations
@@ -610,14 +609,14 @@ async def _holds_labels(src: KnowledgeSource, spec: ExtractorSpec) -> bool:
 
 
 def _labeller(org: str) -> dict[str, str]:
-    """Who labels in `org`: the caller's agent, its principal as it is there (`subject_in`,
-    which a user erasure of the person finds), no session, and its actor."""
+    """Who labels in `org`: the caller's agent, its principal as it is there
+    (`context.caller_in`, which a user erasure of the person finds), no session, and its
+    actor."""
     auth = current_auth()
-    subject = subject_in(auth, org) if auth is not None else ""
     agent = auth.agent_principal.removeprefix("agent:") if auth is not None else ""
     return {
         "agent": agent or "-",
-        "user_id": subject or "-",
+        "user_id": caller_in(org) or "-",
         "session_id": "-",
         "actor": writer_actor(),
     }

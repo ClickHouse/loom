@@ -11,6 +11,7 @@ import re
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
+from server.core import label_scope
 from server.core.sql_literal import sql_string
 from server.erasure.store import census
 from server.insights.domain import analysis as boundary
@@ -57,19 +58,35 @@ def _policies(name: str) -> dict[str, str]:
 
 def test_grants_are_the_allowlist_and_the_canary() -> None:
     expected = {t.name: [c.name for c in t.columns] for t in boundary.TABLES}
-    expected["memory"].append("tombstoned_at")
+    expected["memory"] += ["tombstoned_at", "reach_removed"]
     expected["memory_record_conflicts"].append("tombstoned_at")
-    expected["documents"].append("superseded_at")
+    expected["documents"] += ["superseded_at", "reach_removed"]
     expected[boundary.CANARY_TABLE] = ["id"]
     assert _grants() == expected
 
 
-def test_the_digest_is_pinned_at_version_15() -> None:
+def test_a_table_whose_rows_carry_labels_is_read_under_them() -> None:
+    # A head table's own rows carry the label columns, so a report reads it under the
+    # caller's condition; the conflicts and the usage totals carry none and are judged by
+    # the record at a key and the memory of an id; the ledger views are neither.
+    heads = {f"loom.{t.name}" for t in boundary.TABLES if t.labels == "head"}
+    assert heads == {f"loom.{t.name}" for t in boundary.TABLES} & label_scope.LABELLED_TABLES
+    assert {t.name: t.labels for t in boundary.TABLES if t.labels != "head"} == {
+        "memory_record_conflicts": "judged",
+        "memory_usage_totals": "judged",
+        **dict.fromkeys(boundary.EVENT_VIEWS, ""),
+    }
+    # A report can select neither the removal timestamp nor the label column.
+    for t in boundary.TABLES:
+        assert boundary.LABEL_COLUMN not in {c.name for c in t.columns}
+
+
+def test_the_digest_is_pinned_at_version_16() -> None:
     # A change to a grant, policy, or view needs a new version and digest.
     assert (
         boundary.ENTITY_VERSION,
         boundary.structure_digest(MASKED_EVENT_COLUMNS),
-    ) == (15, "dfd9695331135599d69ff846a999fa1c")
+    ) == (16, "9e4b8983e4a5a90991fc8b94af0c246c")
 
 
 def _main_profile(sql: list[str]) -> list[str]:
