@@ -1462,7 +1462,12 @@ type, digests and profile, and the rule scans of `namespace.audit` and `namespac
 decide under the scope they load (`request_work.scope_and_withhold`), and their answers
 count only the rows the condition admits. The audit's scan-ceiling check counts every vector
 row of the namespace, as the write's flag does, so under a scope that leaves rows of the
-namespace out it does not run and is named in `skipped` as `label_scoped`.
+namespace out it does not run and is named in `skipped` as `label_scoped`. Several sections
+of `curator.status` read labelled rows by the names and hold nothing on their own: the
+pinned rows that the `primer` and `unpin` sections measure, the queue's counts, the tagged
+and citing rows of `stale` and the rows `opinions` lists, as does the setup checks' read of
+the namespace's documents. The scope and the org decide the store figures once, before the
+first read, whichever sections a call asks for (`curator_status.handle_curator_status`).
 `memory.sweep_expired` and `memory.reindex` read the namespace's own rows by its name alone,
 never its shadow's, under the caller's removal term (`label_scope.removals_and`), and decide
 under that scope too. A row a removal hides from the caller is then no candidate of a sweep,

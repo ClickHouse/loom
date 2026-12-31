@@ -24,7 +24,13 @@ from server.memory.app import changes
 from server.memory.app.past_time import Fence, HistoryStart, head_verdict
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store.past_time import ChangedKey, ChangedPage, ChangeQuery, Head, KeyBounds
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
+from tests.unit.clickhouse_local import (
+    CLICKHOUSE,
+    NEWER_CAPITAL,
+    LocalCH,
+    assert_folds_apart,
+    ddl,
+)
 
 SINCE = datetime(2020, 5, 1, 12, 0, tzinfo=UTC)
 UNTIL = SINCE + timedelta(hours=3)
@@ -1126,7 +1132,9 @@ async def test_a_key_stored_again_as_it_was_is_revised_with_its_text_unchanged()
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-@pytest.mark.parametrize("user", ["Émile", "\ua7dcmile"], ids=["past ascii", "newer unicode"])
+@pytest.mark.parametrize(
+    "user", ["Émile", f"{NEWER_CAPITAL}mile"], ids=["past ascii", "newer unicode"]
+)
 async def test_the_fence_folds_a_user_id_as_its_names_are_folded(user: str) -> None:
     """The fence names a user lowercased as Python folds the ledger's id
     (`past_time._fence_of`), and `fenced_and` folds those names and the stored id alike
@@ -1141,10 +1149,8 @@ async def test_the_fence_folds_a_user_id_as_its_names_are_folded(user: str) -> N
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import past_time as store
 
-    if user.startswith("\ua7dc"):
-        assert "\ua7dc".lower() == "\ua7dc"
-        low = run([], "SELECT lowerUTF8({c:String}) AS low", {"c": "\ua7dc"})
-        assert low == [{"low": "\u019b"}]
+    if user.startswith(NEWER_CAPITAL):
+        assert_folds_apart()
 
     erased, kept = SINCE - timedelta(hours=2), SINCE - timedelta(hours=1)
     ch = LocalCH(
