@@ -74,6 +74,8 @@ class OrgEmbeddingEndpointOutput(AudienceEcho):
     # Whether a key is stored; the key itself is never returned.
     has_key: bool = False
     fallback_to_deployment: bool = False
+    # Calls at once one Loom process sends the endpoint: the saved number, or the
+    # deployment's embedding_route_max_concurrency when that is lower.
     concurrency: int = 0
     # The model name the endpoint is sent and must answer as, for the deployment's current
     # embedding space; "" while the deployment's embedder takes no route.

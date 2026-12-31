@@ -232,13 +232,16 @@ def _state(row: dict[str, Any]) -> RouteState:
 def _output(row: dict[str, Any]) -> OrgEmbeddingEndpointOutput:
     named = bool(row["base_url"])
     model, dims = _serves(str(row["role"]))
+    # A route saved before the setting was lowered runs at the setting: the number shown,
+    # and the one a Test sends back, is the one each process sends at.
+    concurrency = min(int(row["concurrency"]), settings.embedding_route_max_concurrency)
     return OrgEmbeddingEndpointOutput(
         org=str(row["org"]),
         role=row["role"],
         base_url=str(row["base_url"]),
         has_key=bool(row["key_enc"]),
         fallback_to_deployment=bool(row["fallback"]) and named,
-        concurrency=int(row["concurrency"]) if named else 0,
+        concurrency=concurrency if named else 0,
         model=model,
         dims=dims,
         spaces=_spaces_out(str(row["spaces"])) if named else [],

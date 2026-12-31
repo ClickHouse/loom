@@ -288,6 +288,19 @@ def test_a_concurrency_past_the_deployments_bound_is_refused(
         _set(concurrency=9)
 
 
+def test_a_route_saved_before_the_bound_was_lowered_reads_and_tests_at_the_bound(
+    table, verify, org_admin, settings_override
+) -> None:
+    settings_override(embedding_route_max_concurrency=16)
+    _set(concurrency=16)
+    settings_override(embedding_route_max_concurrency=8)
+    out = _read()
+    assert out.concurrency == 8
+    # A Test sends back the concurrency it read, which the save takes.
+    again = _set(concurrency=out.concurrency, api_key=None)
+    assert again.concurrency == table.rows["acme", "served"]["concurrency"] == 8
+
+
 @pytest.mark.parametrize(
     ("change", "why"),
     [
