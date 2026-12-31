@@ -16,7 +16,7 @@ from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import audit_label, label_scope, naming, pg
+from server.core import audit_label, label_scope, naming, pg, request_work
 from server.core.ch import late_send, query_step_tag, start_guard, write_limit_s
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
@@ -803,7 +803,11 @@ async def active_records_of_key(
     """The key's newest active record under `namespace`'s target and under the target's
     derived shadow (only the writer `identity`'s when it is given), read current; the
     caller judges each by the request's label scope. On ClickHouse alone: under Postgres
-    a record write reads the key's head in its own transaction (`pg_records.write`)."""
+    a record write reads the key's head in its own transaction (`pg_records.write`). What
+    it reads, and what the write does next, follow a record its caller may not be served,
+    so in an org that may hold one the request holds its store figures back
+    (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     names = naming.key_names(namespace)
     ch = ch or _default_client()
     sql = _ACTIVE_RECORDS_OF_KEY.replace("/*writer*/", _OF_WRITER if identity else "")

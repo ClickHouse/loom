@@ -5666,6 +5666,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "it is drained and of a gap; no content. A namespace erasure deletes the rows of "
         "the content namespaces it drops (`content_shards.drop`)."
     ),
+    "loom.content_moves": (
+        "a content namespace's moves between shards: each a move id, the namespace's name and "
+        "id, its source and target shards, its last finished step, its insert-time "
+        "watermarks, and when it started, flipped and ended; no content."
+    ),
     "loom.pg_migrations": "the migration ledger; no tenant data.",
     "loom.idempotency_fences": (
         "when an erasure last removed an org's replay answers, the census's bound; no content."

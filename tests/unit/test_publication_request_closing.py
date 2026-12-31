@@ -684,6 +684,9 @@ def _serve(
         return {m: now[m] for m in ids if m in now}
 
     async def scope(org: str, targets: Any) -> LabelScope:
+        if targets is None:
+            # The org-wide scope an id's holder lookup reads the heads under.
+            return LabelScope(targets=None)
         seen["scopes"].append(list(targets))
         return LabelScope(targets=tuple(targets))
 

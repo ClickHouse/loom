@@ -393,6 +393,11 @@ PG_EXEMPT: dict[str, str] = {
         "switch. The row outlives the name's content, so reading it would keep every placed "
         "name in use"
     ),
+    "loom.content_moves": (
+        "a content namespace's moves between shards: ids, shards, steps and times, no "
+        "content. An ended move's row outlives the move, so reading it would keep every "
+        "moved name in use"
+    ),
     "loom.suites_backfill": "the boot copy's one row: the last namespace its walk copied",
     "loom.chunk_vector_state": (
         "the method, reset requests and build state of the name's document vector index, "

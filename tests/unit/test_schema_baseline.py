@@ -670,6 +670,7 @@ def test_the_journal_files() -> None:
         "534_decision_narrowing_keys_gate.sql",
         "535_decision_review_version.sql",
         "536_org_embedding_endpoints.sql",
+        "537_ledger_reserved_namespace_index.sql",
     ]
 
 

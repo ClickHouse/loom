@@ -4182,6 +4182,28 @@ class KnowledgeSettings(BaseModel):
     # parked rows, while it deletes the rows of a namespace the drain has nothing to send
     # for. Read at each namespace; the default is an estimate.
     content_restore_queue_page_rows: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=100_000)
+    # The insert-time span of a content namespace's rows a move copies and checks in one
+    # statement a table, from the source shard to the target
+    # (docs/architecture/content-shards.md#moving-a-namespace). Read at each range; the
+    # default is an estimate.
+    content_move_range_seconds: Annotated[int, LIVE] = Field(default=86_400, ge=60)
+    # The `postings` rows of a content namespace a move copies in one statement, a range in
+    # the order of their key that ends at the key the source reads that many rows on: the
+    # copy holds the hash of each target row of its range in memory, about 16 bytes a row.
+    # Read at each range; the default is an estimate.
+    content_move_postings_rows: Annotated[int, LIVE] = Field(default=20_000_000, ge=1)
+    # The deadline of each statement of a content namespace's move: a range's copy or check,
+    # the read of where a postings range ends, a whole table's copy. Read at each statement;
+    # the default is an estimate.
+    content_move_statement_seconds: Annotated[int, LIVE] = Field(default=3_600, ge=10)
+    # The times a move copies an insert-time range again when its check still finds source
+    # rows the target lacks; past them the run stops and a run started again goes on from
+    # its last finished step. Read at each range.
+    content_move_check_attempts: Annotated[int, LIVE] = Field(default=3, ge=1, le=100)
+    # The native protocol port a move's copy reads the source shard's writer service at,
+    # when the target's is another service; 0 derives it from the service's HTTP port, 9440
+    # for 8443 (TLS) and 9000 otherwise. Read at each move.
+    content_move_native_port: Annotated[int, LIVE] = Field(default=0, ge=0, le=65_535)
     # The ClickHouse Cloud API, which the backup configuration of each content warehouse's
     # Cloud service is read from.
     content_cloud_api_url: str = "https://api.clickhouse.cloud"
