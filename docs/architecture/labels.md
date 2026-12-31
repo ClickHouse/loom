@@ -2535,10 +2535,15 @@ item either, so an upload that per-item reads attribute is refused 422
 `derived_from_mirror` on every source (`labels.COPY_FROM_ITEMS_TEXT`), the message
 pointing at `knowledge.upsert`, which stores such content in the derived shadow for the
 readers its items admit. The label reads them as a content write does, under the writer's
-run, MCP session run, token run, writer identity and cited run, with their markers, and
-holds an upload whose item reads were lost 503 `derivation_pending`; a mirror's
-documents served through a labelled row leave the row's items in the record and no entry
-of the mirror, so only those items say what the upload drew on. Each copy a put
+run, MCP session run, token run, writer identity and cited run, with their markers; a
+mirror's documents served through a labelled row leave the row's items in the record and
+no entry of the mirror, so only those items say what the upload drew on. Item reads that
+a run, a run it continues, the cited run or the MCP session's run lost, which hold a
+content write for good, refuse the upload 422 `derived_from_mirror`
+(`labels.COPY_ITEMS_LOST_TEXT`): no resend of that document passes, so the worker counts
+it failed and its turn goes on. Lost item reads of the writer identity hold every upload
+of that writer 503 `derivation_pending`, retryable after the time until they leave
+`labels_token_run_window_s`, as they hold its content writes. Each copy a put
 stores leaves one audit row with the label's fields, the implicit declaration's
 included, and the sha256 of the copy's address, never the address. A `put_batch` call
 leaves one audit row for the call: the source, the number of copies it stored, the

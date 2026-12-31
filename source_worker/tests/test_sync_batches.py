@@ -196,6 +196,7 @@ async def test_a_crash_after_a_batch_loses_and_repeats_nothing() -> None:
     [
         ("VALIDATION_FAILED", "secret_refused"),
         ("VALIDATION_FAILED", "derivation_required"),
+        ("VALIDATION_FAILED", "derived_from_mirror"),
         ("SOURCE_ADDRESS_TAKEN", ""),
         ("CHECKS_REQUIRED", ""),
     ],
@@ -204,9 +205,10 @@ async def test_an_entry_failed_for_itself_is_counted_and_the_rest_go_in_the_next
     code: str, reason: str
 ) -> None:
     """Fails when an entry answered `failed` for its own document (a secret the policy
-    refuses, a derived document with no label, an address another writer holds, a suite
-    that holds it) ends the turn, is not counted failed, is sent again in the turn, or
-    when the entries after it are not sent again whole under the next key."""
+    refuses, a derived document with no label, one drawn from restricted documents or from a
+    run that lost reads of them, an address another writer holds, a suite that holds it)
+    ends the turn, is not counted failed, is sent again in the turn, or when the entries
+    after it are not sent again whole under the next key."""
     upstream = _ids(5)
     server = _held(_batching(), upstream)
     server.entry_result = _failing("doc-02", error_code=code, reason=reason)

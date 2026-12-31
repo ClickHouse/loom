@@ -31004,26 +31004,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       not check this rule.
 
 1180. **A source's upload that per-item reads attribute is refused** (no migration, no
-      setting, no stored form, no wire field; `labels._computed`). On N,
+      setting, no stored form, no wire field; `labels._refuse_upload_items`). On N,
       `knowledge.source.worker.put` and each entry of `knowledge.source.worker.put_batch`
       take the writer's per-item reads into the upload's label, with their markers, as a
-      content write does: an upload they attribute answers 422 `derived_from_mirror` with
-      `labels.COPY_FROM_ITEMS_TEXT`, and one whose item reads were lost 503
-      `derivation_pending`, and neither stores a copy. N-1 takes no per-item reads into an
-      upload's label, so it stores such an upload in the source's home with no label of
-      its items, served to every reader of the namespace, or of the copy's own access list
-      on a mirror. While both serve, the same upload can be stored or refused by the
-      replica that answers it; a copy N-1 stored stays as it is until the source uploads
-      or retires it. For each record N-1 already read for an upload's label (a bot's token
-      run with its writer identity, a bot's own run, a cited run), N sends one marker read
-      more. Where N-1 read none, N reads the item reads and their markers: two statements
-      for a bot with no token and no run of its own (its MCP session run and writer
-      identity), and for a person writer in a target that does not label people's writes
-      (its run's levels, or its MCP session run and writer identity). A put_batch sends
-      them once per call. No operator step is needed and a rollback needs none.
-      `tests/unit/test_per_item_write.py`, `tests/unit/test_source_worker_ops.py` and
-      `tests/unit/test_source_worker_put_batch.py` check N's side; the mixed-version gate
-      does not check this rule.
+      content write does. An upload they attribute answers 422 `derived_from_mirror` with
+      `labels.COPY_FROM_ITEMS_TEXT`; one whose run, a run it continues, the run it cites or
+      the MCP session's run lost item reads answers 422 `derived_from_mirror` with
+      `labels.COPY_ITEMS_LOST_TEXT`, which a source worker counts as that document failed
+      while its turn goes on; and one whose writer identity lost item reads within
+      `labels_token_run_window_s` answers 503 `derivation_pending`, retryable once they have
+      left it. None stores a copy. N-1 takes no per-item reads into an upload's label, so it
+      stores such an upload in the source's home with no label of its items, served to every
+      reader of the namespace, or of the copy's own access list on a mirror. While both
+      serve, the same upload can be stored or refused by the replica that answers it; a copy
+      N-1 stored stays as it is until the source uploads or retires it. N sends one more
+      marker read for each record N-1 already read without its markers: a bot's token run
+      with its writer identity, a bot's own run, and a cited run, but a person's in a target
+      that labels people's writes, which N-1 read with its markers. Where N-1 read no record
+      of the writer's own, N reads its item reads and their markers: a writer with no run of
+      its own sends one level read and one marker read of its MCP session run and, without a
+      token run, its writer identity key, when it has either; a person whose own run N-1 did
+      not read (a target that does not label people's writes) sends the run's begin lookup
+      when it is not cached, one read per level of its chain and one marker read. A
+      put_batch sends them once per call. No operator step is needed and a rollback needs
+      none. `tests/unit/test_per_item_write.py`, `tests/unit/test_source_worker_ops.py`,
+      `tests/unit/test_source_worker_put_batch.py` and
+      `source_worker/tests/test_sync_batches.py` check N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

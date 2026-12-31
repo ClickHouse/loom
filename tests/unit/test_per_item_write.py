@@ -731,14 +731,13 @@ async def test_an_upload_drawn_from_items_is_refused(
 
 
 @pytest.mark.parametrize("op", UPLOADS)
-async def test_an_upload_whose_item_reads_were_lost_is_held(
-    world: World, monkeypatch: pytest.MonkeyPatch, op: str
+async def test_an_upload_whose_writer_identity_lost_item_reads_is_held(
+    world: World, op: str
 ) -> None:
-    """Fails when an upload is stored, or refused, while item reads it may draw on are not
-    all recorded: what they held cannot be told apart from nothing, so the upload is held
-    503 as a content write is. Lost item reads of the writer identity hold it for the
-    window; a cited run's mirror read with no item entry under it, for good. Neither is
-    counted as a refused write."""
+    """Fails when an upload is stored, or refused, while its writer identity's item reads
+    within the window are not all recorded: what they held cannot be told apart from
+    nothing, and every upload of that writer passes once they leave the window, so it is
+    held 503, retryable, as a content write is, and not counted as a refused write."""
     key = "tok:jti-b::"
     writer = "wid:bot:sa:helper"
     world.records[key] = _record(key, items_lost=frozenset({writer}))
@@ -746,19 +745,31 @@ async def test_an_upload_whose_item_reads_were_lost_is_held(
         await labels.label_for_write(_ctx(BOT, op), labels.Declared.implicit_empty())
     detail = _classified(e.value)
     assert (detail["retryable"], detail["message"]) == (True, labels.IDENTITY_ITEMS_LOST_TEXT)
-    assert world.lost_asked == [writer]
-    del world.records[key]
+    assert detail["retry_after_s"] == int(settings.labels_token_run_window_s)
+    assert world.lost_asked == [writer] and world.counted == []
+
+
+@pytest.mark.parametrize("op", UPLOADS)
+async def test_an_upload_whose_run_lost_item_reads_is_refused_as_its_document(
+    world: World, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when an upload citing a run that lost item reads is stored, or held 503 as a
+    content write is: no resend passes such a hold, so a source's sync would stop at the
+    document for as long as the run's record lives. It is refused 422
+    `derived_from_mirror` as that one document, which the worker counts failed while its
+    turn goes on, and counted as a refused write."""
 
     async def cited(org: str, run_id: str, p: Any, *, marked: bool = False) -> RunReads:
         run = f"run:{run_id}"
-        return _record(run, mirror_reads=frozenset({MirrorRead(run, MIRROR, SINCE)}))
+        return _record(run, entries=("team",), items_lost=frozenset({run}))
 
     monkeypatch.setattr(run_reads, "cited", cited)
-    with pytest.raises(DerivationPendingError) as e:
+    with pytest.raises(DerivedFromMirrorError) as e:
         await labels.label_for_write(_ctx(BOT, op), labels.Declared(derived_from_run="c1"))
-    detail = _classified(e.value)
-    assert (detail["retryable"], detail["message"]) == (False, labels.RUN_ITEMS_LOST_TEXT)
-    assert world.counted == []
+    detail = e.value.to_detail()
+    assert (e.value.status_code, detail["reason"]) == (422, "derived_from_mirror")
+    assert detail["message"] == labels.COPY_ITEMS_LOST_TEXT
+    assert world.counted == [("refused", "service_account")]
 
 
 @pytest.mark.parametrize("op", UPLOADS)
