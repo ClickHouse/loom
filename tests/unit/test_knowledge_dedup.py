@@ -504,7 +504,7 @@ async def test_a_refused_metadata_edit_forgets_the_datasets_it_carried(
     }[refusal]
     with pytest.raises(expected):
         edited = documents_repo.build_document_row(live, version=8, title="T")
-        await writes._carry_and_edit(live, edited, DocumentAdmission("o", "n"), rechunked=False)
+        await writes._store_edit(live, edited, DocumentAdmission("o", "n"), None)
     assert carried == [8]
     assert forgotten == [{"only": carried[0]}]
 
@@ -661,7 +661,7 @@ async def test_a_metadata_edit_postgres_cannot_store_carries_no_dataset(
     monkeypatch.setattr(datasets, "carry", carry)
     with pytest.raises(ValidationError):
         edited = documents_repo.build_document_row(live, version=8, title="T")
-        await writes._carry_and_edit(live, edited, DocumentAdmission("o", "n"), rechunked=False)
+        await writes._store_edit(live, edited, DocumentAdmission("o", "n"), None)
     assert carried == []
 
 

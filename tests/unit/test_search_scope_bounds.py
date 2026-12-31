@@ -2145,6 +2145,109 @@ async def test_the_ops_handlers_refuse_and_http_answers_422(
     assert detail["vector_rows"] == 5000 and detail["ceiling"] == 1000
 
 
+# Scopes of "ns" that leave out rows of the namespace itself: a removal the caller does not
+# hold, removals that could not be read, and a read of the readable shadows alone.
+_HIDING = {
+    "unheld": {"unheld": {"ns": ("ns#1",)}},
+    "summary_unread": {"summary_unread": True},
+    "shadows_only": {"shadows_only": True},
+}
+# Scopes that read every row of the namespace itself: the plain filter, and one that reads
+# a single label set of its shadow, whose rows the count does not take.
+_WHOLE = {"plain": {}, "shadow_set": {"shadows": {"ns~derived": (1,)}}}
+
+
+def _scoped(monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]) -> None:
+    """Install a label scope loader that answers `fields` for every request."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, **fields)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+async def _refused(ceiling: SimpleNamespace, name: str, rows: int) -> tuple[str, dict[str, Any]]:
+    """The message and detail of the op's refusal with `rows` vector rows kept."""
+    from server.core.errors import ScopeTooLargeError
+
+    await _keep(ceiling.counts, rows)
+    with pytest.raises(ScopeTooLargeError) as caught:
+        if name == "memory.search":
+            await _op_search(_whole())
+        else:
+            await _trace()
+    return caught.value.message, caught.value.to_detail()
+
+
+@pytest.mark.parametrize("name", ["memory.search", "memory.search_trace"])
+@pytest.mark.parametrize("hiding", sorted(_HIDING))
+async def test_a_refusal_under_a_scope_that_leaves_rows_out_names_no_count(
+    ceiling: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, name: str, hiding: str
+) -> None:
+    """The count takes every vector row of the namespace, those the caller is not served
+    included: its refusal is the same whether 499 of them are hidden or none is."""
+    _scoped(monkeypatch, _HIDING[hiding])
+    served_alone = await _refused(ceiling, name, 1001)
+    beside_hidden = await _refused(ceiling, name, 1500)
+    assert served_alone == beside_hidden
+    message, detail = served_alone
+    assert "vector_rows" not in detail
+    assert detail == {
+        "code": "SCOPE_TOO_LARGE",
+        "message": message,
+        "field": "read_scope",
+        "ceiling": 1000,
+    }
+    assert "1,000" in message and "1,001" not in message and "1,500" not in message
+
+
+def _unloadable(failure: str) -> Exception:
+    """What a scope load raises when the org's label state, or a grant, cannot be read."""
+    from server.auth.namespace_labels import LabelStateUnavailable
+    from server.core.errors import BackendUnavailableError
+
+    if failure == "label_state":
+        return LabelStateUnavailable()
+    return BackendUnavailableError("grants could not be read; retry shortly", operation="grant_map")
+
+
+@pytest.mark.parametrize("name", ["memory.search", "memory.search_trace"])
+@pytest.mark.parametrize("failure", ["label_state", "grants"])
+async def test_a_refusal_whose_scope_cannot_be_loaded_is_the_same_422_with_no_count(
+    ceiling: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, name: str, failure: str
+) -> None:
+    """A scope that cannot be read may leave rows out: the count is withheld, and the
+    answer stays the refusal no resend changes, never a retryable 503."""
+    from server.core import label_scope
+
+    async def unread(org: str, targets: tuple[str, ...] | None) -> Any:
+        raise _unloadable(failure)
+
+    monkeypatch.setattr(label_scope, "_loader", unread)
+    served_alone = await _refused(ceiling, name, 1001)
+    beside_hidden = await _refused(ceiling, name, 1500)
+    assert served_alone == beside_hidden
+    message, detail = served_alone
+    assert detail == {
+        "code": "SCOPE_TOO_LARGE",
+        "message": message,
+        "field": "read_scope",
+        "ceiling": 1000,
+    }
+
+
+@pytest.mark.parametrize("name", ["memory.search", "memory.search_trace"])
+@pytest.mark.parametrize("whole", sorted(_WHOLE))
+async def test_a_refusal_of_a_caller_who_reads_the_namespace_whole_names_its_count(
+    ceiling: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, name: str, whole: str
+) -> None:
+    _scoped(monkeypatch, _WHOLE[whole])
+    _, detail = await _refused(ceiling, name, 1500)
+    assert detail["vector_rows"] == 1500 and detail["ceiling"] == 1000
+
+
 def test_the_python_sdk_reads_it_as_a_validation_error_and_does_not_retry_it() -> None:
     from loom.errors import ValidationError as SDKValidationError
     from loom.errors import from_response

@@ -4892,15 +4892,22 @@ the collection tree, the groups or the labels), the gate's read of one namespace
 (`authz.read_grant_role`), the subject reads of `server.auth.aliases` (`aliases._rows`,
 `aliases._tie_rows`, `aliases.account_handles`) and every read in `server.auth.alias_rows`,
 the account check of a namespace admin's person export (`aliases.held_by_loom_principal`
-with its namespaces), the statement that folds each granted spelling onto its person for
-a grant listing, a member count and a grant resolution (`grants._PERSON_OF`), a reader's
+with its namespaces), the statement that folds each granted spelling onto its person for a
+grant listing, a member count and a grant resolution (`grants._PERSON_OF`), a reader's
 contact rows (`reader_identity.resolve_reader` and `resolve_readers`), the mail guard's
 person stores (`mail_guard.facts_for`), three other reads that check a verified email
 (`namespaces.login_emails`, `admin_users._contacts` and the whole-org statement of
 `aliases.held_by_loom_principal`), `person.remove`'s read of the links of the account it
-releases (`sso_links.forget_account`), the reads before a link write (`sso_links._write`)
-and, under ClickHouse-only, the read of the namespaces a caller's grants name
-([sharing](sharing.md#read-cost)).
+releases (`sso_links.forget_account`), the reads before a link write (`sso_links._write`),
+the mail limits' counts (`Attempts.counts_apart` in `server.auth.attempts`), all of a join
+request's or a source removal's search for the admins to mail (`invites.tell_admins`,
+`admin_mail.tell_source_admins`), under ClickHouse-only every read of a bot's row or a
+subject's revocations by key (`revocation.stored`, `revocation._next_version`,
+`revocation.revoked_outright`, `revocation._read_revocations`, `machines._stored`,
+`machines._save`) and the read of the bots that name a namespace (`machines.naming`), the
+router index's reads of who still holds an address once an account or grant write took it
+off (`identity_index.named`, `identity_index.granted`) and, under ClickHouse-only, the
+read of the namespaces a caller's grants name ([sharing](sharing.md#read-cost)).
 
 A readiness check is the exception: its answer is cached for every probe and op, so its
 statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
@@ -4912,6 +4919,15 @@ tag and so keeps the operation, the request id and the call tag first:
 from code, and `facts.traverse <id> <call tag> memory.facts_closure` for a closure's walk: its hops and the identity reads for the
 names they reach. A step that `after_write.schedule` runs beside its caller (not detached)
 carries its name after the caller's tag the same way, a request's or a background pass's.
+So do a connected account's disconnect (`knowledge.connected_accounts.disconnect`), its
+stop (`knowledge.connected_accounts.stop`) and a subject revocation's stop of the subject's
+connected accounts (`knowledge.connected_accounts.stop_subjects`), and the statements the
+request sends after them carry its own tag. A subject revocation's reads past its org are
+the request's private work (`ch.uncounted_in_request`): the subject's sign-in sessions,
+whose rows the sort key of `loom.oauth_state` (`record_type`, `id`) does not narrow by
+subject or org, and, for a revocation that holds in every org, the tokens the subject made
+in every org and the stop of every org's connected accounts ([connected
+accounts](document-sources.md#connected-accounts)).
 
 ```sql
 -- ClickHouse work per operation over the last hour
