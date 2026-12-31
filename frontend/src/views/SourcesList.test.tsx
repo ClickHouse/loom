@@ -3030,6 +3030,51 @@ describe("SourcesList", () => {
     expect(sources.knowledgeSourceHeld).not.toHaveBeenCalled();
   });
 
+  // Fails when a namespace source whose held count was not read, as past the count's rows
+  // budget, leaves its admin no way to its held list: its row has no link, so its menu
+  // opens the list. A counted source, and one from a server that answers no count, get none.
+  it.each([
+    [null, true],
+    [3, false],
+    [undefined, false],
+  ])("offers an admin Held values… on a namespace source whose held_now is %s: %s", async (n, offered) => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    const base = LISTED.sources[0]!;
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...base, sync: n === undefined ? base.sync : { ...base.sync, held_now: n } }],
+    });
+    sources.knowledgeSourceHeld.mockResolvedValue({
+      items: [],
+      next_cursor: "",
+      item_id: "",
+      state: "",
+      rewritten: false,
+      revision: 0,
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const row = (await screen.findByRole("button", { name: "design-docs" })).closest("li")!;
+    if (n === null) expect(within(row).queryByRole("button", { name: /^Held/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Actions for design-docs" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
+    const labels = within(menu)
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent);
+    if (!offered) {
+      expect(labels).not.toContain("Held values…");
+      return;
+    }
+    expect(labels.indexOf("Held values…")).toBe(labels.indexOf("Privacy and retention…") - 1);
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Held values…" }));
+    expect(await screen.findByText("No held values.")).toBeInTheDocument();
+    expect(sources.knowledgeSourceHeld).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      "design-docs",
+      {},
+      expect.anything(),
+    );
+  });
+
   it("shows a reader no held link, and a mirrored source's admin no link but a menu entry", async () => {
     const base = LISTED.sources[0]!;
     const list = {
