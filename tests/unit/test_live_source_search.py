@@ -25,6 +25,7 @@ from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.live.domain.model import Limits
 from server.memory.api.models_loom_search import SearchInput
 from server.observability import degradations
+from tests._inner_run import INNER_TIMEOUT_S
 from tests.unit._search_plan import plan_of, turns_found
 from tests.unit.conftest import _REPO
 from tests.unit.principals import acting_as, principal
@@ -1161,13 +1162,9 @@ async def idle_clock(request, monkeypatch):
     function loop (`pytest.mark.asyncio(loop_scope="function")`): on the session loop, or
     in a plain function under that mark, those clocks would never move, and a wait for a
     timer there would never end."""
-    from tests.unit.clock_fake import ManualClock, idle_time
+    from tests.unit.clock_fake import ManualClock, idle_time, needs_function_loop
 
-    marker = request.node.get_closest_marker("asyncio")
-    if marker is None or marker.kwargs.get("loop_scope") != "function":
-        pytest.fail("idle_clock needs pytest.mark.asyncio(loop_scope='function')")
-    if not pytest_asyncio.is_async_test(request.node):
-        pytest.fail("idle_clock needs an async test function, not a plain one under the mark")
+    needs_function_loop(request)
     loop = asyncio.get_running_loop()
     with idle_time(loop, ManualClock(t=loop.time())) as clock, monkeypatch.context() as patch:
         patch.setattr(live_search.time, "monotonic", clock.monotonic)
@@ -1232,7 +1229,7 @@ def test_idle_clock_drives_the_loop_and_refuses_a_case_off_the_function_loop(pyt
     )
     pytester.makepyfile(test_inner=_IDLE_CLOCK_TESTS)
     result = pytester.runpytest_subprocess(
-        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=INNER_TIMEOUT_S
     )
     # A conftest that fails at import ends the run with no summary line for the outcomes.
     assert result.ret != pytest.ExitCode.USAGE_ERROR, result.stderr.str()

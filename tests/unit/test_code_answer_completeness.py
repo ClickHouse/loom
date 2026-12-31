@@ -60,6 +60,36 @@ async def _grounded(
 
 
 @pytest.mark.asyncio
+async def test_a_label_in_the_source_can_be_part_of_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = "Build succeeded. COVERAGE: none"
+    example = CodeUnit(path="report.py", start_line=1, end_line=1, body=f"print({text!r})")
+    result = await _grounded(monkeypatch, text, retrieval=CodeSearchResult(units=[example]))
+    assert result.answer == text and result.coverage == "partial"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "paths"),
+    [
+        ("The flag is enabled.\nCOVERAGE: full [a.cpp:1-2]", ["a.cpp"]),
+        ("See [a.cpp:1-2].\nCOVERAGE: partial [b.cpp:1-2]", ["a.cpp", "b.cpp"]),
+    ],
+)
+async def test_citations_on_the_grade_line_still_identify_the_source(
+    monkeypatch: pytest.MonkeyPatch, text: str, paths: list[str]
+) -> None:
+    units = [
+        CodeUnit(path=path, start_line=1, end_line=2, body="bool enabled = true;")
+        for path in ("a.cpp", "b.cpp")
+    ]
+    result = await _grounded(monkeypatch, text, retrieval=CodeSearchResult(units=units))
+    assert [c["path"] for c in result.citations] == paths
+    assert result.answer == text.splitlines()[0] and result.coverage == "partial"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("paragraph", ["A" * 8500, "설정" * 4300])
 async def test_complete_answer_keeps_text_past_character_limit(
     monkeypatch: pytest.MonkeyPatch, paragraph: str

@@ -1,10 +1,11 @@
 """Fallback abort cannot replace the owner's selected first error."""
 
-import subprocess
 import sys
 import textwrap
 
 import pytest
+
+from tests._inner_run import run_inner
 
 
 @pytest.mark.parametrize("owner", ["native", "supervise"])
@@ -113,12 +114,6 @@ def test_actual_attach_owner_preserves_first_error_through_abort(owner, first_ki
         asyncio.run(main())
         """
     )
-    result = subprocess.run(
-        [sys.executable, "-c", program, owner, first_kind, abort_kind],
-        text=True,
-        capture_output=True,
-        timeout=5,
-        check=False,
-    )
+    result = run_inner([sys.executable, "-c", program, owner, first_kind, abort_kind])
     assert result.returncode == 0, result.stdout + result.stderr
     assert "first preserved and children reaped" in result.stdout

@@ -43,6 +43,7 @@ from server.embedding import get_embedder
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.llm.embedding_route import Stored
 from server.memory.api.models_crud import (
     MemoryAmendInput,
     MemoryUpdateByIdInput,
@@ -132,12 +133,14 @@ KEYED_UPDATE_MIGRATION: Final = 286
 
 
 async def _embed_value_and_key(
-    embedder: Any, embed_text: str, key_text: str, retired_text: str = ""
+    embedder: Any, embed_text: str, key_text: str, retired_text: str = "", *, stored: Stored
 ) -> tuple[list[float], list[float], list[float]]:
-    """Document vectors for the value, the optional key and the optional replaced text in
-    one provider request; [] for one not given."""
+    """Document vectors for the value, the optional key and the optional replaced text,
+    stored where `stored` names, in one provider request; [] for one not given."""
     texts = [embed_text, key_text] if key_text else [embed_text]
-    vectors, retired = await restates.embed_with_retired(embedder, texts, retired_text)
+    vectors, retired = await restates.embed_with_retired(
+        embedder, texts, retired_text, stored=stored
+    )
     return vectors[0], vectors[1] if key_text else [], retired
 
 
@@ -698,10 +701,10 @@ def _update_embedding_row(
 
 def _refuse_unrevisable(input: Any, existing: MemoryRow, *, op: str) -> None:
     """The checks a revision of `existing` runs before it reads or writes anything more: a
-    kind's or a decision's row stored in a derived shadow, which a previous build,
-    memory.move or a copy stored there (`labels.refuse_kind_row_in_shadow`, the
-    revision's tags judged), a lock on its value, an expired row revised without
-    `revive`, a stale hash precondition."""
+    kind's or a decision's row stored in a derived shadow, which a previous build, a
+    memory.consolidate summary or namespace.restore stored there
+    (`labels.refuse_kind_row_in_shadow`, the revision's tags judged), a lock on its value,
+    an expired row revised without `revive`, a stale hash precondition."""
     tags = _revised_tags(input, existing)
     labels.refuse_kind_row_in_shadow(op, existing.namespace, existing.memory_type, tags)
     _lock.assert_unlocked(existing, "value", op=op)
@@ -1579,11 +1582,13 @@ async def _embed_and_check(
         and not memory_stage.is_distilled_event(existing.source_trace)
         and existing.status in SERVED_STATUSES
     )
+    # The revision stays where its row is stored, under the row's label removals.
     embedding, key_embedding, retired_vec = await _embed_value_and_key(
         embedder,
         _build_embed_text(serialized_value, memory_key=existing.memory_key),
         key_text,
         restates.retired_text(existing, serialized_value) if embed_retired else "",
+        stored=Stored(existing.org, existing.namespace, existing.reach_removed),
     )
     conflict_result = await row_verdict(
         existing,

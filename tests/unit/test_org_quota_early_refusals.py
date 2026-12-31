@@ -105,6 +105,7 @@ def _judged(n: int) -> Any:
         stopped_rows=[],
         truncated=False,
         label=None,
+        order=list(range(n)),
     )
 
 

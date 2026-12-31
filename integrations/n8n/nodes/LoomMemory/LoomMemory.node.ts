@@ -54,7 +54,7 @@ export class LoomMemory implements INodeType {
           { name: "Own Only", value: "own" },
         ],
         description:
-          "Sent with the history's reads as include_per_item. A turn drawn from documents served through their own access lists comes back when the token may read each of them: under All Readable, within each collection's limit, and under Own Only when this token saved it",
+          "Sent with the history's reads as include_per_item. A turn drawn from documents served through their own access lists comes back when the token may read each of them: under All Readable, within each collection's limit, and under Own Only when this token saved it.",
       },
     ],
   };
@@ -70,6 +70,8 @@ export class LoomMemory implements INodeType {
     const sessionId = String(rawSessionId);
     const history = new LoomChatHistory(agent, conversation(this.getWorkflow().id, sessionId), userId, {
       reader,
+      node: this.getNode(),
+      itemIndex,
       perItem,
       protection: workflowProtection(this),
       // Into the execution's memory log, where the workflow's author sees it, and the n8n log.

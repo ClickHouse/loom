@@ -46,7 +46,7 @@ from server.auth.machines import fleet_at
 from server.auth.namespace_labels import LabelStateUnavailable
 from server.auth.own_namespace import person_behind
 from server.auth.single_user import acting_subject, single_user_subject
-from server.core import audit_label, label_scope, leases, naming, org_quota
+from server.core import audit_label, label_scope, leases, naming, org_quota, request_work
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.errors import (
@@ -133,12 +133,22 @@ PROJECT_ROUTING_MIGRATION = 531
 
 _BUSY = "another change to this namespace's copy rules is being saved; retry shortly"
 
+# The reason of a copy of a decision's or another kind's row whose label would store it
+# apart (`label_too_wide` with cause `record`, `labels.label_for_copy`). The owner narrows
+# the rule's type, key prefix or tags, or has the destination's default label cover the
+# source.
+KIND_ROW_APART = "kind_row_apart"
 # The label rules' refusals of a copy, each reported as the row's reason.
-_LABEL_REFUSALS = frozenset({"label_too_wide", "derived_from_mirror"})
+_LABEL_REFUSALS = frozenset({"label_too_wide", "derived_from_mirror", KIND_ROW_APART})
 
-# A run's claim on its rule. The evaluation and at most `MAX_PENDING` proposals, four
-# statements each, end within the share of the TTL a claim's work gets (48 s), and one
-# statement within 18 s.
+# How many times a run hands the place of a refused write to the next deferred candidate
+# (`_proposals`), so it attempts at most twice `MAX_PENDING` writes.
+# not a setting: it follows from the bound of proposals one run writes
+HANDED_ON_MAX = MAX_PENDING
+
+# A run's claim on its rule. The evaluation and at most `MAX_PENDING` proposals and
+# `HANDED_ON_MAX` refused writes, four statements each, end within the share of the TTL a
+# claim's work gets (48 s), and one statement within 18 s.
 # not a setting: it follows from the bound of proposals one run writes
 RUN_CLAIM_TTL_S = 120
 
@@ -174,7 +184,9 @@ def run_outcome(made: Evaluated) -> tuple[str, str]:
     read among them, and a full one is disclosed as a write's draft limit is
     (`repo.copies`): `waiting` beside a `pending` below `MAX_PENDING` tells a viewer that
     at least `MAX_PENDING` less that `pending` proposals it does not read exist, and
-    nothing of what they hold."""
+    nothing of what they hold. A run that proposed nothing because every place went to a
+    write it refused or that failed is `ran`: deciding proposals would not let the next
+    run propose more, and its rows and `reasons` say why."""
     if made.bound_full:
         return "waiting", "deferred"
     return "ran", ""
@@ -738,29 +750,24 @@ async def evaluated(
         # limit is refused whole before the first, not cut off partway.
         proposals = sum(1 for m in made if m.outcome.status == "would_apply")
         await org_quota.refuse(org, org_quota.MEMORIES, proposals, read=True)
-        origin = copy_rule_trace(rule_id, int(stored["revision"]))
-        made = [
-            await _propose(
-                row,
-                m.outcome,
-                namespace=namespace,
-                origin=origin,
-                selects=lambda src: (
-                    matches(conditions, src, now)
-                    and team_contribution.routed_to(src, namespace, rule_id)
-                ),
-                scope=scope,
-                source_label=judged.label,
-                actor=actor,
-                audit_actor=audit_actor,
-                trigger=trigger,
-                now=now,
-                ch=ch,
-            )
-            if m.outcome.status == "would_apply"
-            else m
-            for row, m in zip(judged.rows, made, strict=True)
-        ]
+        made = await _proposals(
+            judged.rows,
+            made,
+            judged.order,
+            namespace=namespace,
+            origin=copy_rule_trace(rule_id, int(stored["revision"])),
+            selects=lambda src: (
+                matches(conditions, src, now)
+                and team_contribution.routed_to(src, namespace, rule_id)
+            ),
+            scope=scope,
+            source_label=judged.label,
+            actor=actor,
+            audit_actor=audit_actor,
+            trigger=trigger,
+            now=now,
+            ch=ch,
+        )
     outcomes = [m.outcome for m in made]
     shown: list[Outcome] = []
     counted: list[Mapping[str, Any]] = []
@@ -973,6 +980,9 @@ class _Evaluation(NamedTuple):
     # Whether the rule held its bound of undecided proposals, labelled ones included, when
     # the destination was read: no match could be proposed.
     bound_full: bool
+    # The positions of `rows` in the order they take a key and a place in the bound
+    # (`_plain_first`).
+    order: list[int]
 
 
 async def _evaluate(
@@ -1049,7 +1059,9 @@ async def _evaluate(
         keys = [row.memory_key for row, why in zip(rows, excluded, strict=True) if why is None]
         # A labelled copy is stored in the destination's shadow: a key held under
         # either name is the destination's. Every row decides; each says whether the
-        # caller reads it, for the answer.
+        # caller reads it, for the answer. rows_at_keys holds the figures back too, but
+        # not for an empty list; repo.copies below reads every row of both names.
+        await request_work.withhold_store_parts_in(org)
         held = await memory_repo.rows_at_keys(
             org,
             namespace,
@@ -1088,6 +1100,7 @@ async def _evaluate(
         shared_ids=mine["shared_ids"],
         label=label,
         bound_full=mine["undecided"] >= MAX_PENDING,
+        order=order,
     )
 
 
@@ -1141,6 +1154,33 @@ def _bounded(outcomes: list[Outcome], room: int, order: Sequence[int]) -> list[O
     return out
 
 
+async def _proposals(
+    rows: list[Any], made: list[Proposed], order: Sequence[int], **write: Any
+) -> list[Proposed]:
+    """Each candidate's outcome once a run wrote, and the copy that decided it: every
+    `would_apply` row proposed in `order`, the order the candidates take a place in the
+    bound (`_plain_first`), by `_propose`. A write refused stores no proposal, so its place
+    goes to the next row in `order` the bound deferred, at most `HANDED_ON_MAX` times a
+    run: rows every run refuses, such as a kind's rows whose label stores them apart, then
+    take no place a later candidate needs. A plain row is written, and handed a place,
+    ahead of any row that carries a removal, so what a run decides of one does not depend
+    on a row some reader of the source does not read. A failed write keeps its place, for
+    the next run to try again."""
+    out = list(made)
+    free = handed = 0
+    for i in order:
+        row, outcome = rows[i], made[i].outcome
+        if outcome.status != "would_apply":
+            if outcome.reason != "deferred" or not free:
+                continue
+            free -= 1
+            outcome = outcome._replace(status="would_apply", reason="")
+        out[i] = await _propose(row, outcome, **write)
+        if out[i].outcome.status == "refused" and handed < HANDED_ON_MAX:
+            free, handed = free + 1, handed + 1
+    return out
+
+
 async def _propose(row: Any, judged: Outcome, **write: Any) -> Proposed:
     """`row`, judged new, proposed (`copy_ops.copy_one`), and the row that decided the
     outcome: the copy the write judged the key again beside, or the locked copy it would
@@ -1158,6 +1198,8 @@ async def _propose(row: Any, judged: Outcome, **write: Any) -> Proposed:
         status, code, why = e.status_code, str(detail.get("code") or ""), ""
     except LoomServerError as e:
         status, code, why = e.status_code, e.code, str(e.extra.get("reason") or "")
+        if why == "label_too_wide" and e.extra.get("cause") == "record":
+            why = KIND_ROW_APART
     except Exception:  # one row's failure must not fail the run
         log.exception("memory.copy_rule.run: the copy of %s failed", row.memory_key)
         status, code, why = 500, "INTERNAL_ERROR", ""
@@ -1172,7 +1214,8 @@ async def _propose(row: Any, judged: Outcome, **write: Any) -> Proposed:
         )
         return Proposed(Outcome("failed", code.lower(), judged.target_memory_id))
     # A deleted value's refusal is the removal it records; a 423 is a lock on the key;
-    # a copy whose label cannot be stored names the label rule that refused it.
+    # a copy whose label cannot be stored names the label rule that refused it, and a
+    # kind's row whose label stores it apart says so.
     if why == "forgotten":
         reason = "removed"
     elif why in _LABEL_REFUSALS:
