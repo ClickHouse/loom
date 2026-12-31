@@ -59,7 +59,8 @@ KEY = f"k_{4321 % 97}_{4321 % 89}"
 
 class Measured:
     """A client over the database kept under `path` that keeps the rows each statement
-    read."""
+    read, on one thread: a FINAL read split between threads reads the granules at each
+    split twice."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -68,7 +69,8 @@ class Measured:
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
     ) -> list[dict[str, Any]]:
-        rows, read = rows_read(sql, params, path=self.path, settings=settings)
+        one = {**(settings or {}), "max_threads": 1}
+        rows, read = rows_read(sql, params, path=self.path, settings=one)
         self.read.append(read)
         return rows
 

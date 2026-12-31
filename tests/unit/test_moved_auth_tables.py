@@ -437,9 +437,9 @@ MOVED: dict[str, dict[str, str]] = {
         # An org's contacts for a rename, which a Postgres source is refused.
         "server/cli/consolidate_people.py:_contacts": "ch_only",
         "server/cli/instance_import.py:_links": "pg:server.auth.pg_sso_links.insert_new",
-        # VERIFIED_EMAIL_SQL, which only the ClickHouse statements read; the Postgres ones
-        # read pg_grants.VERIFIED_EMAIL.
-        "server/core/grant_sql.py:<module>": "ch_only",
+        # The org's links, which VERIFIED_EMAIL_SQL and ClickHouse's own reads of the links
+        # take; the Postgres ones read pg_grants.VERIFIED_EMAIL and pg_sso_links.
+        "server/core/grant_sql.py:org_links_sql": "ch_only",
         "server/core/backup_groups.py:<module>": "classification",
         "server/core/governance_replay.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",

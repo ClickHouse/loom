@@ -653,6 +653,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the items a source and another registration of its tenant both hold, after a turn
     "knowledge.app.overlap._counted": "count",
     "knowledge.app.pg_serving.stale": "retirement and sync",
+    "knowledge.app.recording_summaries._link": "retirement and sync",
     "knowledge.app.recording_summaries._lost_turns": "retirement and sync",
     "knowledge.app.restore._claimed": "writer",
     "knowledge.app.restore._served_row": "writer",
