@@ -42,7 +42,8 @@ listed with its value until the expiry sweep acts on it, as `memory.list` lists 
 | `value`                                                            | the value as `memory.get` serves it, or NULL when withheld                                         |
 | `value_withheld`                                                   | `''` when `value` is served, `sensitive` for a `high` row, `redacted` for a redacted version       |
 | `content_sha256`                                                   | the SHA-256 of the value, NULL whenever `value` is: a short secret's hash can be guessed           |
-| `version`, `status`, `confidence`, `pinned`, `tags`                | as on `memory.get`                                                                                 |
+| `version`, `status`, `confidence`, `pinned`                        | as on `memory.get`                                                                                 |
+| `tags`                                                             | as on `memory.get`; of a `high` row, without the tags that name its owner and decision maker       |
 | `sensitivity`, `source_class`, `actor`                             | the label, the provenance class, the token subject that wrote it                                   |
 | `created_at`, `updated_at`, `expires_at`, `valid_at`, `invalid_at` | when it was written and last changed, when it expires, when the fact became and stopped being true |
 
@@ -63,8 +64,10 @@ One row per version of every memory, the version of a deletion included (`status
 `sql_v1_memories` without `expires_at`, `valid_at` and `invalid_at`, plus `tombstoned_at`.
 `value` and `content_sha256` are NULL for a redacted version and for every version of a key
 that was ever labelled `high`: the version before the sensitivity sweep labelled a row holds
-the same value unlabelled. A key whose current version is stored in its namespace's derived
-shadow, with no live version left in the namespace, shows none of its versions
+the same value unlabelled. `tags` holds no people tag on any version of such a key
+([what the views never show](#what-the-views-never-show)). A key whose current version is
+stored in its namespace's derived shadow, with no live version left in the namespace, shows
+none of its versions
 ([rows drawn from documents with their own access lists](#rows-drawn-from-documents-with-their-own-access-lists)).
 
 ### `sql_v1_conversations`
@@ -160,6 +163,9 @@ turn as `conversation.get` does, above. None of them shows:
 
 - the value of a `high` row and its hash, in the current view and in every version of its
   key in the history;
+- the people tags of a `high` row (`decision:owner:<key>`, `decision:maker:<key>`, which
+  name a decision's owner and decision maker by their person keys), in the current view and
+  in every version of its key in the history; its other tags are shown;
 - a redacted version's value and its hash;
 - a rejected memory, a deleted or erased memory, and a deleted conversation turn;
 - any row of a namespace classified `restricted` in `loom.namespaces` or `loom.code_repos`,

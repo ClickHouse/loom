@@ -6,11 +6,13 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 from pydantic import ValidationError as ModelError
 
 from server.core import label_scope, pg
@@ -471,6 +473,29 @@ async def test_under_postgres_a_head_keeps_its_values_for_its_own_user_alone(
     assert stored == ({"name": "Grace", "email": "a"} if kept else {"name": "Grace"})
     assert emails == (["a"] if kept else [])
     assert written.record["source_class"] == ("external" if kept else "asserted")
+
+
+async def test_under_postgres_a_value_its_field_refuses_is_refused_before_the_fold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the Postgres write folds onto the head it read before it judges its
+    fields: the fold then compares a value its field refuses with the head's, and the
+    write answers no refusal. The field refuses the value as on ClickHouse, and nothing
+    is committed."""
+    committed = _under_postgres(monkeypatch)
+    past_text = 10 ** (sys.get_int_max_str_digits() + 700)
+    with pytest.raises(HTTPException) as refused:
+        await records.write_record(_input(fields={"name": {"value": past_text}}))
+    assert refused.value.status_code == 400
+    assert refused.value.detail == {
+        "code": "BAD_FIELD_VALUE",
+        "message": (
+            "field 'name': expected text, got (an integer of more than "
+            f"{sys.get_int_max_str_digits()} digits)"
+        ),
+        "field": "name",
+    }
+    assert committed == []
 
 
 async def test_under_postgres_a_head_past_its_valid_to_reads_as_none(

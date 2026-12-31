@@ -31,6 +31,7 @@ import numpy as np
 
 from bench import content_scale_fit as fits
 from bench.content_scale_fit import PlanningLine
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 
 Verdict = Literal["pass", "fail", "recorded", "held"]
 Results = Mapping[str, Any]
@@ -108,6 +109,11 @@ TRANSITIONS = (
 )
 WRITE_P99_MS = 600.0
 WRITE_STEPS = ("heads read", "keys and holds", "batch log", "rows", "heads", "lease re-check")
+WRITE_KINDS = ("add", "upsert")  # a new document, and a new version of one written before
+# The readers whose warm gets by address the get gate judges, against knowledge.get's p99
+# for a content namespace (`shard_reads.GET_SHAPE`), read from the catalog when judged.
+GET_SHARES = (1.0, 0.01)
+GET_OP, GET_SHAPE = "knowledge.get", "content"
 PARTS = 11  # a partition's parts at the compaction pass's bound
 DRIFT_MAX = 0.01
 EXHAUSTIVE_RECALL = 0.995
@@ -573,27 +579,62 @@ def transitions(results: Results, model: Model) -> GateResult:
 
 
 def write_chain(results: Results, model: Model) -> GateResult:
-    """The writers' whole chain, Postgres's read and the lease re-check included, within
-    the write p99, with the batch log before any shard insert."""
+    """The writers' whole chain, Postgres's read and the lease re-check included, within the
+    write p99 over all writes and over each kind's, at least one of each timed, with the
+    batch log before any shard insert; each step's p50 and p99 recorded beside it."""
     section = results.get("write_chain")
     if not section:
         return outcome("write_chain", [_missing("the write chain")])
-    steps = [s["step"] for s in section.get("steps") or []]
+    timed = {s["step"]: s for s in section.get("steps") or []}
+    steps = list(timed)
     checks = [
-        _check(f"step {s}", s in steps, "" if s in steps else "not timed") for s in WRITE_STEPS
+        _check(f"step {s}", s in timed, _times(timed[s]) if s in timed else "not timed")
+        for s in WRITE_STEPS
     ]
     if {"batch log", "rows", "heads"} <= set(steps):
         log = steps.index("batch log")
         checks.append(
             _check("the log first", log < steps.index("rows") and log < steps.index("heads"))
         )
-    p99 = float(section["p99_ms"])
-    checks.append(
-        _check("chain p99", p99 <= WRITE_P99_MS, f"{p99:.0f} ms against {WRITE_P99_MS:.0f}")
-    )
+    checks.append(_write_p99("chain p99", section))
+    kinds = section.get("kinds") or {}
+    for kind in WRITE_KINDS:
+        found = kinds.get(kind)
+        if found and found["count"]:
+            checks.append(_write_p99(f"{kind} p99", found))
+        else:
+            checks.append(_check(f"{kind} p99", False, "none timed"))
     return outcome(
         "write_chain", checks, ["the log stays first and the step past its share is fixed"]
     )
+
+
+def _write_p99(name: str, timed: Mapping[str, Any]) -> Check:
+    p99 = float(timed["p99_ms"])
+    detail = f"{p99:.0f} ms against {WRITE_P99_MS:.0f} over {timed['count']} writes"
+    return _check(name, p99 <= WRITE_P99_MS, detail)
+
+
+def _times(row: Mapping[str, Any]) -> str:
+    return f"p50 {row['p50_ms']:.0f} ms, p99 {row['p99_ms']:.0f} ms"
+
+
+def get(results: Results, model: Model) -> GateResult:
+    """Each reader's warm gets by address (`shard_reads.get`), at least one, within
+    knowledge.get's p99 for a content namespace, as the catalog prices it when judged."""
+    budget = float(OP_SHAPE_BUDGETS_P99_MS[GET_OP][GET_SHAPE])
+    found = {float(r["share"]): r for r in results.get("get") or []}
+    checks = []
+    for share in GET_SHARES:
+        name = f"get p99 at f = {share:g}"
+        r = found.get(share)
+        if r is None:
+            checks.append(_missing(name))
+            continue
+        p99 = float(r["p99_ms"])
+        detail = f"{p99:.0f} ms against {budget:.0f}, p50 {r['p50_ms']:.0f} ms over {r['count']}"
+        checks.append(_check(name, r["count"] > 0 and p99 <= budget, detail))
+    return outcome("get", checks, ["the get's shard statement or its key read is fixed"])
 
 
 # --- the vector leg -----------------------------------------------------------------------
@@ -1900,6 +1941,7 @@ LINES: dict[str, Line] = {
     "keyed_reads": keyed_reads,
     "transitions": transitions,
     "write_chain": write_chain,
+    "get": get,
     "vector_growth": vector_growth,
     "exhaustive": exhaustive,
     "lexical": lexical,
@@ -1985,6 +2027,7 @@ GATES = {
         Gate("keyed_reads", ("L",)),
         Gate("transitions", ("L",)),
         Gate("write_chain", ("L",)),
+        Gate("get", ("L",)),
         Gate("vector_growth", ("L", "H1", "H2")),
         Gate("exhaustive", ("L", "H1")),
         Gate("answers", ("L", "H1")),

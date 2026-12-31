@@ -7133,7 +7133,9 @@ people, not of named meetings. Every recording option goes in `config`, none in
 - **Who sees the people.** `knowledge.source.list` and `inspect` answer `users`,
   `exclude_users` and `audience_groups` only to an administrator of the namespace; every
   other reader gets the rest of the config, and the number of people read as
-  `users_total` in the sync block.
+  `users_total` in the sync block. A `knowledge.source.update` narrowed to an audience
+  answers them only where the call sent `config`
+  ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)).
 - **The notice.** Such a source copies the meetings of the people it names, so an add,
   and an update that reads more people, takes an exclusion back or reads more days,
   needs `participants_notified: true`, a person's statement that those people were told.
@@ -8190,8 +8192,8 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   were read, to its members, by its name and state to a namespace admin. The audit row
   of an add or an update names each team item of a source with members access only by
   its type, as it does the team items an update removes from a source it leaves with
-  projects alone. An update narrowed to an audience answers no team item of a source
-  with members access, and its audit row names none
+  projects alone. An update narrowed to an audience answers no team item and an empty
+  probe of a source with members access, and its audit row names none
   ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)).
 
 - **Archived and trashed issues.** A trashed issue is removed at the next sync, and comes

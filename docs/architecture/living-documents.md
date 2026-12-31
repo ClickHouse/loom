@@ -1148,7 +1148,13 @@ writes the decision's audit row (`audit.emit_strict`, before the store: a decisi
 without its record does not happen), commits the text through `writes.commit_text`, and
 stores the draft's `published` version. The revision carries `published_by` and the
 draft's `change_note`; both are per revision (`documents.PER_REVISION_COLUMNS`): a
-metadata edit keeps them and new text resets them.
+metadata edit keeps them and new text resets them. The publish reads no label scope: a
+draft whose author's write met a row its author is not served records it
+(`unserved_version`, the deleted row the write left under the draft's name, and
+`beside_version`, the live document under the other name), and its publish decides over
+the address from that record, as at an address that holds nothing, whoever publishes it
+([labels](labels.md)). Every publish reads the target's legal holds before its claim and
+again under it, whatever the address holds.
 
 **A draft's links.** The publish's write carries the draft's `derived_from` and its
 `replaces` but the frontmatter entries a new address's draft stored, which the parse
