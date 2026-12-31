@@ -20095,8 +20095,9 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
     is kept by C's hold from an erasure of L. No token names the shadow: an org admin and
     an admin of C and L read C's hold on `erasure.status` (the positive control), without
     the count, which the erasure's waiting rows keep under C, and C's hold withholds the
-    erasures waiting on it with its counts; an admin of L alone reads none of the hold
-    fields, nor a hold that confirms C's."""
+    erasures waiting on it with its counts, since the erased L's entry on the document has
+    no holder left; an admin of L alone reads none of the hold fields, nor a hold that
+    confirms C's."""
     from tests.integration.test_erasure_legal_holds import _shadow_document
     from tests.integration.test_label_lapse_reads import _skip_under_postgres
 
@@ -20155,6 +20156,15 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
     # shadow's documents of every label set.
     assert erasure_counts.held_documents(ch_client, org, erasure) == (1, {(c, "H-1"): 1})
     waits = {"hold_id": "H-1", "namespace": c, "documents": 0, "turns": 0}
+    # The label set was stored past the server, which may hold C's sets from before it.
+    wait_until(
+        lambda: ok(boss, "knowledge.legal_hold.get", namespace=c, hold_id="H-1")["hold"][
+            "counts_withheld"
+        ],
+        max_wait=30,
+        interval=1.0,
+        description="the shadow's label set read",
+    )
     for token in (boss, person("ada", [c, label], ["admin", "writer"])):
         status = ok(token, "erasure.status", erasure_id=erasure)
         assert status["counts_withheld"] is True, status
@@ -27285,8 +27295,8 @@ _IN_THE_TARGET = {
     "namespace.rollback",
     "run.complete",
 }
-# The ops that refuse a write over a memory of the target whose label only a row of the derived
-# shadow carries, by their reason.
+# The ops that refuse a write whose label only a row of the derived shadow can carry, over a
+# memory stored in the target, by their reason.
 _REFUSES_APART = {"memory.amend": "amend_stored_apart"}
 # The ops a viewer or a writer may call that ask for an admin of the namespace they change.
 _ASKS_FOR_AN_ADMIN = {"memory.cross_promote", "namespace.restore"}
