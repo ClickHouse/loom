@@ -30556,7 +30556,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       table created with the index and on one migrated with rows stored before it; the
       mixed-version gate does not check this rule.
 
-1165. **A grant fold, a reader's contact rows, the alias reads and the other reads of
+1166. **A grant fold, a reader's contact rows, the alias reads and the other reads of
       every org's SSO links count in no request's work** (no migration, no setting, no
       wire field; no stored row changes shape). Inside an HTTP request, N runs as private
       work (`ch.uncounted_in_request`) the subject reads of `server.auth.aliases` and
