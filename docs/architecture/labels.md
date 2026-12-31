@@ -1478,17 +1478,19 @@ The other labelled tables follow the same placement:
   row hides, which the statement judges before its `LIMIT`. Where the record history
   starts, which a query at a past time reports, is the oldest version the condition
   admits, after `FINAL` when it reads a label column, and then only of a record the
-  request reads now (`record_query._read_now`): one whose current row the condition admits
-  and, while the condition leaves out a removal, not an active record whose writer's row
-  carries one, as the read serves no other. The decision reads serve a record's writer's
-  row beside it (`kind_records.writer_heads`) only when the condition admits the row, so a
-  record whose writer's row is hidden reads as headless, as one whose row is gone. A
-  record write reads that row whatever its label (`held_writer_heads`). A finding's record
-  read takes the condition over the namespaces' own rows alone, never their shadows': a
-  finding links only from the version its namespace holds. The record write's own read of
-  that version takes the plain filter (`scoped_record_rows` with `for_write`), so a
-  version hidden from its writer still moves the finding's link and retracts the stale
-  confirmations.
+  request reads now (`record_query._read_now`), as the read serves no other: under a
+  condition that leaves out rows of the namespace, one whose current row the condition
+  admits and, while the condition leaves out a removal, not an active record whose
+  writer's row carries one; under any other condition that reads a label column, every
+  record of the namespace and each record of the shadow whose current row the condition
+  admits. The decision reads serve a record's writer's row beside it
+  (`kind_records.writer_heads`) only when the condition admits the row, so a record whose
+  writer's row is hidden reads as headless, as one whose row is gone. A record write reads
+  that row whatever its label (`held_writer_heads`). A finding's record read takes the
+  condition over the namespaces' own rows alone, never their shadows': a finding links
+  only from the version its namespace holds. The record write's own read of that version
+  takes the plain filter (`scoped_record_rows` with `for_write`), so a version hidden from
+  its writer still moves the finding's link and retracts the stale confirmations.
 - A Postgres record head is judged by its writer's memory row at the key, whose typed copy
   its record is, never by the label it stores, which its close publishes
   ([columns](#every-rewrite-carries-them)). So the head reads that serve
