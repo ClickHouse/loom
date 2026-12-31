@@ -672,16 +672,28 @@ async def _claim_heads() -> None:
 
 
 UPSERT, DELETE, GET = "knowledge.upsert", "knowledge.delete", "knowledge.get"
-# Each read of the target an op sends at its address: the op, the read, and whether it
-# reads the derived shadow beside the target.
-_OP_READS: dict[str, tuple[str, Callable[[], Awaitable[Any]], bool]] = {
-    "upsert pair": (UPSERT, _pair, True),
-    "upsert prior": (UPSERT, _write_prior, False),
-    "upsert claim heads": (UPSERT, _claim_heads, False),
-    "delete pair": (DELETE, _pair, True),
-    "delete head": (DELETE, _delete_head, False),
-    "delete head check": (DELETE, _claim_heads, False),
-    "get document": (GET, _document_at_uri, True),  # `source_claims.served_document`
+# Each read of the target an op sends at its address: the op, the read, whether it reads
+# the derived shadow beside the target, and how it reads the target: rows as an own write
+# (`row`), rows as no own write (`prior`), or heads alone as an own write (`heads`).
+_OP_READS: dict[str, tuple[str, Callable[[], Awaitable[Any]], bool, str]] = {
+    "upsert pair": (UPSERT, _pair, True, "row"),
+    "upsert prior": (UPSERT, _write_prior, False, "prior"),
+    "upsert claim heads": (UPSERT, _claim_heads, False, "heads"),
+    "delete pair": (DELETE, _pair, True, "row"),
+    "delete head": (DELETE, _delete_head, False, "row"),
+    "delete head check": (DELETE, _claim_heads, False, "heads"),
+    "get document": (GET, _document_at_uri, True, "row"),  # `source_claims.served_document`
+}
+# The confirm reads each kind of read sends over each state of the target's head, as
+# (ClickHouse, Postgres) statements: the purge records and a read at sequential
+# consistency, and the purge record's heads and the text. A read of rows confirms an owed
+# head by the records and its text, a purged one by the records, their heads and a read
+# at sequential consistency, and an unbacked one by that read; an own write also reads a
+# headless row again. A read of heads alone reads a headless one again, and no other.
+_CONFIRMS: dict[str, dict[str, tuple[int, int]]] = {
+    "row": {"owed": (1, 1), "owed and purged": (2, 1), "unbacked": (1, 0), "headless": (1, 0)},
+    "prior": {"owed": (1, 1), "owed and purged": (2, 1), "unbacked": (1, 0)},
+    "heads": {"headless": (1, 0)},
 }
 
 
@@ -691,9 +703,11 @@ async def _statements(
     """One read in its own HTTP request under `op`'s query tag, or with `request` False in
     a worker pass's own work: its answer, the ClickHouse and Postgres statements its work
     counted, and the `log_comment` of each ClickHouse statement it sent that names the
-    request (the whole tag) and of each that does not."""
+    request (the whole tag) and of each that does not. `world["pg_sent"]` counts every
+    Postgres statement sent, counted or not, where `_pg_sent` installed its count."""
     tag = f"{op} req-1"
     world["comments"].clear()
+    world["pg_sent"] = 0
     bag = request_work.RequestWork()
     with (
         request_work.http_owner({}) if request else nullcontext(),
@@ -705,6 +719,18 @@ async def _statements(
     named = [c for c in sent if c == tag]
     apart = [c for c in sent if c != tag]
     return answer, (bag.ch_statements, bag.pg_statements), named, apart
+
+
+def _pg_sent(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Count in `world["pg_sent"]` each Postgres statement the fakes send, in private work
+    too, where the bound work notes none."""
+    note = request_work.note_pg_statement
+
+    def counted(*a: Any, **k: Any) -> Any:
+        world["pg_sent"] += 1
+        return note(*a, **k)
+
+    monkeypatch.setattr(request_work, "note_pg_statement", counted)
 
 
 def _target_holds(world: dict[str, Any], state: str) -> None:
@@ -731,22 +757,30 @@ async def test_an_ops_target_read_counts_the_same_statements_over_a_hidden_head(
     every label and its caller judges it after, so those statements would tell a head the
     caller is not served from an empty address, in the request's counted work and in the
     statements `system.query_log` holds under its request id, which `cost.summary` joins.
-    Each runs in the request as private work naming the op alone; the request counts the
-    head read and ClickHouse's first statement, as at an empty address."""
+    Each is still sent, as private work naming the op alone (`_CONFIRMS`), and the case
+    fails when one is not; the request counts the head read and ClickHouse's first
+    statement, as at an empty address."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
     _scope_is(monkeypatch, _READ_LABELS["leaves a removal out"])
     _org_labels(monkeypatch, True)
+    _pg_sent(world, monkeypatch)
     del world["heads"][(NS, URI)], world["rows"][(NS, URI)]
-    op, read, both_names = _OP_READS[reader]
+    op, read, both_names, kind = _OP_READS[reader]
     empty, empty_work, empty_named, empty_apart = await _statements(world, op, read)
+    empty_pg = world["pg_sent"]
     _target_holds(world, state)
     hidden, hidden_work, hidden_named, hidden_apart = await _statements(world, op, read)
     if both_names:  # the caller is served neither document
         assert hidden == empty is None
     assert (hidden_work, hidden_named) == (empty_work, empty_named)
     assert empty_work == (1, 1) and empty_named == [f"{op} req-1"]
-    # The shadow's read, and every confirm read, names the op alone.
-    assert set(hidden_apart) <= {op} and empty_apart == ([op] if both_names else [])
+    # The shadow's read, and every confirm read, names the op alone: the confirm reads
+    # are still sent, apart from the request.
+    confirm_ch, confirm_pg = _CONFIRMS[kind].get(state, (0, 0))
+    assert empty_apart == ([op] if both_names else [])
+    assert hidden_apart == empty_apart + [op] * confirm_ch
+    assert world["pg_sent"] == empty_pg + confirm_pg
+    assert empty_pg == (2 if both_names else 1)  # the heads read of each name read
 
 
 # What a worker pass's read of the head a delete reads counts over each state of the
