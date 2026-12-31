@@ -28021,8 +28021,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       249), over a baseline column the retrieval of `memory.ask` filters on both builds,
       and N-1 resuming a saga N started deletes a stamped row with the others. One of the
       four row steps or an answer step that either build recorded as completed is run
-      again only when the saga's last census counted a row of a table it owns in the user
-      scope; a copy the census counted runs `memory.retire` again, which owns
+      again by a saga only when its last census counted a row of a table the step owns in
+      the user scope; a copy the census counted runs `memory.retire` again, which owns
       `loom.shared` there. No operator step: a `user_id` erasure requested once every
       replica runs N deletes by every key. A rollback restores N-1's statements, and
       nothing is left behind. `tests/unit/test_erasure_cache_key_axis.py`,

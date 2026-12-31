@@ -4629,22 +4629,29 @@ def test_a_clickhouse_replay_runs_the_name_rewrite_its_restored_checkpoint_names
     assert "document_people.scrub" in checkpoints[-1]["steps_completed"]
 
 
+@pytest.mark.parametrize(
+    "done, listed",
+    [
+        (["llm_response_cache.delete"], []),
+        (["llm_response_cache.delete", "memory.retire"], ["memory.retire"]),
+    ],
+)
 def test_a_clickhouse_replay_of_a_user_erasure_runs_the_cached_response_step_its_restored_checkpoint_names(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, done: list[str], listed: list[str]
 ) -> None:
     """Fails when a replay of a user erasure leaves out `llm_response_cache.delete`
     because the restored checkpoint names it: the step deletes cached model responses
-    alone, and a replay opens no step again by a count, so a replay runs it whatever the
-    checkpoint names, once and in saga order, and its pending row does not list it.
-    `memory.retire`, which the checkpoint names too, is left out."""
-    done = ["llm_response_cache.delete", "memory.retire"]
+    alone, and a replay runs no census whose count would open it again, so a replay runs
+    it whatever the checkpoint names, once and in saga order, and its pending row does
+    not list it. `memory.retire` is left out where the checkpoint names it too."""
     order, checkpoints, _ = _clickhouse_replay(monkeypatch, fail=False, done=done)
     pending = checkpoints[0]
     assert pending["status"] == "failed"
-    assert pending["steps_completed"] == ["memory.retire"]
-    assert pending["current_step"] == 1
+    assert pending["steps_completed"] == listed
+    assert pending["current_step"] == len(listed)
     ran = [n for n in order if n != "bump" and not n.startswith("checkpoint:")]
-    assert ran.count("llm_response_cache.delete") == 1 and "memory.retire" not in ran
+    assert ran.count("llm_response_cache.delete") == 1
+    assert ("memory.retire" in ran) == ("memory.retire" not in done)
     at = ran.index("llm_response_cache.delete")
     assert ran[at - 1 : at + 2] == [
         "graph_links.delete",
@@ -4655,19 +4662,23 @@ def test_a_clickhouse_replay_of_a_user_erasure_runs_the_cached_response_step_its
     assert "llm_response_cache.delete" in checkpoints[-1]["steps_completed"]
 
 
+@pytest.mark.parametrize(
+    "scope_type, scope_value",
+    [("namespace", "a"), ("namespace_list", '{"namespaces":["a","b"]}')],
+)
 def test_a_clickhouse_replay_of_a_namespace_erasure_leaves_out_the_cached_response_step_its_restored_checkpoint_names(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str
 ) -> None:
-    """Fails when a replay of a namespace erasure runs `llm_response_cache.delete` again
-    over a restored checkpoint that names it: a replay runs the step whatever the
-    checkpoint names for a user erasure alone, and the pending row of a namespace
-    erasure lists the step as its checkpoint does."""
+    """Fails when a replay of a namespace erasure, of one namespace or of a list, runs
+    `llm_response_cache.delete` again over a restored checkpoint that names it: a replay
+    runs the step whatever the checkpoint names for a user erasure alone, and the
+    pending row of a namespace erasure lists the step as its checkpoint does."""
     order, checkpoints, _ = _clickhouse_replay(
         monkeypatch,
         fail=False,
         done=["llm_response_cache.delete"],
-        scope_type="namespace",
-        scope_value="a",
+        scope_type=scope_type,
+        scope_value=scope_value,
     )
     assert checkpoints[0]["steps_completed"] == ["llm_response_cache.delete"]
     assert "llm_response_cache.delete" not in order
