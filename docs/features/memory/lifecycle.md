@@ -8,13 +8,13 @@ seo:
 
 A code change flags a memory, or hides it from search, and does not delete it. A memory has no default lifetime. This page follows one memory from the write that saves it, through a code change and a review, to expiry, deletion and erasure.
 
-| Stage  | What Loom does                                                                                   | The row                                                  |
-| ------ | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------- |
-| Saved  | `memory.set` stores it `active`.                                                                 | Served.                                                  |
-| Code   | The link worker sets `code_state` after an indexed commit.                                       | Still stored. A memory with no code link is not flagged. |
-| Search | Returns `code_state`, ranks a stale memory lower, or leaves it out when every link is `missing`. | `memory.get` still returns it.                           |
-| Review | Verify, correct, replace, reject or delete.                                                      | Earlier text stays in `memory.history`.                  |
-| End    | `valid_to`, `expires_at`, a configured window, prune, or an erasure.                             | No timer unless a writer or an owner set one.            |
+| Stage  | What Loom does                                                                                                | The row                                                  |
+| ------ | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| Saved  | `memory.set` stores it `active`.                                                                              | Served.                                                  |
+| Code   | The link worker sets `code_state` after an indexed commit.                                                    | Still stored. A memory with no code link is not flagged. |
+| Search | Returns `code_state`, ranks a memory whose code changed lower, or leaves it out when every link is `missing`. | `memory.get` still returns it.                           |
+| Review | Verify, correct, replace, reject or delete.                                                                   | Earlier text stays in `memory.history`.                  |
+| End    | `valid_to`, `expires_at`, a configured window, prune, or an erasure.                                          | No timer unless a writer or an owner set one.            |
 
 ## Saved and fresh
 
@@ -62,7 +62,7 @@ No `code_change_policy` rewrites the memory. A separate link pass can swap an ol
 
 ## Review, update or retire
 
-Find stale memories with [`namespace.validate`](../../reference/operations/namespace.md#namespacevalidate) (`code_links_stale`) or in the dashboard, which badges a card **Code changed**, **Possibly renamed** or **Code removed**. [Memories whose code changed](../dashboard.md#memories-whose-code-changed).
+Find memories whose code changed with [`namespace.validate`](../../reference/operations/namespace.md#namespacevalidate) (`code_links_stale`) or in the dashboard, which badges a card **Code changed**, **Possibly renamed** or **Code removed**. [Memories whose code changed](../dashboard.md#memories-whose-code-changed).
 
 | The memory                | What to call                                                                                                                                                                                                                                                                                         |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
