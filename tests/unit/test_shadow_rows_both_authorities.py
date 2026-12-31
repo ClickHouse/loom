@@ -369,7 +369,8 @@ async def test_each_postgres_read_binds_the_condition_for_its_table_in_one_state
     alone, so the render differs by table: each statement tests the writer
     (`row->>'actor'`), and a read that renders with no table fails here. The head check's
     read keeps a deleted head, as the ClickHouse heads leg does, and the others leave one
-    out. A read of the namespace alone fails on the first assertion."""
+    out. A read of the namespace alone fails on the assertion that the statement holds the
+    condition."""
     sent: list[tuple[str, list[Any]]] = []
 
     async def fetch(sql: str, *args: Any) -> list[Any]:

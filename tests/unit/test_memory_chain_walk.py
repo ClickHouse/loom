@@ -465,10 +465,7 @@ async def test_a_chain_s_heads_read_carry_a_stored_row_s_class(
     assert (head.source_class, head.text) == ("imported", _SAID)
 
     async def readable_key_heads(org: str, keys: list[str], **_: Any) -> list[Any]:
-        return [
-            _stored(value=json.dumps(_SAID), status="active", expires_at=None, valid_to=None)
-            | {"on_expire": ""}
-        ]
+        return [_stored(value=json.dumps(_SAID))]
 
     monkeypatch.setattr(reads.pg, "enabled", lambda: True)
     monkeypatch.setattr(reads.pg_memory, "readable_key_heads", readable_key_heads)

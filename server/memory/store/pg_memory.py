@@ -5708,8 +5708,7 @@ async def readable_key_heads(
         f"{_CURRENT if current else ''}{pg_scope_and(scope, args)}"
     )
     rows = await pg.fetch(
-        f"SELECT {_COUNTED_ROW} FROM ({ranked}) c {_COUNTERS}"
-        "WHERE c.key_rank <= $4 ORDER BY c.memory_key, c.key_rank",
+        _counted_pick(ranked) + "WHERE c.key_rank <= $4 ORDER BY c.memory_key, c.key_rank",
         *args,
     )
     return [_counted(r) for r in rows]

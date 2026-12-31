@@ -291,8 +291,9 @@ async def test_a_kind_s_rows_are_kept_and_cut_in_the_statement_as_under_clickhou
     statement keeps: by default a head in a served status that has neither expired (a
     demoted one still serves) nor passed its validity, with `held` every head that holds
     its value; at most `KIND_HEADS_PER_KEY` a key, by identity, the identity named first
-    leading its key. Fails when the statement filters or cuts otherwise, or cuts before it
-    filters."""
+    leading its key. The cut is six here, which every held head of `h` fits in, so either
+    read cut short fails. Fails when the statement filters or cuts otherwise, or cuts
+    before it filters."""
     later = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=365)
     org = unique_org("kind-heads-cut-pg")
     rows: list[dict[str, Any]] = [
@@ -303,20 +304,22 @@ async def test_a_kind_s_rows_are_kept_and_cut_in_the_statement_as_under_clickhou
         {"key": "h", "agent": "ended", "valid_to": _DELETED},
         {"key": "h", "agent": "proposed", "status": "proposed"},
         {"key": "h", "agent": "unexpired", "expires_at": later, "valid_to": later},
-        *({"key": "many", "agent": f"a{i}"} for i in range(5)),
+        *({"key": "many", "agent": f"a{i}"} for i in range(8)),
     ]
     await _write(heads, org, [{"namespace": NS, "version": 1, **r} for r in rows])
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(reads, "KIND_HEADS_PER_KEY", 3)
+    monkeypatch.setattr(reads, "KIND_HEADS_PER_KEY", 6)
 
     async def agents(keys: list[str], **kw: Any) -> list[str]:
         return [h.agent for h in await reads.kind_heads(org, NS, keys, scope=WHOLE_NAMESPACE, **kw)]
 
-    assert await agents(["h"]) == ["demoted", "live", "unexpired"]
+    # A cut taken before the filter would serve demoted and live alone.
+    served = ["demoted", "live", "unexpired"]
+    assert await agents(["h"]) == served
     held = await agents(["h"], held=True)
     assert held == ["demoted", "ended", "expired", "live", "proposed", "unexpired"]
-    assert await agents(["many", "h"]) == ["demoted", "live", "unexpired", "a0", "a1", "a2"]
-    assert await agents(["many"], first=("a4", "-", "-")) == ["a4", "a0", "a1"]
+    assert await agents(["many", "h"]) == [*served, *(f"a{i}" for i in range(6))]
+    assert await agents(["many"], first=("a7", "-", "-")) == ["a7", *(f"a{i}" for i in range(5))]
 
 
 # The shadow's label set the reader reads on its own rows alone, the one an open publication

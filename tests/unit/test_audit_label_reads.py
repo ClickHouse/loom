@@ -216,9 +216,6 @@ async def test_under_postgres_a_kind_read_notes_the_heads_it_serves(
         label_set_id=0,
         reach_removed=[REMOVAL],
         value="text",
-        status="active",
-        expires_at=None,
-        valid_to=None,
     )
     hidden = {**head, "memory_key": "old", "memory_id": OTHER_ID, "reach_removed": ["x#0:y"]}
 

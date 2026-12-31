@@ -1965,7 +1965,8 @@ WHERE org = {org:String} AND /*label*/
 ORDER BY memory_key, /*first*/agent, user_id, session_id
 LIMIT {per:UInt32} BY memory_key
 LIMIT {lim:UInt32}"""
-# A served row has neither expired (a demoted one still serves) nor passed its validity.
+# A served row has neither expired (a demoted one still serves) nor passed its validity
+# (Postgres: `pg_memory._CURRENT`).
 _CURRENT_SQL = """
   AND (expires_at IS NULL OR expires_at > now() OR on_expire = 'demote')
   AND (valid_to IS NULL OR valid_to > now())"""

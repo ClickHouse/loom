@@ -403,8 +403,7 @@ def test_an_experiment_counts_for_the_rows_whose_readers_read_it_whoever_asks(
         org: str, keys: list[str], *, label: LabelScope, **_: Any
     ) -> list[dict[str, Any]]:
         rows = [
-            dataclasses.asdict(h)
-            | {"value": h.text, "status": "active", "expires_at": None, "valid_to": None}
+            dataclasses.asdict(h) | {"value": h.text}
             for h in world.heads.values()
             if h.memory_key in keys
         ]
