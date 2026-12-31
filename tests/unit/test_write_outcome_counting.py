@@ -807,7 +807,8 @@ def _counted_outcomes() -> set[str]:
 
 # The two functions an outcome is handed to: the counter and the wrapper the handlers call.
 _COUNTERS = ("record_memory_write", "count_write")
-# The two functions that pick the outcome a caller counts from a variable.
+# Two of the functions that pick the outcome a caller counts from a variable: the ones
+# the scan reads (`_literal_outcomes` says which outcomes are out of its reach).
 _DECIDERS = (set_commit._set_write_outcome, bulk_rows.entry_outcomes)
 # What binds or returns a value: the statements of a function that can name an outcome.
 _BINDS = ast.Return | ast.Assign | ast.AnnAssign | ast.AugAssign | ast.NamedExpr
@@ -847,10 +848,11 @@ def _decided(function: ast.AST) -> set[str]:
     outcome. Read: every literal under the value of a node of `_BINDS`, a call's arguments
     and a subscript's key under it included, and every literal handed to a method of a
     bare name that stands under a value the function returns (the list an `append` fills).
-    Nothing else is read: no literal handed to any other call outside such a value (a log
-    line, an error's text, the name `getattr` takes), none a `for` statement runs over, no
-    parameter's default, and none a `yield` statement gives. A literal handed to a counter
-    is read by the module's walk (`_counted`)."""
+    Nothing else is read: no literal handed to any other call that stands outside the
+    value of a node of `_BINDS` (a log line, an error's text, the name an unbound
+    `getattr` takes), none a `for` statement runs over, no parameter's default, and none a
+    `yield` statement gives. A literal handed to a counter is read by the module's walk
+    (`_counted`)."""
     nodes = list(ast.walk(function))
     values = [n.value for n in nodes if isinstance(n, ast.Return) and n.value is not None]
     returned = {n.id for value in values for n in ast.walk(value) if isinstance(n, ast.Name)}
@@ -925,7 +927,7 @@ def _literal_outcomes() -> set[str]:
     counter (`_handed_to_a_counter`), named by a function that picks one (`_decided` of
     `_DECIDERS`), or a value of the batch path's two maps. Out of its reach: an outcome a
     variable carries to a counter from any other function, and the sites the docstrings of
-    `_decided`, `_counts`, `_wrappers` and `_counter_names` say are not read."""
+    `_strings`, `_decided`, `_counts`, `_wrappers` and `_counter_names` say are not read."""
     maps = {*bulk_rows._VERDICT_OUTCOMES.values(), *bulk_rows._REFUSAL_OUTCOMES.values()}
     decided = [_decided(_parsed(decides)) for decides in _DECIDERS]
     return maps.union(*_handed_to_a_counter().values(), *decided)
@@ -983,8 +985,8 @@ def test_each_list_of_the_outcomes_names_what_the_code_counts(where: str) -> Non
 def test_the_outcome_scan_reads_the_sites_it_is_known_to_hold() -> None:
     """A scan that reads nothing names no literal outside the lists. Each of its walks,
     apart from the maps' values, finds an outcome known to stand at a site of its kind:
-    one handed to the handler's wrapper, one handed to `count_write`, and one each of the
-    functions that pick an outcome names."""
+    one handed to the handler's wrapper, one handed to `count_write`, and one each of
+    `_DECIDERS` names."""
     handed = _handed_to_a_counter()
     assert "protected" in handed.get("server/memory/app/write.py", ())
     assert "error" in handed.get("server/memory/app/kind_records.py", ())
@@ -998,12 +1000,14 @@ from server.memory.app.set_commit import count_write as tick
 
 
 def tally(outcome):
-    count_write(outcome)
+    tick(outcome)
 
 
-def handler(log):
-    tally("to a wrapper under another name")
+def handler(log, metrics):
+    tally("to a wrapper of a counter imported under another name")
     tick("to a counter imported under another name")
+    tick(outcome="by name")
+    metrics.record_memory_write("to a counter called as an attribute")
     log.warning("a log line")
 
 
@@ -1013,6 +1017,8 @@ def picks(log, state, verdict):
     outcome += "bound in place"
     if verdict == "compared":
         raise ValueError("an error's text")
+    if kept := "bound in an expression":
+        outcomes.append(kept)
     log.info("a log line", getattr(state, "an attribute's name", None))
     outcomes.append("appended" if verdict == "compared in an argument" else outcome)
     return outcomes
@@ -1021,16 +1027,24 @@ def picks(log, state, verdict):
 
 def test_the_outcome_scan_reads_each_kind_of_site_of_a_sample_module() -> None:
     """Fails when the scan stops reading a kind of site that names an outcome (a wrapper
-    under another name, a counter imported under another name, a bind with an annotation,
-    a bind in place, an `append` to the list returned), or reads a literal that names none
-    (a log line, an error's text, an attribute's name, a compared value)."""
+    of a counter imported under another name, such a counter, an argument handed by name,
+    a counter called as an attribute, a bind with an annotation, in place and in an
+    expression, an `append` to the list returned), or reads a literal that names none (a
+    log line, an error's text, the name an unbound `getattr` takes, a compared value)."""
     module = ast.parse(_SAMPLE)
     (picks,) = [n for n in module.body if isinstance(n, ast.FunctionDef) and n.name == "picks"]
     assert _counted(module) == {
-        "to a wrapper under another name",
+        "to a wrapper of a counter imported under another name",
         "to a counter imported under another name",
+        "by name",
+        "to a counter called as an attribute",
     }
-    assert _decided(picks) == {"bound with an annotation", "bound in place", "appended"}
+    assert _decided(picks) == {
+        "bound with an annotation",
+        "bound in place",
+        "bound in an expression",
+        "appended",
+    }
 
 
 def test_the_page_names_each_refusal_code_the_write_paths_map() -> None:

@@ -533,7 +533,9 @@ waits is refused (409 `PINNED_CONFLICT`), and `refines`, for a substitution a
 row of higher standing refuses, which a write that waits answers as
 `conflict`. A canonical-form match found after the answer counts `duplicate`,
 not `merged`: its row is stored. A step cancelled at shutdown before it
-starts, or a process that stops first, counts nothing for the write.
+starts, or while it queues for the embedding worker a row whose search
+document it did not write, counts nothing for the write, as does a process
+that stops first.
 
 `created` vs `updated` cannot be read off the response: `memory_id` is reused
 when a row already exists for that key, so both shapes return an identical
