@@ -8054,6 +8054,7 @@ export interface ErasureListRow {
   reversals_count?: number;
   residue_count?: number;
   verified_at?: string | null;
+  counts_withheld?: boolean;
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
@@ -8144,6 +8145,7 @@ export interface ErasureRequestOutput {
   purge?: boolean;
   failure_reason?: string;
   steps_completed?: string[];
+  counts_withheld?: boolean;
   ignored_args?: string[];
   memories_written_left?: MemoriesWrittenLeft[] | null;
   memories_written_left_truncated?: boolean;
@@ -8467,6 +8469,7 @@ export interface ErasureStatusOutput {
   verified_at?: string | null;
   census?: Record<string, number> | null;
   copies_reached?: CopyReachedOut[] | null;
+  counts_withheld?: boolean;
   storage_clear_at?: string | null;
   keys_retired?: boolean | null;
   purge?: boolean;
@@ -17661,7 +17664,7 @@ export interface KnowledgeSourceUpdateOutput {
   applied?: Applied[];
   /** The link profile after an applied profile change; left out otherwise. */
   profile?: ProfileAnswer | null;
-  /** With profile and dry_run: what the change would do to the source's stored items; left out otherwise. */
+  /** With profile and dry_run: what the change would do to the source's stored items, answered with the source's name and nothing else of it; left out otherwise. */
   preview?: ProfilePreview | null;
   /** With group_evidence and dry_run: what the change admits; left out otherwise. */
   group_evidence?: KnowledgeSourceGroupEvidencePreview | null;
@@ -28434,6 +28437,8 @@ export interface OrgDeleteInput {
   reason?: string;
   /** Replace the receipt of the org's deletion (scheduled, under way or ended) with a new one, which the answer carries, and change nothing else: the earlier… */
   reissue_receipt?: boolean;
+  /** The version org.get or org.list answered: a call that would change a row at another version answers 409 `PRECONDITION_FAILED`, reason `version`; one that… */
+  version?: number | null;
 }
 
 export interface OrgLegalHold {

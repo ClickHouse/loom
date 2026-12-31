@@ -3512,12 +3512,15 @@ def identifier_misses(
 
 
 def erasure_misses(status: Mapping[str, Any], wall_s: float) -> list[str]:
-    """An erasure must end `completed` within `ERASURE_DEADLINE_S` with no copy left."""
+    """An erasure must end `completed` within `ERASURE_DEADLINE_S` with no copy left, and
+    with its stores reached counted (`ledger_copies`)."""
     misses = []
     if status.get("status") != "completed":
         misses.append(f"ended {status.get('status')} ({status.get('failure_reason') or '-'})")
     if wall_s > ERASURE_DEADLINE_S:
         misses.append(f"took {wall_s:.0f} s, past {ERASURE_DEADLINE_S}")
+    if status.get("copies_unread"):
+        misses.append("copies uncounted: the receipt withholds them and the ledger row is unread")
     left = [
         f"{c.get('store')} {c.get('residue')}"
         for c in status.get("copies_reached") or []
@@ -4675,10 +4678,28 @@ def erase_and_check(g: Gov, name: str, body: Mapping[str, Any], canary: str = ""
     return follow_erasure(g, name, str(answer["erasure_id"]), canary, t0)
 
 
+def ledger_copies(g: Gov, status: Mapping[str, Any]) -> dict[str, Any]:
+    """`status` with its stores reached as the erasure's ledger row keeps them, residue
+    included: the harness's token is answered a namespace or user erasure's receipt
+    without its counts (`counts_withheld`). `copies_unread` when the row holds none."""
+    if not status.get("counts_withheld") or not status.get("copies_reached"):
+        return dict(status)
+    detail = g.scalar(
+        "SELECT argMax(detail, version) FROM loom.erasure_requests WHERE id = {id:UUID}",
+        {"id": str(status["erasure_id"])},
+        step="erasure",
+    )
+    reached = json.loads(str(detail or "{}")).get("copies_reached")
+    if not isinstance(reached, list):
+        return {**status, "copies_unread": True}
+    return {**status, "copies_reached": reached}
+
+
 def follow_erasure(g: Gov, name: str, erasure_id: str, canary: str, since: float) -> dict[str, Any]:
     """An erasure followed to its end, within `ERASURE_DEADLINE_S` of `since`, with no
     copy left, then its residue scanned for `canary` ('' for no scan)."""
     final, _waited = wait_erasure(g, erasure_id, name)
+    final = ledger_copies(g, final)
     wall = time.time() - since
     g.leg.check(name, erasure_misses(final, wall))
     out = {"erasure_id": erasure_id, "wall_s": round(wall, 1), "status": final.get("status")}
