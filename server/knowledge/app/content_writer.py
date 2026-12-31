@@ -1869,7 +1869,7 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
         # then reads its marker or its head.
         await shard_writes.insert(shard, "pass_sets", built.restoring)
         # Before the namespace's own rows: a step that fails there runs again whole.
-        await _on_draining(b, rows.get("held_keys", []), rows["heads"] if erasure else [])
+        await _send_to_source_copies(b, rows.get("held_keys", []), rows["heads"] if erasure else [])
         await _send_before_heads(shard, built)
         try:
             # A batch of returned vectors or carries alone has no head: nothing is sent.
@@ -1962,7 +1962,7 @@ async def _insert_guarded(
     return False
 
 
-async def _on_draining(
+async def _send_to_source_copies(
     b: Bucket, held: Sequence[Mapping[str, Any]], heads: Sequence[Mapping[str, Any]]
 ) -> None:
     """A legal hold's kept keys (`held_keys`) and an erasure step's heads on the source copy
@@ -1970,33 +1970,35 @@ async def _on_draining(
     namespace erasure under a hold and the hold rule after it run on both copies, as every
     erasure step does (docs/architecture/content-shards.md#moving-a-namespace). Only a
     hold's step carries `held_keys` rows, and a write that has neither reads no move. A
-    copy whose guard refuses them because its drop began is left (`check_drop_began`). Any
-    other failure fails the batch before its rows land on the namespace's shard, so the
-    step runs again on both copies; a second kept key or `erased` head on the source copy
-    changes nothing."""
+    copy whose guard refuses them because its drop began is left
+    (`refuse_unless_drop_began`). Any other failure fails the batch before its rows land on
+    the namespace's shard, so the step runs again on both copies; a second kept key or
+    `erased` head on the source copy changes nothing."""
     if not held and not heads:
         return
     e = b.entry
     for shard_id in await content_moves.draining(e.org, e.namespace, e.ns_id):
         source = await content_directory.writer_client(shard_id)
+        # The `or` sends no heads to a copy that refused the kept keys.
         if await _insert_guarded(b, source, "held_keys", held, erasure=True) or (
             await _insert_guarded(b, source, "heads", heads, erasure=True)
         ):
-            await check_drop_began(source, e, shard_id)
+            await refuse_unless_drop_began(source, e, shard_id)
 
 
-async def check_drop_began(
+async def refuse_unless_drop_began(
     source: ch.ContentShardClient, entry: content_directory.Entry, shard_id: int
 ) -> None:
-    """Once the source copy of `entry`'s flipped move on `shard_id`, behind `source`,
-    refused an erasure step's rows under the erasure guard: nothing when its drop began, as
-    the masking pass drops it whole; else BackendUnavailableError, since a flip cut short
-    left it without its `draining` row, and the move runs again first."""
+    """Raise BackendUnavailableError unless the source copy of `entry`'s flipped move on
+    `shard_id`, behind `source`, reads `dropping` or `dropped`, as the masking pass then
+    drops it whole. Called once that copy's guard refused a step's rows: a refusal before
+    its drop means a flip cut short left it without its `draining` row, and the move runs
+    again first."""
     found = (await content_placement.rows(source, entry.org_id, [entry.ns_id])).get(entry.ns_id)
     if found is None or found.state not in ("dropping", "dropped"):
         raise BackendUnavailableError(
-            f"the source copy of a moved namespace on shard {shard_id} refused an erasure "
-            "step's rows: its move runs again first",
+            f"the source copy of a moved namespace on shard {shard_id} refused a step's "
+            "rows: its move runs again first",
             reason="namespace_moved",
             retry_after_s=5,
         )

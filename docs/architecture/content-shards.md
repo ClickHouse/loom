@@ -2974,8 +2974,8 @@ after its last step. A move an erasure aborted stays unfinished until its target
    on the target, so the step runs again on both copies. A namespace erasure under a hold
    does the same with the `held_keys` rows it writes through the namespace's writer, and the
    [hold rule](legal-holds.md#holds-on-content-shards), which that erasure and a hold's
-   release write, ends on every bucket of the source copy the versions it ends on the
-   target; a copy whose guard refuses the rule once its drop began is left.
+   release write, runs on every bucket of the source copy as it does on the target; a copy
+   whose guard refuses it once its drop began is left.
 9. Once a complete backup of the target that started after the flip exists, the run claims
    the drop: the move `dropping`, in a transaction that holds the namespace's directory row
    lock, finds the row still serving from the target and finds no restore of the target

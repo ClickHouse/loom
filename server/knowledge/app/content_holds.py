@@ -162,9 +162,9 @@ async def write_held_keys(entry: Entry, holds: Holds, held: Sequence[leases.RowL
     batch log a restore replays; then they are read back under sequential consistency:
     BackendUnavailableError when one is refused or missing, so no key is deleted. The
     writer sends them on the source copy of the namespace's flipped move too, until its
-    drop, ahead of the namespace's own (`content_writer._on_draining`), so that copy lacks
-    none the namespace's shards hold when the rule runs there. A version whose source key
-    no hold keeps gets no row, and the rule erases it. The rows written."""
+    drop, ahead of the namespace's own (`content_writer._send_to_source_copies`), so that
+    copy lacks none the namespace's shards hold when the rule runs there. A version whose
+    source key no hold keeps gets no row, and the rule erases it. The rows written."""
     if not holds.shard.doc_holds:
         return 0
     async with pg.transaction() as conn:
@@ -273,8 +273,8 @@ async def apply_rule(entry: Entry, holds: Holds) -> int:
     """The hold rule on every writer bucket of `entry`: an `erased` head for each version
     whose sealing key is gone and that no active hold of `holds` keeps, then the recount
     mark of each shard, since the heads carry no count correction. The source copy of the
-    namespace's flipped move takes the rule too until its drop (`_on_source_copy`). The
-    caller holds every writer lease of the namespace. The heads written."""
+    namespace's flipped move takes the rule too until its drop (`_rule_on_source_copy`).
+    The caller holds every writer lease of the namespace. The heads written."""
     sql, params = await _rule(entry, holds, content_placement.head_guard(entry, erasure=True))
     written = 0
     for shard_id in entry.shard_ids():
@@ -286,17 +286,19 @@ async def apply_rule(entry: Entry, holds: Holds) -> int:
             c, org_id=entry.org_id, ns_id=entry.ns_id, org=entry.org, namespace=entry.namespace
         )
     for shard_id in await content_moves.draining(entry.org, entry.namespace, entry.ns_id):
-        written += await _on_source_copy(entry, shard_id, sql, params)
+        written += await _rule_on_source_copy(entry, shard_id, sql, params)
     return written
 
 
-async def _on_source_copy(entry: Entry, shard_id: int, sql: str, params: dict[str, Any]) -> int:
+async def _rule_on_source_copy(
+    entry: Entry, shard_id: int, sql: str, params: dict[str, Any]
+) -> int:
     """The hold rule `sql` on every writer bucket of the source copy on `shard_id` of
     `entry`'s flipped move, which holds them all, as on the namespace's shards: the copy
     holds the step's kept keys (`write_held_keys`), and it serves again if a restore of the
     target sets the namespace back. A copy whose guard refuses the rule because its drop
-    began is left (`content_writer.check_drop_began`), and the recount mark goes only where
-    a head went, so none lands on a copy being dropped. The heads written."""
+    began is left (`content_writer.refuse_unless_drop_began`), and the recount mark goes
+    only where a head went, so none lands on a copy being dropped. The heads written."""
     c = await content_directory.writer_client(shard_id)
     written = 0
     try:
@@ -305,7 +307,7 @@ async def _on_source_copy(entry: Entry, shard_id: int, sql: str, params: dict[st
             written += await store.apply_rule(c, sql, {**params, **bounds})
     except Exception as e:
         if is_throw_if_refusal(e, content_placement.GUARD_MESSAGE):
-            await content_writer.check_drop_began(c, entry, shard_id)
+            await content_writer.refuse_unless_drop_began(c, entry, shard_id)
             return written
         raise
     if written:

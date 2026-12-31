@@ -409,7 +409,7 @@ async def test_an_erasures_rows_go_on_the_moved_copy_and_a_refusal_fails_unless_
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
     monkeypatch.setattr(content_writer, "_insert_guarded", insert_guarded)
     monkeypatch.setattr(content_placement, "rows", rows)
-    await content_writer._on_draining(bucket, [], [])
+    await content_writer._send_to_source_copies(bucket, [], [])
     assert reads == [] and sent == []
     for held, heads, tables in (
         ([{"hold_no": 1}], [], ["held_keys"]),
@@ -418,9 +418,9 @@ async def test_an_erasures_rows_go_on_the_moved_copy_and_a_refusal_fails_unless_
         sent.clear()
         if state == "active":
             with pytest.raises(BackendUnavailableError, match="shard 1 refused"):
-                await content_writer._on_draining(bucket, held, heads)
+                await content_writer._send_to_source_copies(bucket, held, heads)
         else:
-            await content_writer._on_draining(bucket, held, heads)
+            await content_writer._send_to_source_copies(bucket, held, heads)
         assert sent == [("shard1", t, True) for t in tables]
 
 

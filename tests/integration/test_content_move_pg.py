@@ -1074,7 +1074,7 @@ async def test_a_flip_cut_short_after_its_commit_is_finished_by_the_next_run(
     assert await _move_row(org) == {"step": "flipped", "target": target, "ended": False}
     source_row = await _placed(source, entry)
     assert source_row is not None and source_row.state == "active"
-    with pytest.raises(BackendUnavailableError, match="refused an erasure step.s rows"):
+    with pytest.raises(BackendUnavailableError, match="refused a step.s rows"):
         await content_erasure.erase_user(org, "ann", ["ann"])
     after = await _now(org, "docs")
     assert await _newest_state(target, after, FIRST) == "live"
