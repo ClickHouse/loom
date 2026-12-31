@@ -1404,7 +1404,7 @@ records a namespace's link format once, before its first key link or row link
 (`graph_support.claim`): the current format when the namespace holds no key link or row
 link yet, legacy when it does. Every link this build writes carries its row's key, and
 no build that writes one without it serves beside this one
-([rolling upgrades](rolling-upgrades.md), rule 1261), so a namespace recorded at the
+([rolling upgrades](rolling-upgrades.md), rule 1273), so a namespace recorded at the
 current format needs no sweep. Of two first writes the first claim wins. A claim that fails fails the projection before it writes a link,
 and the projection's replay claims again, so a namespace with no format recorded holds no link of this build. The format is one more key in `loom.graph_projections`
 under the ClickHouse authority and `link_format` on the namespace's `loom.graph_writes`
@@ -3873,7 +3873,11 @@ it reads for re-exports is the one exception, since its module is part of the ex
 stamp), and the mirrors reached. The record is stamped with the run's terminal time, and
 `erasure.status` serves it only when that time is the row's `completed_at`: a build N-1
 run that resumes and ends the saga keeps the `detail` it read, and its row answers no
-record rather than the earlier run's. An abandoned row keeps its last run's record,
+record rather than the earlier run's. A caller with a principal reads a namespace,
+namespace-list or user erasure's receipt without these counts, and every reader a session
+erasure's (`receipts.counts_withheld`, [counts
+withheld](../features/memory/retention-and-erasure.md#counts-withheld)): they count rows
+not every reader is served. An abandoned row keeps its last run's record,
 restamped, when the record carries that run's end; a record a build N-1 run kept is
 dropped. A resumed saga re-runs the owning step of any table the last census found rows
 in, and always re-runs `verify.residue` and, for a user, `document_people.scrub`, which

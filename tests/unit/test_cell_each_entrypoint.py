@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._inner_run import run_inner
+
 _CLIENT_ONLY = """
 import importlib.abc
 import os
@@ -39,13 +41,8 @@ def _run_client_only(
     (tmp_path / ".env").write_text("LOOM_JWT_SECRET=must-not-be-loaded\n", encoding="utf-8")
     source_root = Path(__file__).resolve().parents[2]
     script = _CLIENT_ONLY + textwrap.dedent(body)
-    return subprocess.run(
-        [sys.executable, "-P", "-c", script, str(source_root), entrypoint],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
+    return run_inner(
+        [sys.executable, "-P", "-c", script, str(source_root), entrypoint], cwd=tmp_path
     )
 
 
