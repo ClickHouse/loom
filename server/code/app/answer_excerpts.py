@@ -83,6 +83,67 @@ def _suffix_length(parts: tuple[str, ...], symbol: str) -> int:
     return size
 
 
+def primary_covers_names(question: str, seeds: list[CodeUnit], candidates: set[str]) -> bool:
+    """The question names this complete definition and it names no proposed helper."""
+    from server.code.app.search.priors import asks_for_implementation
+
+    # A definition alone cannot establish where it is used.
+    if re.search(
+        r"\b(?:callers?|callees?|call ?(?:sites?|paths?|chains?)|"
+        r"calls|called|invokes?|invoked|usages?|used by|references)\b",
+        question,
+        re.IGNORECASE,
+    ):
+        return False
+    first = seeds[0]
+    if (
+        first.kind != "function"
+        or first.granularity != "unit"
+        or first.elided
+        or first.callees_truncated
+        or len(first.body) > _EXCERPT_CHARS
+        or any(u.namespace for u in seeds)
+        or not asks_for_implementation(question)
+    ):
+        return False
+    name = _leaf(first)
+    if not name.isidentifier() or any(_leaf(u) == name for u in seeds[1:]):
+        return False
+    parts, pasted = spelled_names(question, _MAX_CONTEXT_UNITS + 1)
+    written = [p for p in parts if p[-1] == name]
+    if pasted or len(parts) > _MAX_CONTEXT_UNITS or len(written) != 1:
+        return False
+    path = written[0]
+    if len(path) == 1:
+        if not re.search(r"(?<![\w.])" + re.escape(name) + r"\s*\(", question):
+            return False
+    elif _suffix_length(path, first.symbol) < len(path):
+        # Only trust a possible package re-export when the body also
+        # contains a second identifier the question spells out.
+        if (
+            len(path) != 2
+            or len(parts) == 1
+            or first.symbol.count("::") != 1
+            or not first.symbol.endswith("::" + name)
+        ):
+            return False
+    lines = retained_source_lines(
+        dict(
+            kind=first.kind,
+            start_line=first.start_line,
+            end_line=first.end_line,
+            content=first.body,
+        )
+    )
+    if not lines:
+        return False
+    words = set(re.findall(r"\w+", "".join(lines)))
+    if any(p[-1] not in words for p in parts):
+        return False
+    words.update(re.split(r"::|\.", str(c.get("name") or ""))[-1] for c in first.callees)
+    return candidates.isdisjoint(words)
+
+
 def _targets(question: str, seeds: list[CodeUnit]) -> dict[str, set[str]]:
     """Prefer the longest written scope on this page. An empty set allows re-exports."""
     parts, pasted = spelled_names(question, _MAX_CONTEXT_UNITS)
