@@ -30277,9 +30277,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1127. **A mark episode of a document stored in a derived shadow, open or closed, is served
+1158. **A mark episode of a document stored in a derived shadow, open or closed, is served
       to the readers of the document version it belongs to** (migration
-      `535_document_mark_labels.sql`: `label_set_id`, `reach_removed` and `withheld` on
+      `539_document_mark_labels.sql`: `label_set_id`, `reach_removed` and `withheld` on
       `loom.document_marks`, metadata only; no setting, no wire field;
       `mark_writes.write_wave`, `document_marks.history_reads`,
       `document_marks.served_open_rows`). N writes each episode version of a shadow
