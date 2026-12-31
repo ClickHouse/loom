@@ -33519,7 +33519,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_set_rules.py` and `tests/unit/test_document_address.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1161. **The link worker rules a labelled memory by its target's `code_change_policy`** (no
+1275. **The link worker rules a labelled memory by its target's `code_change_policy`** (no
       migration, no setting, no stored form, no wire field;
       `code_link_policy.revised_namespaces` and `apply_policies` look the policy up through
       `code_change.policy_for`). Under a target's `revise`, N marks a labelled memory's
