@@ -29758,6 +29758,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_keyed_read_store_figures.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1141. **A decision a reader is served goes to the run's record** (no migration, no setting,
+      no stored form, no wire field; `decision_targets.reader_view`). N notes each decision
+      view the reader is served beside the rows the reply notes
+      (`request_work.note_served_aside`): the rows at the key in its read scope, which N's
+      read of them selects with their namespace and label columns
+      (`records.decision_rows_in_scope`, `labelled`), and the record whose text it serves,
+      which N's reads of the active records and of the record history select with its
+      namespace and label columns (`records.active_decision_records`,
+      `records.decision_record_history`). Under the Postgres authority an active record is
+      read without its writer row's label columns, so N records its namespace's removal
+      summary in their place. A view the reader is not served notes nothing. For a reply
+      that notes a row of its own, as a `knowledge.get` notes its document, N-1 records no
+      decision of another namespace its marks or Rests on list name, no label set of a
+      decision stored in a derived shadow and no removal its rows or record carry, so a
+      write of a run N-1 recorded may lack labels that one N recorded carries. N's history
+      read selects the newest record's label columns under every label scope, where N-1's
+      selected them only while the condition read them. Both builds answer the same. A
+      rollback needs no step. `tests/unit/test_decision_views_run_record.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
