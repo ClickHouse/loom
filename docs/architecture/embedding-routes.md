@@ -75,11 +75,11 @@ the routes is unread, and when the route does not answer within half of
 bound. A query that runs out of that short wait counts neither toward the route's breaker
 nor as its last error: the route may still answer the longer calls of stored text in time.
 After `LOOM_EMBEDDING_ROUTE_BREAKER_FAILURES` such queries in a row, that process's searches
-go to the deployment's embedder for `LOOM_EMBEDDING_ROUTE_BREAKER_OPEN_S`, so a route that
-stops answering does not slow each search until a recheck fails it. A query's text is the
-caller's, which the deployment's language model reads anyway. A search of code, of the
-tracker or of the namespace catalog names no reads, so its query goes to the deployment's
-embedder.
+go to the deployment's embedder for `LOOM_EMBEDDING_ROUTE_BREAKER_OPEN_S`, and again after
+each late query past that until one is answered, so a route that stops answering does not
+slow each search until a recheck fails it. A query's text is the caller's, which the
+deployment's language model reads anyway. A search of code, of the tracker or of the
+namespace catalog names no reads, so its query goes to the deployment's embedder.
 
 ### Opting in
 
@@ -95,7 +95,7 @@ reserved name, and a namespace the route carries anyway, take no opt-in (422); a
 opt-in too. The process that writes it reads the org's scope again at once; the others
 within `LOOM_EMBEDDING_ROUTE_SCOPE_REFRESH_S`, which bounds how long an opt-out still routes
 there. The column is written once every live process runs its migration, since an older
-build's `namespace.register` drops it (rule 1141 of
+build's `namespace.register` drops it (rule 1153 of
 [rolling upgrades](rolling-upgrades.md)).
 
 ## Verification
@@ -163,8 +163,8 @@ An org admin's URL is tenant input (`server/clients/embedding_route.py`):
   ranges overlap. Loopback is admitted only under
   `LOOM_EMBEDDING_ROUTE_ALLOW_LOOPBACK_HTTP`, for development and tests, and plain http
   only to a loopback address of such a host.
-- The vetted address is pinned for 60 seconds, then kept while the host still resolves to
-  it; the request names the host for TLS.
+- Each route pins the address vetted against its own admission for 60 seconds, then keeps
+  it while the host still resolves to it; the request names the host for TLS.
 - No redirect, no compressed answer, an answer of at most the bytes its vectors need, and
   no header but the org's own key: never the deployment's key, the gateway's bearer or the
   identity headers.
@@ -185,7 +185,8 @@ An org admin's URL is tenant input (`server/clients/embedding_route.py`):
   of its timeout waiting for it, is held as back-pressure, never counted against the route.
   A verification the endpoint asks to wait, or that finds no room, decides nothing: a save
   answers 503 `OVERLOADED` (reason `embedding_route_busy`) with nothing stored, and a
-  recheck leaves the route as it is.
+  recheck leaves the route as it is and checks it again a pass later, then twice as long
+  after each busy check in a row, up to the interval.
 
 The process cache keys a routed vector by the route's own model (`Route.cache_model`: the
 org, the URL, the space and the route's generation), so a vector an earlier URL or key

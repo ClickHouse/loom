@@ -9,7 +9,9 @@ that stays down is not sent the canaries every pass on its org's key. The check 
 save's (`embedding_route_verify.verify_spaces`), sent with the route's stored key, with no
 full batch of long canaries for a space the route serves already. A check the endpoint
 asks to wait, or that this process had no room to send, decides nothing: the row stays as
-it is, and the route is due again at the next pass.
+it is, and the route is due again a pass later, then twice as long after each such check
+in a row, up to the interval, so an endpoint kept full by its org's own calls is not sent
+the canaries every pass either.
 
 A pass that serves the same spaces writes nothing, or only clears the last error: the
 generation stays, so the org's cached vectors stay read. A failure leaves the spaces the
@@ -39,24 +41,25 @@ log = logging.getLogger(__name__)
 
 WORKER: Final = "embedding_route_recheck"
 
-# not a setting: the worker's pass, the least wait before a failed route is checked again
+# not a setting: the worker's pass, the least wait to check a failed or busy route again
 _FIRST_RETRY_S: Final = 60.0
 # not a setting: past this many doublings the wait is longer than any interval
 _MOST_DOUBLINGS: Final = 16
 
 # (org, role) -> (monotonic time of its last check, the spaces it was checked for, the
-# checks in a row it failed), for each route stored with an endpoint.
-_checked: dict[tuple[str, str], tuple[float, frozenset[str], int]] = {}
+# checks in a row it failed, the busy checks since its last decided one), for each route
+# stored with an endpoint.
+_checked: dict[tuple[str, str], tuple[float, frozenset[str], int, int]] = {}
 
 
 def _due(key: tuple[str, str], wanted: frozenset[str], now: float) -> bool:
     found = _checked.get(key)
     if found is None:
         return True
-    at, spaces, failures = found
+    at, spaces, failures, busy = found
     wait = settings.embedding_route_recheck_interval_s
-    if failures:
-        wait = min(wait, _FIRST_RETRY_S * 2 ** min(failures - 1, _MOST_DOUBLINGS))
+    if failures or busy:
+        wait = min(wait, _FIRST_RETRY_S * 2 ** min(failures + busy - 1, _MOST_DOUBLINGS))
     return spaces != wanted or now - at >= wait
 
 
@@ -101,16 +104,16 @@ async def run_pass() -> int:
             route = embedding_route.route_of_row(row)
             if route.key_lost:
                 continue
+            _, _, failures, busy = _checked.get((org, role), (0.0, wanted, 0, 0))
             try:
                 spaces, why = await embedding_route_verify.verify_spaces(route, want, recheck=True)
             except RouteFailure as failure:
                 # Busy: the endpoint asked to wait, or this process had no room to send.
-                log.info("%s: org %s (%s) waits a pass: %s", WORKER, org, role, failure.why)
+                log.info("%s: org %s (%s) waits: %s", WORKER, org, role, failure.why)
+                _checked[org, role] = (time.monotonic(), wanted, failures, busy + 1)
                 continue
-            failures = 0
-            if why:
-                failures = _checked.get((org, role), (0.0, wanted, 0))[2] + 1
-            _checked[org, role] = (time.monotonic(), wanted, failures)
+            failures = failures + 1 if why else 0
+            _checked[org, role] = (time.monotonic(), wanted, failures, 0)
             await _keep(row, spaces, why)
             checked += 1
         for gone in _checked.keys() - stored:

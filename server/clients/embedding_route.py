@@ -123,8 +123,9 @@ class _Gate:
             self.freed.set()
 
 
-# (org, host) -> (address, vetted until): the address each route host was pinned to.
-_vetted: dict[tuple[str, str], tuple[str, float]] = {}
+# (org, role, host) -> (address, vetted until): the address each route's host was pinned
+# to. Each route has its own admission, so one route's pin never vouches for another's.
+_vetted: dict[tuple[str, str, str], tuple[str, float]] = {}
 # (org, role, host, address) -> its client, least recently used first.
 _clients: OrderedDict[tuple[str, str, str, str], _Held] = OrderedDict()
 # (org, role, loop) -> the calls a process has in flight to the route.
@@ -261,7 +262,7 @@ async def _target(call: Call) -> _Target:
     and a new address would move the route to a new client."""
     parts = urlsplit(endpoint_url(call.base_url))
     host = (parts.hostname or "").lower()
-    key = (call.org, host)
+    key = (call.org, call.role, host)
     pinned = _vetted.get(key)
     if pinned is not None and pinned[1] > time.monotonic():
         address = pinned[0]

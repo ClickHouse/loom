@@ -1,8 +1,8 @@
 """The embedding route recheck worker (`embedding_route_recheck`): a stored route is
 verified again on its interval, at once when the spaces its role serves change, and after
-a failure a pass later, then twice as long per failure in a row; a pass keeps the
-generation, a failure moves it and stores Loom's own words, and a route changed, held or
-unopenable meanwhile is left alone."""
+a failure or a busy check a pass later, then twice as long per such check in a row; a pass
+keeps the generation, a failure moves it and stores Loom's own words, a busy check leaves
+the row as it is, and a route changed, held or unopenable meanwhile is left alone."""
 
 from __future__ import annotations
 
@@ -41,8 +41,8 @@ def _row(table: _Table) -> dict[str, Any]:
 
 def _age(seconds: float) -> None:
     """Every route's last check `seconds` older."""
-    for key, (at, spaces, failures) in worker._checked.items():
-        worker._checked[key] = (at - seconds, spaces, failures)
+    for key, (at, spaces, failures, busy) in worker._checked.items():
+        worker._checked[key] = (at - seconds, spaces, failures, busy)
 
 
 def test_a_route_that_passes_keeps_its_generation_and_is_not_checked_again_until_due(
@@ -97,22 +97,29 @@ def test_a_failure_moves_the_generation_and_a_pass_after_it_serves_again(
     }
 
 
-def test_a_busy_check_leaves_the_route_as_it_is_and_counts_no_failure(
+def test_a_busy_check_leaves_the_route_as_it_is_and_waits_longer_each_time(
     table: _Table, verify: _Verify, org_admin, settings_override
 ) -> None:
     """Fails when a wait the endpoint asked for, or a call this process had no room to
-    send, takes the route out of service, counts as a failure, or puts off its check."""
+    send, takes the route out of service or counts as a failure, or when a route that stays
+    busy is sent the canaries at every pass on its org's key."""
     settings_override(embedding_route_recheck_interval_s=3600)
     _set()
     before = dict(_row(table))
     verify.busy = RouteFailure("asked to wait (HTTP 429)", busy=True, retry_after_s=30.0)
-    assert _pass() == 0
+    verify.asked.clear()
+    checks = []
+    for _ in range(4):
+        assert _pass() == 0
+        checks.append(len(verify.asked))
+        _age(60)
+    assert checks == [1, 2, 2, 3]  # a pass later, then twice as long
     assert _row(table) == before
-    assert worker._checked == {}
     verify.busy = None
-    assert _pass() == 1  # due at the next pass
+    _age(180)
+    assert _pass() == 1
     assert _row(table) == before
-    assert worker._checked["acme", "served"][2] == 0
+    assert worker._checked["acme", "served"][2:] == (0, 0)  # no failure, and busy no more
 
 
 def test_a_route_down_for_any_number_of_checks_waits_at_most_the_interval(
@@ -122,9 +129,10 @@ def test_a_route_down_for_any_number_of_checks_waits_at_most_the_interval(
     stop at that route, and no route after it would be checked again."""
     settings_override(embedding_route_recheck_interval_s=3600)
     key, wanted = ("acme", "served"), frozenset({SPACE})
-    worker._checked[key] = (0.0, wanted, 1025)
-    assert not worker._due(key, wanted, 3599.0)
-    assert worker._due(key, wanted, 3600.0)
+    for failures, busy in [(1025, 0), (0, 1025), (512, 513)]:
+        worker._checked[key] = (0.0, wanted, failures, busy)
+        assert not worker._due(key, wanted, 3599.0)
+        assert worker._due(key, wanted, 3600.0)
 
 
 def test_a_cleared_route_leaves_no_check_behind(table: _Table, verify: _Verify, org_admin) -> None:

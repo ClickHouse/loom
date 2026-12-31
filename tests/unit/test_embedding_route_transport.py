@@ -282,6 +282,20 @@ def test_a_private_host_admitted_for_the_org_is_reached_inside_its_ranges(monkey
         _post(_call(org="beta"), ["a"])
 
 
+def test_a_route_is_not_sent_to_an_address_pinned_under_another_routes_admission(
+    monkeypatch,
+) -> None:
+    """Fails when an org's two routes share one pin: the content route, with no admission
+    of its own, would reach the private address while its served route keeps it pinned."""
+    endpoint = _Endpoint()
+    _install(monkeypatch, endpoint, ["10.1.2.3"])
+    admitted = Admission("embed.acme.example", True, ("10.1.0.0/16",))
+    _post(_call(admitted=admitted), ["a"])
+    with pytest.raises(RouteFailure, match="private or local"):
+        _post(_call(role="content"), ["a"])
+    assert len(endpoint.requests) == 1
+
+
 def test_the_pinned_address_holds_until_its_time_passes(monkeypatch) -> None:
     endpoint = _Endpoint()
     _install(monkeypatch, endpoint, ["93.184.216.34"])
@@ -293,7 +307,7 @@ def test_the_pinned_address_holds_until_its_time_passes(monkeypatch) -> None:
     monkeypatch.setattr(transport.hosts, "_resolve_in_loop", moved)
     _post(_call(), ["a"])
     assert endpoint.requests[1].url.host == "93.184.216.34"
-    transport._vetted[("acme", "embed.acme.example")] = ("93.184.216.34", 0.0)
+    transport._vetted[("acme", "served", "embed.acme.example")] = ("93.184.216.34", 0.0)
     _post(_call(), ["a"])
     assert endpoint.requests[2].url.host == "93.184.216.35"
 
@@ -307,7 +321,8 @@ def test_a_host_keeps_its_pinned_address_while_it_still_resolves_to_it(monkeypat
         return ["93.184.216.35", "93.184.216.34"]  # round-robin DNS: a new order
 
     monkeypatch.setattr(transport.hosts, "_resolve_in_loop", reordered)
-    transport._vetted[("acme", "embed.acme.example")] = ("93.184.216.34", 0.0)  # its time passed
+    # The pin's time passed.
+    transport._vetted[("acme", "served", "embed.acme.example")] = ("93.184.216.34", 0.0)
     _post(_call(), ["a"])
     assert [r.url.host for r in endpoint.requests] == ["93.184.216.34", "93.184.216.34"]
     assert [key[3] for key in transport._clients] == ["93.184.216.34"]  # the one client

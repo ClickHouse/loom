@@ -298,8 +298,9 @@ def test_queries_a_route_keeps_answering_too_late_skip_it_in_this_process_alone(
     endpoint, monkeypatch, settings_override
 ) -> None:
     """Fails when a route that answers stored text but no search's query in its short wait
-    adds that wait to each search of its org until a recheck fails it, or when the
-    searches' skip reaches the route's breaker or its calls of stored text."""
+    adds that wait to each search of its org until a recheck fails it, or to several
+    searches each time the skip runs out, or when the searches' skip reaches the route's
+    breaker or its calls of stored text."""
     settings_override(embedding_route_breaker_failures=3, embedding_route_breaker_open_s=30)
     routes_read_now({"acme": _route(fallback=False)})
     tried: list[str] = []
@@ -321,7 +322,9 @@ def test_queries_a_route_keeps_answering_too_late_skip_it_in_this_process_alone(
     assert (held.failures, held.open_until, held.kept) == (0, 0.0, False)
     assert _many(embedder, ["stored again"]) == [ROUTED]
     held.queries_skip_until = 0.0  # the skip has run out
-    assert _query(embedder, "five", "docs") == embedder._embed_raw("five")
+    # One late query starts the skip again: only an answered query resets the count.
+    for query in ("five", "six"):
+        assert _query(embedder, query, "docs") == embedder._embed_raw(query)
     assert tried[-2:] == ["stored again", "five"]
 
 

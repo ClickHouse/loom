@@ -533,12 +533,12 @@ def _admits(route: Route) -> bool:
 def query_late(route: Route) -> None:
     """A search's query the route did not answer in its short wait: after
     `embedding_route_breaker_failures` in a row, this process's searches go to the
-    deployment's embedder for `embedding_route_breaker_open_s`. The route's other calls
-    still go to it, and nothing is stored: a slow query says nothing of them."""
+    deployment's embedder for `embedding_route_breaker_open_s`, and again after each late
+    query past that until one is answered. The route's other calls still go to it, and
+    nothing is stored: a slow query says nothing of them."""
     held = _breaker(route)
     held.late_queries += 1
     if held.late_queries >= settings.embedding_route_breaker_failures:
-        held.late_queries = 0
         held.queries_skip_until = time.monotonic() + settings.embedding_route_breaker_open_s
 
 

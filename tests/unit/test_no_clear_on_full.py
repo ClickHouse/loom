@@ -103,7 +103,7 @@ UNBOUNDED: dict[str, str] = {
     "server/boot.py::_WARM": _CODE_KEYED,
     "server/clients/_http.py::_ca_clients": _CODE_KEYED,
     "server/clients/embedding_route.py::_gates": "per-org: one per org's route and event loop this process sent calls on",
-    "server/clients/embedding_route.py::_vetted": "per-org: one pinned address per org's route host this process vetted",
+    "server/clients/embedding_route.py::_vetted": "per-org: one pinned address per org's route and its host this process vetted",
     "server/clients/embedding_route.py::_buffers": "code-keyed: one per event loop of the process, dropped whole when the reply buffer setting changes how many calls it holds",
     "server/code/app/common.py::_ASK_CACHE_COUNTERS": _CODE_KEYED,
     "server/code/app/common.py::_TRACE_TASKS": _IN_FLIGHT,
