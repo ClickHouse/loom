@@ -32556,7 +32556,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the request. A rollback needs no step. `tests/unit/test_links_read.py`,
       `tests/unit/test_marks_read.py` and `tests/unit/test_check_rules.py` check N's
       side; the mixed-version gate does not check this rule.
-
 1238. **The worklist's, the recall-echo check's and capture expiry's scans of a namespace
       hold the request's store figures back, and a recall echo names only a key the
       caller is served** (no migration, no setting, no stored form, no wire field;
@@ -32966,6 +32965,69 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_usage_counter_reads.py`, `tests/unit/test_instructions_plan.py` and
       `tests/unit/test_curator_usage_rows.py` check N's side; the mixed-version gate does
       not check this rule.
+
+1253. **The checks of the pages built from a document and of the documents resting on a
+      decision keep what they note only up to the last row the answer stands on** (no
+      migration, no setting, no wire field; no stored row changes shape;
+      `link_targets.notes_held`, `links_read.derived_into`,
+      `resting_documents._known_resting`). N gives back what those checks note, the
+      check an idempotent call's stored answer records, the `namespace.platform_access`
+      pair and the audience's cut that marks the reply's coverage, only for the rows read
+      up to the page that proves `derived_into_more` or the 1,000th resting document
+      counted, or for every row read when the answer holds fewer. N-1 keeps them for every
+      row its reads checked, so where rows the caller may not read make a read go past
+      that row, N-1 can leave audit rows, recorded checks and coverage cuts of namespaces
+      N leaves alone. While both serve, those follow the build that served the request of
+      `knowledge.inspect`, `decision.record`, `decision.outcome` and `memory.backlinks`. A
+      rollback needs no step. `tests/unit/test_links_read.py` and
+      `tests/unit/test_resting_documents.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1254. **On ClickHouse a copy written only over the heads it read refuses a row deleted
+      since as a deletion** (no migration, no setting, no wire field; no stored row
+      changes shape; `lifecycle.insert_versions_over_heads`). Under the ClickHouse
+      authority N checks every live copy, also one written with exact-head admission or
+      beside guarded heads (a `memory.touch` at a named version, `memory.lock`,
+      `memory.verify`, a hypothesis's status, a conflict mark of two judged sides, a
+      restater's mark, the conflict resolver's clear of a pair), for a row deleted since
+      its read, inside its fences and before the rules and the heads it is held to, as
+      the Postgres commit does on both builds. N-1 compares those heads alone. A copy of
+      one memory answers 503 `ADMISSION_CONTENDED` on both builds, with another message,
+      and a `memory.touch` at a named version (`clear_expiry_at_version`) says
+      `retryable: true` on N where N-1 says `retryable: false`; a touch of one key at its
+      head says `retryable: true` on both. A batch reads its rows again on N, where N-1
+      answers 503: a hypothesis's status and a restater's mark write the rest, and a
+      conflict mark of two judged sides and the resolver's clear of a pair write nothing,
+      as one whose row moved; N-1 runs a hypothesis's pass again instead, one of the
+      call's `CONTENDED_TRIES`. N answers the deletion where N-1 can answer a protection
+      or review refusal of the copy. While both serve, the same write can answer either
+      by the replica that served it. Both builds write the same rows when they write, so
+      no operator step is needed and a rollback needs none.
+      `tests/unit/test_write_fence_heads.py` and
+      `tests/unit/test_copy_of_deleted_row_sql.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1255. **A source's upload under the person rules whose run lost reads is refused as its
+      document** (no migration, no setting, no stored form, no wire field;
+      `labels._read_label`). On N, `knowledge.source.worker.put` and each entry of
+      `knowledge.source.worker.put_batch` under the person rules, into a target that labels
+      people's writes, whose run, a run it continues or the run it cites lost reads, answer
+      422 `derivation_required` with `cause: run_incomplete` and `labels.COPY_RUN_LOST_TEXT`,
+      which a source worker counts as that document failed while its turn goes on. N-1
+      answers the put 503 `derivation_pending`, not retryable, which ends the worker's turn,
+      and the batch entry `failed` `BACKEND_UNAVAILABLE` in the dependency class, retryable
+      after 30 seconds, which the worker waits out once before it ends its turn as a rate
+      limit; each later turn sends the document again. While both serve, the same upload
+      can end the turn or be counted failed by the replica that answers it, and neither
+      stores its copy; this refusal adds no read. An upload whose run lost item reads is
+      refused 422 `derived_from_mirror` on N with `next_step`
+      `labels.UPLOAD_RUN_LOST_NEXT_STEP`, where an N-1 that already refuses such an upload
+      sends the reason's own step; against an N-1 that does not, the rule **A source's
+      upload that per-item reads attribute is refused** governs that upload and the reads it
+      adds. No operator step is needed and a rollback needs none.
+      `tests/unit/test_per_item_write.py` and
+      `tests/unit/test_source_worker_put_batch.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 1253. **A read at a past time ends a key only at a delete no other name's version
       outlasted, and places a judged retirement at the time it took effect** (no
