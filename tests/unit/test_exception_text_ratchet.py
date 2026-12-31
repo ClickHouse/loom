@@ -134,8 +134,9 @@ BASELINE = {
     "server/identity/app/collections.py": 1,
     # consent.WrongAccount: its one Loom-written sentence, naming no account.
     "server/identity/app/delegation.py": 1,
-    # A busy RouteFailure.why in the save's 503, as embedding_route_verify's.
-    "server/identity/app/embedding_endpoint.py": 1,
+    # A busy RouteFailure.why in the save's 503, as embedding_route_verify's, and the
+    # ValueError of settings.content_model, Loom-written text naming a content setting.
+    "server/identity/app/embedding_endpoint.py": 2,
     # RouteFailure.why: Loom-written (a status, a kind, the org admin's own host), never
     # the endpoint's text.
     "server/identity/app/embedding_route_verify.py": 1,
