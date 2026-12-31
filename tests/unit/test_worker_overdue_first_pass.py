@@ -174,9 +174,9 @@ async def test_a_pass_a_stop_cut_is_due_at_once(
 async def test_a_rerun_a_stop_cut_again_waits_its_interval(
     monkeypatch: pytest.MonkeyPatch, hours_ago: float, left: float, trigger: str
 ) -> None:
-    """A cut rerun's row carries its interval as its wait. Fails when a pass cut at each run
-    reruns at once at every boot: one that loses the lease itself would then stop every
-    worker again within minutes."""
+    """A cut rerun whose row carries its interval as its wait (a lapse cut it, and a hold of
+    the event loop may have caused the lapse) waits it. Fails when it reruns at once: a hold
+    that lapses the lease would then stop every worker again within minutes."""
     spec = _spec()
     got = await _begin(monkeypatch, spec, _ago(hours_ago), cut=True, wait=DAY)
     assert got[1] == trigger and got[0] == pytest.approx(left + _phase(spec))

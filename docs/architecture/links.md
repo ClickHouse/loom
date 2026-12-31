@@ -1379,16 +1379,24 @@ profile row's version, which the profile read holds, is when the source's profil
 last applied, what a worklist entry waits since. The index is kept 30 s per replica from
 the start of its read. Once it is 15 s old, the next links read starts its next read
 behind it and takes the held one, so a links read waits on the read only when no index
-of the org was read within its life. That read covers every active source of the org, so
-it is private work of the links read that makes it: it counts in none of that read's
-`Server-Timing` or ledger figures. The reads that miss an org's entry at once share
-one read. A label starts a read of the org's index on the labelling replica behind
-its links reads, which take the held index until that read replaces it: the label counts
-are read on every replica's writes, so the read holds the label, and no other org's
-entry is dropped. A read of the index already running when the label lands began before
-it, so its answer is not stored over the one read after the label. A source whose links
-are off, a worker's source and a mirrored source in a namespace with no mirror list
-nothing.
+of the org was read within its life. The reads that miss an org's entry at once share
+one read. Every read of the index, one that a links read, `knowledge.source.list` or the
+worklist waits on included, runs in a context of its own (`link_audits._shared_read`),
+charged to the org (`quota_key` `<org>:`, and the org's tenant key, so it takes the org's
+slots of the ClickHouse and Postgres pools) under no caller's token, request or
+deadline. As background work, it waits up to `LOOM_PG_STATEMENT_TIMEOUT_MS` for a pooled
+Postgres connection rather than a request's `LOOM_PG_ACQUIRE_WAIT_MS`. Its statements
+read every source, profile and sample of the org, another namespace's too, so they count
+in no `ch` or `pg` part of a caller's `Server-Timing` and in none of its ledger row's
+statement figures, and carry `knowledge.extractor_serving` and no request id in
+`log_comment`, so `cost.summary`'s compute CPU leaves them out. The time of a caller that
+waits still includes the read. A label starts a read of the org's index on the labelling
+replica behind its links reads, which take the held index until that read replaces it:
+the label counts are read on every replica's writes, so the read holds the label, and no
+other org's entry is dropped. A read of the index already running when the label lands
+began before it, so its answer is not stored over the one read after the label. A source
+whose links are off, a worker's source and a mirrored source in a namespace with no
+mirror list nothing.
 `item_links_read.scope_for` binds the pairs of owner namespace and asserter that serve
 strong, within the reader's namespaces, as `StrongOnly`, in one parameter. Past what one
 form field carries (64 KiB as the driver renders the pairs: about 700 to 1,500 pairs, by
@@ -1657,6 +1665,34 @@ make the answer depend on them. So the pages one request sends, and with them it
 its statements in `system.query_log`, grow with the rows its checks drop at a popular
 address, and neither the ledger row nor `cost.summary` charges the request for them. Only
 a search's link expansion runs within the op's budget.
+
+The document links read for `knowledge.inspect`, the pages built from a document, and for
+`decision.record`, `decision.outcome` and `memory.backlinks`, the documents that rest on a
+decision, run the same way, and their bounds count only rows the reader may read.
+`derived_into` reads `loom.document_links` through its reverse table, where a key of a
+page the reader may not read takes a place in a read and so decides whether the document
+reads on and which pages are checked and titled: every statement it sends, the titles read
+included, runs as private work. A read takes the first keys of each document from the
+reverse table, decided on that table's own newest versions, then the live edges at those
+keys from `loom.document_links`. A document reads on from the last key it took, twice as
+many keys each time up to 10,000, until it holds 101 readable live pages or its keys end,
+so no bound cuts what it lists or `derived_into_more`. A key whose edge
+`loom.document_links` no longer holds (an erasure between its two deletes, a scrubbed
+edge, the view's lag) still moves the next read past it. Each read returns at most the
+edges at the keys it takes of each document, which are decided before the next read runs,
+and its cursor is compared column by column. For a document with E live keys in the
+reverse table, the reads number at most 8 + ⌊(E − 12,827)/10,000⌋; each reads the rows of
+the key past the cursor, in whole granules of each part, every version and ended edge
+included, and the granules of `loom.document_links` that hold the keys it took. The
+documents that rest on a decision (`resting_documents`) are found by reads of
+`loom.document_link_targets` whose rows include documents the caller may not read. Those
+reads and the checks of what they found run as private work: 1,000 rows, then twice as
+many each time up to 10,000, each from the last document the one before took, until they
+hold 1,000 documents the caller may know of or the rows end, so a document it may not read
+takes no place among the 1,000 counted. For R documents resting on the keys, the reads
+number at most 5 + ⌊(R − 15,000)/10,000⌋; each reads the rows of the keys past the cursor,
+in whole granules of each part, every version and ended edge included. The heads and
+titles of the documents the caller may know of count as the caller's own work.
 
 ### Resolution and visibility
 

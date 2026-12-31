@@ -26,7 +26,7 @@ from contextlib import nullcontext
 from datetime import datetime
 from typing import Final, cast
 
-from server.auth.context import current_caller
+from server.auth.context import caller_in
 from server.core import cursor_envelope, cursors
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
@@ -224,8 +224,8 @@ async def decisions_in_force(
 
 
 def _cursor_scope(org: str) -> tuple[str, ...]:
-    """What a cursor is bound to: the op, the org and the caller."""
-    return (OP, org, current_caller()[0])
+    """What a cursor is bound to: the op, the org and the caller as it is there."""
+    return (OP, org, caller_in(org))
 
 
 def _cursor(org: str, row: PairRow, digest: str) -> str:

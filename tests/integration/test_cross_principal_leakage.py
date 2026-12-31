@@ -11811,7 +11811,7 @@ def test_skill_get_withholds_evidence_of_a_namespace_the_caller_cannot_read(
     # Positive control: the author is answered both entries, each available.
     seen = ok(s["author"], "skill.get", home, **asked)
     assert seen["evidence"] == [
-        {"position": position, **entry, "available": True}
+        {"position": position, **entry, "available": True, "state": "available"}
         for position, entry in enumerate(entries, 1)
     ]
     assert (seen["evidence_count"], seen["evidence_withheld"]) == (2, False)
@@ -11876,6 +11876,9 @@ def test_skill_usage_tells_a_viewer_nothing_of_a_blocked_draft(
     report = ok(viewer, "skill.usage", home)
     [seen] = report["skills"]
     assert (seen["name"], seen["published_revision"], seen["stale"]) == (name, 1, [])
+    # Check the two public fields before scanning the rest for draft evidence.
+    assert seen.pop("published_evidence_changed_count") == 0
+    assert seen.pop("published_evidence_changed_positions") == []
     secrets = ("evidence", "draft", s["memory_id"], draft["content_sha256"], s["nonce"])
     assert not any(secret in json.dumps(report["skills"]) for secret in secrets)
     assert "evidence" not in report["statement"]
@@ -29949,6 +29952,7 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     from server.auth.jwt import AuthInfo
     from server.core.ch import get_client
     from server.core.errors import AuthInsufficientError
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
     from server.knowledge.app import content_search, glossary_search
     from server.knowledge.domain.access_groups import principals
     from server.knowledge.domain.content_postings import term_id
@@ -29992,7 +29996,14 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     async def search(org: str, **kw: Any) -> Any:
         sent.clear()
         return await content_search.search(
-            org, ["docs"], "payment migration", principals(), limit=5, glossary=True, **kw
+            org,
+            ["docs"],
+            "payment migration",
+            principals(),
+            limit=5,
+            lexical_weight=KnowledgeSearchInput.model_fields["lexical_weight"].default,
+            glossary=True,
+            **kw,
         )
 
     theirs = await search(a)

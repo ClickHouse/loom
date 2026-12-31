@@ -556,7 +556,7 @@ describe("runWords", () => {
     };
     for (const [reason, sentence] of Object.entries(stopped)) expect(runWords("refused", reason)).toBe(sentence);
     expect(runWords("failed", "standing_unverified")).toBe(
-      "Failed: the owner's access could not be checked. It is tried again within the hour.",
+      "Failed: the owner's access, or the labels that decide what the run reads, could not be checked. It is tried again within the hour.",
     );
     expect(runWords("failed", "error")).toBe("Failed. It is tried again within the hour.");
     expect(runWords("failed", "usage_unavailable")).toBe("Failed. It is tried again within the hour.");
@@ -795,8 +795,9 @@ describe("pastRun", () => {
     expect(pastRun({ ...subject, dry_run: false, applied: undefined })).toBeNull();
   });
 
-  // Fails when a record without its source counts is dropped as unreadable, or a run's
-  // proposals, which were written into this namespace, are withheld with them.
+  // Fails when a record without its source counts is dropped as unreadable, a run's
+  // proposals, which were written into this namespace, are withheld with them, or its
+  // failed writes, which are the source's, are read.
   it("a run whose source counts are withheld still shows its rule, revision and proposed count", () => {
     const run = pastRun({ ...scoped, dry_run: false, applied: 4, failed: 1, applied_rows: [] });
     expect(run).toEqual({
@@ -805,7 +806,7 @@ describe("pastRun", () => {
       run: true,
       proposed: 4,
       held: null,
-      failed: 1,
+      failed: null,
       withheld: true,
       trigger: null,
       authorizedBy: null,
@@ -827,7 +828,7 @@ describe("pastRun", () => {
       run: false,
       proposed: null,
       held: null,
-      failed: 0,
+      failed: null,
       withheld: true,
       trigger: null,
       authorizedBy: null,

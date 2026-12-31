@@ -76,8 +76,9 @@ dependencies = [
   # builds (`re2._Regexp`), to compile outside the package's cache. The floor is the
   # release they were written against, and the lock pins the release the unit tests check
   # them on. Every build of a release line is numbered 1.1.<date>, so `<1.2` only keeps a
-  # new line out; the lock and the tests are the check.
-  "google-re2>=1.1.20251105,<1.2",
+  # new line out; the lock and the tests are the check. 1.1.20261208 publishes no macOS 14
+  # wheel, and Loom Lite installs from wheels alone.
+  "google-re2>=1.1.20251105,<1.2,!=1.1.20261208",
   # Postgres for the Postgres storage profile (LOOM_STORAGE_AUTHORITY=postgres): the async
   # driver and its pool. Imported only when that profile is configured.
   "asyncpg>=0.30",
