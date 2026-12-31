@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 import server.auth.self_signup as ss
 from server.auth import login
@@ -305,6 +306,23 @@ def test_signup_cannot_pick_another_org(ch: _CH, org: str) -> None:
 
 def test_the_signup_org_itself_may_be_named(ch: _CH) -> None:
     assert _signup(org="dev").org == "dev"
+
+
+def _person(org: str) -> ss.SelfSignupInput:
+    return ss.SelfSignupInput(namespace="eve", email="eve@evil.test", password="pw-eve-12", org=org)
+
+
+def _agent(org: str) -> ss.AgentSignupInput:
+    return ss.AgentSignupInput(name="bot", org=org)
+
+
+@pytest.mark.parametrize("make", [_person, _agent])
+def test_a_sign_up_org_is_bounded_as_a_sign_in_org(make: Any) -> None:
+    """A sign-up names an org of at most 2,048 characters, as a password sign-in does: a
+    longer one is refused with the body, before the org reaches an invitation's read."""
+    assert make("g" * 2048).org == "g" * 2048
+    with pytest.raises(ValidationError, match="at most 2048 characters"):
+        make("g" * 2049)
 
 
 _ABSORB = {"move_id": "absorb:d2:dev", "orgs": '["dev"]', "source": "http://team-b:8123/loom"}

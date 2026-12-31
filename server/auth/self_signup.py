@@ -175,8 +175,8 @@ async def _write_grant(row: dict[str, Any], ch: Any, subjects: list[str] | None 
 class SelfSignupInput(BaseModel):
     namespace: Annotated[str, Field(min_length=1, max_length=128)]
     # settings.self_signup_org, the only org a sign-up without `invite` may name; with
-    # `invite`, the link's org, sent with it.
-    org: str | None = None
+    # `invite`, the link's org, sent with it. Bounded as a sign-in's org.
+    org: Annotated[str, Field(max_length=2048)] | None = None
     # Needed without `invite`; with it the account takes the invitation's email, and one
     # sent must be that one.
     email: Annotated[str, Field(max_length=320)] = ""
@@ -822,7 +822,8 @@ def _rate_limited(message: str) -> HTTPException:
 
 class AgentSignupInput(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=64)]
-    org: str | None = None  # defaults to settings.self_signup_org
+    # Defaults to settings.self_signup_org. Bounded as a sign-in's org.
+    org: Annotated[str, Field(max_length=2048)] | None = None
     purpose: Annotated[str, Field(max_length=500)] = ""
     ttl_days: Annotated[int, Field(ge=1, le=3650)] | None = 365
 
