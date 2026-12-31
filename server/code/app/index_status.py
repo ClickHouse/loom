@@ -518,6 +518,41 @@ def _snapshot_lags(state: IndexState, marks: dict[str, str], clone_head: str) ->
     return out
 
 
+def _shown_state(state: IndexState) -> dict[str, dict[str, str]]:
+    """The state map an answer shows for `state`, without the published snapshot, which is
+    not part of the status it snapshots."""
+    return {
+        k: {
+            "value": shown_value(k, _s(v.get("value"))),
+            "detail": shown_detail(k, _s(v.get("detail"))),
+            "updated_at": str(v.get("updated_at") or ""),
+        }
+        for k, v in state.items()
+        if k != STATUS_SNAPSHOT_KEY
+    }
+
+
+def _state_fields(cfg: Any, state: IndexState) -> dict[str, Any]:
+    """The answer's fields that are `state`'s own rows and nothing else: the last fetch, so a
+    client can tell "0 behind a mirror nobody has fetched" from fresh, the pull request
+    cursor and the CI-refresh breadcrumb."""
+    from server.code.app.common import fetch_freshness
+
+    refreshed = state.get("last_refresh_at") or {}
+    clone_fetched_at, fetch_overdue = fetch_freshness(
+        (state.get("clone_head") or {}).get("updated_at"),
+        indexed_at=(state.get("git_head") or {}).get("updated_at"),
+        external=externally_indexed(cfg),
+    )
+    return {
+        "clone_fetched_at": clone_fetched_at,
+        "fetch_overdue": fetch_overdue,
+        "pr_cursor": _s((state.get(cfg.pr_state_key("pr_cursor")) or {}).get("value")),
+        "last_refresh_at": _s(refreshed.get("value")),
+        "last_refresh_detail": _s(refreshed.get("detail")),
+    }
+
+
 async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeIndexStatusOutput:
     """One repo entry's health: watermarks, lag vs the bare-clone tip, row counts, the
     CI-refresh breadcrumb, and this replica's code_* worker snapshot. Shared by
@@ -554,19 +589,8 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
     def val(key: str) -> str:
         return _s((state.get(key) or {}).get("value"))
 
-    def detail(key: str) -> str:
-        return _s((state.get(key) or {}).get("detail"))
-
     git_head = val("git_head")
-    # The mirror's last fetch rides the status, so a client
-    # can tell "0 behind a mirror nobody has fetched" from fresh.
-    from server.code.app.common import fetch_freshness
-
-    clone_fetched_at, fetch_overdue = fetch_freshness(
-        (state.get("clone_head") or {}).get("updated_at"),
-        indexed_at=(state.get("git_head") or {}).get("updated_at"),
-        external=shipped,
-    )
+    own = _state_fields(cfg, state)
 
     # keyed by state key; -1 = unset watermark or unreadable clone
     lags: dict[str, int] = {"git_head": -1, **dict.fromkeys(WATERMARK_KEYS, -1)}
@@ -624,7 +648,7 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
 
     coverage = coverage_fields(counts)
     candidates, rules, warnings = _index_quality(
-        cfg, state, tree or [], git_head=git_head, fetch_overdue=fetch_overdue
+        cfg, state, tree or [], git_head=git_head, fetch_overdue=own["fetch_overdue"]
     )
 
     return CodeIndexStatusOutput(
@@ -644,32 +668,26 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         scip_producer=primary["producer"] if primary else "",
         compiler_tiers=[CodeCompilerTier(**t) for t in tiers],
         tier_health=tier_health_rows(state, lags),
-        pr_cursor=val(cfg.pr_state_key("pr_cursor")),
         clone_head=clone_head,
-        clone_fetched_at=clone_fetched_at,
-        fetch_overdue=fetch_overdue,
         fast_tier_lag=lags["git_head"],
         scip_lag=scip_lag,
         scip_py_lag=lags["scip_commit_py"],
-        last_refresh_at=val("last_refresh_at"),
-        last_refresh_detail=detail("last_refresh_at"),
         org_readable=cfg.org_readable,
         path_prefixes=list(cfg.path_prefixes),
         counts=counts,
-        state={
-            k: {
-                "value": shown_value(k, _s(v.get("value"))),
-                "detail": shown_detail(k, _s(v.get("detail"))),
-                "updated_at": str(v.get("updated_at") or ""),
-            }
-            for k, v in state.items()
-            # The published snapshot is not part of
-            # the status it snapshots.
-            if k != STATUS_SNAPSHOT_KEY
-        },
+        state=_shown_state(state),
         workers=workers,
+        **own,
         **coverage,
     )
+
+
+# The warnings about the calibration, which no state row holds
+_UNCHECKED_CALIBRATION = "Code retrieval calibration could not be checked."
+_NO_CALIBRATION = (
+    "No namespace calibration is available; code retrieval uses cluster or configured thresholds."
+)
+_CALIBRATION_NOTES = (_UNCHECKED_CALIBRATION, _NO_CALIBRATION)
 
 
 async def _calibration_warnings(org: str, namespace: str) -> list[str]:
@@ -680,23 +698,15 @@ async def _calibration_warnings(org: str, namespace: str) -> list[str]:
     except Exception as e:  # noqa: BLE001 — diagnostics must not break status
         degradations.partial("code_index", "calibration_unread", e)
         logger.debug("code status: calibration lookup unavailable: %s", e)
-        return ["Code retrieval calibration could not be checked."]
-    if calibration is not None:
-        return []
-    return [
-        "No namespace calibration is available; code retrieval uses cluster or configured "
-        "thresholds."
-    ]
-
-
-_UNSELECTED_TIER = "is detected for this tree but not selected"
+        return [_UNCHECKED_CALIBRATION]
+    return [] if calibration is not None else [_NO_CALIBRATION]
 
 
 def _unselected_tier_note(tool: str, producer: str, cfg: RepoConfig) -> str:
     """A detected tier the entry excludes, and how to select it. An operator entry names its
     exclusions; a branch keeps the ones of the index it was added from (`inherited_rules`),
     which no later change reaches."""
-    note = f"{tool} {_UNSELECTED_TIER}"
+    note = f"{tool} is detected for this tree but not selected"
     if cfg.source == "config":
         return f"{note}; removing {producer} from scip_excluded_producers selects it."
     return (
@@ -815,10 +825,6 @@ def _index_quality(
     return candidates, rules, warnings + _unrun_tier_warnings(cfg, state, rules)
 
 
-_UNRUN_TIER = "is available for this tree but has not run"
-_SWITCHED_OFF_TIER = "is switched off here"
-
-
 def _unrun_tier_warnings(cfg: RepoConfig, state: IndexState, rules: dict[str, str]) -> list[str]:
     """One warning for each tier of `rules` (the ones the entry names or its tree calls for)
     that has no watermark: the workers to enable for one the entry runs, how to select one it
@@ -849,7 +855,8 @@ def _unrun_tier_warnings(cfg: RepoConfig, state: IndexState, rules: dict[str, st
             # with uploads applied, no watermark means no upload has been applied yet
             out.append(switched_off[producer])
         else:
-            out.append(f"{spec.tool} {_UNRUN_TIER} ({', '.join(spec.workers)}).")
+            workers = ", ".join(spec.workers)
+            out.append(f"{spec.tool} is available for this tree but has not run ({workers}).")
     return out
 
 
@@ -871,7 +878,7 @@ def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
             if applies_uploads:
                 switch = "the switches" if len(tiers) > 1 else "the switch"
                 notes[spec.producer] = (
-                    f"{spec.tool} {_SWITCHED_OFF_TIER} ({names}) and no {spec.tool} index "
+                    f"{spec.tool} is switched off here ({names}) and no {spec.tool} index "
                     "uploaded through code.scip_ingest has been applied yet; upload one "
                     "(code.scip_status shows a batch already sent) "
                     f"or set {switch} to true where {spec.tool} is installed."
@@ -879,7 +886,7 @@ def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
             else:
                 them = "them" if len(tiers) > 1 else "it"
                 notes[spec.producer] = (
-                    f"{spec.tool} {_SWITCHED_OFF_TIER} ({names}); "
+                    f"{spec.tool} is switched off here ({names}); "
                     f"set {them} to true where {spec.tool} is installed."
                 )
     return notes
@@ -1194,28 +1201,21 @@ def _fresh_heads(
 def _fresh_selection(
     st: CodeIndexStatusOutput, cfg: Any, state: IndexState, tree: list[str] | None
 ) -> None:
-    """The tiers the tree calls for, the rule behind each and the warnings about the ones
-    with no watermark, from the tree `_fresh_heads` judged the tiers on (none when it is
-    unread, as in a computed status), so a cached status never names a tier the answer's
-    cards and coverage have dropped. An empty state keeps the cached ones."""
-    from server.code.app.index.producer_inference import tier_rules
-    from server.code.domain.index.repos import externally_indexed
-
+    """What the answer reads from the state the coverage is judged on and nothing else: the
+    state map, its own fields (`_state_fields`), the tiers the tree calls for with the rule
+    behind each, and the warnings (`_index_quality`). The tree is the one `_fresh_heads`
+    judged the tiers on (none when it is unread, as in a computed status), so a cached
+    status never names a head or a tier the answer has dropped. The kept status's own map is
+    left as it is. An empty state keeps the cached ones."""
     if not state:
         return
-    # No tier of this deployment runs for an entry another Loom instance indexes
-    local = not externally_indexed(cfg)
-    candidates = (tree or []) if local else []
-    rules = tier_rules(cfg, candidates) if local else {}
-    st.compiler_candidates, st.compiler_tier_rules = candidates, rules
-    st.quality_warnings = [
-        *(
-            w
-            for w in st.quality_warnings
-            if not any(s in w for s in (_UNRUN_TIER, _UNSELECTED_TIER, _SWITCHED_OFF_TIER))
-        ),
-        *(_unrun_tier_warnings(cfg, state, rules) if local else []),
-    ]
+    st.state = _shown_state(state)
+    for name, value in _state_fields(cfg, state).items():
+        setattr(st, name, value)
+    st.compiler_candidates, st.compiler_tier_rules, warnings = _index_quality(
+        cfg, state, tree or [], git_head=st.git_head, fetch_overdue=st.fetch_overdue
+    )
+    st.quality_warnings = [*warnings, *(w for w in st.quality_warnings if w in _CALIBRATION_NOTES)]
 
 
 async def _state_for_status(org: str, ns: str) -> IndexState | None:

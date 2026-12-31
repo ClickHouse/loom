@@ -1117,6 +1117,71 @@ async def test_a_commit_is_judged_on_the_tiers_the_tree_calls_for_now_not_the_ca
 
 
 @pytest.mark.asyncio
+async def test_a_full_commit_answer_shows_the_state_it_was_judged_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The status at B is cached when C lands and drops the last go.mod. The full answer for
+    C names one head and one tree throughout, and so does the cached status after it."""
+    import json
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index import mirrors
+    from server.code.app.index.producer_inference import TREE_KEY
+
+    b, c = "b" * 40, "c" * 40
+    tree = {"CMakeLists.txt", "go.mod"}
+    rows: dict[str, dict[str, Any]] = {
+        "git_head": {"value": b},
+        "scip_commit": {"value": b},
+        "pr_cursor": {"value": "7"},
+        "last_refresh_at": {"value": "t1", "detail": "one"},
+        "dependents_pending": {"value": "3"},
+        index_status.STATUS_SNAPSHOT_KEY: {"value": "{}"},
+    }
+
+    class Moves(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            if not rows:
+                raise RuntimeError("no replica answers")
+            return _with_tree(org, ns, dict(rows), tree)
+
+    async def no_mirror(cfg: Any, **_: Any) -> tuple[str, str]:
+        return "", "no mirror here"
+
+    entry = {"namespace": "code-clickhouse", "scip_producer": "clang"}
+    monkeypatch.setattr(index_status, "CodeRepo", Moves)
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    monkeypatch.setattr(mirrors, "history_dir", no_mirror)
+
+    async def full(commit: str = "") -> Any:
+        return await index_status.handle_code_index_status(
+            CodeIndexStatusInput(commit=commit, brief=False)
+        )
+
+    def says(out: Any, head: str, tiers: str) -> None:
+        assert out.git_head == out.state["git_head"]["value"] == head
+        published = out.state[TREE_KEY]["value"]
+        assert published.startswith(f"{head}:") and published.endswith(f":{tiers}")
+        assert out.compiler_candidates == tiers.split(",")
+        assert out.state["scip_commit"]["value"] == out.scip_commit
+        assert index_status.STATUS_SNAPSHOT_KEY not in out.state
+
+    says(await full(), b, "go,clang")
+    tree.discard("go.mod")
+    rows["git_head"] = rows["scip_commit"] = {"value": c}
+    rows["last_refresh_at"] = {"value": "t2", "detail": "two"}
+    rows["pr_cursor"] = {"value": "8"}
+    del rows["dependents_pending"]
+    out = await full(c)
+    says(out, c, "clang")
+    assert (out.pr_cursor, out.state["pr_cursor"]["value"]) == ("8", "8")
+    assert (out.last_refresh_at, out.last_refresh_detail) == ("t2", "two")
+    says(await full(), b, "go,clang")  # the kept status is another call's, and stays whole
+    rows.clear()  # a failed read: every part of the answer is the kept one's
+    says(await full(b), b, "go,clang")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("excluded", [[], ["go"]], ids=["runs", "excluded"])
 async def test_a_warning_about_a_tier_the_tree_no_longer_calls_for_goes_with_it(
     monkeypatch: pytest.MonkeyPatch, excluded: list[str]

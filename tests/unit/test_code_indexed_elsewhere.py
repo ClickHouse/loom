@@ -631,7 +631,7 @@ def test_no_tier_rule_or_unrun_warning_for_an_entry_indexed_elsewhere() -> None:
         cfg, state, ["python"], git_head=HEAD, fetch_overdue=False
     )
     assert quality == ([], {}, [])
-    st = CodeIndexStatusOutput(repo=cfg.repo, branch=cfg.git_branch, namespace=NS)
+    st = CodeIndexStatusOutput(repo=cfg.repo, branch=cfg.git_branch, namespace=NS, git_head=HEAD)
     index_status._fresh_selection(st, cfg, state, ["python"])
     assert (st.compiler_candidates, st.compiler_tier_rules, st.quality_warnings) == ([], {}, [])
 

@@ -53,13 +53,15 @@ def test_the_status_and_the_repo_summary_carry_both_fields_with_quiet_defaults()
 
 def test_the_status_builder_reads_the_clone_head_row_and_the_listing_copies_it() -> None:
     src = open(ctx.__file__, encoding="utf-8").read()
-    body = src[src.index("async def _repo_status(") :]
+    body = src[src.index("def _state_fields(") :]
     body = body[: body.index("\nasync def ", 1)]
     assert (
         'fetch_freshness(\n        (state.get("clone_head") or {}).get("updated_at"),\n'
         '        indexed_at=(state.get("git_head") or {}).get("updated_at"),' in body
     )
-    assert "clone_fetched_at=clone_fetched_at," in body and "fetch_overdue=fetch_overdue," in body
+    assert '"clone_fetched_at": clone_fetched_at,' in body
+    assert '"fetch_overdue": fetch_overdue,' in body
+    assert "own = _state_fields(cfg, state)" in src and "**own," in src
     listing = open(repos.__file__, encoding="utf-8").read()
     assert (
         'getattr(st, "clone_fetched_at", "")' in listing
