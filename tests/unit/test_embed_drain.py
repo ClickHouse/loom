@@ -1328,12 +1328,12 @@ async def test_a_lane_runs_each_routes_calls_and_the_processs_buffers_at_once(
 
     served, content = _route(org="a", concurrency=1), _route(org="a", concurrency=2, role="content")
     for _ in range(4):
-        lane.start(served, [SERVING], part("served"))
-        lane.start(content, [ENDPOINT], part("content"))
-        lane.start(_route(org="b", concurrency=3), [SERVING], part("b"))
-    assert lane.full("a", [SERVING]) and lane.full("a", [ENDPOINT]) and lane.blocked()
-    # b has no route of ENDPOINT's role in the lane: nothing of it waits.
-    assert lane.full("b", [SERVING]) and not lane.full("b", [ENDPOINT])
+        lane.start(served, part("served"))
+        lane.start(content, part("content"))
+        lane.start(_route(org="b", concurrency=3), part("b"))
+    assert lane.full("a", ["served"]) and lane.full("a", ["content"]) and lane.blocked()
+    # b has no content route in the lane: nothing of it waits for one.
+    assert lane.full("b", ["served"]) and not lane.full("b", ["content"])
     await asyncio.sleep(0)
     gate.set()
     await lane.finish(cut=False)
@@ -1346,7 +1346,6 @@ class _Endpoint(_Base):
 
     model_name = ENDPOINT
     dim = CONTENT_DIMS
-    route_role = "content"
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
         self.calls.append(list(texts))
@@ -1355,7 +1354,11 @@ class _Endpoint(_Base):
 
 @pytest.fixture
 def endpoint(monkeypatch: pytest.MonkeyPatch, world: _World) -> _Endpoint:
-    """ENDPOINT embeds through `_Endpoint`, every other model as `world` embeds it."""
+    """ENDPOINT is the content endpoint's model, embedded through `_Endpoint`; every other
+    model embeds as `world` embeds it."""
+    monkeypatch.setattr(settings, "content_embedding_provider", "compatible")
+    monkeypatch.setattr(settings, "content_embedding_model", ENDPOINT)
+    monkeypatch.setattr(settings, "content_embedding_base_url", "https://embedder.example/v1")
     found = _Endpoint()
     others = embed_drain.content_embedder
     monkeypatch.setattr(
@@ -1379,9 +1382,9 @@ async def test_a_two_role_orgs_chunks_go_to_each_route_in_its_own_parts(
     handed: list[tuple[str, int]] = []
     start = embed_drain._Lane.start
 
-    def recorded(lane: embed_drain._Lane, route: Any, models: Any, part: Any) -> None:
+    def recorded(lane: embed_drain._Lane, route: Any, part: Any) -> None:
         handed.append((route.role, len(part.args[1])))
-        start(lane, route, models, part)
+        start(lane, route, part)
 
     monkeypatch.setattr(embedding_route, "lane_of", lane_of)
     # A request of the served width carries one input, one of the endpoint's two.
@@ -1396,9 +1399,12 @@ async def test_a_two_role_orgs_chunks_go_to_each_route_in_its_own_parts(
     assert result.landed == 6 and world.queue == {}
 
 
-async def test_an_org_waits_only_for_the_route_its_next_chunk_goes_to(world: _World) -> None:
+async def test_an_org_waits_only_for_the_route_its_next_chunk_goes_to(
+    world: _World, endpoint: _Endpoint
+) -> None:
     """Fails when an org is passed over while one of its routes has no call free, though its
-    next chunk goes to its other route."""
+    next chunk goes to its other route, which has one; or when it is picked once that route
+    has none."""
     import asyncio
     import time
 
@@ -1407,14 +1413,33 @@ async def test_an_org_waits_only_for_the_route_its_next_chunk_goes_to(world: _Wo
     world.place(ACME, "team", 11, ENDPOINT)
     world.write("acme", "team", "doc://a", ["one"])
     lane = embed_drain._Lane(time.monotonic() + 30)
-    lane.start(_route(org="acme", concurrency=1), [SERVING], asyncio.Event().wait)
+    content = _route(org="acme", concurrency=2, role="content")
+    lane.start(_route(org="acme", concurrency=1), asyncio.Event().wait)
+    lane.start(content, asyncio.Event().wait)
     client = await content_directory.writer_client(1)
     turn = embed_drain._Turn(client, Fair(), 1000.0, [], lane)
     assert [q.org for q in await embed_drain._pick(turn)] == ["acme"]
     world.write("acme", "team", "doc://b", ["two"])
-    content = _route(org="acme", concurrency=1, role="content")
-    lane.start(content, [ENDPOINT], asyncio.Event().wait)
+    lane.start(content, asyncio.Event().wait)
     turn = embed_drain._Turn(client, Fair(), 1000.0, [], lane)
+    assert await embed_drain._pick(turn) == []
+    await lane.finish(cut=True)
+
+
+async def test_an_org_waits_for_its_full_route_whatever_model_filled_it(world: _World) -> None:
+    """Fails when the turn knows a model's route only from the parts it was handed: a chunk
+    queued under another prefix of the served embedder, whose calls go through the same
+    full route, is picked."""
+    import asyncio
+    import time
+
+    from tests.unit.test_embedding_route import _route
+
+    world.place(ACME, "team", 11, NEW)
+    world.write("acme", "team", "doc://a", ["one"])
+    lane = embed_drain._Lane(time.monotonic() + 30)
+    lane.start(_route(org="acme", concurrency=1), asyncio.Event().wait)
+    turn = embed_drain._Turn(await content_directory.writer_client(1), Fair(), 1000.0, [], lane)
     assert await embed_drain._pick(turn) == []
     await lane.finish(cut=True)
 
@@ -1431,14 +1456,14 @@ async def test_a_lane_raises_a_parts_error_however_early_the_part_failed() -> No
         raise RuntimeError("the landing failed")
 
     lane = embed_drain._Lane(time.monotonic() + 30)
-    lane.start(_route(org="a"), [SERVING], broken)
+    lane.start(_route(org="a"), broken)
     for _ in range(3):
         await asyncio.sleep(0)  # the part fails and is done before `finish`
     assert all(task.done() for task in lane.tasks)
     with pytest.raises(RuntimeError, match="landing failed"):
         await lane.finish(cut=False)
     cut = embed_drain._Lane(time.monotonic() + 30)
-    cut.start(_route(org="a"), [SERVING], asyncio.Event().wait)
+    cut.start(_route(org="a"), asyncio.Event().wait)
     await cut.finish(cut=True)  # cut at once, not waited on
 
 
