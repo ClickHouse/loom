@@ -31723,7 +31723,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the mixed-version gate checks that the stored entities are at N's version while both
       builds answer `insights.query`.
 
-1161. **An org's extractor serving index is read in a context of its own, charged to the
+1208. **An org's extractor serving index is read in a context of its own, charged to the
       org** (no migration, no setting, no wire field; no stored row changes shape;
       `link_audits._shared_read`). N reads an org's serving index in a context of its own
       whichever caller starts the read: a links read, `knowledge.source.list` or the
