@@ -2629,15 +2629,16 @@ document's address, and a link that names no live document, nor one deleted with
 document of the namespace, a document target is held as every address it may name a
 document by instead: the value as typed and each of its other forms, a link's thread and
 channel-day among them, so one link can add several targets, a copy you cannot read is
-held too, and nothing is refused as `unknown_document`. Removing the value removes each of
-those forms. The answers of `place`, `update` and a `release` that releases show a copy
-you cannot read as an address that holds nothing; `get`, `list` and a release dry run read
-every document ([who sees a hold](../../architecture/legal-holds.md#who-sees-a-hold)).
-While a hold covers a document, `knowledge.delete`, `knowledge.bulk_delete`,
-`knowledge.move` and `knowledge.source.exclude` answer 423 `LEGAL_HOLD`, and so does a
-write that would drop its `source:<name>` tag. The document stays searchable. How it is
-built, and why a hold refuses a table TTL:
-[legal holds](../../architecture/legal-holds.md). An operator leaves
+held too, and nothing is refused as `unknown_document`. Removing a target the hold names
+removes that target alone; removing another value removes each of its forms the hold names
+that no other target's forms give. The answers of `place`, `update` and a `release` that
+releases show a copy you cannot read as an address that holds nothing; `get`, `list` and a
+release dry run read every document
+([who sees a hold](../../architecture/legal-holds.md#who-sees-a-hold)). While a hold
+covers a document, `knowledge.delete`, `knowledge.bulk_delete`, `knowledge.move` and
+`knowledge.source.exclude` answer 423 `LEGAL_HOLD`, and so does a write that would drop
+its `source:<name>` tag. The document stays searchable. How it is built, and why a hold
+refuses a table TTL: [legal holds](../../architecture/legal-holds.md). An operator leaves
 `LOOM_RETENTION_DOCUMENTS_DAYS` and `LOOM_RETENTION_CHUNKS_DAYS` unset while holds are in
 use: `place` refuses them, but nothing stops them being set after a hold is placed, and
 their table TTL would delete documents the hold keeps.

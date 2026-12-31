@@ -559,11 +559,15 @@ then its other forms (a web link without its query, a Docs or Drive file's `/edi
 the namespace), among which is any address it resolves to. They come from the text and
 the namespace's Slack workspaces alone, so no document is read to take them: a copy at
 any form is held whether or not the admin reads it, and no document target is refused.
-One link can so answer several document targets. A value in `remove_targets` or get's
-`if_removed` names every form of it that is a target of the hold, and is refused as
-`unknown_target` when none is. Only an admin whose labels hide no row of the namespace has
-a link held as the one address it resolves to, and is refused a value that names no
-document with `unknown_document`, the answer a mistyped address gets.
+One link can so answer several document targets, and adding a value the hold names adds
+the forms of it the hold lacks. A value in `remove_targets` or get's `if_removed` that the
+hold names is that target alone, as for any admin, so removing a link's text keeps its
+other forms. Another value names each of its forms that is a target of the hold, less any
+form a target the removal keeps also gives: two links in one channel-day keep that day
+held while either stays. A value that names none of them is refused as `unknown_target`.
+Only an admin whose labels hide no row of the namespace has a link held as the one
+address it resolves to, and is refused a value that names no document with
+`unknown_document`, the answer a mistyped address gets.
 
 The answers of `place`, `update` and a `release` that releases read each document target
 as the caller reads it, the request's store figures held back first: a copy the caller's

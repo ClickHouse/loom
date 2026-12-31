@@ -3878,16 +3878,18 @@ document or writes, its store figures held back first. For a caller whose scope 
 rows of the namespace out, a document target is taken as every address it may name a
 document by (`sources.document_address_forms`: the value as typed, then its other forms),
 read from the text and the namespace's Slack team ids alone, so no document is read to
-take it and a copy the caller does not read is held. A removed one, or one in get's
-`if_removed`, is each of those forms that the hold names. `place`, `update` and a
-`release` that releases answer a document target's title and coverage count as the
-caller is served its head (`store.source_tags_of` with the scope's condition), so a
-hidden copy answers as an address that holds nothing. Every hold answer, `get` and
-`list` included, reads whether a document target's head names a source whose retention
-it conflicts with under the request's condition (`document_state.admitted_head_facts`,
-one label read per namespace where the scope leaves rows out). A caller whose scope
-keeps every row of the namespace has a link taken as the one address it resolves to and
-is refused a value that names no document with `unknown_document`
+take it and a copy the caller does not read is held; a value the hold names adds the
+forms it lacks. A removed value, or one in get's `if_removed`, is that target alone when
+the hold names it, and otherwise each of its forms the hold names that no form of a kept
+target gives, read the same way. `place`, `update` and a `release` that releases answer a
+document target's title and coverage count as the caller is served its head
+(`store.source_tags_of` with the scope's condition), so a hidden copy answers as an
+address that holds nothing. Every hold answer, `get` and `list` included, reads whether a
+document target's head names a source whose retention it conflicts with under the
+request's condition (`document_state.admitted_head_facts`, one label read per namespace
+where the scope leaves rows out). A caller whose scope keeps every row of the namespace
+has a link taken as the one address it resolves to and is refused a value that names no
+document with `unknown_document`
 ([who sees a hold](legal-holds.md#who-sees-a-hold)).
 
 A read that adds a served row's trust, review or date fields from its key's current head
