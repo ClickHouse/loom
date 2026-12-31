@@ -177,7 +177,7 @@ function summary(rows, plannedRows) {
   const waiting = plannedRows.filter((row) => row.state === "complete" && !row.comparison_included).length;
   byId("comparison-note").textContent =
     (partial
-      ? `${blocks} of ${plannedBlocks} planned blocks matched across all five arms. `
+      ? `${blocks} of ${plannedBlocks} planned blocks matched across all ${arms.length} arms. `
       : `${blocks} matched ${blocks === 1 ? "attempt" : "attempts"} per arm. `) +
     (waiting ? `${waiting} completed attempts await matching arms. ` : "") +
     "The comparison includes hidden test failures and uses Claude Code's reported session cost.";
@@ -423,7 +423,11 @@ function render() {
     .filter(Boolean)
     .join("\n\n");
   byId("notes").textContent =
-    "Cost uses Claude Code session totals, including failed attempts. Setup and judging costs are separate. Blind judgments are separate from hidden tests and remain unknown until measured. Agent time includes the coding loop and its tests. End-to-end time also includes environment setup, verification and index audits. Input tokens include cached tokens; total tokens equal input plus output. Historical issues and authored experiments are not pooled.";
+    "Cost uses Claude Code session totals, including failed attempts. Setup and judging costs are separate. " +
+    (data.blind_judge === false
+      ? "No blind judge ran; hidden tests alone grade the attempts. "
+      : "Blind judgments are separate from hidden tests and remain unknown until measured. ") +
+    "Agent time includes the coding loop and its tests. End-to-end time also includes environment setup, verification and index audits. Input tokens include cached tokens; total tokens equal input plus output. Historical issues and authored experiments are not pooled.";
 }
 for (const [key, group] of Object.entries(data.cohorts.groups).filter(([, group]) => group.task_ids.length)) {
   const option = node("option", group.label);

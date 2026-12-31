@@ -72,6 +72,28 @@ class SpendCap(TestCase):
         (self.study / "judgements/pair-00.json").write_text('{"generation_cost_usd": 0.19}')
         one_shot.check_spend_cap(fake, self.output, f"{enough + 0.2:.2f}")
 
+    def test_with_the_judge_off_the_summary_and_cap_count_attempts_alone(self):
+        protocol = {"schedule": [{}, {}, {}], "judge": {"enabled": False}}
+        (self.study / "protocol.json").write_text(json.dumps(protocol))
+        (self.study / "judgements").rmdir()
+        self.attempts(0.2, 0.3, 0.25)
+        fake = meter(spent=0.1)
+        summary = one_shot.spending_summary(fake, self.output)
+        self.assertEqual(
+            summary["native_judge"],
+            {
+                "status": "disabled",
+                "known_cost_pairs": 0,
+                "unknown_cost_pairs": 0,
+                "reported_cost_usd": None,
+            },
+        )
+        self.assertAlmostEqual(summary["total_provider_cost_usd"], 0.85)
+        enough = 0.85 + PER_ATTEMPT_HIGH_USD
+        one_shot.check_spend_cap(fake, self.output, f"{enough + 0.01:.2f}")
+        with self.assertRaisesRegex(one_shot.SpendCapReached, r"\$0.85 spent"):
+            one_shot.check_spend_cap(fake, self.output, f"{enough - 0.01:.2f}")
+
     def test_summary_is_readable_by_the_launching_user_under_a_private_umask(self):
         path = self.output / "spending-summary.json"
         renames, rename = [], Path.replace
@@ -215,6 +237,22 @@ class SpendCap(TestCase):
             study.main()
         self.assertEqual(seen, {"published": True})
 
+    def test_judge_command_refuses_a_study_that_froze_the_judge_off(self):
+        protocol = self.study / "protocol.json"
+        frozen = {"schedule": [{}], "output_root": str(self.study), "judge": {"enabled": False}}
+        protocol.write_text(json.dumps(frozen))
+        self.attempts()
+        with (
+            mock.patch.object(sys, "argv", ["study", "judge", "--protocol", str(protocol)]),
+            mock.patch.object(study, "verify"),
+            mock.patch.object(study, "fairness_status", return_value=True),
+            mock.patch.object(study, "run_judging") as judging,
+            self.assertRaisesRegex(PermissionError, "froze the blind judge off"),
+        ):
+            study.main()
+        judging.assert_not_called()
+        self.assertFalse((self.output / "spending-summary.json").exists())
+
 
 class FakeJob:
     """Harbor's job as `study.run` drives it: each trial's start hook, then its end hook."""
@@ -257,12 +295,14 @@ class LiveJobSpendHooks(TestCase):
         self.events = []
         self.wait = mock.AsyncMock()
 
-    def run_job(self, kind, *, stop_at=None, cache=False):
+    def run_job(self, kind, *, stop_at=None, cache=False, judge=True):
         protocol = {
             "output_root": str(self.output),
             "schedule": [{"arm": "baseline"}, {"arm": "loom-scip"}],
             "server_container": "c" * 64,
         }
+        if not judge:
+            protocol["judge"] = {"enabled": False}
         if cache:
             protocol["prompt_cache_isolation"] = "provider-expiry-between-attempts"
         path = self.output / "protocol.json"
@@ -304,7 +344,10 @@ class LiveJobSpendHooks(TestCase):
             mock.patch.object(study, "export", return_value={"fairness_verified": True}),
             mock.patch.object(study, "audit_provider_costs"),
             mock.patch.object(study, "audit_fairness"),
-            mock.patch.object(study, "run_judging", side_effect=judging),
+            # With the judge off the study's own run_judging returns before any work.
+            mock.patch.object(study, "run_judging", side_effect=judging)
+            if judge
+            else nullcontext(),
             mock.patch.object(study, "wait_for_expiry", self.wait),
             mock.patch(harbor + ".native_trace.summarize", return_value={}),
             mock.patch(harbor + ".native_metrics.capture_turn_usage"),
@@ -331,6 +374,11 @@ class LiveJobSpendHooks(TestCase):
         self.assertEqual(self.events, ["publish", *["check", "publish"] * 3])
         self.assertIs(self.judged, self.check)
         self.assertEqual(self.intents(), ["live-intent-00.json", "live-intent-01.json"])
+
+    def test_with_the_judge_off_the_live_job_ends_after_its_attempts(self):
+        self.run_job("live", judge=False)
+        self.assertEqual(self.events, ["publish", *["check", "publish"] * 2])
+        self.assertFalse((self.output / "judgements").exists())
 
     def test_a_cap_stop_comes_before_the_attempt_intent(self):
         with self.assertRaisesRegex(one_shot.SpendCapReached, "cap"):

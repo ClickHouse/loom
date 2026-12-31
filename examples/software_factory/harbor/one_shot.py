@@ -133,10 +133,14 @@ def spending_summary(meter, output):
     entries = read(path) if path.exists() else []
     costs = [entry["result"].get("generation_cost_usd") for entry in entries]
     known = [value for value in costs if type(value) in (int, float)]
-    protocol = output / "study/protocol.json"
-    expected = len(read(protocol)["schedule"]) if protocol.exists() else None
+    protocol_path = output / "study/protocol.json"
+    protocol = read(protocol_path) if protocol_path.exists() else None
+    expected = len(protocol["schedule"]) if protocol else None
     complete = expected is not None and len(costs) == expected and len(known) == expected
     judge = _judge_spending(output / "study/judgements")
+    if protocol and protocol.get("judge", {}).get("enabled") is False:
+        # No judgment is planned, so none counts toward the cap.
+        judge["status"] = "disabled"
     known_cost = gateway["spent_usd"] + sum(known) + (judge["reported_cost_usd"] or 0)
     return {
         "metered_setup_and_loom": gateway,
@@ -413,8 +417,8 @@ def execute(args):
             ),
         )
         if study_name == "primary":
-            # The corrections study needs every locked task; the five-arm study runs
-            # only the suite lock's primary tasks.
+            # The corrections study needs every locked task; the primary study runs
+            # only the suite lock's primary tasks, on the launch's arms.
             from .pilot import select_primary
 
             lock = read(descriptor["paths"]["suite_lock"])
@@ -425,6 +429,7 @@ def execute(args):
                     lock["primary_tasks"],
                     output / "primary-inputs",
                     seed=lock["schedule_seed"],
+                    arms=tuple(launch["arms"]),
                 ),
             )
         if launch["pilot_task"] is not None:
@@ -471,6 +476,8 @@ def execute(args):
                     inference=inference,
                     budget_usd=args.budget_usd,
                     attempt_budget_usd=launch["attempt_budget_usd"],
+                    # Only a primary launch can turn the judge off.
+                    blind_judge=launch.get("blind_judge") != "off",
                 )
             ),
         )

@@ -27,7 +27,8 @@ ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --eval flask --ma
 
 The launcher prepares isolated services, source indexes, dependency images and
 verifiers. Three issues, five arms and three repeats produce 45 coding attempts. Nine blind
-fixed-only judgments use the same Opus 5.5 model. Harbor retries are disabled. Each attempt
+fixed-only judgments use the same Opus 5.5 model; `run --arms` compares fewer arms and
+`run --blind-judge off` skips the judgments. Harbor retries are disabled. Each attempt
 uses a fresh native Claude Code session. Claude chooses when to stop, unless a
 per-attempt budget cap ends the session first; no extra review turn is supplied by
 the evaluator.

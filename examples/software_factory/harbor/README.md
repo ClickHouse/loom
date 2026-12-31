@@ -23,9 +23,10 @@ The output directory contains:
 - `reporting-manifest.json`: source job, derived jobs and report locations.
 
 With three scenarios, three repeats and five arms, the primary comparison has
-45 attempts in nine task/repeat rows and five columns. Each attempt starts a
-fresh Claude Code session with normal provider caching. Missing attempts have
-null metrics and explicit pending counts.
+45 attempts in nine task/repeat rows and five columns; a run with `--arms` has a
+column for each arm it names, and only the contrasts between them. Each attempt
+starts a fresh Claude Code session with normal provider caching. Missing attempts
+have null metrics and explicit pending counts.
 Observed successes are reported immediately; a final success rate is available
 only when all expected attempts in that arm have completed. Unknown cost and
 tool counts remain unknown.
@@ -78,11 +79,12 @@ joining the existing Loom traces. A failed capture leaves billing unknown and a
 preservation receipt; it does not skip resource cleanup. These private diagnostics
 are separate from the allowlisted numeric public export.
 
-A `--pilot-task` run has one task/repeat row and all five arm columns. Its
-paired deltas are descriptive because a single scenario cannot measure
+A `--pilot-task` run has one task/repeat row and a column for each of its arms.
+Its paired deltas are descriptive because a single scenario cannot measure
 variation across scenarios.
 Hidden tests, full regression checks and blind fixed judgments use the same
-contracts as the full matrix.
+contracts as the full matrix. With `--blind-judge off` the live job ends after its
+attempts, `study judge` refuses, and the reports say that hidden tests alone grade.
 
 The blind judge receives the shared base of changed files once and an anonymous
 patch for each candidate. Every patch applies to the same base. Issue text and
@@ -124,7 +126,7 @@ The measured `jobs/live` directory is never modified. Copies preserve original
 trial UUIDs, configuration, metrics, costs and timestamps. Only the derived task
 display name and checksum, and the matching task lock name and digest, are
 normalized across the same task/repeat pair. This lets Harbor align each pair
-across the five arms. Each copied trial records the original identity, normalized
+across the run's arms. Each copied trial records the original identity, normalized
 fields, pairing inputs and source file hashes in `presentation-provenance.json`.
 Derived jobs are presentation views, not new executions.
 

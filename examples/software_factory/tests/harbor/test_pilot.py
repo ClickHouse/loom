@@ -79,13 +79,18 @@ class PilotSelection(unittest.TestCase):
                 "reference_controls_file": str(controls),
                 "public_inputs": {str(path): sha(path) for path in (manifest, controls)},
             }
-            selected = select_primary(prepared, ["d", "b"], root / "primary", seed=741)
+            selected = select_primary(
+                prepared, ["d", "b"], root / "primary", seed=741, arms=tuple(PRIMARY)
+            )
             self.assertEqual(list(selected["tasks"]), ["b", "d"])
+            kept = {"b": families["b"], "d": families["d"]}
             self.assertEqual(
-                selected["schedule"],
-                schedule(
-                    ["b", "d"], seed=741, task_families={"b": families["b"], "d": families["d"]}
-                ),
+                selected["schedule"], schedule(["b", "d"], seed=741, task_families=kept)
+            )
+            cohort = ("baseline", "loom-scip", "loom-scip-memory")
+            fewer = select_primary(prepared, ["d", "b"], root / "cohort", seed=741, arms=cohort)
+            self.assertEqual(
+                fewer["schedule"], schedule(["b", "d"], seed=741, task_families=kept, arms=cohort)
             )
             self.assertEqual(list(selected["memory_histories"]), ["b", "d"])
             self.assertEqual(
@@ -100,5 +105,5 @@ class PilotSelection(unittest.TestCase):
                 self.assertEqual(sha(Path(path)), digest)
             output = root / "unknown"
             with self.assertRaisesRegex(ValueError, "frozen evaluation"):
-                select_primary(prepared, ["a", "z"], output, seed=741)
+                select_primary(prepared, ["a", "z"], output, seed=741, arms=tuple(PRIMARY))
             self.assertFalse(output.exists())

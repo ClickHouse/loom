@@ -28,7 +28,14 @@ The comparison has five arms:
 - Claude Code with Loom's SCIP code index and historical memory.
 
 Every repetition completes all five arms in this order for each scenario
-before the next repetition starts.
+before the next repetition starts. `run --arms` compares fewer: the baseline
+and at least one Loom arm, kept in this order. `run --blind-judge off` skips the
+blind judgments, so the hidden tests alone grade each attempt. The launch record
+freezes both, and resume keeps them. A three-arm pilot with no judge:
+
+```bash
+ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --eval flask --pilot-task pallets__flask-4230 --arms baseline,loom-scip,loom-scip-memory --blind-judge off --attempt-budget-usd 1.00 --max-spend-usd 20 --output ./factory-cohort
+```
 
 All arms use the same model, pinned Claude Code version, issue, base checkout,
 resources and hidden verifier. Loom-enabled arms load the plugin, which brings
@@ -129,8 +136,9 @@ one more at the $3.60 planning figure could pass it; [the
 architecture](../../docs/architecture/software-factory-evaluation.md) says what each
 cap counts, what it stops and what stays uncapped. The commands here set
 `--max-spend-usd` to the plan's attempts and blind judgments at that figure, rounded
-up to the next $10. Harbor does not retry failed trials. Explicit resume preserves
-frozen inputs and refuses interrupted paid requests that need reconciliation:
+up to the next $10; with `--blind-judge off` the plan holds no judgments. Harbor does
+not retry failed trials. Explicit resume preserves frozen inputs and refuses
+interrupted paid requests that need reconciliation:
 
 ```bash
 ANTHROPIC_API_KEY=... python3 -m examples.software_factory resume --output ./factory-run

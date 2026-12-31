@@ -1,21 +1,21 @@
 """Select the primary study's issues, or its pilot issue, in a frozen schedule."""
 
-from .arms import PRIMARY, validate_schedule
+from .arms import schedule_arms, validate_schedule
 from .live_support import schedule
 from .runtime import read, write
 from .source import sha
 
 
-def select_primary(prepared, task_ids, output, *, seed):
-    """Only the five-arm study's issues, scheduled with the suite lock's seed over those
-    issues alone: the tasks a profile holds for the corrections study leave the
-    primary schedule as it would be without them."""
+def select_primary(prepared, task_ids, output, *, seed, arms):
+    """Only the primary study's issues and the run's `arms`, scheduled with the suite
+    lock's seed over those issues alone: the tasks a profile holds for the corrections
+    study leave the primary schedule as it would be without them."""
     wanted = set(task_ids)
     if not wanted or not wanted <= set(prepared["tasks"]):
         raise ValueError("The primary tasks must name frozen evaluation scenarios")
     kept = [task_id for task_id in prepared["tasks"] if task_id in wanted]
     families = {task_id: prepared["tasks"][task_id]["scenario_family"] for task_id in kept}
-    rows = schedule(sorted(kept), seed=seed, task_families=families)
+    rows = schedule(sorted(kept), seed=seed, task_families=families, arms=arms)
     return _restrict(prepared, kept, rows, output)
 
 
@@ -30,7 +30,7 @@ def select(prepared, task_id, output, *, repeats=1):
         for row in prepared["schedule"]
         if row["task_id"] == task_id and row["repeat"] < repeats
     }
-    arms = tuple(PRIMARY)
+    arms = schedule_arms(prepared["schedule"])
     rows = [
         {**selected[repeat, arm], "order": repeat * len(arms) + position, "pilot": True}
         for repeat in range(repeats)

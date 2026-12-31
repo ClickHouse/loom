@@ -126,7 +126,10 @@ source paths and sizes, reconstructs its own workspace and runs the fixed hidden
 tests. Agent-authored tests do not replace the hidden tests. Full-suite regressions
 are measured against the unchanged base. A posthoc blind judge sees the original
 issue, public historical facts and candidate source differences; it cannot send
-feedback to the coding agent.
+feedback to the coding agent. `run --blind-judge off` freezes the judge off in the
+plan: the live job ends after its attempts, `study judge` refuses, the spend check
+and summary count no judgment, and the reports say that hidden tests alone grade.
+The launch record freezes `--arms` and `--blind-judge`, and resume keeps them.
 
 Harbor's trajectory supplies total tool calls, Loom calls and generation cost,
 including recorded subagent activity. Session input, output and cache token totals
@@ -207,9 +210,12 @@ defaults and do not go to the [results ledger](../benchmarks/results.md).
 ## Comparison and reproducibility
 
 The primary study runs the profile's three primary issues, three repeats and
-five arms: 45 attempts. The corrections study's series also runs the five tasks
-the profile adds for it. Each round runs the five arms for each issue in a fixed
-order, serially and without Harbor retries, so arm position is not randomized.
+five arms: 45 attempts. `run --arms` names fewer: the baseline and at least one
+Loom arm, kept in the fixed order. The seed orders the issues alone, so the issue
+order does not change with the arms; the analysis keeps only the contrasts whose
+two arms ran. The corrections study's series also runs the five tasks the profile
+adds for it. Each round runs the run's arms for each issue in a fixed order,
+serially and without Harbor retries, so arm position is not randomized.
 Every failure remains included. Repeats do not create independent issues, and
 three issues do not establish a general result across repositories.
 

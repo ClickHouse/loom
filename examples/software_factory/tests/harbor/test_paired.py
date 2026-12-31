@@ -6,12 +6,13 @@ import copy
 import unittest
 
 from examples.software_factory.factory.model import digest
+from examples.software_factory.harbor.arms import PRIMARY
 from examples.software_factory.harbor.live_support import schedule
 from examples.software_factory.harbor.paired import analyze
 
 
-def inputs():
-    rows = schedule(["a", "b", "c"], seed=741)
+def inputs(arms=tuple(PRIMARY)):
+    rows = schedule(["a", "b", "c"], seed=741, arms=arms)
     order = {"attempts": rows, "schedule_sha256": digest(rows)}
     entries = []
     for row in rows:
@@ -195,6 +196,26 @@ class PairedAnalysisContracts(unittest.TestCase):
         self.assertFalse(report["benchmark_claims"])
         self.assertTrue(report["exploratory_only"])
 
+    def test_a_three_arm_cohort_reports_its_arms_and_their_contrasts_alone(self):
+        cohort = ("baseline", "loom-scip", "loom-scip-memory")
+        order, entries = inputs(cohort)
+        for entry in entries:
+            row = order["attempts"][entry["order"]]
+            entry["result"]["resolved"] = row["arm"] != "baseline" or row["task_id"] == "a"
+        report = analyze(order, entries, resamples=100)
+        self.assertEqual(list(report["arms"]), list(cohort))
+        self.assertEqual(report["arms"]["loom-scip"]["expected"], 9)
+        self.assertEqual(
+            set(report["paired_deltas"]),
+            {
+                "loom-scip-minus-baseline",
+                "loom-scip-memory-minus-baseline",
+                "loom-scip-memory-minus-loom-scip",
+            },
+        )
+        quality = report["paired_deltas"]["loom-scip-minus-baseline"]["quality"]
+        self.assertEqual(quality["task_deltas"], {"a": 0, "b": 1, "c": 1})
+
     def test_failed_provider_usage_is_unknown_and_tool_calls_avoid_double_count(self):
         order, entries = inputs()
         target = next(e for e in entries if e["result"]["arm"] == "loom-treesitter")["result"]
@@ -252,7 +273,7 @@ class PairedAnalysisContracts(unittest.TestCase):
         for key in ("arm", "mode", "index_tier", "memory_enabled"):
             left[key], right[key] = right[key], left[key]
         order["schedule_sha256"] = digest(order["attempts"])
-        with self.assertRaisesRegex(ValueError, "five-arm order"):
+        with self.assertRaisesRegex(ValueError, "same arm order"):
             analyze(order, entries, resamples=100)
 
 

@@ -94,6 +94,64 @@ class AttemptBudget(TestCase):
                     one_shot.execute(args)
             self.assertEqual(profile.freeze_plan.call_args.kwargs["attempt_budget_usd"], "0.6")
 
+    def test_the_launch_arms_reach_primary_selection_and_its_judge_the_plan(self):
+        cohort = ["baseline", "loom-scip", "loom-scip-memory"]
+        for done, judge in ((EARLIER[:5], "off"), (EARLIER, "off"), (EARLIER, "on")):
+            with self.subTest(phases=done[-1], judge=judge), tempfile.TemporaryDirectory() as root:
+                output = Path(root)
+                launch = {
+                    "owner": OWNER,
+                    "source_root": str(ROOT),
+                    "evaluation": "flask",
+                    "budget_usd": None,
+                    "attempt_budget_usd": None,
+                    "containers": [{"id": "c" * 64}],
+                    "pilot_task": None,
+                    "arms": cohort,
+                    "blind_judge": judge,
+                }
+                (output / "launch.json").write_text(json.dumps(launch))
+                phases = one_shot.Phases(output, OWNER)
+                with redirect_stdout(io.StringIO()):
+                    for phase in done:
+                        phases.run(phase, dict)
+                profile = mock.Mock()
+                profile.freeze_plan.side_effect = Frozen
+                args = SimpleNamespace(
+                    command="run",
+                    output=output,
+                    source_root=ROOT,
+                    owner=OWNER,
+                    eval="flask",
+                    budget_usd=None,
+                )
+                environment = {"ANTHROPIC_API_KEY": "sk-test", "FACTORY_LOOM_PYTHON": "python3"}
+                with (
+                    mock.patch.dict(os.environ, environment),
+                    mock.patch.object(one_shot, "Gateway") as gateway,
+                    mock.patch.object(one_shot, "Spending") as spending,
+                    mock.patch.object(one_shot, "Provisioner") as provisioner,
+                    mock.patch.object(one_shot, "profile_for", return_value=profile),
+                    mock.patch.object(one_shot, "spending_summary", return_value={}),
+                    mock.patch(
+                        "examples.software_factory.harbor.pilot.select_primary",
+                        side_effect=Frozen,
+                    ) as select,
+                    redirect_stdout(io.StringIO()),
+                ):
+                    os.environ.pop("HTTPS_PROXY", None)
+                    gateway.return_value.start.return_value = 9001
+                    spending.return_value.blocked = False
+                    provisioner.return_value.cleanup.return_value = {}
+                    with self.assertRaises(Frozen):
+                        one_shot.execute(args)
+                if done == EARLIER:
+                    select.assert_not_called()
+                    kwargs = profile.freeze_plan.call_args.kwargs
+                    self.assertIs(kwargs["blind_judge"], judge == "on")
+                else:
+                    self.assertEqual(select.call_args.kwargs["arms"], tuple(cohort))
+
     def test_every_live_solver_session_gets_the_frozen_cap(self):
         plan = {
             "solver": {"name": "claude-code", "version": "pinned"},

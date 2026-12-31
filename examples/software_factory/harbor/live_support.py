@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import random
 
-from .arms import PRIMARY
+from .arms import PRIMARY, select_arms
 
 
 def schedule(
-    task_ids: list[str], *, seed: int, repeats: int = 3, task_families: dict | None = None
+    task_ids: list[str],
+    *,
+    seed: int,
+    repeats: int = 3,
+    task_families: dict | None = None,
+    arms: tuple[str, ...] = tuple(PRIMARY),
 ) -> list[dict]:
+    """Rounds of one batch per task, each batch the `arms` in PRIMARY order. The seed
+    orders the tasks only, so a run of fewer arms keeps the same task order."""
+    arms = select_arms(arms)
     if (
         not task_ids
         or any(not isinstance(task, str) or not task for task in task_ids)
@@ -33,14 +41,14 @@ def schedule(
         ]
     for repeat in range(repeats):
         for task in task_order:
-            for arm, treatment in PRIMARY.items():
+            for arm in arms:
                 rows.append(
                     {
                         "order": len(rows),
                         "task_id": task,
                         "repeat": repeat,
                         "arm": arm,
-                        **treatment.identity(),
+                        **PRIMARY[arm].identity(),
                     }
                 )
     return rows
