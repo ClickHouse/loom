@@ -9,6 +9,7 @@ from uuid import UUID
 
 import server.memory.store as memory_repo
 from server.core.datetimes import to_naive_utc_second
+from server.core.naming import target_of
 from server.memory.store import consolidation_runs
 
 # A summary merged again into a later summary is followed; a longer chain reads as gone.
@@ -32,15 +33,16 @@ async def resolve_live(org: str, pairs: Sequence[Pair], *, strong: bool) -> dict
     to, or None when it is gone.
 
     It resolves to itself when a head that carries the id is not deleted, rejected or
-    redacted. A deleted head is followed through the consolidation run that names the id
-    as a source at the head's tombstone second, to the summary that run wrote, which is
-    judged the same way, at most `MERGE_HOPS_MAX` times. Anything else resolves to None:
-    no head, a rejected or redacted one, a delete no run explains (its writer's, a run
-    whose row is missing or names no ids, a row a run left live that was deleted later,
-    a merged row restored and deleted again), or a longer chain. An id held under two
-    keys of one namespace, each merged by its own run, follows the run of the lowest run
-    id alone: it reads as gone when that run's summary is, though the other run's
-    summary lives.
+    redacted, a head stored in the namespace's derived shadow that the request's label
+    scope reads included. A deleted head is followed through the consolidation run that
+    names the id as a source at the head's tombstone second, to the summary that run
+    wrote, which is judged the same way, at most `MERGE_HOPS_MAX` times. Anything else
+    resolves to None: no head, a rejected or redacted one, a delete no run explains (its
+    writer's, a run whose row is missing or names no ids, a row a run left live that was
+    deleted later, a merged row restored and deleted again), or a longer chain. An id
+    held under two keys of one namespace, each merged by its own run, follows the run of
+    the lowest run id alone: it reads as gone when that run's summary is, though the
+    other run's summary lives.
 
     At most `MERGE_HOPS_MAX + 1` head reads and `MERGE_HOPS_MAX` ledger reads, however
     many pairs: a head read is a statement for every form field of namespaces, a ledger
@@ -70,7 +72,9 @@ async def resolve_live(org: str, pairs: Sequence[Pair], *, strong: bool) -> dict
         )
         deleted: dict[Pair, list[datetime]] = {}
         for head in heads:
-            at = (head.namespace, head.memory_id)
+            # A labelled head is stored in its target's derived shadow and answers for the
+            # target: the pair names it, and a run that merged it is recorded under it.
+            at = (target_of(head.namespace), head.memory_id)
             if at not in standing:  # the id, held by a namespace it was not asked in
                 continue
             if _exists(head):
