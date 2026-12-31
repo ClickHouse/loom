@@ -1549,6 +1549,28 @@ async def test_embedder_down_line(world: World) -> None:
     ]
 
 
+async def test_an_answer_short_of_a_startup_lines_vector_is_unavailable(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the startup lines' share of the embedder's answer goes unchecked: an
+    answer a vector short then leaves a line out of the comparison, or here, with one line,
+    fails the whole plan."""
+    world.fake_embedder = False
+    embed = world.embed_many
+
+    async def short(texts: list[str]) -> list[list[float]]:
+        return (await embed(texts))[:-1]
+
+    monkeypatch.setattr(world, "embed_many", short)
+    world.memory(1, "Keep migrations additive.")
+    out = await plan({"AGENTS.md": f"- {RULE}\n"})
+    assert added_ids(out) == [mid(1)]
+    assert out.unavailable == [
+        "unavailable: close-match check — embedder unreachable; run the plan again later to "
+        "catch reworded rules"
+    ]
+
+
 async def test_fake_embedder_skips_close_tier(world: World) -> None:
     world.memory(1, "Keep migrations additive.")
     out = await plan({"AGENTS.md": f"- {RULE}\n"})

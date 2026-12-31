@@ -77,6 +77,8 @@ class World:
     refs_over: frozenset[str] = frozenset()
     fake_embedder: bool = True
     embed_error: Exception | None = None
+    # The embedder's width: 0 pins none, as each call's vectors hold an axis per text.
+    dim: int = 0
     # Texts embedded to one shared vector: the close-match tier reads them as equal.
     same: set[str] = field(default_factory=set)
     # text -> its cosine with the shared vector of `same`
@@ -339,12 +341,13 @@ class World:
         return {i: self.served[i] for i in ids if i in self.served}
 
     async def fetch_reinforcement(
-        self, ch: Any, *, org: str, namespace: str, memory_keys: list[str]
+        self, ch: Any, *, org: str, namespaces: list[str], memory_keys: list[str]
     ) -> dict[FoldKey, Folded]:
         self.folded_reads.append(memory_keys)
         clock = datetime(2026, 12, 9)
         return {
-            ("a", "-", k): Folded(score, clock, memory_id)
+            (ns, "a", "-", k): Folded(score, clock, memory_id)
+            for ns in namespaces
             for k, (score, memory_id) in self.folded.items()
             if k in memory_keys
         }

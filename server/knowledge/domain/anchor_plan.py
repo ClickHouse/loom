@@ -671,6 +671,10 @@ class MarkPlanInput:
     # the part keys a changed text does not close (`PlanInput.held`): a removed
     # declaration of one closes `anchor_changed`
     held: frozenset[str] = frozenset()
+    # the ids of the open marks whose episode the head does not serve (a derived shadow's
+    # mark carried from the document the head was written over, or of an erased label):
+    # no part this write opens goes into one
+    foreign: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -731,6 +735,10 @@ class _MarkPlanner:
         self.closes = _Closes()
         self.opens: dict[str, list[PartChange]] = defaultdict(list)
         self.open_keys = {p["key"] for m in inp.open_marks for p in open_parts(m)}
+        # the parts open in a mark the head serves: one open in another opens again
+        self.held_keys = {
+            p["key"] for m in inp.open_marks if m.mark_id not in inp.foreign for p in open_parts(m)
+        }
 
     def close_changed(self, row: AnchorRow, otherwise: CloseHow) -> None:
         """`text_changed` when the row's section text changed (format only when its
@@ -776,7 +784,8 @@ class _MarkPlanner:
 
     def still_cited(self, n: AnchorRow) -> None:
         """A followed anchor the changed text still cites, now resolving to nothing: its
-        open part stays open, or one opens."""
+        open part stays open, or one opens, also when the part is open in a mark the head
+        does not serve."""
         eligible = raises(
             kind=n["kind"],
             tracks=bool(n["tracks"]),
@@ -785,7 +794,7 @@ class _MarkPlanner:
             resolvable=bool(n["resolvable"]),
             companion=is_companion(n),
         )
-        if n["anchor_key"] in self.open_keys or not eligible:
+        if n["anchor_key"] in self.held_keys or not eligible:
             return
         self.opens[n["section_key"]].append(
             PartChange(
@@ -846,6 +855,18 @@ class _MarkPlanner:
             ),
         )
 
+    def raised_into(self, m: Mark) -> Mark:
+        """`m`, an open code mark, with the parts this write opens in its section. A mark
+        whose episode the head does not serve (`MarkPlanInput.foreign`) takes none: it
+        closes `text_changed`, the section's text having changed, and they open a new
+        episode, which takes the head's label."""
+        if m.mark_id not in self.inp.foreign:
+            return self.raised(m, m.section_key) or m
+        if not self.opens.get(m.section_key):
+            return m
+        close = replace(self.inp.close, how="text_changed")
+        return close_parts(m, {p["key"] for p in open_parts(m)}, close) or m
+
     def refreshed(self, m: Mark) -> Mark:
         sec = self.after.get(m.section_key)
         if not m.open or sec is None:
@@ -862,7 +883,9 @@ def plan_marks(inp: MarkPlanInput, *, at: datetime) -> MarkPlan:
     section or a deleted document closes every part of its marks, a section that only
     moved takes its marks along, and an anchor the changed text still cites that now
     resolves to nothing opens a part in its section's code mark (a source mark takes no
-    code part), unless a live document replaces this one. At most one version per mark."""
+    code part), unless a live document replaces this one; a mark whose episode the head
+    does not serve takes none, closes and leaves them a new episode. At most one version
+    per mark."""
     pl = _MarkPlanner(inp, at)
     p = inp.anchor_plan
     if not inp.deleted:
@@ -878,7 +901,7 @@ def plan_marks(inp: MarkPlanInput, *, at: datetime) -> MarkPlan:
     for before in sorted(inp.open_marks, key=lambda m: m.section_key):
         after = pl.closed(before, rekey)
         if after.open and after.cause == "code":
-            after = pl.raised(after, after.section_key) or after
+            after = pl.raised_into(after)
         after = pl.refreshed(after)
         if after != before:
             changes.append((before, after))
