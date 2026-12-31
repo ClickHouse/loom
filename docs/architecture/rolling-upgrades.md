@@ -33415,7 +33415,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_links_read.py` checks N's side; the mixed-version gate does not
       check this rule.
 
-1266. **The evidence pack's audit estimate adds no stored length of a subject a reader
+1269. **The evidence pack's audit estimate adds no stored length of a subject a reader
       can be served cut** (no migration, no setting, no stored form, no wire field;
       `compliance.audit_estimate`, `failure_reason.CUT_EVENTS`). N counts each unlabelled
       audit row of the window in the caller's scope at 235 bytes plus the mean length of
