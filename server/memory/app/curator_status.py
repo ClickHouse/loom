@@ -226,14 +226,15 @@ async def _figures_served(org: str, ns: str, scope: LabelScope) -> _Served:
     """Which of the worker's figures the caller is served, decided by its label state
     alone, before any read, whatever rows the namespace holds. A pass's go to a caller
     whose scope keeps every row of the namespace and of its shadow
-    (`label_scope.keeps_every_row`): the worker reads no row of the shadow, and the rows
-    of the namespace it reads are hidden only by removals, which the same scope decides
-    for the call's own reads. A request's `asked` can count a proposal of the shadow
-    under a set the scope did not load, one stored since the process's copy of the
-    org's sets was loaded or removed since the request was filed, and its row names no
-    proposal to judge again: its figures go to such a caller only in an org that may
-    hold no labelled row (`label_scope.may_hold_labelled_rows`), as a legal hold's audit
-    counts do, and to a request with no caller, which has no reader to hide a row from."""
+    (`label_scope.keeps_every_row`), the rule a legal hold's audit row applies to its
+    documents count. The pass reads no row of the shadow, yet the rule also withholds
+    them from an admin who misses only a set of the shadow: one rule for both rows,
+    beside the hold audit's. A request's `asked` can count a proposal of the shadow
+    under a set removed since the request was filed, which the scope no longer loads,
+    and its row names no proposal to judge again: its figures go to such a caller only
+    in an org that may hold no labelled row (`label_scope.may_hold_labelled_rows`, true
+    in an org that ever stored a label set), as the hold audit's erasures count does,
+    and to a request with no caller, which has no reader to hide a row from."""
     if not label_scope.keeps_every_row(scope, ns):
         return _Served(pass_figures=False, request_figures=False)
     if auth_context.current_auth() is None:
@@ -444,12 +445,12 @@ async def newest_request(org: str, ns: str) -> CuratorRequest | None:
     )
 
 
-def _request_shown(request: CuratorRequest | None, whole: bool) -> CuratorRequest | None:
+def _request_shown(request: CuratorRequest | None, served: bool) -> CuratorRequest | None:
     """`request` as a caller is served it. The worker that ran it reads every row of the
     namespace, and its filer may have named proposals the caller is not served, so a
-    caller not served its figures (`whole` false, `_figures_served`) reads its id, filing
-    time and state and none of its counts, its spend or its stop code."""
-    if whole or request is None:
+    caller not served its figures (`served` false, `_figures_served`) reads its id,
+    filing time and state and none of its counts, its spend or its stop code."""
+    if served or request is None:
         return request
     return CuratorRequest(
         request_id=request.request_id,
@@ -460,12 +461,12 @@ def _request_shown(request: CuratorRequest | None, whole: bool) -> CuratorReques
     )
 
 
-def _pass_shown(last: CuratorLastPass | None, whole: bool) -> CuratorLastPass | None:
+def _pass_shown(last: CuratorLastPass | None, served: bool) -> CuratorLastPass | None:
     """`last` as a caller is served it. A pass reads every row of the namespace, so a
-    caller not served its figures (`whole` false, `_figures_served`) reads the row's id,
+    caller not served its figures (`served` false, `_figures_served`) reads the row's id,
     start, status and mode, which its schedule decides, and nothing its work decided: how
     it ended, how long it ran, what it counted, called a model for or spent."""
-    if whole or last is None:
+    if served or last is None:
         return last
     return CuratorLastPass(
         run_id=last.run_id,

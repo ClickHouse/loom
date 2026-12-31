@@ -2263,7 +2263,7 @@ def test_status_prints_the_newest_request(wire: _Wire, capsys: pytest.CaptureFix
     withheld = _request(asked=0, answered=0, calls=0, usd=None, counts_withheld=True)
     assert _request_lines(wire, capsys, withheld) == [
         f"request {REQUEST_ID}: done; "
-        "its figures are withheld: your labels may hide a row of the namespace"
+        "its figures are withheld: labels in this org may hide a proposal the request counted"
     ]
     # The line follows the opinions lines, and a section that was not computed keeps it.
     wire.reply = {"opinions": {**OPINIONS, "request": _request()}}

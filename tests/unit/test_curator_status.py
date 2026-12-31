@@ -33,6 +33,7 @@ from pydantic import ValidationError
 
 from server.auth import reach
 from server.auth.directory import ClassificationUnavailable
+from server.auth.jwt import AuthInfo
 from server.core import audit_label, label_scope, naming, tenant_pool
 from server.core.errors import BackendUnavailableError
 from server.core.field_classes import MASKED, Declaration
@@ -6795,6 +6796,20 @@ async def _with_work(monkeypatch: pytest.MonkeyPatch, hidden: bool) -> CuratorSt
     return await _status(sections=["opinions"])
 
 
+def _labels_possible(monkeypatch: pytest.MonkeyPatch, labelled: bool) -> None:
+    """`label_scope.may_hold_labelled_rows` answers `labelled` for the org."""
+
+    async def possible(org: str) -> bool:
+        assert org == ORG
+        return labelled
+
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+
+
+# The caller of the tests below, a namespace admin, as the op requires.
+_ADMIN = principal("admin", org=ORG, namespaces=(NS,))
+
+
 @pytest.mark.parametrize(
     "scope",
     [_HIDES_REMOVAL, _UNREAD, _MISSES_SET],
@@ -6810,10 +6825,13 @@ async def test_the_workers_figures_are_withheld_where_labels_may_hide_a_row(
     caller whose label scope may hide a row reads the same answer in both: the row's
     id, start, status and mode, the request's id, filing time and state, and
     `counts_withheld`. A label state that cannot be read hides every row that carries a
-    removal, so it withholds too."""
+    removal, so it withholds too. The org may hold no labelled row, so the scope alone
+    withholds the request's figures."""
     _scoped(monkeypatch, scope)
-    with_hidden = await _with_work(monkeypatch, hidden=True)
-    without = await _with_work(monkeypatch, hidden=False)
+    _labels_possible(monkeypatch, labelled=False)
+    with acting_as(_ADMIN):
+        with_hidden = await _with_work(monkeypatch, hidden=True)
+        without = await _with_work(monkeypatch, hidden=False)
     assert with_hidden.model_dump() == without.model_dump()
     assert with_hidden.last_pass is not None
     assert with_hidden.last_pass.model_dump() == {
@@ -6846,15 +6864,21 @@ async def test_the_workers_figures_are_withheld_where_labels_may_hide_a_row(
     }
 
 
-@pytest.mark.parametrize("scope", [_READS_EVERY_SET, None], ids=["reads every set", "no caller"])
+@pytest.mark.parametrize(
+    ("scope", "caller"),
+    [(_READS_EVERY_SET, _ADMIN), (None, None)],
+    ids=["reads every set", "no caller"],
+)
 async def test_a_caller_whose_labels_hide_no_row_reads_the_workers_figures(
-    monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None, caller: AuthInfo | None
 ) -> None:
     """Fails when the figures are withheld from a caller whose label scope keeps every row
-    of the namespace and of its shadow, or from a request with no caller: each reads what
-    the worker recorded."""
+    of the namespace and of its shadow, in an org that may hold no labelled row, or from a
+    request with no caller: each reads what the worker recorded."""
     _scoped(monkeypatch, scope)
-    out = await _with_work(monkeypatch, hidden=True)
+    _labels_possible(monkeypatch, labelled=False)
+    with acting_as(caller):
+        out = await _with_work(monkeypatch, hidden=True)
     assert out.last_pass is not None and out.last_pass.model_dump() == {
         "maintenance": {"preview": 1, "matched": 2},
         "run_id": pass_run_id(NOW - 60),
@@ -6904,19 +6928,13 @@ async def test_a_requests_figures_need_an_org_that_may_hold_no_labelled_row(
 ) -> None:
     """Fails when a request's figures go to a caller whose scope keeps every row it
     loaded, in an org that may hold a labelled row. The request's `asked` can count a
-    proposal of the shadow under a set the scope did not load, one stored since the
-    process's copy of the org's sets was loaded or removed since the request was filed,
-    so the loaded sets cannot vouch for the count, and the row names no proposal to judge
-    again. The pass's figures, which count no row of the shadow, stay served, and a
-    request with no caller is served both."""
+    proposal of the shadow under a set removed since the request was filed, which the
+    scope no longer loads, so the loaded sets cannot vouch for the count, and the row
+    names no proposal to judge again. The pass's figures stay served, and a request with
+    no caller is served both."""
     _scoped(monkeypatch, _READS_EVERY_SET)
-
-    async def possible(org: str) -> bool:
-        assert org == ORG
-        return labelled
-
-    monkeypatch.setattr(label_scope, "_labels_possible", possible)
-    with acting_as(principal("admin", org=ORG, namespaces=(NS,)) if caller else None):
+    _labels_possible(monkeypatch, labelled)
+    with acting_as(_ADMIN if caller else None):
         out = await _with_work(monkeypatch, hidden=True)
     assert out.last_pass is not None and not out.last_pass.counts_withheld
     assert (out.last_pass.counts, out.last_pass.llm_calls) == ({"proposals": 2}, 1)

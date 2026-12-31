@@ -700,9 +700,12 @@ class CuratorLastPass(BaseModel):
     # reported facts: a count for each code that holds a fact. No fact, report or
     # correction is named. Empty for a pass that took up no reported fact.
     corrections: list[CuratorCorrectionCount] = Field(default_factory=list)
-    # True when your labels may hide a row of the namespace: the pass reads every row, so
-    # `outcome` and `model` are "", `duration_ms`, `llm_calls` and `spend_usd` 0, and
-    # `counts`, `maintenance`, `questions` and `corrections` empty, not counted.
+    # True when your labels may hide a row of the namespace or of its shadow (the rule a
+    # hold's audit row applies to its documents count, so also when you miss only a set
+    # of the shadow, which the pass does not read): the pass reads every row of the
+    # namespace, so `outcome` and `model` are "", `duration_ms`, `llm_calls` and
+    # `spend_usd` 0, and `counts`, `maintenance`, `questions` and `corrections` empty,
+    # not counted.
     counts_withheld: bool = False
 
 

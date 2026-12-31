@@ -36,11 +36,14 @@ export function cutSentence(shown: number, listed: number, limit: number): strin
 /** The control that draws the `n` listed rows a folded list holds back. */
 export const showOther = (n: number): string => `Show the other ${fmtInt(n)}`;
 
-/** Why the server withholds the figures of the newest pass or request. */
+/** Why the server withholds the figures of the newest pass. */
 const LABELS_MAY_HIDE = "your labels may hide a fact or document of this namespace";
-/** What the tab says in place of the figures of the newest pass or request, which the
- *  server withholds from a caller whose labels may hide a row of the namespace. */
+/** What the tab says in place of the figures of the newest pass, which the server
+ *  withholds from a caller whose labels may hide a row of the namespace. */
 export const FIGURES_WITHHELD = `Figures withheld: ${LABELS_MAY_HIDE}.`;
+/** What the tab says in place of the figures of the newest request, which the server
+ *  also withholds wherever the org may hold a labelled row. */
+export const REQUEST_FIGURES_WITHHELD = "Figures withheld: labels in this org may hide a proposal the request counted.";
 /** What the tab says in place of the questions of a withheld pass that wait for searches
  *  recorded before a mirrored source's rule. */
 export const WAITING_WITHHELD = `The count of questions waiting for searches recorded before this rule is withheld: ${LABELS_MAY_HIDE}.`;

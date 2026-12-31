@@ -75,7 +75,7 @@ describe("The state of a request for opinions", () => {
   it("a request whose figures are withheld names no count and says why", () => {
     // Fails when a request the server withholds the counts of reads as one that named or
     // answered no proposal.
-    const why = "Figures withheld: your labels may hide a fact or document of this namespace.";
+    const why = "Figures withheld: labels in this org may hide a proposal the request counted.";
     const withheld = { asked: 0, answered: 0, calls: 0, usd: null, counts_withheld: true };
     const { line, redraw } = show(request({ state: "running", ...withheld }));
     expect(line().textContent).toBe(`The model is reading the proposals. ${why}`);
