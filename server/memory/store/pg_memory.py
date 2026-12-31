@@ -5312,9 +5312,12 @@ async def live_heads_in(
     agent: str | None = None,
     after: IdentityKey | None = None,
     limit: int = 1000,
+    label: LabelScope | None = None,
 ) -> list[dict[str, Any]]:
     """A page of a namespace's live heads (of one user and/or one agent when given) in
-    key order, the next after the key `after`."""
+    key order, the next after the key `after`. With `label`, only the heads its condition
+    admits, tested in the statement (`label_scope.pg_namespaces`): a page, and the number
+    of pages a read takes, follow those heads alone, never one the condition leaves out."""
     if pg.unstorable((org, namespace, user_id or "", agent or "")):
         return []  # no head holds what Postgres cannot store
     args: list[Any] = [org, namespace, limit]
@@ -5331,6 +5334,10 @@ async def live_heads_in(
         where += (
             f" AND (agent, user_id, session_id, memory_key) > (${n - 3}, ${n - 2}, ${n - 1}, ${n})"
         )
+    if label is not None:
+        where += " AND " + label_scope.pg_namespaces(
+            label, label_scope.binder(args), table="loom.memory"
+        )
     rows = await pg.fetch(
         f"SELECT {_COUNTED_ROW} FROM loom.memory_current c {_COUNTERS} WHERE {where} "
         "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT $3",
@@ -5341,8 +5348,9 @@ async def live_heads_in(
 
 async def kept_head_count(org: str, shadow: str) -> int:
     """How many live heads of the derived shadow `shadow` carry a person's kept entry
-    (`label_scope.is_kept_entry`), with no read scope: `reads.kept_row_count` on the
-    authority, for a snapshot whose caller reads none of the shadow's rows."""
+    (`label_scope.is_kept_entry`), with no read scope, in one statement:
+    `reads.kept_row_count` on the authority, which a snapshot's count of the kept rows it
+    leaves out starts from."""
     if pg.unstorable((org, shadow)):
         return 0  # no head holds what Postgres cannot store
     return int(
