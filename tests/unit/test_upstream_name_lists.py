@@ -1085,12 +1085,18 @@ async def test_a_name_s_line_that_reaches_its_stated_end_hands_the_row_to_the_ot
     )
 
 
-def _recorded(monkeypatch: pytest.MonkeyPatch, ch: KeptCH, sent: list[str]) -> KeptCH:
-    """`ch`, each statement it answers appended to `sent`."""
+def _recorded(
+    monkeypatch: pytest.MonkeyPatch, ch: KeptCH, sent: list[Any], *, with_params: bool = False
+) -> KeptCH:
+    """`ch`, each statement it answers appended to `sent`; with `with_params`, as its text
+    with its whitespace collapsed beside its parameters, sorted, as text."""
     answer = ch.query_all
 
     async def query_all(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
-        sent.append(sql)
+        if with_params:
+            sent.append((" ".join(sql.split()), repr(sorted((params or {}).items()))))
+        else:
+            sent.append(sql)
         return await answer(sql, params, **kw)
 
     monkeypatch.setattr(ch, "query_all", query_all)
@@ -1417,22 +1423,6 @@ def _edge_into(from_key: str, to_key: str) -> str:
     )
 
 
-class _Sent:
-    """`ch`, keeping each statement it is sent and its parameters, as text."""
-
-    def __init__(self, ch: KeptCH) -> None:
-        self.ch = ch
-        self.sent: list[tuple[str, str]] = []
-
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
-        self.sent.append((" ".join(sql.split()), repr(sorted((params or {}).items()))))
-        return await self.ch.query_all(sql, params, **kw)
-
-    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
-        rows = await self.query_all(sql, params)
-        return rows[0] if rows else None
-
-
 # What each read answers over the reader's rows: the notes and whether the walk was capped,
 # or `memory.health`'s count, its floor and whether the namespace holds a counted edge.
 _WALK_ANSWERS: dict[str, Any] = {
@@ -1480,17 +1470,18 @@ async def test_the_walk_answers_and_reads_alike_with_and_without_an_edge_out_of_
             edges.append(_edge_into(SECRET, OTHER))
         kept = _kept(tmp_path / str(hidden), *rows)
         kept.create(ddl("operator_edges"), *edges)
-        ch = _Sent(kept)
+        sent: list[tuple[str, str]] = []
+        ch = _recorded(monkeypatch, kept, sent, with_params=True)
         for module in (upstream_reads, past_time, operator_edges):
             monkeypatch.setattr(module, "_default_client", lambda: ch)
         if read == "health":
             count = await upstream_worklist.count_upstream_flagged(ORG, NS, scope=WHOLE_NAMESPACE)
-            return (count.flagged, count.lower_bound, count.edges), ch.sent
+            return (count.flagged, count.lower_bound, count.edges), sent
         found = await upstream_worklist.evaluate(
             ORG, NS, scope=WHOLE_NAMESPACE, slice_s=60.0, mode=read, op="namespace.worklist"
         )
         notes = [(f.row.memory_key, f.note.edge.to_key) for f in found.flagged]
-        return (notes, found.capped), ch.sent
+        return (notes, found.capped), sent
 
     (with_hidden, sent_hidden), (alone, sent_alone) = await walk(hidden=True), await walk(False)
     assert with_hidden == alone == _WALK_ANSWERS[read]
