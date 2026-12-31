@@ -12,10 +12,10 @@ within CLAIM_TTL_S of it (`bounded`), so a failure between them leaves at most a
 no account, which only misroutes a sign-in to an org that refuses it, never an account
 with no row; a failed `add` fails its write (503). Under `fixed` nothing reads the index
 for sign-in, so every post is best effort and runs on its own: the write never waits for
-the router. A best-effort post (every post under `fixed`; a `remove` and a grant writer's
-post, which follow a write already stored, under `personal` too) that fails is logged at
-most once a minute, counted on `loom.identity_index.posts_skipped` and left to the daily
-reconcile.
+the router. Under `personal` a `remove`, and an add that follows a write already stored (a
+grant writer's, or `account_gone`'s invited row), are best effort too. A best-effort post
+that fails is logged at most once a minute, counted on `loom.identity_index.posts_skipped`
+and left to the daily reconcile.
 """
 
 from __future__ import annotations

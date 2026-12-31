@@ -23,12 +23,13 @@ import multiprocessing as mp
 import time
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import asyncpg
 import pytest
 
+from server.auth import identity_index
 from server.core import ch, grant_cache, mode_steps, pg, pg_grants, pg_listen
 from server.core.ch import CHClient
 from server.settings import settings
@@ -226,10 +227,6 @@ async def test_the_in_use_reads_see_a_live_grant_and_an_org_of_grants_alone(dsn:
 async def test_the_index_reads_a_live_grant_stored_under_an_address(dsn: str) -> None:
     """What keeps an address's invited row in the router's index: a live grant of the org
     under any spelling of the address, never a revoked, ended or pending one."""
-    from datetime import timedelta
-
-    from server.auth import identity_index
-
     ended = datetime.now(UTC) - timedelta(minutes=1)
     await pg_grants.write(
         [
