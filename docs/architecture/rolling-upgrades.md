@@ -33247,7 +33247,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_past_time_name_lines.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1261. **A narrowing judges a part's earlier copy by its records before any row's
+1263. **A narrowing judges a part's earlier copy by its records before any row's
       citation** (no migration, no setting, no wire field; no stored row changes shape;
       `decision_narrowing._mined`, `_target`, `_goes_on`, `_copy_of`, `_copied`,
       `_waits`, `_told_apart`). For a decision no widening moved, N takes a key whose
