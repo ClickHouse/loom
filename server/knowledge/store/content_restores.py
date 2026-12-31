@@ -84,10 +84,13 @@ async def start_run(shard: int, org: str, backup: str, backup_started_at: dateti
     set back onto its source copy there, unseen (`content_directory.lock_shard`).
     ShardRefused when the backup started before the flip of a move onto the shard whose
     drop was claimed, while its namespace serves from the shard
-    (`content_moves.check_backup`)."""
+    (`content_moves.check_backup`), and for one org's run while a split of its namespaces
+    off the shard waits for its drop's claim (`content_moves.check_no_split`)."""
     async with pg.transaction() as conn:
         await content_directory.lock_shard(conn, shard)
         await content_moves.check_backup(conn, shard, org, backup, backup_started_at)
+        if org:
+            await content_moves.check_no_split(conn, shard, org)
         row = await conn.fetchrow(
             f"INSERT INTO loom.content_restores (org, run_id, shard, step, backup, "
             f"backup_started_at) VALUES ($1, $2, $3, 'started', $4, $5) RETURNING {_COLUMNS}",

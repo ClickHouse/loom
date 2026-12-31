@@ -675,6 +675,7 @@ def test_the_journal_files() -> None:
         "539_document_mark_labels.sql",
         "540_held_item_labels.sql",
         "541_org_reads_reserved_namespace_index.sql",
+        "542_memory_key_bloom.sql",
     ]
 
 
