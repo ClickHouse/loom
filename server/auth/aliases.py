@@ -1177,21 +1177,20 @@ async def held_by_loom_principal(
             names += await _account_candidates(org, e)
         if any(n.lower() == e for n in names):
             return True
-        heads, more = _folded_heads(names)
-        params |= more
+        held, more = _folded_heads(names)
+        heads, params = [f"\n            SELECT 1 WHERE {held}"], params | more
     with uncounted_in_request():
         return await _ledger_held(client, heads, "", params)
 
 
-def _folded_heads(names: list[str]) -> tuple[list[str], dict[str, Any]]:
-    """The branch that holds `{e:String}` when `lowerUTF8` folds it onto one of `names`, the
-    names a Postgres head read back, and its parameters: `str.lower()` keeps a capital
+def _folded_heads(names: list[str]) -> tuple[str, dict[str, Any]]:
+    """The condition that holds `{e:String}` when `lowerUTF8` folds it onto one of `names`,
+    the names a Postgres head read back, and its parameters: `str.lower()` keeps a capital
     `lowerUTF8` lowers (U+A7DC), and the person terms fold with `lowerUTF8`, so a name read
     back that folds so to the address holds it. Each name is bound once."""
     from server.core import ch_params
 
-    held, params = ch_params.spelled_in("{e:String}", sorted(set(names)), "heads")
-    return [f"\n            SELECT 1 WHERE {held}"], params
+    return ch_params.spelled_in("{e:String}", sorted(set(names)), "heads")
 
 
 async def _held_within(org: str, e: str, namespaces: list[str], client: Any) -> bool:
@@ -1205,8 +1204,10 @@ async def _held_within(org: str, e: str, namespaces: list[str], client: Any) -> 
     and the statements the request counts read those namespaces' rows. The granule at
     each end of their key range in each part can also hold rows of the namespace next to
     it, and the read counts those rows; the Postgres grant head has no such edge. Under
-    the Postgres authority the names each head reads back are folded with `lowerUTF8` in a
-    statement (`_folded_heads`), as for the whole org."""
+    the Postgres authority the names each head reads back are folded with `lowerUTF8`
+    (`_folded_heads`): the grant names of `namespaces` in the counted statement bound to
+    them, beside the ledger, and the account names in a statement of their own, run as
+    private work, only when the head read some back."""
     from server.core import pg, pg_grants
     from server.core.ch import own_write_reads, uncounted_in_request
 
@@ -1216,8 +1217,8 @@ async def _held_within(org: str, e: str, namespaces: list[str], client: Any) -> 
         names = await pg_grants.subject_candidates(org, e, namespaces=namespaces)
         if any(n.lower() == e for n in names):
             return True
-        heads, more = _folded_heads(names)
-        params |= more
+        held, more = _folded_heads(names)
+        heads, params = [f"\n            SELECT 1 WHERE {held}"], params | more
     if await _ledger_held(client, heads, _WITHIN, params):
         return True
     with uncounted_in_request():
@@ -1227,11 +1228,8 @@ async def _held_within(org: str, e: str, namespaces: list[str], client: Any) -> 
                 return True
             if not names:
                 return False
-            [held], more = _folded_heads(names)
-            with own_write_reads():
-                rows = await client.query_all(
-                    f"SELECT 1 AS held FROM ({held}\n        )", params={"e": e, **more}
-                )
+            held, more = _folded_heads(names)
+            rows = await client.query_all(f"SELECT 1 AS held WHERE {held}", params={"e": e, **more})
             return bool(rows)
         with own_write_reads():
             rows = await client.query_all(

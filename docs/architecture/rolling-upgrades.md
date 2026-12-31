@@ -34167,18 +34167,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       fails the saga until an N replica runs the step again. One build runs the check of a
       Loom principal's address and the person terms in a run of the saga. N's check folds as
       its person terms do under either authority (under Postgres it folds the names the
-      heads read back with `lowerUTF8` in the ledger's statement), and so does N-1's under
-      ClickHouse-only, so there neither build's person erasure reaches a Loom user's rows.
-      N-1 under Postgres compares the heads' names by `str.lower()` while its person terms
-      fold the stored column, so its person erasure of an address spelled with U+019B can
-      still reach the rows of a Loom user stored with U+A7DC, as before the upgrade; N
-      closes it. A saga completed with such rows in place is not run again. The operator
-      step: once every replica runs N, a roll forward after a rollback included, request
-      again each user and speaker erasure the erasure ledger still holds as completed, with
-      an org admin's token, once per org: `erasure.list` with `status: "completed"` lists
-      the `user_id` sagas in the org-wide view alone ([upgrade
-      procedure](../operations/upgrades.md#upgrade-procedure), step 28). Both builds read
-      and write the same rows, so a rollback needs no other step.
+      heads read back with `lowerUTF8`: for the whole org in the ledger's statement; for an
+      administrator of some namespaces, the grant names in the counted statement bound to
+      those namespaces, beside the ledger, and the account names in a statement of their
+      own, run as private work), and so does N-1's under ClickHouse-only, so there neither
+      build's person erasure reaches a Loom user's rows. N-1 under Postgres compares the
+      heads' names by `str.lower()` while its person terms fold the stored column, so its
+      person erasure of an address spelled with U+019B can still reach the rows of a Loom
+      user stored with U+A7DC, as before the upgrade; N closes it. A saga completed with
+      such rows in place is not run again. The operator step: once every replica runs N, a
+      roll forward after a rollback included, request again each user and speaker erasure
+      the erasure ledger still holds as completed, with an org admin's token, once per org:
+      `erasure.list` with `status: "completed"` lists the `user_id` sagas in the org-wide
+      view alone ([upgrade procedure](../operations/upgrades.md#upgrade-procedure), step
+      28). Both builds read and write the same rows, so a rollback needs no other step.
       `tests/unit/test_erasure_spelling_fold.py` and
       `tests/unit/test_aliases_held_by_principal.py` check N's side; the mixed-version gate
       does not check this rule.

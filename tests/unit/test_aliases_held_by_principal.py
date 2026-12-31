@@ -506,19 +506,31 @@ async def test_an_administrators_check_binds_its_counted_read_to_its_namespaces(
     assert len(sent) == 2 and "loom.namespaces FINAL" in sent[1]
 
 
-# The grant head with each row's namespace: (org, namespace, subject).
-_HEAD_GRANTS = ((ORG, "sales", "Head@Example.com"), (ORG, "hr", "hr@example.com"))
+# The grant head with each row's namespace: (org, namespace, subject), with the letter
+# `lowerUTF8` lowers `NEWER_CAPITAL` to in a grant on each namespace.
+_HEAD_GRANTS = (
+    (ORG, "sales", "Head@Example.com"),
+    (ORG, "hr", "hr@example.com"),
+    (ORG, "sales", f"{NEWER_CAPITAL_LOWERED}g-sales@example.com"),
+    (ORG, "hr", f"{NEWER_CAPITAL_LOWERED}g-hr@example.com"),
+)
 
 
 @pytest.fixture
 def pg_bounded(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, tuple[Any, ...]]]:
     """Postgres as the authority, its grant head holding `_HEAD_GRANTS` and its registry
-    `_ACCOUNTS`; each statement noted as the pool notes one on the request's work, and
-    sent, with its arguments, in order."""
+    `_ACCOUNTS`, answering each statement as Postgres does (lower() on a "C" column folds
+    ASCII letters alone, and a text with another character is read back); each statement
+    noted as the pool notes one on the request's work, and sent, with its arguments, in
+    order."""
     from server.auth import pg_sso_links
     from server.core import mode_steps, pg, pg_grants, request_work
 
     sent: list[tuple[str, tuple[Any, ...]]] = []
+    ascii_lower = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+    def read_back(text: str, lowered: str) -> bool:
+        return text.translate(ascii_lower) == lowered or not text.isascii()
 
     async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
         request_work.note_pg_statement(1.0)
@@ -529,12 +541,13 @@ def pg_bounded(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, tuple[Any, ..
             return [
                 {"subject": s}
                 for o, ns, s in _HEAD_GRANTS
-                if o == org and s.lower() == lowered and (within is None or ns in within)
+                if o == org and read_back(s, lowered) and (within is None or ns in within)
             ]
         return [
             {"owner_email": handle, "contact_email": contact, "verified": verified}
             for o, handle, contact, verified in _ACCOUNTS
-            if o == org and lowered in (handle.lower(), contact.lower())
+            if o == org
+            and (read_back(handle, lowered) or (contact and read_back(contact, lowered)))
         ]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -589,3 +602,25 @@ async def test_postgres_an_administrators_check_reads_its_grants_and_the_account
     assert "namespace = ANY($3::text[])" in grants[0] and grants[1][2] == ["sales"]
     assert bool(sent) is ledger_read
     assert all("loom.namespaces" not in sql and "namespace_grants" not in sql for sql in sent)
+
+
+@pytest.mark.parametrize(
+    ("email", "held"),
+    [
+        (f"{NEWER_CAPITAL}G-Sales@example.com", True),
+        (f"{NEWER_CAPITAL}g-hr@example.com", False),
+    ],
+    ids=["grant on the namespace", "grant on another namespace"],
+)
+async def test_postgres_an_administrators_check_folds_its_grant_names_read_back(
+    pg_bounded: list[tuple[str, tuple[Any, ...]]], email: str, held: bool
+) -> None:
+    """The grant head stores a subject with U+019B, which `lowerUTF8` lowers U+A7DC to and
+    `str.lower()` does not: an administrator of `sales` holds an address spelled with
+    U+A7DC by the grant on `sales`, folded with `lowerUTF8` in the statement bound to its
+    namespaces, and not by the same grant on `hr`, which it does not read. Fails when the
+    grant names read back are compared by `str.lower()` alone: the person terms fold the
+    address onto that grantee's rows, and the erasure deletes them."""
+    assert_folds_apart()
+    check = aliases.held_by_loom_principal(ORG, email, namespaces=["sales"], ch=LocalCH(*SETUP))
+    assert await check is held
