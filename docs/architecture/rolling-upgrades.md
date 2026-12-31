@@ -30073,6 +30073,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_head_write_work.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1149. **A `knowledge.bulk_add` entry stored over a document its caller is not served
+      counts the statements an entry at an empty address counts, places none of that
+      document's held values again, and lands above no document an erasure leaves live**
+      (no migration, no setting, no wire field; `writes._over_unserved`,
+      `writes._rows_in`, `source_claims.heads_under_claim`, `screening.held_rows`,
+      `screening.retire_unserved`). N removes the live documents a batch's entries land
+      over that the caller is not served, and reads those addresses again, as private
+      work, and reads such a document whole under the claims as private work when it
+      names a person, as rule 1148 has a single write do. It places none of such a
+      document's held rows again when an entry's text keeps their placeholders, and once
+      the rows are in, it retires such a document's held rows but those of the values the
+      entry's own screen held, in one statement, as private work. An entry whose address
+      still reads such a document live after an erasure of that document took its removal
+      (its Postgres step ran, its ClickHouse step not yet) is refused 409 and stores
+      nothing; the other entries go on. N-1 runs that removal, the read after it, the
+      whole-row read and the retirement as the request's counted work, places such a
+      document's held row of a placeholder the entry's text keeps again in the entry's
+      document, its sealed value and who held it included, and stores the entry above a
+      document under erasure that the address still reads live, that document's held rows
+      placed again and what it left not ended. Neither build writes a column the other
+      lacks, and each reads the rows the other writes, so a rollback needs no step.
+      `tests/unit/test_hidden_head_write_work.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
