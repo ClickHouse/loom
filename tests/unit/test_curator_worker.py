@@ -674,6 +674,20 @@ async def test_a_section_that_cannot_be_computed_stores_its_code_and_no_count(
     assert row["metadata"]["counts"] == {k: v for k, v in COUNTS.items() if k != "flagged"}
 
 
+def _live_where_listed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer the read of the facts' revisions as for facts that did not change since a
+    section listed them, each read in one row."""
+
+    async def revisions_for(
+        org: str, ns: str, samples: list[dict[str, Any]], *, scope: Any, hashes: bool
+    ) -> dict[str, dict[str, Any]]:
+        # The pass offers no write, so it reads no hash.
+        assert not hashes
+        return {s["memory_id"]: {"memory_id": s["memory_id"]} for s in samples}
+
+    monkeypatch.setattr(curator_status, "revisions_for", revisions_for)
+
+
 @pytest.mark.asyncio
 async def test_the_pass_row_holds_no_content(monkeypatch: pytest.MonkeyPatch) -> None:
     """The row is readable by every viewer of the namespace through `run.get`: a key,
@@ -727,6 +741,7 @@ async def test_the_pass_row_holds_no_content(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(curator_status, "_pin", section)
     monkeypatch.setattr(curator_status, "_stale", too_large)
     monkeypatch.setattr(curator_status, "_pinned", pinned)
+    _live_where_listed(monkeypatch)
 
     counted: dict[str, tuple[int, str]] = {}
     for sections in codes.PASS_STEPS:
@@ -812,10 +827,10 @@ async def test_the_scheduled_pass_counts_the_day_candidates_under_breadth_unread
     async def served_days(org: str, ns: str, **_: Any) -> list[dict[str, Any]]:
         return [{"id": i, "days": 3} for i in ids]
 
-    async def unpinned_ids(org: str, ns: str, asked: list[str], **_: Any) -> set[str]:
-        return set(asked)
+    async def unpinned_ids(org: str, ns: str, asked: list[str], **_: Any) -> set[tuple[str, str]]:
+        return {(ns, i) for i in asked}
 
-    async def served_days_of(org: str, ns: str, asked: list[str], **_: Any) -> dict[str, int]:
+    async def served_days_of(org: str, rows: list[tuple[str, str]], **_: Any) -> dict[str, int]:
         return {}
 
     async def refused(*_: Any, **__: Any) -> Any:
@@ -826,6 +841,7 @@ async def test_the_scheduled_pass_counts_the_day_candidates_under_breadth_unread
     monkeypatch.setattr(store, "served_days_of", served_days_of)
     monkeypatch.setattr(curator_status, "broad_readers", refused)
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    _live_where_listed(monkeypatch)
 
     counted = await curator_status.count_sections(ORG, "team", ("pin",), 20)
     assert counted == {"pin": (2, "")}
@@ -2197,7 +2213,7 @@ async def test_the_pass_row_counts_the_correction_step_in_codes_only(
     from server.memory.app import curator_corrections
 
     stepped: list[tuple[str, int]] = []
-    counted = {"prepared": 1, "waiting": 3, "target_changed": 1}
+    counted = {"prepared": 1, "waiting": 3, "target_changed": 1, "report_closed": 2}
 
     async def run_step(org: str, namespace: str, began: float) -> Any:
         return curator_opinions.ModelWork()
@@ -2234,6 +2250,11 @@ async def test_the_pass_row_counts_the_correction_step_in_codes_only(
     ).model_dump()["corrections"]
     assert served == [
         {"code": "prepared", "title": "A correction was prepared", "count": 1},
+        {
+            "code": "report_closed",
+            "title": "The report is not open or matches no served fact",
+            "count": 2,
+        },
         {"code": "waiting", "title": codes.CORRECTION_TITLES["waiting"], "count": 3},
         {"code": "target_changed", "title": "target_changed", "count": 1},
     ]

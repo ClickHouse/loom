@@ -1605,9 +1605,110 @@ async def test_past_its_deadline_the_leg_answers_the_deadline_marker(
     block, env = await _merged(_orders_repo(slow="match_contract_keys"), [API, "web"], [GET_ORDER])
     assert block is not None and block.rows == []
     assert block.causes == ["deadline", "deployment_unknown"]
-    assert block.note == "the cross-repository leg ran past its deadline"
+    assert block.unread_members == ["web"]
+    assert block.note == "the cross-repository leg ran past its deadline; unread members: web"
     assert "code_index: cross_repo_deadline" in degradations.current()
     assert env.epistemic == "exact"
+
+
+async def test_past_its_deadline_the_leg_names_other_repositories_in_group_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cross_repo, "CROSS_REPO_DEADLINE_S", 0.05)
+    degradations.begin()
+    block, _ = await _merged(
+        _orders_repo(slow="match_contract_keys"),
+        [API, "web", "orders-fork", "mobile"],
+        [GET_ORDER],
+    )
+    assert block is not None
+    assert block.unread_members == ["web", "mobile"]
+    assert (
+        block.note == "the cross-repository leg ran past its deadline; unread members: web, mobile"
+    )
+
+
+async def test_past_its_deadline_in_site_lines_names_only_members_needing_lines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When contract matching and coverage already finished for every member, a deadline in
+    `site_lines` lists only the members whose matched sites still needed source lines."""
+    monkeypatch.setattr(cross_repo, "CROSS_REPO_DEADLINE_S", 0.05)
+    degradations.begin()
+    block, _ = await _merged(
+        _orders_repo(matched=[_site("web", "src/orders.ts", 12)], slow="site_lines"),
+        [API, "web", "mobile"],
+        [GET_ORDER],
+    )
+    assert block is not None
+    assert block.causes == ["deadline", "deployment_unknown"]
+    assert block.unread_members == ["web"]
+    assert block.note == "the cross-repository leg ran past its deadline; unread members: web"
+
+
+async def test_past_its_deadline_in_coverage_names_only_uncached_members(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If contract matching finishes and one member's coverage is already cached, a
+    deadline in `consumer_kinds_present` lists only the member still awaiting coverage."""
+    monkeypatch.setattr(cross_repo, "CROSS_REPO_DEADLINE_S", 0.05)
+    cross_repo._COVERAGE.put((ORG, "web"), True)
+    degradations.begin()
+    block, _ = await _merged(
+        _orders_repo(slow="consumer_kinds_present"),
+        [API, "web", "mobile"],
+        [GET_ORDER],
+    )
+    assert block is not None
+    assert block.causes == ["deadline", "deployment_unknown"]
+    assert block.unread_members == ["mobile"]
+    assert block.note == "the cross-repository leg ran past its deadline; unread members: mobile"
+
+
+@pytest.mark.parametrize("cached", [True, False])
+async def test_a_coverage_timeout_names_the_members_queried_even_if_the_cache_changes(
+    monkeypatch: pytest.MonkeyPatch, cached: bool
+) -> None:
+    repo = _orders_repo(slow="consumer_kinds_present")
+    match = repo.match_contract_keys
+    key = (ORG, "web")
+    if cached:
+        cross_repo._COVERAGE.put(key, True)
+
+    async def match_while_cache_changes(
+        org: str, members: list[str], keys: list[str]
+    ) -> list[dict[str, Any]]:
+        if cached:
+            cross_repo._COVERAGE.pop(key)
+        else:
+            cross_repo._COVERAGE.put(key, True)
+        return await match(org, members, keys)
+
+    monkeypatch.setattr(repo, "match_contract_keys", match_while_cache_changes)
+    monkeypatch.setattr(cross_repo, "CROSS_REPO_DEADLINE_S", 0.05)
+    degradations.begin()
+    block, _ = await _merged(repo, [API, "web", "mobile"], [GET_ORDER])
+    assert block is not None and "deadline" in block.causes
+    assert repo.called("consumer_kinds_present") == [
+        ("consumer_kinds_present", tuple(block.unread_members))
+    ]
+
+
+async def test_callers_leg_reads_a_forty_member_group_past_member_sixteen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    members = [API, *(f"svc-{i:02d}" for i in range(1, 40))]
+    entries = {m: (f"acme/{m}", f"github.com/acme/{m}") for m in members}
+    monkeypatch.setattr(cross_repo, "_repositories", lambda org, ms: {m: entries[m] for m in ms})
+    repo = _Repo(
+        facets=[_route("app/orders.py", 9, "GET /v1/orders/{}")],
+        matched=[_site("svc-35", "src/client.ts", 42)],
+        site_chunks=[_chunk("src/client.ts", 42, ["await fetch('/v1/orders/1')"], ns="svc-35")],
+    )
+    block, env = await _merged(repo, members, [GET_ORDER])
+    assert block is not None and env.epistemic == "lower_bound"
+    assert len(block.per_member) == 39 and block.per_member["svc-35"] == 1
+    assert [(r.namespace, r.site) for r in block.rows] == [("svc-35", "src/client.ts:42")]
 
 
 async def test_a_failed_read_answers_deployment_unknown_and_notes_it() -> None:

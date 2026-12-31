@@ -87,6 +87,11 @@ class PassContext:
     # lease fences its writes, so it stops only when the pod stands aside, never for the
     # workers lease (`stop_requested`).
     sharded: bool = False
+    # The latest hold of the event loop long enough to cut a lease renewal by a task of this
+    # pass (`loop_hold.watch`): how long it held the loop at least, and when (monotonic) it
+    # ended or was last seen, None while no such hold was seen.
+    loop_hold_s: float = 0.0
+    loop_hold_at: float | None = None
     # The outcome `status.record_pass(worker)` recorded when this pass's
     # block finished cleanly; None when it recorded none (it raised, it was
     # cancelled, or the worker does not use `record_pass`). The status row

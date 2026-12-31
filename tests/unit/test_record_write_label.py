@@ -211,6 +211,7 @@ class _Store:
                 version=r["version"],
                 reach_removed=tuple(r.get("reach_removed") or ()),
                 source_class=r["source_class"],
+                user_id=r["user_id"],
             )
             for r in rows
         ]
@@ -239,6 +240,7 @@ class _Store:
                 "version": 5,
                 "reach_removed": list(removed),
                 "source_class": "asserted",
+                "user_id": "-",
             }
         )
 

@@ -162,7 +162,6 @@ const itemState = (state: string | undefined): string | null =>
 /** Why an extractor version's links serve as leads, in words; a state a later server
  *  answers shows as its own words. */
 const AUDIT_STATE: Record<string, string> = {
-  too_few_labels: "Too few labels",
   below_floor: "Below the precision floor",
   undecided: "Undecided",
 };
@@ -566,6 +565,21 @@ const KINDS: Record<string, KindSpec> = {
             name: `Open the draft of ${e.label} on its Changes tab`,
           },
     // The Skills page's word for a draft.
+    stateWords: (state) => revisionState(state).label,
+    fact: (e) => (e.revision === null ? null : `revision ${e.revision}`),
+  },
+  skill_evidence_changed: {
+    label: "Stale skill evidence",
+    // Open the published revision by `namespace/name` + `revision` so a newer draft cannot
+    // open in its place.
+    link: (e, namespace) => ({
+      view: "skills",
+      query: {
+        skill: `${namespace}/${e.target_key}`,
+        ...(e.revision === null ? {} : { revision: String(e.revision) }),
+      },
+      name: `Open ${e.label} to review changed evidence`,
+    }),
     stateWords: (state) => revisionState(state).label,
     fact: (e) => (e.revision === null ? null : `revision ${e.revision}`),
   },

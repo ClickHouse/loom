@@ -15,7 +15,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Any
 
-from server.core import label_scope, naming
+from server.core import label_scope, naming, request_work
 from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.core.label_scope import LabelScope
@@ -173,11 +173,14 @@ async def read_sum(org: str, namespace: str, since: date, *, ch: _CHClient | Non
     the namespace and none of its shadow (`LabelScope.plain`) sums the ledger's rows of the
     namespace alone, with no read of `loom.memory`: the reads of a row since erased or
     purged are summed too. A sum over the SummingMergeTree is the same before and after a
-    merge, so the ledger is read without FINAL."""
+    merge, so the ledger is read without FINAL. Either form scans by the names alone, so
+    it holds the request's store figures back under that condition before it reads
+    (`request_work.withhold_store_parts_under`)."""
     from server.core.repo_base import _default_client
 
     params: dict[str, Any] = {"org": org, "since": since}
     label = await sum_scope(org, namespace)
+    await request_work.withhold_store_parts_under(org, label)
     keys = label_scope.key_sql(label, params, table="loom.memory")
     ledger = (
         "FROM loom.memory_served_daily "

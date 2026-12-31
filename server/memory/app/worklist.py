@@ -22,6 +22,9 @@ where the deployment records them; that read failing leaves the run numbers unre
 the list whole. A kind that is not a memory row is read by its lister, after the
 statements and one lister after another; a lister that fails makes its own kind
 unavailable and the others answer. A kind above the caller's role is not read at all.
+The citing read, the ranking and the served sum each read by name and apply the label
+condition after the read, so a call that makes any of them holds the request's store
+figures back under its label scope before the first (`request_work.scope_and_withhold`).
 Nothing is written, except that listing change requests closes the ones their memories
 settled, after the response.
 
@@ -57,14 +60,14 @@ from typing import Any, Final
 
 from server.assistant.app.feedback import answer_reports_waiting
 from server.auth import namespace_labels, reach
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch import own_write_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now, to_naive_utc, utc_now
 from server.core.errors import LoomServerError, OverloadedError
 from server.core.naming import SENTINEL
 from server.identity.app.ontology_worklist import stale_terms
 from server.identity.app.request_scope import request_scope
-from server.identity.app.skill_worklist import waiting_drafts
+from server.identity.app.skill_worklist import stale_published_skills, waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app.worklist import (
     accountable_people_needed,
@@ -147,6 +150,7 @@ from server.memory.domain.worklist import (
     PUBLICATION_DECLINED,
     PUBLICATION_REQUESTED,
     RUNS_EXAMINED,
+    SKILL_EVIDENCE_CHANGED,
     STALE_SECTION,
     STALE_TERM,
     UPSTREAM_CHANGED,
@@ -569,6 +573,7 @@ LISTERS: dict[str, Lister] = {
     "report": open_reports,
     "review": _reviews,
     "skill_draft": waiting_drafts,
+    SKILL_EVIDENCE_CHANGED: stale_published_skills,
     "suite_draft": suite_drafts_waiting,
     "user_contradicted": contradicted_by_users,
     STALE_SECTION: stale_sections,
@@ -613,6 +618,7 @@ ANY_CALLER: frozenset[str] = frozenset(
         "report",
         "review",
         "skill_draft",
+        SKILL_EVIDENCE_CHANGED,
         "suite_draft",
         "user_contradicted",
         STALE_SECTION,
@@ -939,6 +945,9 @@ async def waiting(
     # The citing read, the memory rows, the served sum, then the listers: one statement
     # at a time. The citing read runs whenever its kind is counted: the kind's total
     # needs it. A failed row statement fails the call before any lister reads.
+    if any(k.row for k in readable) or not count_only:
+        # Held before the first of the citing read, the ranking and the served sum.
+        await request_work.scope_and_withhold(org, [namespace])
     read: dict[str, _Read | NotListed] = {}
     evidence: dict[store.EvidenceRow, str] = {}
     # Whether the citing rule's scan stopped at its cap.

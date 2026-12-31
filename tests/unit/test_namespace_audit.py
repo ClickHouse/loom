@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.hashing import sha256_value_json
 from server.identity.api.models_findings import ReportCoverage
 from server.identity.api.models_namespace_catalog import NamespaceAuditInput, NamespaceAuditOutput
@@ -26,7 +26,7 @@ from server.identity.app import namespace_audit as na
 from server.identity.domain.read_scope import honours_read_scope
 from server.operations import toolsets
 from server.transport import mcp_descriptions
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, bytes_read, ddl, run
 
 pytestmark = pytest.mark.usefixtures("stub_model_command")
 
@@ -1890,6 +1890,112 @@ async def test_a_set_read_on_the_callers_own_rows_reads_each_table_by_its_own_wr
     assert [s["memory_key"] for s in _finding(audit, "index_backlog").samples] == ["mine/pending"]
     unembedded = _finding(audit, "unembedded_rows")
     assert [s["memory_key"] for s in unembedded.samples] == ["mine/failed"]
+
+
+class _CountedCH(_LocalCH):
+    """A `_LocalCH` that keeps each statement with its parameters and folds the bytes
+    clickhouse-local read to answer it into the request's work, as the client folds a
+    statement's response summary (`request_work.note_ch_summary`). The time is left out:
+    it differs between any two runs."""
+
+    def __init__(self, tables: list[str], rows: list[str]) -> None:
+        super().__init__(tables, rows)
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        self.sent.append((sql, dict(params or {})))
+        request_work.note_ch_summary({"read_bytes": bytes_read(self.setup, sql, params)})
+        return await super().query_all(sql, params)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_version_churn_on_a_set_read_on_the_callers_own_rows_counts_its_versions_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller reads set 8 of the derived shadow on its own rows alone
+    (`LabelScope.own_only`), so the history is judged version by version by the writer each
+    version names (`actor`). The caller heads `shared/key` over versions another writer
+    wrote before it, and wrote the first version of `their/key`, which the other writer
+    heads now. `version_churn` counts the caller's five versions and none of the other
+    writer's. Its finding, its statements, their count, `Server-Timing` and the ledger
+    row's statement figures are the same with and without the other writer's versions.
+    Fails when the history's condition is rendered for the vectors' table
+    (`table="loom.memory_embeddings"`), which finds the writer on the head of the version's
+    key: it counts every version of a key the caller heads now, whoever wrote it, and
+    none of a key it does not. Fails too when the request's store figures count the
+    versions the condition leaves out."""
+    from server.core.naming import shadow_of
+    from server.observability.event_args import request_work_columns
+    from server.transport.http import server_timing_header
+
+    shadow = shadow_of("ns")
+
+    async def load(_org: str, targets: tuple[str, ...]) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=targets, org="o", own_only={shadow: frozenset({8})}, own_actor="me"
+        )
+
+    def head(key: str, actor: str) -> str:
+        return (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            "memory_type, value, version, created_at, updated_at, label_set_id, actor) VALUES "
+            f"('o', '{shadow}', 'bot', '-', '-', '{key}', 'semantic', 'v', 1, "
+            f"now() - INTERVAL 30 MINUTE, now() - INTERVAL 30 MINUTE, 8, '{actor}')"
+        )
+
+    def versions(key: str, actor: str, numbers: range) -> str:
+        # Each version rewrites the value, so each counts.
+        return (
+            "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, "
+            "memory_key, value, version, content_sha256, label_set_id, actor) VALUES "
+            + ", ".join(
+                f"('o', '{shadow}', 'bot', '-', '-', '{key}', 'v', {n}, '{n:064x}', 8, '{actor}')"
+                for n in numbers
+            )
+        )
+
+    heads = [head("mine/key", "me"), head("shared/key", "me"), head("their/key", "other")]
+    mine = [
+        versions("mine/key", "me", range(1, 4)),
+        versions("shared/key", "me", range(21, 22)),
+        versions("their/key", "me", range(1, 2)),
+    ]
+    # Enough of them that the bytes they add show in `Server-Timing`'s kilobytes.
+    theirs = [
+        versions("shared/key", "other", range(1, 21)),
+        versions("their/key", "other", range(2, 22)),
+    ]
+    monkeypatch.setattr(label_scope, "_loader", load)
+    runs = []
+    for stored in (mine, [*mine, *theirs]):
+        ch = _CountedCH(["memory", "memory_versions"], [*heads, *stored])
+        work = request_work.begin()
+        try:
+            audit = await na.new_audit(_inp(), ch=ch)
+            await na.run_checks(audit, ["version_churn"], summary_steps=["summary_live"])
+            header = server_timing_header(5, narrowed=False)
+            runs.append(
+                (
+                    _finding(audit, "version_churn"),
+                    ch.sent,
+                    work.ch_statements,
+                    header,
+                    request_work_columns(work),
+                )
+            )
+        finally:
+            request_work._current.set(None)
+    alone, beside = runs
+    assert (alone[0].count, beside[0].count) == (5, 5)
+    assert {s["memory_key"]: s["versions"] for s in alone[0].samples} == {
+        "mine/key": 3,
+        "shared/key": 1,
+        "their/key": 1,
+    }
+    # The summary read and the version read, each counted on the request's work.
+    assert alone[2] == 2
+    assert beside == alone
 
 
 def test_the_backlog_grace_is_validates_default() -> None:

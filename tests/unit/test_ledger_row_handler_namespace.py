@@ -1179,7 +1179,12 @@ def test_a_call_by_id_that_finds_no_live_row_leaves_no_namespace_noted(
     async def _held(*_a: Any, **_k: Any) -> AsyncIterator[None]:
         yield
 
+    async def _no_label(*_a: Any, **_k: Any) -> None:
+        # A revision's label is computed from its runs' reads before its lock; none here.
+        return None
+
     monkeypatch.setattr(memory_repo, "namespaces_of_id", _holders)
+    monkeypatch.setattr(memory_update, "revision_label", _no_label)
     monkeypatch.setattr(authz, "row_reach", _reach)
     monkeypatch.setattr(memory_repo, "get_by_id", _head)
     monkeypatch.setattr(memory_repo, "heads_by_ids", _heads)

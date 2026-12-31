@@ -1049,7 +1049,7 @@ def test_resting_documents_whose_field_classes_cannot_be_read_are_not_listed(
     async def supersede(input, *, new_key, new_row, follows):
         return SupersedeResult([old], [])
 
-    async def resting_pages(org, namespace, keys, *, limit, ch=None):
+    async def resting_pages(org, namespace, keys, *, limit, after=None, ch=None):
         return [page]
 
     async def readable(org, targets):

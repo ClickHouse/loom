@@ -351,6 +351,46 @@ column once and writes only the index files. A build issued while the previous r
 serves changes nothing it reads: its lexical statement gives the same rows with or without
 the index.
 
+## Exact key reads of memory
+
+Migration 542 adds the bloom filter index `memory_key_bloom` on `loom.memory.memory_key`.
+A read by exact key that names no identity, such as `run.list`'s check of a run's
+recalled keys or a write's check of whether its key is free, then reads the granules that
+hold the key instead of every granule of its namespace that `memory_key_ngram` keeps
+([skip indexes](../architecture/clickhouse.md#text-indexes-and-lexical-search)). The
+migration changes metadata only: inserts and merges build the index into every new part,
+whichever build writes it. Parts written before it stay without it until it is built, out
+of band, a partition at a time; until then a read by key answers the same rows and reads
+those parts as before the upgrade:
+
+```bash
+python -P -m scripts.ops.materialize_partitions --table memory --index memory_key_bloom --yes
+```
+
+Each partition's build is one mutation, the
+`MATERIALIZE INDEX memory_key_bloom IN PARTITION ID '<partition>'` row in
+`system.mutations`: `parts_to_do` shows how far it has got, and `is_done` is 1 once it has
+run. It reads the partition's `memory_key` column and writes each part's skip index files
+again. On 2 million rows, from a local disk with the data in the page cache, the build
+took about 4 s, read 28 MiB and wrote 33 MiB: about 2 s per million rows, longer from
+object storage.
+
+The run checks each part with an `EXPLAIN` that reads the part's `memory_key_bloom`, about
+1.8 bytes a row (1.5% of the table there): roughly one statement per part a pass, three
+for a part without the index. A run makes two passes, the plan and each partition's check
+after its build. On those 2 million rows, a pass over 86 parts took 0.3 s and read
+3.6 MiB. A mutation of `loom.memory` renames every part it applies to, those whose rows it
+leaves alone included, and builds no skip index into them, so a probe can find no part
+while an erasure step runs: the run then lists that partition's parts again every
+`--poll-s` for up to `--settle-s`, and counts a part still not found as lacking the index.
+
+A mutation of `loom.memory` issued meanwhile, an erasure step among them, changes the
+building partition's parts only once its build ends, so an erasure of rows in that
+partition waits up to one partition's build time. An erasure step that waits past
+`LOOM_ERASURE_MUTATION_WAIT_S` fails, and the `erasure_recovery` worker resumes its saga.
+A stopped run leaves its partition's mutation running, and the next run waits for it
+instead of issuing another.
+
 ## The conflict check's vector method
 
 A write's conflict check reads its candidate vectors on the namespace's memory vector
@@ -1368,6 +1408,20 @@ change that stores one answers 503 `OVERLOADED`, reason `rollout_incomplete`, un
 live replica runs migration 500 ([rolling upgrades](../architecture/rolling-upgrades.md),
 rule 1009). Before a rollback below it, give each such binding a spec without a link table
 with `tracker.source.set_mapping`.
+
+## Tracker build history
+
+[`code.first_build`](../features/code-index/history-and-prs.md#first-build) reads
+`repo` from the tracker's build history. A physical view can expose the column before
+the upgrade. Older replicas ignore it and still read the whole view. Wait for every
+replica to upgrade before relying on repository filtering.
+
+An older replica rejects the whole source if its mapping or Loom `store_spec` names
+`repo` on a build table. Add the entry only after every replica supports it. Until
+then, upgraded replicas answer `tracker_unavailable` for build lookups that need it.
+Before rolling back, remove the entry from the source configuration or use
+`tracker.source.set_mapping` on an upgraded replica to save the mapping or spec
+without it. The physical column can stay.
 
 ## Tracker store switching
 
@@ -4340,8 +4394,9 @@ counts of its `knowledge.suites.publish` row. A namespace erasure the previous b
 runs once session word search exists leaves the namespace's rows of
 `loom.session_term_freq`, hashed terms and counts; run the erasure again once the
 newer build serves (rule 212). The previous build leaves the contract facts of the
-files it re-indexes, deletes or renames as they were; run
-`loom code backfill --contract-facets` per namespace once the newer build serves
+files it re-indexes, deletes or renames as they were. The newer build's retirement scan
+retires those of the deleted and renamed files; run `loom code backfill --contract-facets`
+per namespace once the newer build serves to re-read the rest
 (rule 214). Before rolling back to a build without session erasure, let
 every session erasure finish: the previous build reads an unfinished one as an erasure of
 every namespace, so the org's memory intake waits, and its conflict resolution and
