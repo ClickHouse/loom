@@ -1367,6 +1367,11 @@ fn memory_search() {
         "memory.search:type_check"
     );
     assert_eq!(
+        encoded["below_threshold_dropped"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.search:below_threshold_dropped"
+    );
+    assert_eq!(
         encoded["retrieval_plan"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.search:retrieval_plan"

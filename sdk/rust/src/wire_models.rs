@@ -6737,6 +6737,12 @@ pub struct ContextPackInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub omit_abstained: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub reviewed_only: Option<bool>,
     #[serde(
         default,
@@ -6832,6 +6838,7 @@ impl ContextPackInput {
             session_block: None,
             only_sections: None,
             include_decisions: None,
+            omit_abstained: None,
             reviewed_only: None,
             deadline_ms: None,
             scoped_ended_since: None,
@@ -6992,6 +6999,10 @@ impl ContextPackInput {
     }
     pub fn include_decisions(mut self, include_decisions: bool) -> Self {
         self.include_decisions = Some(include_decisions);
+        self
+    }
+    pub fn omit_abstained(mut self, omit_abstained: bool) -> Self {
+        self.omit_abstained = Some(omit_abstained);
         self
     }
     pub fn reviewed_only(mut self, reviewed_only: bool) -> Self {
@@ -14209,6 +14220,8 @@ pub struct MemorySearchOutput {
     pub fallback_elapsed_ms: Integer,
     #[serde(default = "default_memory_search_output_type_check")]
     pub type_check: Option<TypeCheck>,
+    #[serde(default = "default_memory_search_output_below_threshold_dropped")]
+    pub below_threshold_dropped: Option<Integer>,
     #[serde(default = "default_memory_search_output_retrieval_plan")]
     pub retrieval_plan: String,
     #[serde(default = "default_memory_search_output_retrieval_cost_estimate")]
@@ -14917,6 +14930,12 @@ pub struct MemorySearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub omit_below_threshold: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemorySearchInput {
@@ -15011,6 +15030,7 @@ impl MemorySearchInput {
             entity_type: None,
             coverage: None,
             snippet_chars: None,
+            omit_below_threshold: None,
             include_per_item: None,
         }
     }
@@ -15520,6 +15540,14 @@ impl MemorySearchInput {
     }
     pub fn snippet_chars_null(mut self) -> Self {
         self.snippet_chars = Some(None);
+        self
+    }
+    pub fn omit_below_threshold(mut self, omit_below_threshold: bool) -> Self {
+        self.omit_below_threshold = Some(Some(omit_below_threshold));
+        self
+    }
+    pub fn omit_below_threshold_null(mut self) -> Self {
+        self.omit_below_threshold = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
