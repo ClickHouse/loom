@@ -334,7 +334,7 @@ def _registry(monkeypatch: pytest.MonkeyPatch, repositories: set[str]) -> Record
             return [{"active": True, "row_kind": "page"}] if params["ns"] in repositories else []
         return [{"namespace": ns} for ns in sorted(repositories)]
 
-    directory_mod.use_directory(_Registry())  # type: ignore[arg-type]
+    directory_mod.use_directory(_Registry())
     return RecordingCH().on("FROM loom.code_repos", rows).install(monkeypatch)
 
 
@@ -360,10 +360,11 @@ async def test_the_reader_check_reads_the_repository_registry_in_one_statement(
     registry about each name again, past the read that classified them: the org-wide read
     of a repository asks whether it is one."""
     from server.auth import context as auth_context
-    from server.auth.directory import directory
 
     async def shows(gate: Any, ns: str) -> bool:
-        return await directory().is_repository(gate.org, ns, self_service_off_too=True)
+        return await directory_mod.directory().is_repository(
+            gate.org, ns, self_service_off_too=True
+        )
 
     monkeypatch.setattr(auth_context, "org_wide_read_shows", shows)
     ch = _registry(monkeypatch, {"repo", "repo-2"})
