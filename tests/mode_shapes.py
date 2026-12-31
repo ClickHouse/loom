@@ -166,7 +166,7 @@ _PLAN_CLOSE = "knowledge.corrections.close"
 
 # The changes that take statements off the path, with the release each lands in.
 _HEADS = ("document heads in Postgres", "N+2")
-_HIT_IDS = ("the ids of a search's hits, for their code links, from the Postgres heads", "N+2")
+_HIT_IDS = ("the ids and heads of a search's hits, for their code links, from Postgres", "N+2")
 
 # Why the property keeps a statement.
 _SCAN = "a scan of a projection or of rows only ClickHouse holds"
