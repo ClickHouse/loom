@@ -6527,17 +6527,20 @@ tombstoned one included.
   would; a write that sends `expected_revision` answers a `conflict` for such a head under
   the name it lands in, and 409 for one under the other name, where a conflict would name
   a head that did not move. A hidden document an erasure took meanwhile is gone with its
-  marks and edges, and the write lands above its tombstone. A head under the name the
-  write lands in whose erasure has run under the Postgres authority but not yet in
-  ClickHouse, which the address still reads live, refuses the write 409, and the write
-  ends nothing it left. An unfinished erasure that holds the removal of a hidden document
-  back refuses the write 503, worded as the write's own store words that refusal
-  (`erasure_hold.write_refused`), as at an address with no such document, though there the
-  write sends its chunk and side rows before the store's check refuses its row, and here
-  it stops at the removal, before them. A document removed under the other name keeps what
-  its delete leaves (its `derived_from` edges, live for a restore) under its own name,
-  which the write's row, stored and read under the other name, never reads, so no end runs
-  for it. A head stored there since the write read the address is judged under the claim
+  marks and edges, and the write lands above its tombstone. After each removal the write
+  reads the address again under that document's name, as private work: a hidden document
+  under either name whose erasure has run under the Postgres authority but not yet in
+  ClickHouse, which its name still reads live, refuses the write 409 before any further
+  removal, as a head moved under that name, so the write lands neither above nor beside a
+  document under erasure and ends nothing it left. An unfinished erasure that holds the
+  removal of a hidden document back refuses the write 503, worded as the write's own store
+  words that refusal (`erasure_hold.write_refused`), as at an address with no such
+  document, though there the write sends its chunk and side rows before the store's check
+  refuses its row, and here it stops at the removal, before them. A document removed under
+  the other name keeps what its delete leaves (its `derived_from` edges, live for a
+  restore) under its own name, which the write's row, stored and read under the other
+  name, never reads, so no end runs for it. A head stored there since the write read the
+  address is judged under the claim
   as that read judges a head (`labels.over_other_side`), and one it refuses is never
   removed or written over in passing: a person's kept version
   the caller is not served, a shared version under a kept write, and the caller's own kept
@@ -6632,13 +6635,16 @@ tombstoned one included.
   refused (`writes._head_stayed`): 422 `row_key_held` for a hold placed since, its own 409
   for a head moved since the claims' read or one ClickHouse does not hold, or the
   `conflict` naming the head as the caller is served it for an entry that sends
-  `expected_revision`. A head that stays so refuses no other entry. Holds the store cannot
-  read (503 `HOLDS_UNREADABLE`) and an unfinished erasure that may reach the namespace
-  (503 worded as the write's own store words it, as under a single write) refuse the whole
-  call, since no removal there could pass: met at that commit, they refuse it with no row,
-  draft or tombstone stored; met while each head is removed alone, they refuse it with no
-  row or draft stored, and the heads removed alone before stay removed, as after a single
-  write that removed them. Right before the store, what each deleted document then at an
+  `expected_revision`. A head whose erasure has run under the Postgres authority but not
+  yet in ClickHouse, which the batch's read after the removal still finds live, stays
+  so too, answered as a head moved since. A head that stays so refuses no other entry.
+  Holds the store cannot read (503 `HOLDS_UNREADABLE`) and an unfinished erasure that may
+  reach the namespace (503 worded as the write's own store words it, as under a single
+  write) refuse the whole call, since no removal there could pass: met at that commit,
+  they refuse it with no row, draft or tombstone stored; met while each head is removed
+  alone, they refuse it with no row or draft stored, and the heads removed alone before
+  stay removed, as after a single write that removed them. Right before the store, what
+  each deleted document then at an
   entry's address left there, a head the batch removed or one deleted before, ends as
   under a single write, every such document's in one wave
   (`writes._hidden_lineage_ended`); each such document's parse record is stored as one no
