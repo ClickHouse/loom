@@ -64,6 +64,7 @@ from server.code.domain.anchor import local_name
 from server.core.content_tag import CONTENT
 from server.core.datetimes import UNIX_EPOCH, to_naive_utc
 from server.core.hashing import hash_text
+from server.core.naming import target_of
 from server.memory.domain.lock import effective_mode
 from server.memory.domain.search_types import TIER_COMPONENTS
 from server.memory.domain.trust import attests, verification_state
@@ -93,6 +94,18 @@ RETIRE_REMOVED, FLAG, REVISE = POLICIES
 
 def policy_of(raw: str) -> CodeChangePolicy:
     return next((p for p in POLICIES if p == raw), RETIRE_REMOVED)
+
+
+def policy_namespaces(namespaces: Iterable[str]) -> list[str]:
+    """The registered namespaces whose policies rule memories stored under `namespaces`:
+    a labelled memory's is its target's, since a derived shadow holds no registry row."""
+    return sorted({target_of(ns) for ns in namespaces})
+
+
+def policy_for(policies: Mapping[str, str], namespace: str) -> CodeChangePolicy:
+    """The policy of a memory stored under `namespace`, from `policies` as
+    `code_change_policies` answers them for `policy_namespaces`."""
+    return policy_of(policies.get(target_of(namespace), ""))
 
 
 def marked_at(link: Mapping[str, Any]) -> datetime:

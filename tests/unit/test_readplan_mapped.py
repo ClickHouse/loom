@@ -1,26 +1,44 @@
 """A bot reading mirrored copies on its own token reads a copy whose list names a
 principal a namespace administrator mapped one of the bot's labels to, on the copy's
 source, and nothing else, and so does the assistant's answer to a question asked on that
-token; a mapped user Loom knows as a person admits nothing; a delegated or acting-for
-token, and a person's, reads no bot row, and only a bot whose row declares a label reads
-the registry's options. The registry, the mirrors, the copies, the memberships, the bot
-rows, the directory and the clock are fakes."""
+token; a mapped user Loom knows as a person admits nothing, and one whose lookup failed
+admits nothing and marks the answer the server's, whatever private work the read runs in;
+a delegated or acting-for token, and a person's, reads no bot row, and only a bot whose
+row declares a label reads the registry's options. The registry, the mirrors, the copies,
+the memberships, the bot rows, the directory and the clock are fakes."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth import authz, machines
+from server.auth import authz, machines, namespace_labels, reader_identity
 from server.auth.jwt import AuthInfo
-from server.auth.reader_identity import BotReader, ReaderIdentity, bot_name, bot_reader
+from server.auth.reader_identity import (
+    BotReader,
+    PersonCheck,
+    ReaderIdentity,
+    bot_name,
+    bot_reader,
+)
 from server.core import request_work
+from server.core.diagnostics import private_work
+from server.knowledge.app import (
+    connected_accounts,
+    source_listing,
+    source_profile,
+    source_publication,
+)
 from server.knowledge.app import source_access as app
 from server.knowledge.domain.access_list import AccessList, to_json
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.store import sources as source_store
 from server.observability import degradations
 from server.operations.base import Role
 
@@ -466,13 +484,161 @@ async def test_a_mapped_user_loom_knows_as_a_person_admits_nothing(world):
     world.mappings[SID] = {"support": ["user:ann@example.com"]}
     plan = await app.prepare("acme", ["docs"])
     assert plan.mappings == {} and plan.discovery_keys() == ["anyone"]
-    # The fresh re-read drops the person the same way, and looks up only the mapped users
-    # the list names.
+    # The fresh re-read drops the person the same way, and looks up every mapped user
+    # whatever the list names, as the plan does.
     world.mappings[SID] = {"support": ["user:ann@example.com", "user:desk@example.com"]}
     assert not await _fresh_admits(world, AccessList(emails=("ann@example.com", "lee@example.com")))
-    assert world.persons_asked[-1] == ["ann@example.com"]
+    assert world.persons_asked[-1] == ["ann@example.com", "desk@example.com"]
     assert not await _fresh_admits(world, AccessList(emails=("lee@example.com",)))
-    assert world.persons_asked[-1] == []
+    assert world.persons_asked[-1] == ["ann@example.com", "desk@example.com"]
+
+
+def _directory(world: _World, monkeypatch: pytest.MonkeyPatch) -> set[str]:
+    """The addresses whose person lookup fails, which the plan reads through the real
+    `persons_among`: it takes such an address for a person, so the mapping admits nothing
+    through it, and marks the request's answer the server's."""
+    unread: set[str] = set()
+
+    async def check_persons(org: str, addresses: Any) -> PersonCheck:
+        asked = frozenset(addresses)
+        return PersonCheck(persons=asked & world.persons, unread=asked & unread)
+
+    monkeypatch.setattr(reader_identity, "check_persons", check_persons)
+    monkeypatch.setattr(app, "persons_among", reader_identity.persons_among)
+    return unread
+
+
+@pytest.mark.parametrize("enclosed", [False, True], ids=["alone", "in_private_work"])
+@pytest.mark.parametrize("read", ["prepare", "check", "admits", "check_left_out", "fresh"])
+async def test_a_mapped_user_whose_lookup_failed_admits_nothing_and_marks_the_answer(
+    world, monkeypatch, read, enclosed
+):
+    """Fails when the private work a plan's read runs in, or the private work a listing
+    runs that read in, drops the mark of a mapped user's person lookup that failed: the
+    read leaves out the copies the mapping admits through them, so its answer is the
+    server's (`reader_identity.persons_among`)."""
+    unread = _directory(world, monkeypatch)
+    world.mappings[SID] = {"support": ["user:ann@example.com"]}
+    bag = request_work.current()
+    plan = await app.prepare("acme", ["docs"])
+    assert plan.mappings and bag is not None and not bag.answered_unverified
+    unread.add("ann@example.com")
+    with private_work() if enclosed else nullcontext():
+        if read == "prepare":
+            got: Any = (await app.prepare("acme", ["docs"])).mappings
+        elif read == "check":
+            got = await plan.check([candidate()], chunks=True)
+        elif read == "admits":
+            got = await plan.admits([(MIRROR, SID, to_json(world.lists[SID]))])
+        elif read == "check_left_out":
+            plan.left_out_sources = dict(plan.sources)
+            got = await plan.check_left_out([candidate()], chunks=True)
+        else:
+            got = await _fresh_admits(world, world.lists[SID])
+    assert not got and bag.answered_unverified
+
+
+async def test_a_fresh_reread_looks_up_the_whole_mapping_whatever_the_list_names(
+    world, monkeypatch
+):
+    """A fresh re-read of a copy looks up every user the bot's mapping names, as a plan
+    does, so whether a failed lookup marks the answer follows the mapping alone. Fails
+    when it looks up only the mapped users the copy's list names: a list naming none of
+    the unread ones, which the bot may not be admitted to, would leave the answer
+    unmarked."""
+    unread = _directory(world, monkeypatch)
+    world.mappings[SID] = {"support": ["user:ann@example.com", "user:desk@example.com"]}
+    unread.add("ann@example.com")
+    bag = request_work.current()
+    assert bag is not None
+    assert await _fresh_admits(world, AccessList(emails=("desk@example.com",)))
+    assert bag.answered_unverified
+
+
+async def test_a_connected_source_whose_index_could_not_be_verified_marks_the_answer(
+    world, monkeypatch
+):
+    """`prepare` binds a connected source's copies only while its index is valid for the
+    caller, whose grant there `connected_accounts.validate_indexed` checks
+    (`row_in_scope`). Fails when the private work the plan is prepared in drops the mark
+    of that check when the grant could not be read: the plan binds none of the source's
+    copies, so the answer is the server's."""
+    connected = "33333333-3333-4333-8333-333333333333"
+    registered = world.active_sources
+
+    async def active_sources(org: str, namespaces: list[str], **kw: Any) -> list[Any]:
+        row = {"namespace": "docs", "source_id": connected, "name": "inbox"}
+        return [*await registered(org, namespaces, **kw), {**row, "credential_mode": "connected"}]
+
+    source = KnowledgeSource("acme", "docs", "inbox", "gdrive", connected)
+    monkeypatch.setattr(app.store, "active_sources", active_sources)
+    monkeypatch.setattr(source_store, "latest_source", AsyncMock(return_value=source))
+    monkeypatch.setattr(connected_accounts, "current_auth", lambda: world.auth)
+    monkeypatch.setattr(authz, "row_reach", AsyncMock(return_value=None))  # grant unread
+    bag = request_work.current()
+    assert bag is not None
+    plan = await app.prepare("acme", ["docs"])
+    assert (MIRROR, SID) in plan.sources and (MIRROR, connected) not in plan.sources
+    assert bag.answered_unverified
+
+
+async def test_a_gate_check_that_could_not_verify_marks_a_plan_prepared_in_private_work(
+    world, monkeypatch
+):
+    """`prepare` asks the gate of each namespace first, whose label step marks the answer
+    when the caller's reach of a namespace the label names could not be read
+    (`namespace_labels._held`). Fails when the private work a caller prepares the plan in,
+    as a links read's scope does under a search whose plan binds a mirror, drops that
+    mark: the plan reads no mirror."""
+    state = namespace_labels._state_of([{"namespace": "docs", "default_label": ["legal"]}])
+    monkeypatch.setattr(namespace_labels, "_state", AsyncMock(return_value=state))
+    monkeypatch.setattr(namespace_labels, "_caller_reads", AsyncMock(return_value=None))
+
+    async def gate(auth: AuthInfo, role: Role, org: str, namespace: str) -> None:
+        await namespace_labels.filter_reach(auth, org, namespace, role)
+
+    monkeypatch.setattr(app, "check_authorized", gate)
+    bag = request_work.current()
+    assert bag is not None
+    with private_work():
+        plan = await app.prepare("acme", ["docs"])
+    assert plan.unread and bag.answered_unverified
+
+
+async def test_a_mirrored_preview_whose_mapped_user_went_unread_marks_the_answer(
+    world, monkeypatch
+):
+    """A dry run of a mirrored source samples the copies its caller's listing of the
+    source selects (`source_profile._listed`), and runs that selection and its checks as
+    private work. Fails when that private work drops the mark of a mapped user's person
+    lookup that failed once the plan was bound: the bot's sample leaves out the copy its
+    mapping admits through them, so the answer is the server's."""
+    unread = _directory(world, monkeypatch)
+    world.mappings[SID] = {"support": ["user:ann@example.com"]}
+    prepare = app.prepare
+
+    async def prepared(org: str, namespaces: list[str], **kw: Any) -> app.ReadPlan:
+        plan = await prepare(org, namespaces, **kw)
+        unread.add("ann@example.com")  # the directory fails once the plan is bound
+        return plan
+
+    @asynccontextmanager
+    async def candidates(*_: Any) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
+        async def stream() -> AsyncIterator[dict[str, Any]]:
+            yield {**candidate(), "public_namespace": "docs", "public_uri": "gdrive:file"}
+
+        yield stream()
+
+    monkeypatch.setattr(app, "prepare", prepared)
+    monkeypatch.setattr(source_listing.store, "list_candidates", candidates)
+    monkeypatch.setattr(source_publication, "retain", lambda proof: None)
+    src = KnowledgeSource(
+        "acme", "docs", "drive", "gdrive", SID, access=MIRRORED_ACCESS, mirror=MIRROR
+    )
+    bag = request_work.current()
+    assert bag is not None
+    assert await source_profile._listed(src, MIRROR) == {}
+    assert bag.answered_unverified
 
 
 def test_the_live_reach_names_the_bot_of_its_own_token_alone(world):

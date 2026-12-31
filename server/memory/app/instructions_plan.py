@@ -76,7 +76,7 @@ from server.memory.app.instructions import (
     normalise_repo,
     resolve_namespaces,
 )
-from server.memory.app.reinforcement import fetch_reinforcement
+from server.memory.app.reinforcement import fetch_reinforcement, takes_fold
 from server.memory.domain import served_label
 from server.memory.domain.event_refs import EventFlag, phrase
 from server.memory.domain.instruction_lines import (
@@ -756,27 +756,24 @@ class _Planner:
         self.scanned.truncated |= len(self.auto) > HEAD_POOL
 
     async def _read_helped(self, memories: list[_Memory]) -> dict[Key, int]:
-        """Each memory's score as last folded, by the rule of `usage_score.helped_sql`: a
-        row folded for another memory of the key, in another session, is not its own."""
+        """Each memory's score as last folded, as the fact leg takes it
+        (`reinforcement.takes_fold`): a row folded for another memory of the key, in another
+        session, or for none, is not its own. A memory of a derived shadow takes no folded
+        score and ranks by its write's count, so the shadow's folded rows are not read: the
+        fold keeps one row an identity, with no session and no label column, so its rank
+        would move with a copy the caller is not served."""
         helped = {m.key: m.reinforcement for m in memories}
-        by_ns: dict[str, list[_Memory]] = defaultdict(list)
-        for m in memories:
-            if not m.pinned:
-                by_ns[m.namespace].append(m)
-        ch = get_client()
-        found = await asyncio.gather(
-            *(
-                fetch_reinforcement(
-                    ch, org=self.org, namespace=ns, memory_keys=[m.memory_key for m in of]
-                )
-                for ns, of in by_ns.items()
-            )
+        asked = [m for m in memories if not m.pinned and not is_shadow(m.namespace)]
+        folded = await fetch_reinforcement(
+            get_client(),
+            org=self.org,
+            namespaces=[m.namespace for m in asked],
+            memory_keys=[m.memory_key for m in asked],
         )
-        for folded, of in zip(found, by_ns.values(), strict=True):
-            for m in of:
-                hit = folded.get((m.agent, m.user_id, m.memory_key))
-                if hit is not None and hit.memory_id == m.memory_id:
-                    helped[m.key] = max(m.reinforcement, hit.score)
+        for m in asked:
+            hit = folded.get((m.namespace, m.agent, m.user_id, m.memory_key))
+            if hit is not None and takes_fold(m.namespace, hit, (m.memory_id,)):
+                helped[m.key] = max(m.reinforcement, hit.score)
         return helped
 
     # -- 3. the lines Loom wrote earlier
@@ -1282,10 +1279,11 @@ class _Planner:
         """The rules' vectors, then the startup lines': one call per namespace the rules are
         stored in, which an org's embedding route judges by that namespace and its rows'
         label removals, as it judged their writes (`document_vectors`). The startup lines,
-        the client's own text, are judged as text of the first rule's namespace (its target,
-        for a rule stored in a derived shadow) and go in that namespace's call, alone when
-        no rule is stored there. The calls run together, within one timeout."""
-        first = target_of(rules[0].memory.namespace)
+        the client's own text, are judged as text of the plan's first namespace, the first
+        the request names, and go in its call, alone when no rule is stored there: which
+        route carries them never turns on how the rules rank. The calls run together,
+        within one timeout."""
+        first = self.namespaces[0]
         stored: dict[str, list[int]] = {first: []}
         for i, rule in enumerate(rules):
             stored.setdefault(rule.memory.namespace, []).append(i)
@@ -1407,7 +1405,7 @@ class _Planner:
             # A derived shadow has no directory row: its target is the one a caller owns.
             namespace_is_own(self.org, target_of(ns)),
             served_days_of(
-                self.org, ns, [e.memory_id for e in entries], window_days=SERVED_WINDOW_DAYS
+                self.org, [(ns, e.memory_id) for e in entries], window_days=SERVED_WINDOW_DAYS
             ),
         )
         for entry in entries:

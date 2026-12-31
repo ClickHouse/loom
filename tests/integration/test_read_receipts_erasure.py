@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -93,8 +94,11 @@ async def test_both_receipt_tables_lose_every_role_of_the_erased_user(
         assert _keys(ch_client, table, ns) == every
 
     result = await admin.erasure.request_user_id(erased, requester="ops@example.com")
-    assert (result["status"], result["residue_count"]) == ("completed", 0), result
-    steps = {s["step"]: s for s in result["steps"]}
+    assert result["status"] == "completed", result
+    # The answer withholds its counts from its signed-in caller; the audit row keeps them.
+    erasure_counts.withheld(result)
+    steps, census = erasure_counts.kept(ch_client, result["erasure_id"])
+    assert not any(census.values()), census
     assert steps["read_receipts.delete"]["rows_affected"] == 2 * len(_roles(erased))
     left = sorted(f"{kept}-{n}" for n in range(len(_roles(kept))))
     for table in TABLES:

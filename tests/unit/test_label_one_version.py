@@ -31,11 +31,27 @@ from server.memory.app import after_write, labels, write
 from server.memory.app import handlers as mem
 from server.memory.app import update as update_mod
 from server.memory.domain.labels import SUPERSEDED_TRACE, LabelSet
-from tests.unit.memory_store import MemoryStore, wire_memory_store
+from tests.unit.memory_store import MemoryStore, read_both_names, wire_memory_store
 
 ORG, NS, SHADOW, KEY = "acme", "c", "c~derived", "k"
 # How a refusal of a kind's row stored apart says to save the text instead.
-_NO_KIND = "under a type of no kind and without the `decision` tag."
+_NO_KIND = (
+    "under a type of no kind and without the `decision` tag, at a key that holds no such row."
+)
+# What a refusal of a held restatement of a kind's row stored apart says to do: it keeps
+# the held row's type whatever type it sends, and every write of the key served that row
+# joins its label.
+_HELD_APART_REMEDY = (
+    "so save the content with memory.set under a type of no kind and without the "
+    "`decision` tag at another key, one that holds no such row."
+)
+# What a refusal of a move of a row stored apart over a kind's row says to do: the move
+# keeps that row's label whatever the call reads.
+_MOVE_ELSEWHERE = (
+    "Nothing was written. The row you move is stored apart under its own label, which a "
+    "move keeps whatever the call reads, so move it to another key, one that holds no such "
+    "row."
+)
 WHO = {"agent": "a", "user_id": "-", "session_id": "-"}
 LABELLED = LabelSet(("r1#0",), (), "bot", "agent")
 
@@ -991,16 +1007,46 @@ def _kind_write_reads(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     return written
 
 
-async def _in_shadow(value: Any, memory_type: str) -> None:
+async def _in_shadow(value: Any, memory_type: str, *, key: str = KEY) -> None:
     """A row of `memory_type` stored in the shadow under `LABELLED` by an in-process write
     that sets no `_kind_row`, as a previous build or namespace.restore stored a kind's row
     there."""
-    await mem.handle_memory_set(_body(value, label=LABELLED, memory_type=memory_type))
+    await mem.handle_memory_set(_body(value, key=key, label=LABELLED, memory_type=memory_type))
 
 
 async def _labelled(*_a: Any) -> LabelSet:
     """The label a wire write computes: `LABELLED`."""
     return LABELLED
+
+
+# What memory.set's restatement changes of the row it reinforces (memory.pin's pins it
+# too), and what a move changes of the row it moves.
+_RESTATED = {"version", "updated_at", "reinforcement_count", "last_reinforced_at", "mentioned_at"}
+_MOVED = {"memory_id", "memory_key", "version", "created_at", "updated_at", "last_reinforced_at"}
+
+
+def _changed(before: dict[str, Any], after: dict[str, Any]) -> set[str]:
+    return {c for c in after if after[c] != before[c]}
+
+
+def _batch_in(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+    """memory.bulk_set's batch path runs on the client `wire_memory_store` wired, as
+    memory.set does; the usage events it records, as (namespace, memory id, event type),
+    go on the list returned."""
+    from server.core import ch
+    from server.memory.app import bulk_set
+    from server.memory.store import usage
+    from tests.unit.memory_store import FixedEmbedder
+
+    events: list[tuple[str, ...]] = []
+
+    async def record(*, memory_id: str, namespace: str, event_type: str, **_: Any) -> None:
+        events.append((namespace, memory_id, event_type))
+
+    monkeypatch.setattr(bulk_set, "get_client", ch.get_client)
+    monkeypatch.setattr(bulk_set, "get_embedder", lambda: FixedEmbedder())
+    monkeypatch.setattr(usage, "record_usage_event", record)
+    return events
 
 
 async def test_a_decision_row_over_a_served_shadow_version_is_refused(
@@ -1156,27 +1202,43 @@ async def test_a_decision_set_under_a_label_stored_apart_is_refused(
     assert list(_live(store)) == [SHADOW]
 
 
-@pytest.mark.parametrize("op", ["set", "pin", "bulk_set"])
-async def test_a_held_restatement_of_a_decision_under_a_label_stored_apart_is_refused(
-    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, op: str
+@pytest.mark.parametrize("kind", ["decision", "requirement", "hypothesis", "experiment"])
+@pytest.mark.parametrize("op", ["set", "pin", "bulk_set", "move"])
+async def test_a_held_restatement_of_a_kind_row_under_a_label_stored_apart_is_refused(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, op: str, kind: str
 ) -> None:
-    """A person stands behind a decision stored in the namespace. An agent's restatement of
-    it, sent as a fact (memory.set, memory.pin, or a memory.bulk_set entry written alone)
-    under a label stored apart, keeps the held head's type (`_as_held`), after the write
-    was judged by its own: it is judged again, and refused 422 `label_too_wide`, cause
-    `record`, with nothing stored. Fails when the restatement is stored in the shadow as a
-    decision, beside the person's version and apart from the namespace's record."""
+    """A person stands behind a decision, requirement, hypothesis or experiment stored in
+    the namespace. An agent's restatement of it, sent as a fact (memory.set, memory.pin, a
+    memory.bulk_set entry written alone, or memory.move of a labelled fact of the same
+    text onto its key) under a label stored apart, would store it in the shadow and
+    supersede the kind's row (`labels.retires_kind_row`): refused 422 `label_too_wide`,
+    cause `record`, with nothing stored, before the guards that keep the held head's type.
+    Its text says to write from a call that reads none of the label, or to save the
+    content under a type of no kind at a key that holds no such row: memory.set and
+    memory.pin then reinforce the held row in the namespace, and the bulk entry, which
+    takes the batch's path, records the evidence of a restatement on it. For the move,
+    whose source is stored apart under a label the move keeps whatever the call reads, it
+    says to move the row to another key that holds no such row, which stores the row
+    there in the shadow and leaves a redirect. Fails when the restatement is stored in the
+    shadow under the kind's type, beside the person's version and apart from the
+    namespace's record, when only a decision is refused, or when the text gives a remedy
+    that is refused again."""
     from server.core.errors import LabelTooWideError
     from server.memory.api.models_bulk import MemoryBulkSetInput
+    from server.memory.api.models_move import MemoryMoveInput
     from server.memory.app import bulk_labels
+    from server.memory.app import move as move_mod
     from server.memory.store import protection_gate
 
     value = "we chose the queue"
-    await mem.handle_memory_set(_body(value, memory_type="decision"))
-    before = list(store.versions)
+    await mem.handle_memory_set(_body(value, memory_type=kind))
     _scope(monkeypatch, served=True)
+    if op == "move":
+        await _in_shadow(value, "semantic", key="moved")
+        read_both_names(monkeypatch, store)
+    before = list(store.versions)
     monkeypatch.setattr(write, "_write_label", _labelled)
-    monkeypatch.setattr(protection_gate, "holds", lambda head: True)
+    monkeypatch.setattr(protection_gate, "holds", lambda head: head.memory_key == KEY)
     if op == "bulk_set":
 
         async def entry_label(*_a: Any, **_kw: Any) -> LabelSet:
@@ -1190,14 +1252,227 @@ async def test_a_held_restatement_of_a_decision_under_a_label_stored_apart_is_re
         (result,) = out.written
         assert result.conflict_verdict == "write_refused"
         assert result.next.startswith("VALIDATION_FAILED")
+        assert result.next.endswith(_NO_KIND)
+    else:
+        with pytest.raises(LabelTooWideError) as refused:
+            if op == "move":
+                moved = MemoryMoveInput(
+                    org=ORG, namespace=NS, agent="a", from_key="moved", to_key=KEY
+                )
+                await move_mod.handle_memory_move(moved)
+            else:
+                handler = write.handle_memory_set_op if op == "set" else mem.handle_memory_pin_op
+                await handler(_body(value))
+        extra = refused.value.extra
+        assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["r1"])
+        message = refused.value.message
+        assert "r1" in message
+        assert message.endswith(_MOVE_ELSEWHERE if op == "move" else _NO_KIND)
+    assert store.versions == before
+    assert list(_live(store)) == [NS]
+    # The way out the text gives.
+    (held,) = _live(store).values()
+    if op == "move":
+        (source,) = _live(store, "moved").values()
+        elsewhere = MemoryMoveInput(
+            org=ORG, namespace=NS, agent="a", from_key="moved", to_key="elsewhere"
+        )
+        out = await move_mod.handle_memory_move(elsewhere)
+        (dest,) = _live(store, "elsewhere").values()
+        assert (dest["namespace"], dest["memory_id"]) == (SHADOW, out.memory_id)
+        assert _changed(source, dest) == _MOVED
+        redirect = _live(store, "moved")[SHADOW]
+        assert (redirect["status"], redirect["duplicate_of"]) == ("duplicate", out.memory_id)
+        assert _live(store) == {NS: held}
+        return
+
+    async def read_none(*_a: Any, **_kw: Any) -> LabelSet:
+        return LabelSet((), (), "bot", "agent")
+
+    monkeypatch.setattr(write, "_write_label", read_none)
+    monkeypatch.setattr(labels, "entry_label", read_none)
+    if op == "bulk_set":
+        # The batch path says a restatement again as an `evidence` event on its row and
+        # rewrites no row.
+        evidence = _batch_in(monkeypatch)
+        (result,) = (await bulk_labels.handle_memory_bulk_set_op(sent)).written
+        assert (result.conflict_verdict, result.version) == ("", 0)
+        assert evidence == [(NS, held["memory_id"], "evidence")]
+        assert _live(store) == {NS: held}
+        return
+    await handler(_body(value))
+    (head,) = _live(store).values()
+    assert (head["memory_id"], head["memory_type"]) == (held["memory_id"], kind)
+    assert head["version"] > held["version"]
+    assert head["reinforcement_count"] == 2
+    pinned = {"pinned", "pinned_by"} if op == "pin" else set()
+    assert _changed(held, head) == _RESTATED | pinned
+
+
+@pytest.mark.parametrize("kind", ["decision", "requirement", "hypothesis", "experiment"])
+@pytest.mark.parametrize("op", ["set", "pin", "bulk_set", "move"])
+async def test_a_held_restatement_of_a_kind_row_in_the_shadow_is_judged_again(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, op: str, kind: str
+) -> None:
+    """A person stands behind a decision, requirement, hypothesis or experiment a previous
+    build stored in the derived shadow. An agent's restatement of it, sent as a fact
+    (memory.set, memory.pin, a memory.bulk_set entry written alone, or memory.move of a
+    labelled fact of the same text onto its key) under a label stored apart, lands beside
+    it in the shadow and supersedes no row of the namespace, so the key's check passes it;
+    it then keeps the held head's type (`_as_held`) and is judged again
+    (`write._judge_kind_again`): refused 422 `label_too_wide`, cause `record`, with
+    nothing stored. Every write of the key served that row joins its label, so its text
+    says to save the content under a type of no kind at another key, one that holds no
+    such row (`write._KIND_ROW_HELD_APART`), and for the move of a row stored apart to
+    move it to another key, one that holds no such row (`write._KIND_ROW_HELD_MOVE`);
+    following it stores the row there in the shadow, the move with a redirect. Fails when
+    the restatement is stored in the shadow under the kind's type, apart from the
+    namespace's record, when only a decision is judged again, or when the text gives a
+    remedy that is refused again."""
+    from server.core.errors import LabelTooWideError
+    from server.memory.api.models_bulk import MemoryBulkSetInput
+    from server.memory.api.models_move import MemoryMoveInput
+    from server.memory.app import bulk_labels
+    from server.memory.app import move as move_mod
+    from server.memory.store import protection_gate
+
+    value = "we chose the queue"
+    _scope(monkeypatch, served=True)
+    await _in_shadow(value, kind)
+    if op == "move":
+        await _in_shadow(value, "semantic", key="moved")
+        read_both_names(monkeypatch, store)
+    before = list(store.versions)
+    monkeypatch.setattr(write, "_write_label", _labelled)
+    monkeypatch.setattr(protection_gate, "holds", lambda head: head.memory_key == KEY)
+    if op == "bulk_set":
+
+        async def entry_label(*_a: Any, **_kw: Any) -> LabelSet:
+            return LABELLED
+
+        monkeypatch.setattr(labels, "entry_label", entry_label)
+        sent = MemoryBulkSetInput(
+            org=ORG, namespace=NS, entries=[{"memory_key": KEY, "value": value}], **WHO
+        )
+        out = await bulk_labels.handle_memory_bulk_set_op(sent)
+        (result,) = out.written
+        assert result.conflict_verdict == "write_refused"
+        assert result.next.startswith("VALIDATION_FAILED")
+        assert result.next.endswith(_HELD_APART_REMEDY)
+    else:
+        with pytest.raises(LabelTooWideError) as refused:
+            if op == "move":
+                moved = MemoryMoveInput(
+                    org=ORG, namespace=NS, agent="a", from_key="moved", to_key=KEY
+                )
+                await move_mod.handle_memory_move(moved)
+            else:
+                handler = write.handle_memory_set_op if op == "set" else mem.handle_memory_pin_op
+                await handler(_body(value))
+        extra = refused.value.extra
+        assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["r1"])
+        message = refused.value.message
+        assert message.endswith(_MOVE_ELSEWHERE if op == "move" else _HELD_APART_REMEDY)
+    assert store.versions == before
+    assert {ns: r["memory_type"] for ns, r in _live(store).items()} == {SHADOW: kind}
+    # The way out the text gives: another key, one that holds no such row.
+    if op == "move":
+        (source,) = _live(store, "moved").values()
+        elsewhere = MemoryMoveInput(
+            org=ORG, namespace=NS, agent="a", from_key="moved", to_key="elsewhere"
+        )
+        out = await move_mod.handle_memory_move(elsewhere)
+        (dest,) = _live(store, "elsewhere").values()
+        assert (dest["namespace"], dest["memory_id"]) == (SHADOW, out.memory_id)
+        assert _changed(source, dest) == _MOVED
+        redirect = _live(store, "moved")[SHADOW]
+        assert (redirect["status"], redirect["duplicate_of"]) == ("duplicate", out.memory_id)
+    else:
+        if op == "bulk_set":
+            sent = MemoryBulkSetInput(
+                org=ORG, namespace=NS, entries=[{"memory_key": "elsewhere", "value": value}], **WHO
+            )
+            (result,) = (await bulk_labels.handle_memory_bulk_set_op(sent)).written
+            assert (result.conflict_verdict, result.next) == ("clear", "")
+        else:
+            await handler(_body(value, key="elsewhere"))
+        (row,) = _live(store, "elsewhere").values()
+        assert (row["namespace"], row["memory_type"], row["value"]) == (
+            SHADOW,
+            "semantic",
+            json.dumps(value),
+        )
+    assert {ns: r["memory_type"] for ns, r in _live(store).items()} == {SHADOW: kind}
+
+
+@pytest.mark.parametrize("value", ["we chose the log", "we chose the queue"], ids=["new", "same"])
+@pytest.mark.parametrize("op", ["set", "pin", "bulk_set"])
+@pytest.mark.parametrize(
+    ("memory_type", "tags"),
+    [("decision", []), ("requirement", []), ("semantic", ["decision"])],
+    ids=["decision", "requirement", "tagged"],
+)
+async def test_a_fact_over_a_kind_row_under_a_label_stored_apart_is_refused(
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    memory_type: str,
+    tags: list[str],
+    op: str,
+    value: str,
+) -> None:
+    """A decision, a requirement or a row tagged a decision is stored in the namespace,
+    beside the record a redaction pairs with the namespace's versions of its key. A write
+    of that key sent as a fact, with no kind's type or tag (memory.set, memory.pin, or a
+    memory.bulk_set entry written alone), new text or the row's own, under a label stored
+    apart is refused 422 `label_too_wide`, cause `record`, limit 0, naming the label's
+    namespaces, with nothing stored. Its text says to save the content under a type of no
+    kind at a key that holds no such row, and the same write at another key is stored in
+    the shadow. Fails when the fact lands in the shadow and the kind row of the namespace
+    is tombstoned, leaving its record paired with a version no reader is served, or when
+    that remedy is refused too."""
+    from server.core.errors import LabelTooWideError
+    from server.memory.api.models_bulk import MemoryBulkSetInput
+    from server.memory.app import bulk_labels
+
+    await mem.handle_memory_set(_body("we chose the queue", memory_type=memory_type, tags=tags))
+    before = list(store.versions)
+    _scope(monkeypatch, served=True)
+    monkeypatch.setattr(write, "_write_label", _labelled)
+    text = write.KIND_ROW_LABEL_TEXT.format(names="r1")
+    if op == "bulk_set":
+
+        async def entry_label(*_a: Any, **_kw: Any) -> LabelSet:
+            return LABELLED
+
+        monkeypatch.setattr(labels, "entry_label", entry_label)
+        sent = MemoryBulkSetInput(
+            org=ORG, namespace=NS, entries=[{"memory_key": KEY, "value": value}], **WHO
+        )
+        (result,) = (await bulk_labels.handle_memory_bulk_set_op(sent)).written
+        assert (result.conflict_verdict, result.next) == (
+            "write_refused",
+            f"VALIDATION_FAILED: {text}",
+        )
     else:
         handler = write.handle_memory_set_op if op == "set" else mem.handle_memory_pin_op
         with pytest.raises(LabelTooWideError) as refused:
             await handler(_body(value))
         extra = refused.value.extra
         assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["r1"])
+        assert refused.value.message == text
     assert store.versions == before
-    assert list(_live(store)) == [NS]
+    assert {ns: r["memory_type"] for ns, r in _live(store).items()} == {NS: memory_type}
+    # The text's other way out: a type of no kind at a key that holds no such row.
+    if op == "bulk_set":
+        elsewhere = [{"memory_key": "elsewhere", "value": value}]
+        sent = MemoryBulkSetInput(org=ORG, namespace=NS, entries=elsewhere, **WHO)
+        (result,) = (await bulk_labels.handle_memory_bulk_set_op(sent)).written
+        assert (result.conflict_verdict, result.next) == ("clear", "")
+    else:
+        await handler(_body(value, key="elsewhere"))
+    (row,) = _live(store, "elsewhere").values()
+    assert (row["namespace"], row["memory_type"]) == (SHADOW, "semantic")
+    assert {ns: r["memory_type"] for ns, r in _live(store).items()} == {NS: memory_type}
 
 
 @pytest.mark.parametrize(
@@ -1307,8 +1582,9 @@ _REVISED = {
 
 async def _stored_at(where: str, memory_type: str, tags: list[str], **who: str) -> None:
     """The key's row of `memory_type` and `tags` under `where`, written by an in-process
-    write that sets no `_kind_row`: in the shadow, as a previous build or namespace.restore
-    stored a kind's row there."""
+    write that sets no `_kind_row` and judges no row it supersedes: in the shadow, over a
+    kind's row of the namespace too, as a previous build or namespace.restore stored a
+    kind's row there."""
     body = MemorySetInput(
         org=ORG,
         namespace=NS,
@@ -1320,7 +1596,10 @@ async def _stored_at(where: str, memory_type: str, tags: list[str], **who: str) 
         **{**WHO, **who},
     )
     body._label = LABELLED if where == SHADOW else None
-    await mem.handle_memory_set(body)
+    # A previous build judged no kind's row the write supersedes.
+    with pytest.MonkeyPatch.context() as previous:
+        previous.setattr(labels, "retires_kind_row", lambda *_a: False)
+        await mem.handle_memory_set(body)
 
 
 def _revise_of(found: Any) -> dict[str, Any]:
@@ -1520,11 +1799,12 @@ async def test_a_close_with_a_revise_of_a_kind_row_in_the_shadow_stores_no_plan(
 async def test_an_accept_of_a_revise_of_a_kind_row_moved_into_the_shadow_records_it_refused(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A plan checked while its decision stood under the target, accepted once a write
-    moved the decision into the shadow (`knowledge.corrections.apply`), records the item
-    `refused` with the code and the reason alone, no namespace of the label among them;
-    the plan stays `awaiting_review` and no memory row is stored. Fails when the accept
-    stores the decision's next version in the shadow, or its outcome names the label."""
+    """A plan checked while its decision stood under the target, accepted once a previous
+    build's write moved the decision into the shadow (`knowledge.corrections.apply`),
+    records the item `refused` with the code and the reason alone, no namespace of the
+    label among them; the plan stays `awaiting_review` and no memory row is stored. Fails
+    when the accept stores the decision's next version in the shadow, or its outcome names
+    the label."""
     from server.identity.app.reviewers import Reviewer
     from server.knowledge.api.models_corrections import (
         Correction,
@@ -1649,6 +1929,9 @@ async def test_an_amend_of_a_kind_row_in_the_shadow_is_refused(
     async def passes(*_a: Any, **_kw: Any) -> None:
         return None
 
+    async def none_unserved(*_a: Any, **_kw: Any) -> tuple[()]:
+        return ()
+
     async def candidates(input: Any, _ch: Any) -> list[dict[str, Any]]:
         # The key's live rows under the target and the shadow's sets the scope admits, as
         # memory.update's resolution reads them (`label_scope.where`).
@@ -1664,7 +1947,7 @@ async def test_an_amend_of_a_kind_row_in_the_shadow_is_refused(
 
     monkeypatch.setattr(amend, "live_rows_for_key", candidates)
     monkeypatch.setattr(amend, "refuse_blacklisted", passes)
-    monkeypatch.setattr(amend, "refuse_hidden_text", passes)
+    monkeypatch.setattr(amend, "unserved_over", none_unserved)
     monkeypatch.setattr(amend, "_mirror_start", passes)
     monkeypatch.setattr(mr, "insert_versions_over_heads", insert)
     before = list(store.versions)

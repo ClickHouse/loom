@@ -15,7 +15,6 @@ import dataclasses
 import errno
 import inspect
 import os
-import subprocess
 import sys
 import textwrap
 from collections.abc import Iterator
@@ -39,6 +38,7 @@ from server.code.app.index.pass_budget import CodeIngestResult
 from server.code.domain.index.remote import path_repo_name, server_path
 from server.core import paths
 from server.settings import Settings, catalog, settings
+from tests._inner_run import run_inner
 from tests.unit import single_user
 from tests.unit.code_fixtures import repo_config
 from tests.unit.git_repo import git
@@ -1501,14 +1501,10 @@ def test_the_git_module_loads_where_the_platform_cannot_walk(lacks: tuple[str, .
     directory, for a walk to a directory under it, which reads `os.O_NOFOLLOW` where
     it runs, and for an add of that directory, refused with the sentence for a
     directory the server cannot look at."""
-    child = subprocess.run(
+    child = run_inner(
         [sys.executable, "-c", _LOADED_WHERE_NO_WALK_RUNS, *lacks],
         cwd=Path(__file__).parents[2],
         env={**os.environ, "LOOM_ENV_FILE": ""},
-        capture_output=True,
-        text=True,
-        timeout=300,
-        check=False,
     )
     assert child.returncode == 0, child.stderr[-2000:]
 

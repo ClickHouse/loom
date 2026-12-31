@@ -8,10 +8,9 @@ its store figures back before the tags read, decided by the org
 `out_ch_*` and `out_pg_*` columns are the same for a hidden document at a withheld address
 and for an empty address: `knowledge.outline`, the chunks `knowledge.synthesize` reads of a
 document (`document_reads.served_chunks`), `knowledge.get` at a revision
-(`past_time._head`), the held item a release or a purge names (`held_items._admitted_item`,
-whose held row read takes the hold first too) and `GET /v1/knowledge.download`, whose
-document read takes the target's scope and holds by it first, with or without a withhold
-(`documents.judged_scope`). In an org that holds no labelled row, every reader reads every
+(`past_time._head`), the held item a release or a purge names (`held_items._admitted_item`)
+and `GET /v1/knowledge.download`, each of which takes the target's scope and holds by it
+first, with or without a withhold (`documents.judged_scope`). In an org that holds no labelled row, every reader reads every
 row at the address and the figures stay.
 
 The world, its fakes and the figures of one request are those of the label-judged heads

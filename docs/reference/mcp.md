@@ -1344,7 +1344,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `tasks`, `standard` | 16 | 19,047 | 19.0 | 4,761 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
 | `readonly`, `standard` | 54 | 74,768 | 74.8 | 18,692 |
-| `assistant`, `standard` | 39 | 73,639 | 73.6 | 18,409 |
+| `assistant`, `standard` | 39 | 73,646 | 73.6 | 18,411 |
 | `all`, `standard` | 89 | 154,611 | 154.6 | 38,652 |
 | `context`, `standard` | 4 | 12,813 | 12.8 | 3,203 |
 | `core+context`, `standard` | 11 | 30,476 | 30.5 | 7,619 |
@@ -1363,7 +1363,7 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,944 | 10.9 | 2,736 |
 | `core+context`, `compact` | 11 | 22,034 | 22.0 | 5,508 |
 | `coding+context`, `compact` | 26 | 39,550 | 39.5 | 9,887 |
-| `all`, `full` | 89 | 742,387 | 742.4 | 185,596 |
+| `all`, `full` | 89 | 742,424 | 742.4 | 185,606 |
 | `coding+tracker`, `standard` | 34 | 53,510 | 53.5 | 13,377 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 177,415 | 177.4 | 44,353 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,572 | 97.6 | 24,393 |
@@ -1537,7 +1537,9 @@ the full body is present, Loom can omit a short name already in the qualified
 name and a signature already in the source declaration.
 
 A `loom_code_search` reply lists places (path, span, definition, `reason` and
-matching lines) within 600 estimated tokens, without `next_cursor`. Pass
+matching lines) within 600 estimated tokens, without `next_cursor`. A question
+about one named function can spend the same budget on its body or an excerpt
+around a matching statement while keeping the other locations. Pass
 `bodies: "auto"` for source and paging
 ([search replies over MCP](../features/code-index/operations.md#search-replies-over-mcp)).
 

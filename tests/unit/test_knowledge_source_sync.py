@@ -137,6 +137,8 @@ class _World:
         self.upserts: list[Any] = []
         # The turn map each write handed the upsert, by address.
         self.turn_maps: dict[str, Any] = {}
+        # The stored `derived_from` edge of each address: its source and the revision named.
+        self.links: dict[str, tuple[str, int]] = {}
         self.fail_listing: int = 0
         # Formats an extractor is configured for, and those its service declares.
         self.routes: set[str] = {"pdf", "pptx", "docx"}
@@ -285,6 +287,32 @@ class _World:
                 )
         return moved[:limit]
 
+    async def summaries_unlinked(
+        self, org: str, ns: str, tag: str, *, after: str, limit: int
+    ) -> list[dict[str, str]]:
+        # An old text is listed too: what the claim decides of it is then seen.
+        copies = self._copies(ns, tag, searchable_only=False, pictures=False)
+        live = {d["source_uri"]: int(d["revision"]) for d in copies}
+        unlinked = []
+        for d in sorted(copies, key=lambda d: d["source_uri"]):
+            uri, built = d["source_uri"], int(d["transcript_revision"] or 0)
+            transcript = self.docs[uri]["metadata"].get("source_transcript_uri", "")
+            linked, at = self.links.get(uri, ("", 0))
+            if (
+                d["ingested_format"] == "meeting_summary"
+                and uri > after
+                and 0 < built <= live.get(transcript, 0)
+                and not (linked == transcript and at >= built)
+            ):
+                unlinked.append(
+                    {
+                        "source_uri": uri,
+                        "transcript_uri": transcript,
+                        "transcript_revision": str(built),
+                    }
+                )
+        return unlinked[:limit]
+
     async def source_documents(self, org: str, ns: str, tag: str) -> list[dict[str, Any]]:
         return await self.source_revisions(org, ns, tag, searchable_only=False)
 
@@ -373,6 +401,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         "revisions_at",
         "summary_orphans",
         "summaries_moved",
+        "summaries_unlinked",
         "source_documents",
         "count_documents",
         "container_counts",
@@ -447,9 +476,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
                 content=d.get("content", ""),
                 version=d.get("version", 1),
                 revision=d.get("revision", 1),
-                ingested_at="2026-01-01T00:00:00",
+                ingested_at=d.get("ingested_at") or datetime.now(UTC).replace(tzinfo=None),
                 actor=d["actor"],
                 tags=d["tags"],
+                metadata=json.dumps(d.get("metadata", {})),
                 access_json=d.get("access_json", ""),
             )
         )
@@ -482,6 +512,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             "access_json": access_list.to_json(permissions),
             "author_kind": kw.get("author_kind", ""),
         }
+        for d in inp.derived_from or ():
+            w.links[inp.source_uri] = (d.source_uri, d.revision)
 
     async def _delete(inp: Any, **_: Any) -> Any:
         deleted = w.docs.pop(inp.source_uri, None) is not None
