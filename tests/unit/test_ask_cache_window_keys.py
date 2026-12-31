@@ -1103,21 +1103,23 @@ async def test_no_precedent_is_stored_when_the_key_does_not_read_a_row_the_windo
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_rows_beside_the_search")
-async def test_no_precedent_is_stored_when_the_key_does_not_read_a_row_the_line_leaves_out(
+async def test_no_precedent_is_stored_when_the_key_does_not_read_a_row_the_line_does_not_name(
     prec_env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The ask reads `ns`, and of the ten rows the window leaves out the one with the key
-    `m 7` is stored in the namespace `b`. The prompt's one line prints eight keys and
-    not that one, the scopes the key was hashed from do not read the row, and no answer
-    is stored. Fails when the store reads against those scopes only the rows whose keys
-    the line prints, or only the last row the window leaves out."""
+    `m 7` is stored in the namespace `b`. The prompt's one line prints eight keys and not
+    that one, the scopes the precedent's key was hashed from do not read the row, and no
+    answer is stored. Fails when the store reads against those scopes only the rows whose
+    keys the line prints, or only the last row the window leaves out."""
     _twelve_ranked_rows(prec_env, monkeypatch)
     _stored_in(prec_env.hits[6], "b")
     assert prec_env.hits[6].memory_key == "m 7"
+    degradations.begin()
     out = await _ask()
-    assert out.source == "synthesized"
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    assert degradations.current() == [], "no read of the ask fell back"
     [(_system, user)] = prec_env.llm.calls
-    assert "m 7" not in user
+    assert "keys: m3, m4, m5, m6, m8, m9, m10, m11, …." in user and "m 7" not in user
     assert prec_env.inserts == []
 
 
