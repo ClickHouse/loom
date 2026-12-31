@@ -311,6 +311,64 @@ describe("PushSession", () => {
     expect(result.written).toBe(4);
   });
 
+  // Five email threads, which the server answers up to the entry at `at` and defers from it
+  // on, its unfurl deadline spent: at the first entry, a thread deferred at a later part,
+  // whose earlier parts it keeps. Fails when the deferral ends the session as an answer the
+  // SDK cannot read, or when the deferred entries are not sent again in the next call under
+  // the next key.
+  it.each([2, 0])("sends the entries a call deferred from entry %i again in the next call", async (at) => {
+    const { fake, bot } = harness();
+    fake.features = ["put_batch", "push_contract", EMAIL_THREAD_PUT];
+    let first = true;
+    fake.putBatch = (ids) => {
+      if (!first) return undefined;
+      first = false;
+      return ids.map((_, i) => ({ status: i < at ? "stored" : "not_attempted" }));
+    };
+    const ids = Array.from({ length: 5 }, (_, i) => `conv-${i}`);
+    const result = await PushSession.run(bot, OPTS, async (push) => {
+      for (const id of ids) await push.put(email(id));
+      return push.finish();
+    });
+    const calls = fake.sent.filter((s) => s.op === "knowledge.source.worker.put_batch");
+    const sent = calls.map((c) => (c.body.entries as { document_id: string }[]).map((e) => e.document_id));
+    expect(sent).toEqual([ids, ids.slice(at)]);
+    expect(calls[1]?.key).not.toBe(calls[0]?.key);
+    expect(result).toMatchObject({ status: "ok", written: 5, refused: {} });
+    expect([...fake.copies.keys()].sort()).toEqual(ids);
+  });
+
+  // An email thread the server defers at the first entry of every call, each call taking
+  // 100 s of a 600 s turn. Fails when the session sends it again without end, or once less
+  // than DEADLINE_MARGIN_S of the turn is left, instead of throwing PushTurnExpired and
+  // ending the turn with an error.
+  it("ends the session at the turn's deadline when the server keeps deferring", async () => {
+    const { fake, bot } = harness();
+    fake.features = ["put_batch", "push_contract", EMAIL_THREAD_PUT];
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    fake.putBatch = (ids) => {
+      now += 100_000;
+      return ids.map(() => ({ status: "not_attempted" }));
+    };
+    try {
+      const err = await PushSession.run(bot, OPTS, async (push) => {
+        await push.put(email("conv-1"));
+        return push.finish();
+      }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(PushTurnExpired);
+    } finally {
+      clock.mockRestore();
+    }
+    expect(fake.ops("knowledge.source.worker.put_batch")).toHaveLength(6);
+    expect(fake.ops("knowledge.source.worker.commit").at(-1)).toMatchObject({
+      done: true,
+      listing: "partial",
+      error: "internal",
+    });
+    expect(fake.copies.size).toBe(0);
+  });
+
   it("ends the turn with an error on a dependency outage and carries its wait", async () => {
     const { fake, bot } = harness();
     fake.putBatch = () => [{ status: "failed", error_code: "PROVIDER_UNAVAILABLE", retry_after_s: 30 }];

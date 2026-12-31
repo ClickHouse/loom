@@ -394,7 +394,7 @@ def _view(
     """A key with a row in the reader's scope, as that reader sees it. The key's last
     record stands in for an active one only when the key holds none: an active record the
     reader's read of the active records left out (its own label, or its writer's row,
-    `records.writer_hidden`) is the history's newest too, and its text is not served."""
+    `record_writers.writer_hidden`) is the history's newest too, and its text is not served."""
     writer = max(rows, key=lambda r: r.version).actor
     if current is not None:
         raw, (_agent, user_id, session_id) = current.record_json, current.identity
