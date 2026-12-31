@@ -21,14 +21,13 @@ ends; a bulk write that claims again a replaced document it holds (in the replac
 or an earlier one), or leaves its marks open; a write of a document a live document
 replaces (a restore, an older source revision) that opens a source mark on it; a rests_on
 edge built while the decision links gate is closed; a write whose counted work or memos
-take anything from documents its caller cannot read: the pages built from it, or another
-document that replaces a document it replaces."""
+take anything from the pages built from it or from the close of the marks of a document
+it newly replaces, both of which read documents its caller may not read."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -75,7 +74,7 @@ from server.knowledge.store.document_marks import (
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import decision_targets
 from server.memory.app.decision_targets import KeyState, Resolution
-from server.observability import event_args
+from server.observability import degradations, event_args
 from server.transport.http import server_timing_header
 from tests.unit.principals import acting_as, principal
 from tests.unit.source_claims_fake import FakeLeases
@@ -176,16 +175,6 @@ class _Store:
             live = [e for e in self.edges if e["tombstoned_at"] is None and e["kind"] == kind]
             return [e for e in live if (e["target_namespace"], e["target_uri"]) in wanted][:limit]
 
-        async def declaring_namespaces(org: str, targets: Any, *, kind: str, **_: Any) -> set[str]:
-            wanted = set(targets)
-            return {
-                e["namespace"]
-                for e in self.edges
-                if e["tombstoned_at"] is None
-                and e["kind"] == kind
-                and (e["target_namespace"], e["target_uri"]) in wanted
-            }
-
         async def open_of_documents(org: str, docs: Any) -> dict[Any, list[Mark]]:
             self.reads.append("marks")
             return {d: self.marks[d] for d in docs if d in self.marks}
@@ -253,7 +242,6 @@ class _Store:
         monkeypatch.setattr(leases, "holding_all", self.leases.holding_all)
         monkeypatch.setattr(document_links, "of_documents", of_documents)
         monkeypatch.setattr(document_links, "naming", naming)
-        monkeypatch.setattr(document_links, "declaring_namespaces", declaring_namespaces)
         monkeypatch.setattr(document_marks, "open_of_documents", open_of_documents)
         monkeypatch.setattr(document_marks, "open_rows_of_documents", open_rows_of_documents)
         monkeypatch.setattr(document_marks, "open_key_versions", open_key_versions)
@@ -974,7 +962,8 @@ async def test_bulk_delete_of_150_with_a_cross_wave_dependant(
 # A document a caller of `docs` alone cannot read: one stored in the derived shadow under
 # label set 9, which the caller does not hold, and one in a namespace it holds no grant on.
 _HIDDEN = {"shadow": SHADOW_PAGE, "namespace": ("ops", PAGE[1])}
-# Every read and insert of `_Store`, and the label read of a shadow page's head.
+# Every read and insert of `_Store`, and the reads `_hidden_world` adds: the namespaces
+# that declare a replaces edge, and the label read of a shadow page's head.
 _STORE_CALLS: tuple[tuple[object, str], ...] = (
     (document_links, "of_documents"),
     (document_links, "naming"),
@@ -996,12 +985,27 @@ _STORE_CALLS: tuple[tuple[object, str], ...] = (
 )
 
 
-def _hidden_world(monkeypatch: pytest.MonkeyPatch, page: tuple[str, str]) -> None:
-    """The `store` fixture's world with no anchoring, `page`'s head of set 9 as a shadow
-    wave's label read finds it, and each of `_STORE_CALLS` noting one statement on the
-    bound work as the client notes its summary (`ch_request_cost.note_result_summary`):
-    the rows it answers, 100 bytes a row."""
+def _hidden_world(store: _Store, monkeypatch: pytest.MonkeyPatch, page: tuple[str, str]) -> None:
+    """`store`'s world with no anchoring, the namespaces that declare a live replaces edge
+    read from its edges, which a caller's judged read of the edges takes first
+    (`link_targets.replacing`), `page`'s head of set 9 as a shadow wave's label read finds
+    it, and each of `_STORE_CALLS` noting one statement on the bound work as the client
+    notes its summary (`ch_request_cost.note_result_summary`): the rows it answers, 100
+    bytes a row. The declaring namespaces stay out of `_Store.install`: a world that holds
+    its edges elsewhere takes the `store` fixture and reads the real ones."""
     _no_anchoring(monkeypatch)
+
+    async def declaring_namespaces(org: str, targets: Any, *, kind: str, **_: Any) -> set[str]:
+        wanted = set(targets)
+        return {
+            e["namespace"]
+            for e in store.edges
+            if e["tombstoned_at"] is None
+            and e["kind"] == kind
+            and (e["target_namespace"], e["target_uri"]) in wanted
+        }
+
+    monkeypatch.setattr(document_links, "declaring_namespaces", declaring_namespaces)
 
     async def label_heads(org: str, ns: str, uris: list[str], **_: Any) -> dict[str, Any]:
         head: dict[str, Any] = {
@@ -1036,16 +1040,42 @@ def _source_write() -> WriteContext:
     return WriteContext(ORG, NS, A, "knowledge.upsert", "human:ada", prior, row)
 
 
-@contextmanager
-def _in_request(bag: request_work.RequestWork) -> Iterator[None]:
-    """An HTTP request of a writer of `docs` alone, counted on `bag`."""
-    with (
-        request_work.http_owner({}),
-        request_work.bind(bag),
-        ch.query_tag("knowledge.upsert req-1"),
-        acting_as(principal("writer", namespaces=(NS,))),
-    ):
-        yield
+async def _in_request(write: WriteContext) -> tuple[AnchorOutcome, tuple[Any, ...]]:
+    """`write`'s effects in an HTTP request of a writer of `docs` alone, in a task of its
+    own so the request's notes stay out of the test's context: the write's answer, and
+    what it left on the request: the `Server-Timing` of its statements, rows and bytes,
+    the figures of its ledger row, what it noted as served, the platform grants kept for
+    the call, its degradation notes, whether its answer is the server's and whether it
+    read a mirror."""
+
+    async def bound() -> tuple[AnchorOutcome, tuple[Any, ...]]:
+        bag = request_work.RequestWork()
+        degradations.begin()
+        with (
+            request_work.http_owner({}),
+            request_work.bind(bag),
+            ch.query_tag("knowledge.upsert req-1"),
+            acting_as(principal("writer", namespaces=(NS,))),
+            request_work.collect_served() as served,
+        ):
+            (out,) = await document_effects.after_publish_many([write])
+            ledger = {
+                k: v
+                for k, v in event_args.request_work_columns(bag).items()
+                if k.startswith(("out_ch_", "out_pg_"))
+            }
+            left = (
+                server_timing_header(5, narrowed=False),
+                ledger,
+                served,
+                request_work.take_platform_access(),
+                degradations.current(),
+                fail_closed.answered_unverified(),
+                bag.mirror_marked,
+            )
+        return out, left
+
+    return await asyncio.create_task(bound())
 
 
 @pytest.mark.document_anchors
@@ -1057,27 +1087,18 @@ async def test_a_writes_counted_work_is_the_same_whatever_pages_it_cannot_read_a
     """A writer of `docs` alone writes A's revision 4 in an HTTP request, once with no page
     built from A and once with a page it cannot read built from A through edge e1
     (`hidden`), which the write marks (its part `revised`). Both writes answer the same
-    and count the same work: the statements, rows and bytes of the request in its
-    `Server-Timing` and the figures of its ledger row. Fails when the reverse read
-    of the pages built from A, or the claim wave that marks a page, counts on the
-    request."""
+    and leave the same on the request: the statements, rows and bytes in its
+    `Server-Timing` and ledger row, and its served, platform-access, degradation,
+    unverified and mirror notes. Fails when the reverse read of the pages built from A,
+    or the claim wave that marks a page, counts on the request."""
     page = _HIDDEN[hidden]
-    _hidden_world(monkeypatch, page)
+    _hidden_world(store, monkeypatch, page)
     runs: list[tuple[Any, ...]] = []
     for built in (False, True):
         store.edges = [_edge("e1", A, page)] if built else []
         store.marks = {}
-        bag = request_work.RequestWork()
-        with _in_request(bag):
-            (out,) = await document_effects.after_publish_many([_source_write()])
-            timing = server_timing_header(5, narrowed=False)
+        runs.append(await _in_request(_source_write()))
         assert store.source_parts(page) == ([("e1", "revised")] if built else [])
-        ledger = {
-            k: v
-            for k, v in event_args.request_work_columns(bag).items()
-            if k.startswith(("out_ch_", "out_pg_"))
-        }
-        runs.append((out, timing, ledger))
     assert runs[0] == runs[1]
 
 
@@ -1093,7 +1114,7 @@ async def test_the_effects_on_pages_leave_no_fact_in_the_requests_memos_and_mark
     cannot read decided, and the request is marked as answered unverified. Fails when the
     effects fill the request's memos or its principal's, or hide the unverified check from
     the request."""
-    _hidden_world(monkeypatch, SHADOW_PAGE)
+    _hidden_world(store, monkeypatch, SHADOW_PAGE)
     store.edges = [_edge("e1", A, SHADOW_PAGE)]
     document_heads = link_targets.document_heads
 
@@ -1309,36 +1330,36 @@ async def test_a_replaced_document_whose_link_ended_keeps_its_marks(
 async def test_a_writes_counted_work_is_the_same_whatever_hidden_documents_replace_its_target(
     store: _Store, monkeypatch: pytest.MonkeyPatch, hidden: str
 ) -> None:
-    """A writer of `docs` alone writes kb/new.md in an HTTP request with `replaces` naming
-    kb/old.md, which holds an open code mark: once with no other document replacing
-    kb/old.md, and once with a document it cannot read (`hidden`) replacing it too through
-    edge r9. The write closes the mark either way, and both writes answer the same and
-    count the same work: the statements, rows and bytes of the request in its
-    `Server-Timing` and the figures of its ledger row. Fails when the wave that closes
-    kb/old.md's marks, which reads every replaces edge naming it, counts on the request."""
+    """A writer of `docs` alone writes kb/new.md in an HTTP request while kb/old.md holds an
+    open code mark, in three worlds: its `replaces` is sent empty, so it replaces nothing
+    and closes nothing; it names kb/old.md, which no other document replaces; or it names
+    kb/old.md, which a document the writer cannot read (`hidden`) replaces too through
+    edge r9. The two writes that name kb/old.md close its mark and answer the same, and
+    all three leave the same on the request: the statements, rows and bytes in its
+    `Server-Timing` and ledger row, and its served, platform-access, degradation,
+    unverified and mirror notes. The empty `replaces` reads the edges of kb/new.md as the
+    others do, which a write that sends no `replaces` skips. Fails when the claim wave
+    that closes kb/old.md's marks counts on the request: it reads every replaces edge
+    naming kb/old.md, whatever declares it."""
     replacer = _HIDDEN[hidden]
-    _hidden_world(monkeypatch, replacer)
+    _hidden_world(store, monkeypatch, replacer)
     write = WriteContext(
         ORG, NS, "kb/new.md", "knowledge.upsert", "human:ada", None, _doc("kb/new.md")
     )
-    runs: list[tuple[Any, ...]] = []
-    for also in (False, True):
-        store.edges = [_replaces_edge("r9", replacer, OLD)] if also else []
+    # what the write's `replaces` names, and the replaces edges stored before it
+    worlds = {
+        "nothing": ((), []),
+        "alone": ((_replaced(),), []),
+        "beside": ((_replaced(),), [_replaces_edge("r9", replacer, OLD)]),
+    }
+    runs: dict[str, tuple[Any, ...]] = {}
+    for world, (names, edges) in worlds.items():
+        store.edges = list(edges)
         store.marks = {OLD: [_code_mark()]}
-        bag = request_work.RequestWork()
-        with _in_request(bag):
-            (out,) = await document_effects.after_publish_many(
-                [replace(write, links=LinkPlan(None, (_replaced(),)))]
-            )
-            timing = server_timing_header(5, narrowed=False)
-        assert store.marks[OLD] == []  # closed `replaced`
-        ledger = {
-            k: v
-            for k, v in event_args.request_work_columns(bag).items()
-            if k.startswith(("out_ch_", "out_pg_"))
-        }
-        runs.append((out, timing, ledger))
-    assert runs[0] == runs[1]
+        runs[world] = await _in_request(replace(write, links=LinkPlan(None, names)))
+        assert (store.marks[OLD] == []) == bool(names)  # closed `replaced` when named
+    assert runs["alone"] == runs["beside"]
+    assert runs["nothing"][1] == runs["alone"][1]
 
 
 NEW = (NS, "kb/new.md")
