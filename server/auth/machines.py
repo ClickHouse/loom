@@ -24,8 +24,9 @@ from ClickHouse at the upgrade's boot (`copy_step`); ClickHouse-only keeps the
 ClickHouse table. It sorts by `name` alone, so a read of one bot by name takes in the rest
 of its granule, other orgs' bots, and a read of the bots that name a namespace takes in
 every org's: inside a request those reads are private work (`ch.uncounted_in_request`),
-the read of a bot's row (`_stored`), its newest version before a save (`_save`) and the
-bots naming a namespace (`naming`). The saves stay counted. Postgres reads by key.
+whatever request makes them: the read of a bot's row (`_stored`, behind `get`), its newest
+version before a save (`_save`) and the bots naming a namespace (`naming`). The saves stay
+counted. Postgres reads them by key, the bots naming a namespace within its org.
 """
 
 from __future__ import annotations

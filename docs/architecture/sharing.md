@@ -1319,16 +1319,19 @@ path, and of whose an address is, do too:
   request and a source's removal mail other admins, so all of their search for whom to
   mail is private, the addresses, the limits and the attempts recorded under them
   (`invites.tell_admins`, `admin_mail.tell_source_admins`);
-- under ClickHouse-only, the reads by key of the revocations and the bots that a release
-  makes, among other writers. `loom.revoked_tokens` sorts by `jti` alone and
-  `loom.machine_identities` by `name` alone, so a read of a subject's revocation or its
-  newest version (`revocation.stored`, `revocation._next_version`), of a subject's
-  revocations (`revocation.cutoffs`), or of a bot's row or newest version
-  (`machines._stored`, `machines._save`) takes in the rest of its granule, other orgs'
-  rows, and the read of the bots that name a namespace (`machines.naming`) every org's
-  bots. Ending a bot's tokens, revoking a subject up to a time and dropping a released
-  namespace from its bots count their writes alone. Under the Postgres authority each reads
-  by primary key and stays counted;
+- under ClickHouse-only, every read of a bot's row or a subject's revocations by key, and
+  the read of the bots that name a namespace, whatever request makes them: a release, the
+  gate's check of a bot, a token's minting, among others. `loom.revoked_tokens` sorts by
+  `jti` alone and `loom.machine_identities` by `name` alone, so a read of a subject's
+  revocation or its newest version (`revocation.stored`, `revocation._next_version`), of a
+  subject's revocations (`revocation._read_revocations`, behind `cutoffs`,
+  `subjects_revoked` and `scim_revocations`), or of a bot's row or newest version
+  (`machines._stored`, behind `machines.get`, and `machines._save`) takes in the rest of
+  its granule, other orgs' rows, and the read of the bots that name a namespace
+  (`machines.naming`) takes in every org's bots. Ending a bot's tokens, recording a
+  subject's cutoff and dropping a released namespace from its bots count their writes
+  alone. Under the Postgres authority each stays counted: it is one statement whatever
+  other orgs hold;
 - on a cell with a router, the identity index's read of whether an active account of the
   org names an address (`identity_index.named`), after a release, a delete, a relink, an
   unlink or a revoke of a grant stored under an email, and that revoke's read of whether

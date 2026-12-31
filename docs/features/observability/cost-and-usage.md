@@ -293,9 +293,9 @@ What the measures leave out:
   guard's person stores, the addresses an admin mail goes to, the contact rows of
   `admin.users`, the principal check of `person.export`, `person.remove`'s read of the
   links of the account it releases, the reads before a link write, the mail limits'
-  counts, a join request's or a source removal's search for the admins to mail, a
-  release's reads of the revocations and the bots, and the identity index's reads of the
-  org's accounts and grants at an address
+  counts, a join request's or a source removal's search for the admins to mail, every
+  read of a bot's row or a subject's revocations by key, the read of the bots that name a
+  namespace, and the identity index's reads of the org's accounts and grants at an address
   ([sharing](../../architecture/sharing.md#read-cost)),
   `labels.sets_by_id` for a label set read by id)) and statements already rotated out of
   `system.query_log` count nothing. A request id a caller chose (`X-Request-Id`) and

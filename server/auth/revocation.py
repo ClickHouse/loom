@@ -869,7 +869,8 @@ async def record_cutoff(
 # Under ClickHouse-only `loom.revoked_tokens` sorts by `jti` alone, so a read of the rows at
 # some keys takes in the rest of their granules: every org's revocations and tokens. Inside a
 # request those reads are private work (`ch.uncounted_in_request`): `_next_version`, `stored`
-# and `_read_revocations`. The writes stay counted. Postgres reads them by primary key.
+# and `_read_revocations`. The writes stay counted. Under Postgres each is one statement
+# whatever other orgs hold, so it stays counted.
 
 
 async def _next_version(jti: str) -> int:

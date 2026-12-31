@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
@@ -50,8 +51,10 @@ def _bot(name: str, org: str, namespaces: str, *, active: int = 1) -> str:
 # The org's own rows, the same in every world: a revocation of one of its people, its bots
 # on the released namespace (one disabled) and beside it, its accounts and its grants.
 _OWN = (
-    "INSERT INTO loom.revoked_tokens (jti, expires_at, reason, revoked_by, version)"
-    " VALUES ('\\0cutoff:\\0in_org:o/pat', now64(3) + toIntervalDay(30), 'left', 'admin', 1)",
+    "INSERT INTO loom.revoked_tokens"
+    " (jti, expires_at, reason, revoked_by, version, issued_before) VALUES"
+    " ('\\0cutoff:\\0in_org:o/pat', now64(3) + toIntervalDay(30), 'left', 'admin', 1,"
+    " '2026-01-01 00:00:00')",
     _bot("'ci'", "'o'", "['home-lee', 'mine']"),
     _bot("'ci-old'", "'o'", "['home-lee']", active=0),
     _bot("'triage'", "'o'", "['mine']"),
@@ -100,7 +103,7 @@ class _Measured:
     """A client over a world: each statement's rows read noted on the bound work, as the
     client notes a statement's summary (64 bytes a row), and the `log_comment` it would
     send. An insert is noted as a statement that reads nothing and kept here: every case
-    shares the world."""
+    shares the world. A revocation's cutoff comes back typed as the driver types it."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -118,6 +121,9 @@ class _Measured:
             {"read_rows": read, "read_bytes": 64 * read, "elapsed_ns": 1_000_000}
         )
         self.comments.append(str(ch.query_settings().get("log_comment", "")))
+        for r in rows:
+            if isinstance(r.get("issued_before"), str):
+                r["issued_before"] = datetime.fromisoformat(r["issued_before"]).replace(tzinfo=UTC)
         return rows
 
     async def query_one(self, sql: str, params: Any = None, **kw: Any) -> dict[str, Any] | None:
@@ -257,8 +263,13 @@ async def _invitation_gone() -> Any:
 
 
 @pytest.mark.parametrize(
-    "call",
-    [_cutoffs_read, _account_gone, _invitation_gone],
+    ("call", "answer"),
+    [
+        # pat's cutoff in the org, at its time in unix seconds
+        (_cutoffs_read, {"pat": int(datetime(2026, 1, 1, tzinfo=UTC).timestamp())}),
+        (_account_gone, None),
+        (_invitation_gone, None),
+    ],
     ids=["revocations read", "account gone", "invitation gone"],
 )
 async def test_a_read_past_the_callers_rows_counts_no_work_on_the_request(
@@ -266,12 +277,14 @@ async def test_a_read_past_the_callers_rows_counts_no_work_on_the_request(
     monkeypatch: pytest.MonkeyPatch,
     _claims: list[tuple[str, dict[str, Any]]],
     call: Callable[[], Awaitable[Any]],
+    answer: Any,
 ) -> None:
     """Fails when the read counts on the request: a subject's revocations read by `jti`
     take in the rest of their granules, other orgs' revocations; the accounts that name an
     address, and the grants stored under one, are every account and every grant of the
     org."""
     alone, crowded = await _apart(monkeypatch, worlds, call)
+    assert crowded.answer == answer
     assert crowded.work == (0, 0, 0)
     assert crowded.comments and set(crowded.comments) == {OP}
 
