@@ -328,6 +328,9 @@ async def _grounded_answer(
     # but NEVER memoized: a cached junk answer is served forever. An answer grounded in
     # a non-public memory namespace is served to this caller and never memoized for the
     # next one. A memoized one names the memory it quoted, for the erasure saga.
+    answer, coverage = _split_coverage(
+        answer, question=question, marker_in_prompt=synthesis.marker_in_prompt
+    )
     result = AskResult(
         answer=answer,
         citations=citations,
@@ -335,7 +338,7 @@ async def _grounded_answer(
         retrieval=retrieval,
         tokens_returned=len(answer) // 4,
         context_tokens=0 if synthesis.refused else synthesis.context_tokens,
-        coverage=synthesis.coverage,
+        coverage=coverage,
         # the files the synthesis was SHOWN: an entry is stale when any of them changes,
         # cited or not
         shown_paths=list(dict.fromkeys(u.path for u in units)),
@@ -643,7 +646,7 @@ class _SynthesisResult(NamedTuple):
     partial_reason: str
     refused: bool
     context_tokens: int
-    coverage: str
+    marker_in_prompt: bool
 
 
 @staged("code_answer")
@@ -679,8 +682,7 @@ async def _synthesize(
     stop = str(getattr(res, "stop_reason", "") or "")
     reason = "" if is_complete_stop(stop) else "synthesis limited by provider"
     refused = stop in {"content_filter", "refusal", "content_filtered", "guardrail_intervened"}
-    text, grade = _split_coverage(str(res.text).strip(), question=question, prompt=prompt)
-    return _SynthesisResult(text, reason, refused, tokens, grade)
+    return _SynthesisResult(str(res.text).strip(), reason, refused, tokens, "COVERAGE:" in prompt)
 
 
 class MemoryExcerpt(NamedTuple):
@@ -988,7 +990,9 @@ async def _memory_context_cacheable(org: str, memory: MemoryContext) -> bool:
         return False
 
 
-def _split_coverage(answer: str, *, question: str = "", prompt: str = "") -> tuple[str, str]:
+def _split_coverage(
+    answer: str, *, question: str = "", marker_in_prompt: bool = False
+) -> tuple[str, str]:
     """Only the requested final line can establish full coverage."""
     lines = answer.rstrip().splitlines()
     if lines and lines[-1].strip().upper().startswith("COVERAGE:"):
@@ -1000,9 +1004,10 @@ def _split_coverage(answer: str, *, question: str = "", prompt: str = "") -> tup
     # The same text can be literal output, including a line from an excerpt.
     if (
         answer.count("COVERAGE:") != 1
-        or "COVERAGE:" in prompt
+        or marker_in_prompt
+        or "coverage" in question.casefold()
         or re.search(
-            r"\b(?:coverage|verbatim|literal(?:ly)?|exact(?:ly)?|stdout|stderr|outputs?|"
+            r"\b(?:verbatim|literal(?:ly)?|exact(?:ly)?|stdout|stderr|outputs?|"
             r"print(?:s|ed|ing)?|emits?|logs?|quoted?|writes?)\b",
             question,
             re.I,
