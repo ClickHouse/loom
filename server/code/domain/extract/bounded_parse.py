@@ -286,7 +286,7 @@ def _wait_for_answer(
     if not data:
         return True  # EOF before the parse started
     if len(data) != header.size:
-        raise _not_ran(RuntimeError("the parse process sent an incomplete resident limit"))
+        raise not_ran(RuntimeError("the parse process sent an incomplete resident limit"))
     (limit,) = header.unpack(data)
     while (left := deadline - time.monotonic()) > 0:
         if waiting.select(min(left, 0.001)):

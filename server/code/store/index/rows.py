@@ -496,7 +496,10 @@ def version_above(row: dict[str, Any]) -> int:
     """A version that replaces `row`, read back with its `version` or, from an aggregate
     over its key, its `max_version`: another writer may have a faster clock."""
     stored = max(int(row.get("version") or 0), int(row.get("max_version") or 0))
-    return max(version_now(), stored + 1)
+    given = max(version_now(), stored + 1)
+    if (last := _last_version.get()) is not None:
+        last[0] = given
+    return given
 
 
 def build_row(table: str, **overrides: Any) -> dict[str, Any]:

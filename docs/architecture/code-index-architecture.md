@@ -999,11 +999,11 @@ first file, as it does from a cursor no pin of the entry's prefixes names. Rows 
 only the dropped tree had stay live through that index's edge pass, which can bind to their
 symbols, until content reconciliation retires them and resolves their dependents again. The
 Python files below a class whose bases the pass rewrote are found again in every slice, by
-the version of the rows it wrote. Slices can run on workers whose clocks differ, so a slice
-reads the newest version stored for the namespace's edges, declined calls and caller guards
-and writes above it: its rows replace those of a worker whose clock is ahead. A slice past its budget starts no
-search; one whose search used the budget up still resolves one round of them, so the pass
-ends.
+the version of the rows it wrote. Slices can run on workers whose clocks differ, so a
+slice reads the newest version stored for the namespace's edges, declined calls and caller
+guards and writes above it: its rows replace those of a worker whose clock is ahead. A
+slice past its budget starts no search; one whose search used the budget up still resolves
+one round of them, so the pass ends.
 
 ### The edited files of a checkout
 

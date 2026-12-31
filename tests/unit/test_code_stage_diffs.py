@@ -15,7 +15,7 @@ from server.code.app.index.ingest_chunks import ChunkDiff, chunk_row, diff_chunk
 from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.app.unit_risk import CallerMove
 from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
-from server.code.store.index import ScipSite, build_row, version_now, versions_after
+from server.code.store.index import ScipSite, build_row, version_above, version_now, versions_after
 from server.core.numbers import float32
 from tests.unit.test_code_ingest_stage_scope import _Repo
 
@@ -312,6 +312,9 @@ def test_versions_after_a_stored_one_rise_with_a_clock_that_is_behind() -> None:
     with versions_after(ahead):
         given = [version_now() for _ in range(3)]
         assert given == [ahead + 1, ahead + 2, ahead + 3]
+        # a row another writer stored meanwhile: what follows its replacement is above both
+        assert version_above({"max_version": ahead + 50}) == ahead + 51
+        assert version_now() == ahead + 52
     assert version_now() < ahead
 
 

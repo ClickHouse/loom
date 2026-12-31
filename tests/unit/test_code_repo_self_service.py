@@ -3855,6 +3855,9 @@ class _SliceRepo:
         self.chunks: list[dict[str, Any]] = []
         self.held = held or {}
 
+    async def newest_edge_version(self, org: str, ns: str) -> int:
+        return 0
+
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.state.get(key, "")
 

@@ -165,3 +165,43 @@ async def test_a_branch_that_grows_every_pass_still_ends_its_first_index(
     assert result.errors == [] and result.files_done >= 2 * len(_FILES)
     assert await _backfill(monkeypatch, cli, first) == 0
     assert await _graph(worker.namespace) == await _graph(cli.namespace)
+
+
+async def test_a_call_one_slice_retired_and_a_slower_worker_declines_again_is_live(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    """The retired row of the call is not among the live rows a slice reads: the slice of
+    a worker whose clock is behind still writes the call above it."""
+    from server.code.app.index import bootstrap
+    from server.code.app.index.pass_budget import git_text_source
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+
+    await get_client().connect()
+    root = tmp_path / "widgets"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.email", "it@example.com")
+    _git(root, "config", "user.name", "it")
+    head = _commit(root, {"a.py": "def read():\n    return missing()\n", "b.py": "X = 1\n"})
+    repo, worker = CodeRepo(), _entry(root, "worker")
+
+    async def slice_() -> None:
+        with git_text_source(worker.git_dir, head):
+            await bootstrap.index_slice(worker, repo, head, max_files=2)
+
+    await slice_()  # both files indexed, `missing()` declined
+    declined = (await _graph(worker.namespace))[1]
+    assert declined
+    clock = time.time_ns
+    monkeypatch.setattr(time, "time_ns", lambda: clock() + 3600 * 10**9)
+    misses = await repo.live_call_misses_for_path(ORG, worker.namespace, "a.py")
+    await repo.insert_rows(
+        "code_call_sites_unresolved",
+        [repo.tombstone_of("code_call_sites_unresolved", m) for m in misses],
+    )
+    assert not (await _graph(worker.namespace))[1]
+    monkeypatch.setattr(time, "time_ns", clock)
+    await slice_()
+    assert await repo.get_state(ORG, worker.namespace, "git_head") == head
+    assert (await _graph(worker.namespace))[1] == declined
