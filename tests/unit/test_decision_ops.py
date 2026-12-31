@@ -1318,6 +1318,9 @@ def test_a_stored_provenance_this_build_does_not_know_reads_empty(env) -> None:
         pytest.param(True, None, id="boolean"),
         pytest.param(0.4, 0.4, id="number"),
         pytest.param(1, 1.0, id="integer"),
+        pytest.param(0, 0.0, id="zero"),
+        pytest.param(-0.5, -0.5, id="negative"),
+        pytest.param(None, None, id="none"),
     ],
 )
 def test_a_stored_confidence_that_is_no_finite_number_reads_as_none(env, stored, read) -> None:

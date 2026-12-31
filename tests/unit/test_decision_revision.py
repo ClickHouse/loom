@@ -835,24 +835,6 @@ async def test_a_row_a_failed_write_left_on_a_retired_version_loses_its_names(
     assert w["payload"]["outcome"] == "v1" and w["entities"] == ["hash join memory", "acme"]
 
 
-def _rows_stored(monkeypatch: pytest.MonkeyPatch, row: Any) -> list[Any]:
-    """The real row move and the real row write over `row`, read as the decision's row:
-    each memory row the write hands the store."""
-    _row_writes(monkeypatch, row)
-    stored: list[Any] = []
-
-    async def checked(*a: Any, **kw: Any) -> tuple[str, list[str]]:
-        return "low", []
-
-    async def set_row(inp: Any) -> None:
-        stored.append(inp)
-
-    monkeypatch.setattr(decision, "set_decision_row", _SET_ROW)
-    monkeypatch.setattr(decision, "checked_text", checked)
-    monkeypatch.setattr(decision, "set_kind_row", set_row)
-    return stored
-
-
 @pytest.mark.parametrize(
     ("stored", "written"),
     [
@@ -869,7 +851,7 @@ def _rows_stored(monkeypatch: pytest.MonkeyPatch, row: Any) -> list[Any]:
         pytest.param(float("nan"), 1.0, id="nan"),
     ],
 )
-async def test_a_moved_row_stores_the_confidence_a_read_serves_of_its_record(
+async def test_a_moved_row_reads_its_records_confidence_as_a_decision_read_serves_it(
     monkeypatch: pytest.MonkeyPatch, stored: Any, written: float
 ) -> None:
     """A settle that makes another version current writes the row through the row write,
@@ -885,7 +867,19 @@ async def test_a_moved_row_stores_the_confidence_a_read_serves_of_its_record(
     held = [v1._replace(record_json=json.dumps(record)), _held("v2", 2, "active")]
     _Reads(monkeypatch, held, ordinal=2)
     v2 = memory_value(json.loads(reads_record("v2")))
-    rows = _rows_stored(monkeypatch, _row(v2, ["acme"]))
+    _row_writes(monkeypatch, _row(v2, ["acme"]))
+    rows: list[Any] = []
+
+    async def checked(*a: Any, **kw: Any) -> tuple[str, list[str]]:
+        return "low", []
+
+    async def set_row(inp: Any) -> None:
+        rows.append(inp)
+
+    # The real row write, over a text check and a store that keep what they are handed.
+    monkeypatch.setattr(decision, "set_decision_row", _SET_ROW)
+    monkeypatch.setattr(decision, "checked_text", checked)
+    monkeypatch.setattr(decision, "set_kind_row", set_row)
     assert await decision_current.retire_versions("o", "ns", KEY, ["v2"], row=None) == "v1"
     (row,) = rows
     assert row.memory_key == KEY and row.value == memory_value(json.loads(reads_record("v1")))
