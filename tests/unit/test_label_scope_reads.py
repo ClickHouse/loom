@@ -516,6 +516,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.lexical_pool:ranked",
             "server.memory.store.lexical_pool:rows_at",
             "server.memory.store.lookups:_fact_identifier_one_trip_sql",
+            "server.memory.store.past_time:_newest_per_asked",
             "server.memory.store.past_time:_newest_per_key",
             "server.memory.store.past_time:_readable_per_key",
             "server.memory.store.past_time:fenced_and",

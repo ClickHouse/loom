@@ -554,8 +554,10 @@ async def test_a_version_below_a_cut_list_is_not_answered_by_a_neighbour(
 
     named: list[tuple[Any, int]] = []
 
-    async def versions_naming(org: str, namespace: str, asked: Any, *_a: Any, **_k: Any) -> dict:
-        named.extend(asked)
+    async def versions_naming(
+        org: str, namespace: str, asked: Any, *, whole: Any = (), **_k: Any
+    ) -> dict:
+        named.extend(whole)
         return {}
 
     mine = (("writer-a", "-", "-", "k"), V1, H1)
@@ -584,7 +586,7 @@ async def test_a_version_below_a_cut_list_is_not_answered_by_a_neighbour(
     assert (revision.match, revision.served) == ("none", None)
     assert content.nearest is False and content.cut == {"memory"}
     # No version is named for its text: a key read for its guards alone names none.
-    assert [(key[0], version) for key, version in named if version] == []
+    assert named == []
     assert content.not_recorded == {"memory": 1}
 
 
@@ -634,13 +636,16 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
 
         return read
 
+    read: list[tuple[Any, int]] = []
     named: list[tuple[Any, int]] = []
 
     async def versions_naming(
-        org: str, namespace: str, asked: Any, record_ns: int, **_: Any
+        org: str, namespace: str, asked: Any, *, whole: Any = (), **_: Any
     ) -> dict:
-        named.extend(asked)
-        return {holder: [r for r in history if r.version <= record_ns]}
+        read.extend(asked)
+        named.extend(whole)
+        top = max(version for _, version in asked)
+        return {holder: [r for r in history if r.version <= top]}
 
     bounds = store.KeyBounds(
         newest=V3,
@@ -676,7 +681,7 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
     today = content.now[(MEMORY, "k")]
     assert (today.found, today.version) == ((False, "") if erasure else (True, str(V3)))
     # The key's versions are read with no version named for its text.
-    assert named == [(holder, 0)]
+    assert [key for key, _ in read] == [holder] and named == []
 
 
 def test_a_key_the_guards_hide_shows_no_row_of_today() -> None:

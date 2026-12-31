@@ -220,7 +220,9 @@ async def test_a_read_of_the_history_hands_the_stored_bytes() -> None:
         "versions_naming": {
             key: versions[0]
             for key, versions in (
-                await past_time.versions_naming("o", "n", named, 9, scope=WHOLE_NAMESPACE, ch=ch)
+                await past_time.versions_naming(
+                    "o", "n", named, whole=named, scope=WHOLE_NAMESPACE, ch=ch
+                )
             ).items()
         },
         "version_rows": {
@@ -242,7 +244,7 @@ async def test_a_read_of_the_history_hands_the_stored_bytes() -> None:
             '{"b":[1,2],"day":"2024-1-1","whole":1}'
         ), read
     unnamed = await past_time.versions_naming(
-        "o", "n", [(("a", "-", "-", "dates"), 0)], 9, scope=WHOLE_NAMESPACE, ch=ch
+        "o", "n", [(("a", "-", "-", "dates"), 9)], scope=WHOLE_NAMESPACE, ch=ch
     )
     assert [row.value_text for row in unnamed[("a", "-", "-", "dates")]] == [""]
 

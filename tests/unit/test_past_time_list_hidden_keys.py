@@ -1108,10 +1108,11 @@ async def test_a_read_of_named_versions_sends_the_statements_of_a_namespace_with
     """A read of named versions of a key with a hidden version among the versions at or
     below the newest one asked sends the statements, with their parameters, and answers
     each readable version asked as in the namespace without the hidden version. Fails
-    when whether the key's list is full, and whether a version asked is below its newest,
-    count the hidden version: the list of one fewer than the cap with the hidden version
-    reads as full, and the hidden version above the cap reads as its newest, so the read
-    reads the key a second time at the lower version asked."""
+    when a read that reads a key again below a full list judges the list, and whether a
+    version asked is below its newest, by the hidden version too: the list of one fewer
+    than the cap with the hidden version reads as full, and the hidden version above the
+    cap reads as its newest, so the read reads the key a second time at the lower
+    version asked."""
     cap = past_time.store.VERSIONS_PER_KEY
     count = cap - 1 if shape == "between" else cap
     readable = _long(count, first_holds=False)
@@ -1290,6 +1291,22 @@ async def test_the_statements_of_a_walk_share_its_rows(
         await _read_keys(clickhouse, versions, ["m1", "m2"])
 
 
+async def test_a_walk_of_more_keys_than_one_budget_covers_takes_one_for_each(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a budget of two rows for each list a walk may return, of which a read by key
+    returns two a key, a read by key of two keys, each a readable version under a hidden
+    one, answers: four rows, where one budget holds two. Fails when a walk's budget does
+    not grow with its keys: a read of more keys than one budget covers, such as a
+    definitions list at a past time, is refused though no key returns more rows than a
+    budget allows it."""
+    monkeypatch.setattr(past_time.store, "WALK_KEYS_MAX", 1)
+    monkeypatch.setattr(past_time.store, "WALK_ROWS_MAX", 2)
+    versions = (*_key_of(1, 1, key="m1"), *_key_of(1, 1, key="m2"))
+    answers = await _read_keys(clickhouse, versions, ["m1", "m2"])
+    assert answers == {"m1": ("value", _LONG_FROM), "m2": ("value", _LONG_FROM)}
+
+
 async def test_the_rows_of_a_walk_are_those_its_statements_return(
     clickhouse: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1304,28 +1321,63 @@ async def test_the_rows_of_a_walk_are_those_its_statements_return(
     assert answers == {"m": ("value", _LONG_FROM + 4 * _STEP)}
 
 
-async def test_a_read_of_named_versions_and_its_reads_again_share_its_rows(
-    clickhouse: Any, monkeypatch: pytest.MonkeyPatch
+async def _read_named(
+    clickhouse: Any, versions: tuple[str, ...], asked: list[tuple[Any, int]]
+) -> list[tuple[str, int | None]]:
+    """What a read of the versions `asked` answers over a namespace whose history holds
+    `versions`, each answer's verdict and version."""
+    clickhouse(_setup(*versions))
+    with request_work.http_owner({}):
+        out = await past_time.read_versions(ORG, NS, asked, started_s=int(_NOW.timestamp()))
+    return [
+        (out.answers[t].verdict, None if out.answers[t].row is None else out.answers[t].row.version)
+        for t in asked
+    ]
+
+
+@pytest.mark.parametrize("labelled", [True, False], ids=["labelled", "plain"])
+async def test_a_read_of_named_versions_returns_each_version_once(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, labelled: bool
 ) -> None:
-    """With two versions a key walked, a read of the newest and the lowest of four
-    readable versions reads the key a second time below its full list: two rows and then
-    one. It answers under a walk of three rows and is refused under one of two. Fails
-    when the second read takes rows of a budget of its own."""
+    """With two versions walked a key, a read of the newest four of six readable versions
+    holds each version under the versions asked once: five rows, under a walk of six.
+    Fails when the key is read again below its list at each version asked, which returns
+    eight rows for the windows that overlap, and the read is refused though nothing is
+    hidden. Under a scope with nothing to leave out, which sets no budget, fails when the
+    statement keeps a key's newest versions and not those under each version asked."""
+    if not labelled:
+
+        async def plain(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+            return LabelScope(targets=targets)
+
+        monkeypatch.setattr(label_scope, "_loader", plain)
     monkeypatch.setattr(past_time.store, "VERSIONS_PER_KEY", 2)
-    versions = tuple(_values(NS, "m", _SHARED, version=_LONG_FROM + i * _STEP) for i in range(4))
-    asked = [(_KEY_M, _LONG_FROM + 3 * _STEP), (_KEY_M, _LONG_FROM)]
+    monkeypatch.setattr(past_time.store, "WALK_ROWS_MAX", 6)
+    stamps = [_LONG_FROM + i * _STEP for i in range(6)]
+    versions = tuple(_values(NS, "m", _SHARED, version=v) for v in stamps)
+    asked = [(_KEY_M, v) for v in reversed(stamps[2:])]
+    assert await _read_named(clickhouse, versions, asked) == [("value", v) for _, v in asked]
 
-    async def read() -> list[str]:
-        clickhouse(_setup(*versions))
-        with request_work.http_owner({}):
-            out = await past_time.read_versions(ORG, NS, asked, started_s=int(_NOW.timestamp()))
-        return [out.answers[t].verdict for t in asked]
 
-    monkeypatch.setattr(past_time.store, "WALK_ROWS_MAX", 3)
-    assert await read() == ["value", "value"]
-    monkeypatch.setattr(past_time.store, "WALK_ROWS_MAX", 2)
-    with pytest.raises(ValidationError, match=r"narrow it \(fewer keys\)"):
-        await read()
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_hidden_versions_under_several_versions_asked_count_once(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """With three versions walked a key, a read of the newest four of six readable
+    versions, with two hidden versions between the third and the fourth asked, answers as
+    the namespace without them under a walk of thirteen rows: eight rows with them, six
+    without. Fails when the key is read again at each version asked below its list: the
+    two windows that hold the hidden versions return them twice, sixteen rows, and two
+    hidden versions decide a refusal of a read that twelve readable rows fit."""
+    monkeypatch.setattr(past_time.store, "VERSIONS_PER_KEY", 3)
+    monkeypatch.setattr(past_time.store, "WALK_ROWS_MAX", 13)
+    stamps = [_LONG_FROM + i * _STEP * 10 for i in range(6)]
+    readable = tuple(_values(NS, "m", _SHARED, version=v) for v in stamps)
+    hidden = tuple(_hidden(way, version=stamps[2] + i * _STEP) for i in (1, 2))
+    asked = [(_KEY_M, v) for v in reversed(stamps[2:])]
+    without = await _read_named(clickhouse, readable, asked)
+    assert without == [("value", v) for _, v in asked]
+    assert await _read_named(clickhouse, readable + hidden, asked) == without
 
 
 # Every column of a version that comes of its content, and a value for each.
@@ -1373,9 +1425,8 @@ async def test_a_hidden_version_comes_without_its_text_and_content(
     bound = _LONG_FROM + 2 * _STEP
     store = past_time.store
     await store.versions_at(ORG, NS, [_KEY_M], bound, scope=WHOLE_NAMESPACE)
-    await store.versions_naming(
-        ORG, NS, [(_KEY_M, hidden_v), (_KEY_M, readable_v)], bound, scope=WHOLE_NAMESPACE
-    )
+    asked = [(_KEY_M, hidden_v), (_KEY_M, readable_v)]
+    await store.versions_naming(ORG, NS, asked, whole=asked, scope=WHOLE_NAMESPACE)
     content = [c.strip() for c in _CONTENT.split(",")]
 
     def columns(row: dict[str, Any]) -> list[Any]:

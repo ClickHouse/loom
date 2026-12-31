@@ -961,8 +961,9 @@ async def _content(
     ids = {k: (agent, user_id, session_id, k) for k in memory_keys}
     record_ns = instants.record_ns
 
-    # The reads of the asked identities and of those a read widens to share one budget.
-    budget = store.RowBudget()
+    # The reads of the asked identities and of those a read widens to share one budget:
+    # each key brings at most a list of each.
+    budget = store.RowBudget.of(2 * len(memory_keys))
 
     async def versions_of(held: Iterable[KeyId]) -> dict[KeyId, list[MemoryRow]]:
         return await store.versions_at(
@@ -1320,16 +1321,15 @@ async def read_versions(
     it: under the head check, the erasure fence, the label check and the refusal probe
     of `read_keys`, unchanged. The fence judges a key by its versions at or below the
     one asked: a version a consolidation wrote below it hides the key under a user's
-    erasure, as it does from a read by key. One statement reads them, the versions
-    asked whole and every other with no text (`store.versions_naming`). A version asked
-    below the newest readable version of a key's full list of `VERSIONS_PER_KEY`
-    versions the request may read is read a second time, at that version. A version the
-    history no longer holds, and a key those guards hide, answer as a version that never
-    existed. A version of `guards` is read for the guards of its key alone: it is judged
-    as the others are, over the key's versions at or below it, and its text is not read.
-    `started_s` is when the request began reading: an erasure unfinished then, or
-    finished since, fences. Nothing is written. A store, a ledger or a probe that fails
-    fails the request."""
+    erasure, as it does from a read by key. One statement reads them, under each
+    version asked the versions a read by key at it holds, each version once, the
+    versions asked whole and every other with no text (`store.versions_naming`). A
+    version the history no longer holds, and a key those guards hide, answer as a
+    version that never existed. A version of `guards` is read for the guards of its key
+    alone: it is judged as the others are, over the key's versions at or below it, and
+    its text is not read. `started_s` is when the request began reading: an erasure
+    unfinished then, or finished since, fences. Nothing is written. A store, a ledger or
+    a probe that fails fails the request."""
     now = utc_now()
     bare = set(guards) - set(asked)
     asked = list(dict.fromkeys([*asked, *guards]))
@@ -1338,51 +1338,23 @@ async def read_versions(
     scope = request_scope()
     ids = list(dict.fromkeys(key for key, _ in asked))
     highest = max((version for _, version in asked), default=0)
-
-    def named(targets: Sequence[VersionId]) -> list[VersionId]:
-        # A key read for its guards alone names no version to read whole.
-        return [(key, 0 if (key, version) in bare else version) for key, version in targets]
-
-    # The first read and each read of keys again below it share one budget of rows.
-    budget = store.RowBudget()
+    # Each version asked brings at most one list of the versions the request may read,
+    # so the read's budget is sized by them. A key read for its guards alone names no
+    # version to read whole.
+    budget = store.RowBudget.of(len(asked))
     with sequential_reads():
         versions = (
             await store.versions_naming(
-                org, namespace, named(asked), highest, scope=scope, budget=budget
+                org,
+                namespace,
+                asked,
+                whole=[target for target in asked if target not in bare],
+                scope=scope,
+                budget=budget,
             )
             if asked
             else {}
         )
-        # A key's list holds its newest `VERSIONS_PER_KEY` versions at or below
-        # `highest` that the request may read, with the hidden ones above the lowest of
-        # them. A version asked below the newest readable one of a full list may have
-        # versions below it that the list left out, so the key is read again at that
-        # version: the fence then judges it over the versions a read by key at it holds.
-        # A hidden version neither fills a list nor stands above the version asked.
-        label = await label_scope.scope(org, [namespace])
-        readable = {
-            key: [r.version for r in held if label_scope.admits(r, label)]
-            for key, held in versions.items()
-        }
-        short: dict[int, set[KeyId]] = {}
-        for key, version in asked:
-            of_key = readable.get(key, [])
-            if len(of_key) >= store.VERSIONS_PER_KEY and version < max(of_key):
-                short.setdefault(version, set()).add(key)
-        for version, keys in short.items():
-            # Every version asked of these keys is named again: one this read holds
-            # below its bound keeps its text whichever read reaches it first.
-            again = named([target for target in asked if target[0] in keys])
-            lower = await store.versions_naming(
-                org, namespace, again, version, scope=scope, budget=budget
-            )
-            for key, held in lower.items():
-                seen = {r.version for r in versions[key]}
-                versions[key] = sorted(
-                    [*versions[key], *(r for r in held if r.version not in seen)],
-                    key=lambda r: r.version,
-                    reverse=True,
-                )
         bounds, heads, registration = await store.bounds_and_heads(
             org, namespace, ids, highest, scope=scope
         )
@@ -1418,6 +1390,7 @@ _FURTHER_READ_GROWTH = 4
 # a key that the request may read, with the hidden ones above the lowest of them, and at
 # most `store.WALK_ROWS_MAX` rows (2,097,152) over all the walk's statements, twice what
 # a walk of full readable lists holds, past which the walk is refused as too broad
+# (`store.RowBudget`)
 _READ_KEYS_MAX = store.WALK_KEYS_MAX
 # The most keys one page judges and does not list: as many as the largest page lists.
 # A key the guards drop is not counted, so a dropped key moves no page's end.

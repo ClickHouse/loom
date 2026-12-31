@@ -35,7 +35,7 @@ read with `FINAL`.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -173,24 +173,43 @@ _VERSIONS_FROM = """
 
 # not a setting: the most keys a page walks at once
 WALK_KEYS_MAX = 4096
-# not a setting: the versions the request may read of `WALK_KEYS_MAX` keys with full
-# lists, the most rows a walk returns under a scope with nothing to leave out
+# not a setting: `WALK_KEYS_MAX` lists of the versions the request may read of a key, the
+# most rows a walk of that many keys returns under a scope with nothing to leave out
 VERSION_ROWS_MAX = WALK_KEYS_MAX * VERSIONS_PER_KEY
-# not a setting: the most rows the reads of the versions of one walk return under a
-# label scope, all its statements together: twice `VERSION_ROWS_MAX`, so a walk of full
-# readable lists is not refused for the hidden versions among them. Only hidden versions
-# above the lowest one a key's list reaches take a walk past it, which is refused as too
-# broad rather than load them into this process.
+# not a setting: the most rows the reads of the versions of one walk of up to
+# `WALK_KEYS_MAX` lists return under a label scope, all its statements together; a walk
+# of more lists takes as much for each `WALK_KEYS_MAX` begun (`RowBudget.of`). It is
+# twice `VERSION_ROWS_MAX`, so only more hidden versions than the readable ones a walk
+# may return take it past the bound, which is refused as too broad rather than load them
+# into this process.
 WALK_ROWS_MAX = 2 * VERSION_ROWS_MAX
 
 
 @dataclass(slots=True)
 class RowBudget:
     """The rows the reads of the versions of one walk may still return under a label
-    scope (`WALK_ROWS_MAX`): a read by key, a list's walk or a search takes one, and a
-    read of named versions shares one with the reads of its keys again below it."""
+    scope: a read by key, a list's walk, a search and a read of named versions each take
+    one (`of`)."""
 
     left: int = field(default_factory=lambda: WALK_ROWS_MAX)
+
+    @classmethod
+    def of(cls, lists: int) -> RowBudget:
+        """The budget of a walk that returns at most `lists` lists of `VERSIONS_PER_KEY`
+        versions the request may read: `WALK_ROWS_MAX` for each `WALK_KEYS_MAX` of them
+        begun, so at least twice the readable versions the walk returns."""
+        return cls(WALK_ROWS_MAX * max(1, math.ceil(lists / WALK_KEYS_MAX)))
+
+
+# For a read of named versions: the lowest version asked of the row's key at or above
+# the row, 0 above every one. `asked` holds each key's versions asked, lowest first, in
+# the order of `ids`. `transform` finds the key's place in `ids` by a hash lookup, where
+# `indexOf` scans the array for each row.
+_ASKED_ABOVE = """arrayFirst(above -> above >= version, {asked:Array(Array(UInt64))}[transform(
+                (agent, user_id, session_id, memory_key),
+                {ids:Array(Tuple(String, String, String, String))},
+                range(1, length({ids:Array(Tuple(String, String, String, String))}) + 1),
+                0)])"""
 
 
 def _newest_per_key(text: str) -> str:
@@ -203,36 +222,62 @@ def _newest_per_key(text: str) -> str:
         """
 
 
-def _readable_per_key(text: str) -> str:
+def _newest_per_asked(text: str) -> str:
+    """`_newest_per_key` under each version asked of each key: the key's newest
+    `per_key` versions at or below each, read once. A version is grouped under the lowest
+    version asked at or above it (`asked_above`), and each group keeps its newest
+    `per_key`: a version in the list of a version asked is in its own group's, so the
+    groups hold each list and each version once, however the lists overlap."""
+    return f"""
+        SELECT * EXCEPT (asked_above)
+        FROM (
+        SELECT{_LEAD_COLUMNS}{text}{_REST_COLUMNS},
+            {_ASKED_ABOVE} AS asked_above{_VERSIONS_FROM}
+        ORDER BY version DESC
+        LIMIT {{per_key:UInt32}} BY agent, user_id, session_id, memory_key, asked_above
+        )
+        WHERE asked_above > 0
+        ORDER BY version DESC
+        """
+
+
+def _readable_per_key(text: str, *, per_asked: bool = False) -> str:
     """Each key's versions down to its `per_key`-th one the request may read, and the
     hidden ones above it, with `text` as their value columns. `readable_above` counts the
     rows of the key above each row that the label condition admits, newest first and, of
     rows that share a version, an admitted one first, as the rule walks them: a hidden
     version neither takes the place of one the request may read nor fills a key's list,
-    and a hidden row that shares the last version is left out. Each read is sent the
-    rows left of its walk's budget as `max_result_rows` (`_read_within`)."""
+    and a hidden row that shares the last version is left out. With `per_asked`, under
+    each version asked of each key, read once, as `_newest_per_asked` groups them. Each
+    read is sent the rows left of its walk's budget as `max_result_rows`
+    (`_read_within`)."""
+    group, kept = "", "readable_above < {per_key:UInt32}"
+    column = ""
+    if per_asked:
+        group, kept = ", asked_above", f"asked_above > 0 AND {kept}"
+        column = f"\n            {_ASKED_ABOVE} AS asked_above,"
     return f"""
-        SELECT * EXCEPT (readable, readable_above)
+        SELECT * EXCEPT (readable, readable_above{group})
         FROM (
         SELECT{_LEAD_COLUMNS}{text}{_READABLE_REST},
-            /*label*/ AS readable,
+            /*label*/ AS readable,{column}
             countIf(readable) OVER (
-                PARTITION BY agent, user_id, session_id, memory_key
+                PARTITION BY agent, user_id, session_id, memory_key{group}
                 ORDER BY version DESC, readable DESC
                 ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
             ) AS readable_above{_VERSIONS_FROM}
         )
-        WHERE readable_above < {{per_key:UInt32}}
+        WHERE {kept}
         ORDER BY version DESC
         """
 
 
 _VERSIONS_SQL = _newest_per_key(_WHOLE_TEXT)
 _VERSIONS_NO_TEXT_SQL = _newest_per_key(_NO_TEXT)
-_VERSIONS_NAMED_TEXT_SQL = _newest_per_key(_NAMED_TEXT)
+_VERSIONS_NAMED_TEXT_SQL = _newest_per_asked(_NAMED_TEXT)
 _READABLE_VERSIONS_SQL = _readable_per_key(_READABLE_TEXT)
 _READABLE_VERSIONS_NO_TEXT_SQL = _readable_per_key(_NO_TEXT)
-_READABLE_VERSIONS_NAMED_TEXT_SQL = _readable_per_key(_READABLE_NAMED_TEXT)
+_READABLE_VERSIONS_NAMED_TEXT_SQL = _readable_per_key(_READABLE_NAMED_TEXT, per_asked=True)
 
 
 # Whole versions by key and version: the text of the versions a page serves, which the
@@ -456,7 +501,7 @@ async def versions_at(
     and their text and content columns empty (`_readable_per_key`); a key with none is
     absent. With `text` off every row has an empty value: the caller reads the text of
     the versions it serves with `version_rows`. Under a label scope the statements take
-    their rows from `budget`, a walk's own when None."""
+    their rows from `budget`, a budget of their own sized by `ids` when None."""
     if not ids:
         return {}
     ch = ch or _default_client()
@@ -467,7 +512,7 @@ async def versions_at(
         else (_VERSIONS_NO_TEXT_SQL, _READABLE_VERSIONS_NO_TEXT_SQL)
     )
     sql, labelled = await _versions_filled(statements, scope, params, org, namespace)
-    held = (budget or RowBudget()) if labelled else None
+    held = (budget if budget is not None else RowBudget.of(len(ids))) if labelled else None
     out: dict[KeyId, list[MemoryRow]] = {}
     for part in chunks(params["ids"]):
         for r in await _read_within(ch, sql, params | {"ids": part}, held):
@@ -478,24 +523,27 @@ async def versions_at(
 async def versions_naming(
     org: str,
     namespace: str,
-    named: Sequence[tuple[KeyId, int]],
-    record_ns: int,
+    asked: Sequence[tuple[KeyId, int]],
     *,
+    whole: Collection[tuple[KeyId, int]] = (),
     scope: ReadFilters,
     budget: RowBudget | None = None,
     ch: _CHClient | None = None,
 ) -> dict[KeyId, list[MemoryRow]]:
-    """The versions at or below `record_ns` of each key `named` names a version of,
-    newest first, as `versions_at` reads them, in one read: a version of `named` the
-    request may read is whole, with its text, and every other has an empty value. A key
-    named at version 0 alone has no version read whole. A key with none is absent, and a
-    named version the list does not reach is not in it. Under a label scope the
-    statements take their rows from `budget`, a walk's own when None."""
-    of_key: dict[KeyId, list[int]] = {}
-    for key, version in named:
-        of_key.setdefault(key, []).append(int(version))
+    """The versions of each key `asked` names a version of, newest first: under each of
+    those versions, the versions a read by key at it holds (`versions_at`), each version
+    once, in one read. A version of `whole` the request may read is whole, with its text,
+    and every other has an empty value. A key with none is absent. Under a label scope
+    the statements take their rows from `budget`, a budget of their own sized by `asked`
+    when None."""
+    of_key: dict[KeyId, set[int]] = {}
+    for key, version in asked:
+        of_key.setdefault(key, set()).add(int(version))
+    named: dict[KeyId, list[int]] = {}
+    for key, version in whole:
+        named.setdefault(key, []).append(int(version))
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "k": int(record_ns), "per_key": VERSIONS_PER_KEY}
+    params: dict[str, Any] = {"org": org, "per_key": VERSIONS_PER_KEY}
     sql, labelled = await _versions_filled(
         (_VERSIONS_NAMED_TEXT_SQL, _READABLE_VERSIONS_NAMED_TEXT_SQL),
         scope,
@@ -503,18 +551,23 @@ async def versions_naming(
         org,
         namespace,
     )
-    held = (budget or RowBudget()) if labelled else None
+    held = (budget if budget is not None else RowBudget.of(len(asked))) if labelled else None
     out: dict[KeyId, list[MemoryRow]] = {}
-    # A key travels with the versions named of it, so no slice names a key twice.
+    # A key travels with its versions asked and named, so no slice names a key twice.
     for keys in chunks_multi(
         list(of_key),
         widths=lambda key: (
             rendered_width(key),
-            sum(rendered_width((*key, v)) for v in of_key[key]),
+            rendered_width(sorted(of_key[key])),
+            sum(rendered_width((*key, v)) for v in named.get(key, ())),
         ),
     ):
-        named_here = [(*key, v) for key in keys for v in of_key[key]]
-        bound = params | {"ids": keys, "named": named_here}
+        bound = params | {
+            "ids": keys,
+            "asked": [sorted(of_key[key]) for key in keys],
+            "named": [(*key, v) for key in keys for v in named.get(key, ())],
+            "k": max(max(of_key[key]) for key in keys),
+        }
         for r in await _read_within(ch, sql, bound, held):
             out.setdefault(_key_id(r), []).append(_hydrate(r))
     return out
