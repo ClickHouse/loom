@@ -805,7 +805,7 @@ a review by a reader of the label carries it ([audit rows](#audit-rows-of-labell
 (`stewardship.attention`) reads the row of every item, one whose target is hidden
 included, and its head reads take a target's rows the condition leaves out, so it holds
 the request's store figures back by the request's scope of the namespace before its first
-read, as the reads at keys below do. It judges a document, as a memory,
+read, as the reads at keys below do. Stewardship judges a document, as a memory,
 by its rows under the namespace and its shadow, live ones first (`documents.label_split`),
 so a document a labelled write stored in the shadow stays hidden though its tombstone under
 the namespace carries no label. The heads without text above judge a head under the name

@@ -89,20 +89,6 @@ and reads nothing more of it, its marks and drafts included; `stewardship.get` a
 assigned, ignoring the stored assignment and writing nothing, so no answer confirms the
 key.
 
-The derivation a list makes (`attention`) reads the row of every item, one whose target
-the scope hides included, and a head read takes the rows at a target's key or address
-that the scope leaves out, so the statements, rows and bytes it reads grow with rows the
-caller is not served. It holds the request's store figures back by the request's label
-scope of the namespace before its first read, whatever it finds
-(`request_work.withhold_store_parts_under`): under a scope whose condition reads a label
-column, and under any scope in an org that may hold a labelled row, `stewardship.list`,
-the `stewardship` section of [`curator.status`](curator.md#store-figures), the review kind
-of `namespace.worklist` and the steward columns of a stale or `mine` `knowledge.list`
-carry no `ch` or `pg` part in `Server-Timing`, and their ledger rows carry no statement
-figures ([reading labelled rows](labels.md#reading-labelled-rows)). In an org with no
-label set and no removal entry no target is hidden, and the call keeps its figures. The
-reminder pass has no caller and holds nothing back.
-
 Such a target stays hidden once the memory or the document is deleted or renamed, as
 long as a row of it is left to judge: under ClickHouse the memory retention window, when
 an operator or the namespace's administrator sets one, removes a deleted key's rows once
@@ -123,6 +109,20 @@ live version of a key, and when a caller who reads only the version under the na
 deletes the key, the hidden shadow version is tombstoned after it with a later stamp, so
 the newest tombstone is the labelled one and only a reader of the label can end that
 item.
+
+The derivation a list makes (`attention`) reads the row of every item, one whose target
+the scope hides included, and a head read takes the rows at a target's key or address
+that the scope leaves out, so the statements, rows and bytes it reads grow with rows the
+caller is not served. It holds the request's store figures back by the request's label
+scope of the namespace before its first read, whatever it finds
+(`request_work.withhold_store_parts_under`): under a scope whose condition reads a label
+column, and under any scope in an org that may hold a labelled row, `stewardship.list`,
+the `stewardship` section of [`curator.status`](curator.md#store-figures), the review kind
+of `namespace.worklist` and the steward columns of a stale or `mine` `knowledge.list`
+carry no `ch` or `pg` part in `Server-Timing`, and their ledger rows carry no statement
+figures ([reading labelled rows](labels.md#reading-labelled-rows)). In an org with no
+label set and no removal entry no target is hidden, and the call keeps its figures. The
+reminder pass has no caller and holds nothing back.
 
 Under Postgres the read waits for publication in the namespace and each derived
 shadow the caller can read. A summary drawn from a second namespace can be assigned

@@ -594,6 +594,11 @@ Loom omits the database details from `Server-Timing` if the request:
 - reads the document `knowledge.get` serves at an address (as `knowledge.get`,
   `knowledge.outline`, `knowledge.synthesize`, `knowledge.bulk_add` and
   `knowledge.citations.check` do) under a label scope that can leave out a row there;
+- derives a namespace's items under stewardship, in an org that may hold a labelled row or
+  under a label scope that can leave out a row (`stewardship.list`, the `stewardship`
+  section of `curator.status`, the review kind of `namespace.worklist` and the steward
+  columns of a stale or `mine` `knowledge.list`), whether or not it finds an item
+  ([stewardship](../architecture/stewardship.md#how-a-state-is-derived));
 - or, in an org that may hold a labelled row, reads memory by key, id or block, or such a
   document, at all, a write's read of a key's head or versions and a change request's settling
   included, or makes a knowledge write by address

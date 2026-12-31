@@ -55,6 +55,7 @@ from typing import Any
 import pytest
 
 from server.core import label_scope, pg, request_work
+from server.core.datetimes import naive_utc_now
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
@@ -281,7 +282,7 @@ SERVED: dict[str, Read] = {
     "curator publication_keys": lambda ch: curator_store.publication_keys(
         ORG, NS, prefix="", tags=[], limit=5, offset=0, ch=ch
     ),
-    "stewardship attention": lambda ch: stewardship.attention(ORG, NS, datetime.now(UTC)),
+    "stewardship attention": lambda ch: stewardship.attention(ORG, NS, naive_utc_now()),
 }
 
 # Each read under the request's label scope that only the Postgres authority sends.
