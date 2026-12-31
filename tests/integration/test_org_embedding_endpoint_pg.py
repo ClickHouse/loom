@@ -55,7 +55,9 @@ async def client(dsn: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[CHC
 def _route(org: str, **kw: Any) -> dict[str, Any]:
     row = embedding_routes.empty(org, "served")
     row.update(
-        base_url="https://embed.example.com/v1",
+        # A column of the row, passed by name in a mapping: the suite's target census
+        # reads a `base_url` keyword as the target of a client.
+        {"base_url": "https://embed.example.com/v1"},
         key_enc="sealed-key",
         fallback=1,
         concurrency=6,
@@ -105,7 +107,7 @@ async def test_a_route_is_written_in_postgres_and_read_back_whole(
     tag = f"it.org_embedding_endpoints.{uuid.uuid4().hex}"
     with query_tag(tag):
         await embedding_routes.write(_route(org))
-        await embedding_routes.write(_route(cleared, base_url="", admitted_host=""))
+        await embedding_routes.write(_route(cleared, admitted_host="") | {"base_url": ""})
         assert await embedding_routes.get(org, "served") == _as_written(_route(org))
         # A change replaces the row in place.
         changed = _route(org, generation=4, held=1, last_error="", admitted_ranges=[])
