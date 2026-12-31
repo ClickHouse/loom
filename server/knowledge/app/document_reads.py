@@ -2204,16 +2204,10 @@ async def ordinary_row(input: KnowledgeGetInput) -> DocumentRow | None:
 async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     """The namespace's own document at the address; None for an address that holds
     nothing, and for a copy of an assigned source nobody verified within the bound or a
-    document of a native source withheld past its deletion bound, which is not read. Under
-    a native withhold the withhold's tags read takes every row at the address whatever
-    label columns it carries, and a withheld address answers before `served_document`'s
-    read, so the request holds its store figures back by the target's scope and the org
-    before the tags read (`documents.judged_scope`)."""
+    document of a native source withheld past its deletion bound, which is not read."""
     # served: hidden_text.served
     from server.knowledge.app import source_claims
-    from server.knowledge.store import documents as documents_repo
 
-    await documents_repo.judged_scope(input.org, input.namespace)
     if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         return None
     # A get right after an add must see it. The keyed reads are the ones writes share, so

@@ -13003,8 +13003,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "period": the two blocks and the counts pass of memory.changes over the whole
     # window, held to that op's budget.
     "namespace.history_coverage": {"period": 1500},
-    # "mail": the request read its admins' mail limits and sent any email they allowed, a
-    # mail server's round trip. grants.invite's figure, not a measured p99.
+    # "mail": the request read its admins' addresses and mail limits and sent any email they
+    # allowed, a mail server's round trip. grants.invite's figure, not a measured p99.
     "namespace.join": {"mail": 3000},
     # "mail": the call mailed the owner claim to `owner_email`, a mail server's round trip.
     # grants.invite's figure, not a measured p99.

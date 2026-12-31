@@ -24,7 +24,7 @@ The read of a route (`org.embedding_endpoint`) returns that sentence as its `not
 | Who                            | Operation                                                                | What it does                                                                                                                                                                                   |
 | ------------------------------ | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | An org admin, on its own token | `org.set_embedding_endpoint`                                             | Sets the route's URL, key, fallback and concurrency once a verification passed, or clears it with an empty `base_url`. Over HTTP and the SDKs only: MCP refuses an op that takes a credential. |
-| An org admin, on its own token | `org.embedding_endpoint`                                                 | Reads the route: URL, whether a key is stored (never the key), the verified spaces, its state and its last error in Loom's own words.                                                          |
+| An org admin, on its own token | `org.embedding_endpoint`                                                 | Reads the route: URL, whether a key is stored (never the key), the verified spaces, its state, its last error in Loom's own words, its `generation` and who last set or cleared it.            |
 | A platform admin               | `/v1/admin/embedding_endpoint.set` (`admit`, `hold`, `release`, `clear`) | Admits the host an org's route may reach, holds or releases the route, or clears its URL and key. Answers the route's host, admission and state: never the URL past its host, nor the key.     |
 
 "On its own token" is `authz.org_reach`: a scoped, delegated or impersonated token, or a
@@ -32,6 +32,17 @@ third-party client's session, keeps `org_admin` for the org's other ops but cann
 read the route, since the route sends the org's content where its setter picks. Both
 changes write an `org.set_embedding_endpoint` audit row in the org, which its admins read.
 The key appears in `credentials.list` as kind `embedding_route`.
+
+A save takes the `generation` its caller read (`expected_generation`) and answers 409
+`PRECONDITION_FAILED` (reason `embedding_route_changed`) with nothing stored when the route
+moved since: a platform admin's clear, another save of a URL or key, or a recheck that
+failed or verified another space. It answers the same when the route moves while it verifies
+the endpoint, whether or not its caller sent one, so a clear that lands meanwhile stays
+cleared and its key does not come back; a hold or a release that lands meanwhile moves no
+generation, and the save keeps it. The dashboard's panel sends what it read and reads the
+route again on that answer. Who last set or cleared the route, and when (`updated_by`,
+`updated_at`), moves only with an org admin's save or clear: a call's failure, a recheck and
+a platform admin's change leave both as they are.
 
 ## Which calls a route carries
 
@@ -47,12 +58,13 @@ opt-in drops its org's copy at once.
 
 A call's own scope is the namespaces of the text it carries:
 
-| Call                                                                             | Its scope                                                                                                                                                                |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| A write's embedding (`memory.set`, `memory.bulk_set`, a copy, a knowledge write) | The namespace the row is stored in and the namespaces its label names (`embedding_route.storing`). A row stored in a derived shadow is the shadow's text.                |
-| A background job's call (`customer.for_org`)                                     | The namespace of the row's attribution.                                                                                                                                  |
-| A call that names carried text (`endpoint_posture.carrying`)                     | Those namespaces.                                                                                                                                                        |
-| A search's query (`embedding_route.reading`)                                     | The namespaces the search reads; unnamed when it fans out or reads a reach it does not list (a task's taken-up namespaces, a person's private notes, a marked audience). |
+| Call                                                                                                                                   | Its scope                                                                                                                                                                                                                                                                                                                                                                                            |
+| -------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A write's embedding (`memory.set`, `memory.bulk_set`, a copy, a knowledge write)                                                       | The namespace the row is stored in and the namespaces its label names (`embedding_route.storing`). A row stored in a derived shadow is the shadow's text.                                                                                                                                                                                                                                            |
+| A background job's call (`customer.for_org`)                                                                                           | The namespace of the row's attribution.                                                                                                                                                                                                                                                                                                                                                              |
+| A call that names carried text (`endpoint_posture.carrying`)                                                                           | Those namespaces.                                                                                                                                                                                                                                                                                                                                                                                    |
+| A read that embeds stored text (an instruction plan's close-match check, a capture's durable check, a skill check's description match) | The namespace the text is stored in (`embedding_route.storing`). A plan makes one call per namespace its rules are stored in, with their rows' label removals, and sends the client's startup lines in the call of the first rule's namespace, or of its target for a rule stored in a derived shadow. A skill check sends the checked description and the built-in skills' in its namespace's call. |
+| A search's query (`embedding_route.reading`)                                                                                           | The namespaces the search reads; unnamed when it fans out or reads a reach it does not list (a task's taken-up namespaces, a person's private notes, a marked audience).                                                                                                                                                                                                                             |
 
 A call is routed when every namespace of its scope is in the route's scope and the route
 serves the embedder's space. It goes to the deployment's embedder when none is. A call of
@@ -67,6 +79,8 @@ The document helpers of `server/embedding/documents.py` (`document_vectors`,
 `document_vector`, `embed_shrinking`) take where the text is stored
 (`embedding_route.Stored`) as a required argument, so every write path that embeds through
 them names its namespace; a request's call that names none is held with fallback off.
+Every other `embed_many` call outside the embedders names its namespaces where it is made,
+or is listed in `tests/unit/test_embed_scope_census.py` with where its caller names them.
 
 A search's query is never held. It goes to the route only when every namespace the search
 reads is in the route's scope, and to the deployment's embedder otherwise, while the copy of
@@ -135,13 +149,16 @@ stored key: every `LOOM_EMBEDDING_ROUTE_RECHECK_INTERVAL_S`, and within a minute
 to the spaces its role serves (a queued provider change, a content model switch). A route
 whose last check failed is checked again a minute later, then twice as long after each
 failure in a row, up to the interval. A recheck sends the full batch of long canaries only
-for a space the route does not serve yet, and every check sends it only once the short and
-long canaries passed, so a failing route costs its org a few canaries a check. A check that
-finds the same spaces moves nothing, so the org's cached vectors stay. A failure stores the
-spaces the route still passes and the failure as its last error, and moves the route's
-generation; the route then serves nothing in a space it failed, and Health lists it
-(`embedding_route_failing`), naming the org to a platform admin alone, since `/v1/health`
-answers anyone.
+for a space the route does not serve yet, or while a call's failure is stored, since a call
+may fail on a request the size of the batch's (an endpoint whose batch limit dropped answers
+413), and every check sends it only once the short and long canaries passed, so a failing
+route costs its org a few canaries a check. A check that finds the same spaces moves
+nothing, so the org's cached vectors stay, and clears only a check's own failure: a call's
+stays until a call is answered or the route is saved, so the route reads `failing` while its
+calls fail. A failure stores the spaces the route still passes and the failure as its last
+error, and moves the route's generation; the route then serves nothing in a space it failed,
+and Health lists it (`embedding_route_failing`), naming the org to a platform admin alone,
+since `/v1/health` answers anyone.
 
 ## Requests to the endpoint
 

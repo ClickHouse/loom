@@ -25635,6 +25635,7 @@ type OrgEmbeddingEndpointOutput struct {
 	AdmittedHost         *string            `json:"admitted_host,omitempty"`
 	AdmittedPrivate      *bool              `json:"admitted_private,omitempty"`
 	Note                 *string            `json:"note,omitempty"`
+	Generation           *int64             `json:"generation,omitempty"`
 	UpdatedBy            *string            `json:"updated_by,omitempty"`
 	UpdatedAt            Optional[string]   `json:"updated_at,omitempty"`
 }
@@ -26144,6 +26145,7 @@ type OrgSetEmbeddingEndpointInput struct {
 	APIKey               Optional[string] `json:"api_key,omitempty"`
 	FallbackToDeployment *bool            `json:"fallback_to_deployment,omitempty"`
 	Concurrency          *int64           `json:"concurrency,omitempty"`
+	ExpectedGeneration   Optional[int64]  `json:"expected_generation,omitempty"`
 	IncludePerItem       json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
