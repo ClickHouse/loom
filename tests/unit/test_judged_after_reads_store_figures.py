@@ -36,8 +36,8 @@ by one row the caller is not served; a read under a scope that reads a label set
 its figures where the org check has seen none; a read under the plain filter that keeps
 them in an org that may hold a labelled row, or holds them back in one that holds none; a
 first stage that decides only when the index proposed keys; a read that decides only
-after its first statement; and a caller that decides only after its first label-blind
-read.
+after its first statement; a conflict check whose Postgres read of its candidates' heads
+comes before any hold; and a caller that decides only after its first label-blind read.
 """
 
 from __future__ import annotations
@@ -109,6 +109,18 @@ class _FiguresCH:
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
         await self.query_all(sql, params)
         return None
+
+
+class _OneCandidateCH(_FiguresCH):
+    """A `_FiguresCH` whose every statement answers one conflict candidate, inside the
+    reach of `_peer_params`."""
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        await super().query_all(sql, params)
+        return [
+            {"namespace": NS, "agent": "a", "user_id": "-", "session_id": "-"}
+            | {"memory_key": "peer", "dist": 0.1}
+        ]
 
 
 def _peer_params() -> dict[str, Any]:
@@ -287,10 +299,12 @@ async def test_the_plain_filter_decides_by_the_org_check(
     org may hold a labelled row, and kept where it holds none."""
     asked = org_labels(possible)
     scope_of(PLAIN)
+    ch = _FiguresCH(True)
     work = request_work.RequestWork()
     with request_work.bind(work):
-        await READS[name](_FiguresCH(True))
+        await READS[name](ch)
     assert work.store_parts_withheld is withheld
+    assert ch.held and set(ch.held) == {withheld}, ch.held
     assert set(asked) == {ORG}
 
 
@@ -313,6 +327,40 @@ async def test_a_first_stage_on_no_proposed_key_decides_all_the_same(
         )
     assert rows == [] and ch.statements == 0
     assert work.store_parts_withheld
+
+
+@pytest.mark.usefixtures("clickhouse_authority")
+async def test_the_candidates_heads_on_postgres_are_read_after_the_first_stage_decides(
+    org_labels: Callable[[bool], list[str]],
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A conflict check's second stage from the Postgres heads (`conflicts._peer_heads`)
+    reads the heads of the candidates the first stage found whatever the scope admits,
+    and judges them after: the first stage's scope has decided before either read, even
+    where this replica's check of the org has seen no labelled row yet."""
+    org_labels(False)
+    scope_of(READS_A_SET)
+    heads_held: list[bool] = []
+
+    async def heads(keys: Any, **_: Any) -> dict[Any, Any]:
+        heads_held.append(request_work.store_parts_withheld())
+        return {}
+
+    async def exact(*_: Any) -> str:
+        return "exact"
+
+    monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
+    monkeypatch.setattr(conflicts, "_serving_method", exact)
+    ch = _OneCandidateCH(False)
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        rows = await conflicts.nearest_peer_rows(
+            ch, _peer_params(), write_scope=EVERYWHERE_KEY, from_heads=True, label_set_id=1
+        )
+    assert rows == []
+    assert heads_held == [True]
+    assert ch.held == [True]
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
@@ -528,7 +576,7 @@ async def test_a_label_blind_read_whose_finds_key_the_next_reads_decides_first(
     assert set(asked) == {ORG}
     org_labels(False)
     timing, held = await _timing(ORG_DECIDED[name], hidden=True)
-    assert held and "ch;" in timing
+    assert held and not any(held) and "ch;" in timing
 
 
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
