@@ -33291,7 +33291,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no step. `tests/unit/test_decision_narrowing.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1262. **The read of a file's links in a `memory.for_file` counts in no figure of its
+1264. **The read of a file's links in a `memory.for_file` counts in no figure of its
       request** (no migration, no setting, no stored form, no wire field;
       `ch.uncounted_in_request`). N reads a file's links to code (`for_file._linked`), for a
       `memory.for_file` and for a code answer that lists its files' rows through it
