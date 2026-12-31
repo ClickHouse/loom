@@ -13,6 +13,7 @@ import pytest
 
 from server.core import write_deadline
 from server.core.errors import RequestDeadlineError, ValidationError
+from server.core.label_scope import LabelScope
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl_less_vector_codec, rows_read
 from tests.unit.test_memory_reindex_mirror import _CH, _at, _memory_mirror_row, _run
 
@@ -557,7 +558,7 @@ async def test_a_forced_walk_reads_the_granules_of_the_shared_vectors_alone(
     )
 
     documents, end = await _escaped_documents(
-        "o", "n", "m", force=True, limit=100, after=None, ch=ch
+        "o", "n", "m", force=True, limit=100, label=LabelScope(("n",)), after=None, ch=ch
     )
 
     assert end is None

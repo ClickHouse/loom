@@ -128,6 +128,25 @@ def test_the_listing_of_code_tools_alone_hints_code_read():
     assert by_name["loom_code_read"]["_meta"][HINT] == result_size_hint_chars()
 
 
+@pytest.mark.parametrize(
+    ("configured", "always_load"),
+    [("auto", None), ("code.grep", None), ("loom_op,code.grep", True)],
+)
+def test_the_bound_graph_router_keeps_size_and_loading_hints(
+    monkeypatch: pytest.MonkeyPatch, configured: str, always_load: bool | None
+) -> None:
+    monkeypatch.setattr(settings, "mcp_always_load_tools", configured)
+    bound = set_code_scope("acme/code-repo")
+    try:
+        (router,) = _listing("coding", profile="graph")
+    finally:
+        reset_code_scope(bound)
+    assert router["name"] == "loom_op"
+    metadata = router.get("_meta", {})
+    assert metadata.get("anthropic/alwaysLoad") is always_load
+    assert metadata.get(HINT) == result_size_hint_chars()
+
+
 def test_the_size_hint_keeps_the_loading_hint():
     tools = _listing("core")
     loom_op = next(t for t in tools if t["name"] == "loom_op")

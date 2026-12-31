@@ -17,6 +17,7 @@ import pytest
 
 from server.auth import authz, reach
 from server.core import request_work
+from server.core.errors import LoomServerError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
@@ -26,6 +27,7 @@ from server.knowledge.app import (
     slack_sources,
     source_access,
     source_items_view,
+    source_probes,
     source_titles,
 )
 from server.knowledge.app import sources as app
@@ -33,7 +35,8 @@ from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.listing_visibility import NAME_ONLY_FIELDS
 from server.observability import degradations, events
 from server.transport import arg_check
-from tests.unit.test_knowledge_source_slack import _stored, _update, _World
+from tests.unit.slack_fake import TOKEN
+from tests.unit.test_knowledge_source_slack import _refusal, _stored, _update, _World
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
 from tests.unit.test_knowledge_sources import NS, ORG
@@ -58,6 +61,8 @@ OLDEST_TS = "1765000000.000100"
 OVERLAP, CAPPED = "G0123THRE", "G0123FOUR"
 # Followed channels waiting for their notice: one an update confirms, one left waiting.
 CONFIRMED, WAITING = "G0123FIVE", "G0123SIXX"
+# A private channel the workspace holds archived: a probe finds it unreadable.
+ARCHIVED = "G0123ARCH"
 # A follow item as an add and an update store it.
 PLANS = {"type": "follow", "include": ["plans-*"], "exclude": ["plans-old-*"]}
 # Who reads a source's channels as its namespace's admin, before `seen` stands in for it.
@@ -525,6 +530,116 @@ def test_an_update_narrowed_to_an_audience_keeps_the_channels_its_view_shows_in_
     assert out.hint == slack_sources.MINING_NOTICE_HINT
 
 
+@pytest.mark.parametrize("options", [MEMBERS, NAMESPACE], ids=["members", "namespace"])
+def test_a_refusal_of_an_update_narrowed_to_an_audience_names_each_channel_by_the_id_its_call_sent(
+    world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, options: dict[str, Any]
+) -> None:
+    """Fails when a refusal of an update narrowed to an audience names a channel by more
+    than the id its call sent, or a channel its call did not send: a confirmation and an
+    update without the attestation, an added channel the probe finds unreadable, which
+    keeps its `reason`, and a confirmation of a channel that no longer waits. The caller
+    alone is answered each channel with its name and state, and no refusal writes."""
+
+    async def read_by(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({NS})
+
+    # The gate asks whether the audience reads the namespace.
+    monkeypatch.setattr(reach, "_namespaces", read_by)
+    monkeypatch.setattr(source_access, "admin_reads_listing", lambda auth, src: True)
+    monkeypatch.setattr(source_items_view, "mark_mirrored", lambda: True)
+    follow = {"type": "follow", "include": ["secret-*"], "exclude": []}
+    _added(world, options, items=[{"type": "channel", "id": SECRET}, follow])
+    for cid in (CONFIRMED, WAITING):
+        _waiting(world, _stored(world), cid)
+    world.slack.channel(OTHER_SECRET, "secret-two", private=True)
+    world.slack.channel(ARCHIVED, "secret-old", private=True, archived=True)
+    audience = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
+
+    async def narrowed(body: Any) -> Any:
+        with reach.bound(audience):
+            return await app.handle_knowledge_source_update(body)
+
+    def refused(**kw: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        """The refusal of one update, for the caller alone and narrowed to the audience,
+        with the source and its state as they were."""
+        before = (_stored(world), dict(world.store.states))
+        alone = _refusal(app.handle_knowledge_source_update(_update(**kw)))
+        bound = _refusal(narrowed(_update(**kw)))
+        assert (_stored(world), world.store.states) == before
+        return alone, bound
+
+    # A confirmation without the attestation.
+    alone, bound = refused(confirm_channels=[CONFIRMED])
+    waiting = {"id": CONFIRMED, "name": "secret-project", "status": "pending_notice"}
+    assert (alone["reason"], alone["channels"]) == ("members_not_notified", [waiting])
+    assert bound == alone | {"channels": [{"id": CONFIRMED}]}
+    assert "secret-project" not in json.dumps(bound)
+
+    # A wider window without the attestation: alone, with a channel to add, and a channel
+    # to read again in the window as it is.
+    alone, bound = refused(backfill_days=3650)
+    read = {"id": SECRET, "name": "secret-project", "status": "ok"}
+    assert (alone["reason"], alone["channels"]) == ("members_not_notified", [read])
+    assert bound == alone | {"channels": []}
+    other = {"type": "channel", "id": OTHER_SECRET}
+    alone, bound = refused(backfill_days=3650, add_items=[other])
+    assert alone["channels"] == [read, {"id": OTHER_SECRET, "name": "secret-two", "status": "ok"}]
+    assert bound == alone | {"channels": [{"id": OTHER_SECRET}]}
+    alone, bound = refused(read_again=[SECRET])
+    assert alone["channels"] == [read]
+    assert bound == alone | {"channels": [{"id": SECRET}]}
+
+    # An added channel the probe finds unreadable.
+    alone, bound = refused(add_items=[{"type": "channel", "id": ARCHIVED}])
+    assert (alone["code"], alone["reason"]) == ("SOURCE_UNREACHABLE", "archived")
+    assert alone["channels"] == [{"id": ARCHIVED, "name": "secret-old", "reason": "archived"}]
+    assert alone["bot_name"] == "loom" and "#secret-old: archived" in alone["message"]
+    words = "archived, an archived channel has nothing new to read"
+    assert bound == alone | {
+        "channels": [{"id": ARCHIVED, "reason": "archived"}],
+        "message": f"the source could not be listed: {ARCHIVED}: {words}",
+    }
+    assert "secret-old" not in json.dumps(bound)
+
+    # Last, since it writes: a channel confirmed once no longer waits.
+    confirmation = {"confirm_channels": [CONFIRMED], "members_notified": True}
+    asyncio.run(app.handle_knowledge_source_update(_update(**confirmation)))
+    alone, bound = refused(**confirmation)
+    stale = {"id": CONFIRMED, "name": "secret-project", "follow": "pending_notice"}
+    assert (alone["reason"], alone["channels"]) == ("not_pending", [stale])
+    assert bound == alone | {"channels": [{"id": CONFIRMED}]}
+
+
+async def test_an_unreadable_channel_of_an_update_narrowed_to_an_audience_is_named_by_its_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `require_channels_readable`, for an update narrowed to an audience,
+    names an unreadable channel by more than its id and status, in `channels` or in the
+    message, or when an add, whose probe reads with the credential its own call sends,
+    does not name each channel as that probe read it."""
+    found = source_probes.Probe(
+        documents=0,
+        names={ARCHIVED: "secret-old"},
+        statuses={ARCHIVED: "archived"},
+        bot_name="loom",
+    )
+    audience = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
+    monkeypatch.setattr(source_probes, "probe", AsyncMock(return_value=found))
+
+    with pytest.raises(LoomServerError) as added, reach.bound(audience):
+        await slack_sources.probe_for_add([{"type": "channel", "id": ARCHIVED}], 30, TOKEN)
+    add = added.value.to_detail()
+    assert add["channels"] == [{"id": ARCHIVED, "name": "secret-old", "reason": "archived"}]
+    assert "#secret-old: archived" in add["message"]
+    with pytest.raises(LoomServerError) as updated, reach.bound(audience):
+        slack_sources.require_channels_readable(found, [ARCHIVED], for_update=True)
+    update = updated.value.to_detail()
+    assert update["channels"] == [{"id": ARCHIVED, "reason": "archived"}]
+    assert f"listed: {ARCHIVED}: archived" in update["message"]
+    assert "secret-old" not in json.dumps(update)
+    assert (update["reason"], update["bot_name"]) == (add["reason"], add["bot_name"])
+
+
 def test_a_mirror_state_that_cannot_be_read_fails_no_answer_and_is_named(
     world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -752,7 +867,6 @@ def test_the_transport_refreshes_mirror_readiness_that_the_list_and_an_add_follo
     from server.knowledge.app import mirror_readiness, source_controls
     from server.operations.base import Role, grant_rank
     from server.transport import mcp_call
-    from tests.unit.test_knowledge_source_slack import _refusal
     from tests.unit.test_mcp_loom_op import _call, _client
     from tests.unit.test_slack_private_options import _private_add
 
