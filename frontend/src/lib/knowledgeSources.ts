@@ -235,9 +235,10 @@ export interface KnowledgeSourceSync {
   checks_held?: HeldDocument[];
   /** How many files a suite holds, the ones `checks_held` does not list included. */
   checks_held_total?: number;
-  /** How many values the source's documents hold aside, counted to 201; null for a
-   *  source whose copies are in a mirror or when the count could not be read, absent
-   *  from an older server. */
+  /** How many values the source's documents hold aside, counted to 201, for a namespace
+   *  admin whose read no audience narrows; null for any other caller, for a source whose
+   *  copies are in a mirror or when the count could not be read, absent from an older
+   *  server. */
   held_now?: number | null;
   /** Credential-shaped values the last turn masked. Absent from an older server. */
   secrets_masked?: number;

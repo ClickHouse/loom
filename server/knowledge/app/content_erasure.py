@@ -296,7 +296,9 @@ async def _finish_shard(shard_id: int, result: content_holds.Released, stop_at: 
     org's directory rows read once for the shard. A namespace on none of the shard's
     buckets, such as a whole move's source copy until its drop, keeps its waits there for
     the shard that holds it. An org a move between cells fences keeps them for the cell that
-    serves it after the flip: both cells reach the shard, and only one runs them."""
+    serves it after the flip: both cells reach the shard, and only one runs them. While the
+    cell gate is shut, when this process's listing may be older than such a fence, the walk
+    ends without setting `left`."""
     c = await content_directory.writer_client(shard_id)
     entries: dict[str, dict[int, Entry]] = {}
     waiting = _drawn_order(await shard_holds.waiting_namespaces(c, secrets.randbits(63)))
@@ -305,6 +307,8 @@ async def _finish_shard(shard_id: int, result: content_holds.Released, stop_at: 
             result.left = True
             return
         org = listed.org
+        if org_registry.gate_shut():
+            return
         if org_registry.fenced(org):
             continue
         if org not in entries:

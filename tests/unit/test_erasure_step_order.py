@@ -382,6 +382,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("entity_pairs.delete", ((D, "loom.entity_pairs"),)),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
+    ("memory_folds.delete", ((D, "loom.memory_folds"),)),
     (
         "raw_evidence.delete",
         (
@@ -701,6 +702,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _usage_events("memory_usage_events.scrub", (U, "loom.memory_usage_events")),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
+    ("memory_folds.delete", ((D, "loom.memory_folds"),)),
     (
         "raw_evidence.delete",
         (

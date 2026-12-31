@@ -1449,6 +1449,26 @@ async def delete_memory_reinforcement_by_namespace(
     )
 
 
+async def delete_memory_folds_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Hard-delete the namespace's folded rows, one per memory. ReplacingMergeTree keyed on
+    identity, memory_key and memory_id with no soft-delete column, so erasure is an ALTER
+    DELETE."""
+    return await count_then_mutate(
+        "loom.memory_folds",
+        count_where="org = {org:String} AND namespace = {ns:String}",
+        mutation="DELETE",
+        mutation_where="org = {org:String} AND namespace = {ns:String}",
+        params={"org": org, "ns": namespace},
+        final=False,
+        ch=ch,
+    )
+
+
 async def delete_procedure_runs_by_namespace(
     org: str,
     namespace: str | Sequence[str],
@@ -2549,6 +2569,24 @@ async def delete_memory_reinforcement_by_user(
     """Hard-delete a user's folded reinforcement rows across namespaces."""
     return await count_then_mutate(
         "loom.memory_reinforcement",
+        count_where="org = {org:String} AND user_id = {uid:String}",
+        mutation="DELETE",
+        mutation_where="org = {org:String} AND user_id = {uid:String}",
+        params={"org": org, "uid": user_id},
+        final=False,
+        ch=ch,
+    )
+
+
+async def delete_memory_folds_by_user(
+    org: str,
+    user_id: str,
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Hard-delete a user's folded rows across namespaces, a shadow's included."""
+    return await count_then_mutate(
+        "loom.memory_folds",
         count_where="org = {org:String} AND user_id = {uid:String}",
         mutation="DELETE",
         mutation_where="org = {org:String} AND user_id = {uid:String}",

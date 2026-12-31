@@ -30,7 +30,7 @@ Retention is in [Partitioning and TTL](#partitioning-and-ttl).
 | Family                       | Main tables                                                                                                                                                                                                                                                                                                     | Written by                                                                                                                                     |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | Memory facts                 | `memory`, `memory_versions`, `shared`, `shared_versions`, `working_memory`                                                                                                                                                                                                                                      | `memory.set`, `memory.bulk_set`, lifecycle ops, `working_memory.*`; `memory_versions_mv` fills the history                                     |
-| Memory embeddings            | `memory_embeddings`, `memory_reinforcement`, `memory_term_freq`, `memory_doc_stats`, `memory_spelling_freq`                                                                                                                                                                                                     | The same write paths (`build_embedding_row`); `embedding_worker` fills stubs; `usage_fold`; refreshable views for BM25 and the spelling counts |
+| Memory embeddings            | `memory_embeddings`, `memory_folds`, `memory_term_freq`, `memory_doc_stats`, `memory_spelling_freq`                                                                                                                                                                                                             | The same write paths (`build_embedding_row`); `embedding_worker` fills stubs; `usage_fold`; refreshable views for BM25 and the spelling counts |
 | Evidence and chunks          | `memory_evidence`, `memory_chunks`, `memory_chunk_sources`, `memory_belief_sources`, `session_summaries`, `derived_facts`                                                                                                                                                                                       | `set_from_messages` projections, consolidation                                                                                                 |
 | Records and taxonomy         | `memory_records`, `memory_record_versions`, `memory_record_fields`, `memory_record_conflicts`, `memory_schemas`, `memory_schema_fields`, `categories`, `memory_categories`                                                                                                                                      | `memory.record.*`, `namespace.*`, category assignment                                                                                          |
 | Write-path state             | `memory_extraction_queue`, `memory_projection_failures`, `memory_drops`, `blacklist`, `blacklist_version`, `conflict_allowlist`, `learnings_queue`, `consolidation_runs`, `memory_ask_precedents`                                                                                                               | Deferred extraction, fail-open projections, `blacklist.*`, `conflicts.resolve`, `memory.consolidate`, `memory.ask`                             |
@@ -869,7 +869,7 @@ flowchart LR
   G -- "entity_degree_mv" --> DEG[(entity_degree)]
   U[(memory_usage_events)] -- "memory_usage_totals_mv" --> UT[(memory_usage_totals)]
   UT --> UF[usage_fold]
-  UF --> R[(memory_reinforcement)]
+  UF --> R[(memory_folds)]
   UT -. "read with memory" .-> M
 ```
 
@@ -1053,7 +1053,7 @@ flush never fails a request; a crash loses the queue.
   `embedding_dim > 0`. A minmax index on `embedding_dim` lets the `embedding_worker`'s
   scan for stubs skip every granule without a stub.
 - **No in-place updates on vector tables.** Write, fold, reject and tombstone paths write
-  new versions; reinforcement lives in `memory_reinforcement`. A lightweight `UPDATE` on
+  new versions; reinforcement lives in `memory_folds`. A lightweight `UPDATE` on
   `memory_embeddings` would leave a patch part, and the patch-parts probe keeps
   codes-first reads off for the whole table until it merges.
 - **One model per row.** `embedding_model` is in the sort key, so a search compares only
@@ -4444,7 +4444,7 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
 
 - **Usage counters** never mutate `loom.memory`. A reader takes the greater of the row's
   counters and its `memory_usage_totals` sums (`server/core/usage_counters.py`), and the
-  usage fold only inserts `memory_reinforcement` rows
+  usage fold only inserts `memory_folds` rows
   (`server/memory/workers/usage_fold.py`). The totals' `bumped_at` is the time an event
   reached ClickHouse, so an event that lands late is still folded on the next pass.
 
@@ -4484,20 +4484,20 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   The totals are keyed by `memory_id`, so one writer's memories spread over every granule of
   the namespace's totals. A statement that orders one writer's rows by how much they helped
   (`memory.list` by score, the stack's recent section) joins the count the fold last wrote
-  into the writer's `memory_reinforcement` rows instead, a read of that writer's prefix of
-  the table's key. Its order follows the fold, and it raises only the rows it serves to the
-  totals by id. That table holds one row per `(namespace, agent, user_id, memory_key)`, with
-  no session and no label column, and the join reads the statement's namespace and matches a
-  row by its name and memory id: of a key one writer holds in two sessions, only the memory
-  the fold wrote last takes the folded count, and a row of the derived shadow takes none.
-  Every other row is ordered by the count stored on its own `loom.memory` row when it was
-  written. Under the Postgres authority the score list serves its heads' counter rows, which
-  the same fold writes by memory, in the same order.
+  into the writer's `memory_folds` rows instead, a read of that writer's prefix of the
+  table's key under the statement's namespace and its derived shadow. Its order follows the
+  fold, and it raises only the rows it serves to the totals by id. That table holds one row
+  per memory, keyed by `(namespace, agent, user_id, memory_key, memory_id)`, with no session
+  and no label column, and the join matches a row by its stored name and memory id: each
+  copy of a key, in another session or in the shadow, takes its own folded count, and a
+  copy the reader is not served changes no count it is. Under the Postgres authority the
+  score list serves its heads' counter rows, which the same fold writes by memory, in the
+  same order.
 
-  A build that counts differently from the one that wrote the rows folds every total once
-  more. The first pass that finds every replica on migration `366_usage_formula_gate.sql`
-  starts from the first total, and the cursors it saves from then on end with the count's
-  name, so no later leader starts over
+  A build whose fold writes a different table, or counts differently, from the build that
+  wrote the rows folds every total once more. The first pass that finds every replica on
+  migration `550_memory_folds.sql` starts from the first total, and the cursors it saves
+  from then on end with the fold's name, so no later leader starts over
   ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
   A row's counters are those of its last write, so a full-version insert cannot undo a

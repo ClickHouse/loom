@@ -182,8 +182,11 @@ class LabelStateUnavailable(BackendUnavailableError):
 class LabelSetsPastBound(LabelStateUnavailable):
     """503: more label sets hold what a read asks for than it takes, they carry more item
     rows than it loads, or the org holds more removal entries than `label_removals_max`.
-    Unlike a read that failed, the same read refuses again until fewer sets, items or
-    entries hold it, or until `label_removals_max` is raised past the entries."""
+    Unlike a read that failed, a bound on one shadow, on items or on entries refuses again
+    until fewer sets, items or entries hold it, or until `label_removals_max` is raised
+    past the entries. A cut across several shadows is not kept: a later request reads again
+    the cut shadow whose own sets did not fill the read, and every shadow after it
+    (`shadow_sets`), and may load them whole."""
 
 
 class LabelWithheld(reach.AudienceWithheld):
@@ -1521,8 +1524,11 @@ async def shadow_sets(org: str, shadows: Iterable[str]) -> dict[str, ShadowSets]
     """Each of `shadows` with its live label sets, from this process's copy or one read of
     the shadows it lacks (sequentially consistent, or from Postgres under its authority).
     A read past `SETS_READ_MAX` rows keeps the first: the shadow it stopped in is capped
-    with the sets it read and kept so, and the shadows after it are capped with none and
-    not kept, so the next read loads them. Raises what the read raises."""
+    with the sets it read, and the shadows after it are capped with none. The process
+    keeps the shadow it stopped in only when that shadow's own sets filled the read, so a
+    copy capped holds more sets than one read loads; a cut shadow whose own sets did not
+    fill the read, and every shadow after the cut, is not kept, so the next read loads it.
+    Raises what the read raises."""
     out: dict[str, ShadowSets] = {}
     missing = []
     mark = grant_cache.mark(org, SETS)
@@ -1546,7 +1552,9 @@ async def shadow_sets(org: str, shadows: Iterable[str]) -> dict[str, ShadowSets]
     for shadow, sets in loaded.items():
         capped = cut is not None and shadow >= cut
         out[shadow] = ShadowSets(tuple(sets), capped=capped)
-        if not capped or shadow == cut:
+        # A cut shadow is kept only when its own sets filled the read: one a read of several
+        # stopped in may hold far fewer, and read alone, may not be capped at all.
+        if not capped or (shadow == cut and len(sets) == SETS_READ_MAX):
             _shadow_sets.put((org, shadow, mark), out[shadow], generation=generation)
     return out
 
@@ -1624,7 +1632,11 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     `items_past_bound` where a bound on the sets or the item rows the request checks refused
     it. `check_items` checks the sets that carry items whatever the mode, for a caller that
     reads only `per_item` (`scope_with_items`): a scope whose shadows hold none is returned
-    with no shadow read."""
+    with no shadow read. A scope with a capped shadow is always built whole, even with no
+    set of it loaded, so it keeps the flag and, on ClickHouse, the shadow's term over the
+    sets past the cut (`capped`, `admit`). With no set loaded `admit` holds no namespace, so
+    that term admits only the sets every entry of which is a person entry the request
+    holds."""
     targets = [t for t in scope.targets or () if not naming.is_reserved_name(t)]
     if not targets:
         return scope
@@ -1634,10 +1646,11 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     try:
         sets = _with_cited(await shadow_sets(org, [naming.shadow_of(t) for t in targets]))
         loaded = {shadow: held.ids for shadow, held in sets.items()}
+        capped = frozenset(s for s, held in sets.items() if held.capped)
         to_read = [s for held in sets.values() for s in held.sets]
         if check_items:
             to_read = [s for s in to_read if s.item_set_id]
-        if not to_read:
+        if not to_read and not capped:
             return replace(scope, loaded=loaded)
         entries = {e for held in sets.values() for s in held.sets for e in s.entries}
         named = {
@@ -1645,9 +1658,7 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
         }
         # A capped shadow's statement judges sets the loader did not read, which may name
         # a person too.
-        needs_persons = any(held.capped for held in sets.values()) or any(
-            label_scope.is_person_entry(e) for e in entries
-        )
+        needs_persons = bool(capped) or any(label_scope.is_person_entry(e) for e in entries)
         if named or needs_persons:
             admit, unverified, cut, asker = await _admission(
                 org, named, needs_persons=needs_persons
@@ -1680,8 +1691,7 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     # Only counted: the count answers items alone, so no set it admits is read, `per_item`
     # or `own_only`.
     counted = await _counted_items(org, _audience_read(entered)) if counts else frozenset()
-    capped = frozenset(s for s, held in sets.items() if held.capped)
-    if (checks or counts) and any(held.capped for held in uncut.values()):
+    if (checks or counts) and not capped.isdisjoint(uncut):
         # A set past the read is checked by no one: the rows of one that carries items
         # are left out and counted by no one either.
         per_item_scope.note_uncounted()
