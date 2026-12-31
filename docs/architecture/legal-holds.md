@@ -551,18 +551,28 @@ the targets and in the document list, and every count, state and address is answ
 to any admin.
 
 A namespace admin's labels can hide a document of the namespace: one whose head carries a
-removal entry the admin does not hold ([labels](labels.md#reading-a-shadow)). `place` and
-`update` read a document target as that admin reads it, the request's store figures held
-back first. A link in `targets`, `add_targets`, `remove_targets` or get's `if_removed`
-resolves past a form the admin's labels hide, as past a form with no row. For an admin
-whose labels may hide a row of the namespace, a document target that names no document
-the admin reads is held at its value as given, not refused: a hidden copy named by its
-address is held, a copy stored there later is held, and both answer as an address that
-holds nothing, with a null title, a coverage of 0 and no `conflicts` from that document.
-Only an admin whose labels hide no row of the namespace is refused such a target with
-`unknown_document`, the answer a mistyped address gets. A link that leads only to a form
-the admin cannot read holds the link's text, which no document is stored at; that admin
-holds such a copy by its address or by its source.
+removal entry the admin does not hold ([labels](labels.md#reading-labelled-rows)). For an
+admin whose labels may hide a row of the namespace, a document in `targets` or
+`add_targets` is held as every address it may name a document by: the value as typed,
+then its other forms (a web link without its query, a Docs or Drive file's `/edit` and
+`/view` forms, a Slack message link's thread and channel-day in each Slack workspace of
+the namespace), among which is any address it resolves to. They come from the text and
+the namespace's Slack workspaces alone, so no document is read to take them: a copy at
+any form is held whether or not the admin reads it, and no document target is refused.
+One link can so answer several document targets. A value in `remove_targets` or get's
+`if_removed` names every form of it that is a target of the hold, and is refused as
+`unknown_target` when none is. Only an admin whose labels hide no row of the namespace has
+a link held as the one address it resolves to, and is refused a value that names no
+document with `unknown_document`, the answer a mistyped address gets.
+
+The answers of `place`, `update` and a `release` that releases read each document target
+as the caller reads it, the request's store figures held back first: a copy the caller's
+labels hide answers as an address that holds nothing, with a null title and a coverage
+of 0. Every hold answer, `get` and `list` included, reads `conflicts` the same way: it
+loads the caller's label scope of each namespace, holds the store figures back where the
+org may hold a labelled row, and leaves a hidden head out. `get`, `list` and a release
+dry run read every head for their titles, coverage and page of documents, and the
+`would_run` counts of an update or a release count every document a removal lets go.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
 the org that the caller may read. It needs an org admin signed in itself or a platform

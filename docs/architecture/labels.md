@@ -3873,16 +3873,21 @@ holds nothing, so a message link whose thread the caller does not read names its
 channel-day, as when no thread is stored, and the request is filed or refused as on that
 day ([removal requests](knowledge-reports.md#removal-requests)).
 
-A legal hold's `place` and `update` (and get's `if_removed`) resolve a document target's
-link under the caller's label scope too, its store figures held back first, and read a
-document target's head as the caller is served it: its presence, its title and its
-coverage count (`store.source_tags_of` with the scope's condition), and whether its
-head names a source whose retention it conflicts with
-(`document_state.admitted_head_facts`). For a caller whose scope leaves rows of the
-namespace out, a value that names no document that caller reads is no refusal: the hold
-keeps it at the value as given, so a hidden copy named by its address is still held, and
-it answers as an address that holds nothing. Only a caller whose scope keeps every row of
-the namespace is refused such a value with `unknown_document`
+A legal hold op loads the caller's label scope of its namespace before it reads a
+document or writes, its store figures held back first. For a caller whose scope leaves
+rows of the namespace out, a document target is taken as every address it may name a
+document by (`sources.document_address_forms`: the value as typed, then its other forms),
+read from the text and the namespace's Slack team ids alone, so no document is read to
+take it and a copy the caller does not read is held. A removed one, or one in get's
+`if_removed`, is each of those forms that the hold names. `place`, `update` and a
+`release` that releases answer a document target's title and coverage count as the
+caller is served its head (`store.source_tags_of` with the scope's condition), so a
+hidden copy answers as an address that holds nothing. Every hold answer, `get` and
+`list` included, reads whether a document target's head names a source whose retention
+it conflicts with under the request's condition (`document_state.admitted_head_facts`,
+one label read per namespace where the scope leaves rows out). A caller whose scope
+keeps every row of the namespace has a link taken as the one address it resolves to and
+is refused a value that names no document with `unknown_document`
 ([who sees a hold](legal-holds.md#who-sees-a-hold)).
 
 A read that adds a served row's trust, review or date fields from its key's current head

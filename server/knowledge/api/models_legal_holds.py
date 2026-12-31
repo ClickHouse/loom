@@ -216,9 +216,10 @@ class KnowledgeLegalHoldPlaceInput(PerItemInput, AudienceInput):
     # The matter, 1-500 characters, shown to namespace admins only.
     reason: str = Field(..., min_length=1, max_length=MAX_REASON)
     # What to preserve: sources by name, documents by address, repositories' document
-    # sets (1-500 once repeats are dropped; more answers BAD_CONFIG `target_limit`; at most
-    # 1,000 entries sent). A mirrored source or a repository answers 503 OVERLOADED
-    # `rollout_incomplete` until every server runs this release.
+    # sets (1-500 on the hold, repeats dropped and a link counted per address it is held
+    # at; more answers BAD_CONFIG `target_limit`; at most 1,000 entries sent). A mirrored
+    # source or a repository answers 503 OVERLOADED `rollout_incomplete` until every
+    # server runs this release.
     targets: list[HoldTargetInput] = Field(..., min_length=1, max_length=_MAX_TARGET_ITEMS)
     # Answer what the hold would cover; write nothing. Default false.
     dry_run: bool = False

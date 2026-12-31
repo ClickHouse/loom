@@ -2625,15 +2625,18 @@ and covers every document the code ingest pass keeps for it in the namespace
 `unknown_repository`. A document target, an `if_removed` one and a removed one may also be
 a Google Drive or Slack link to a stored document: the hold stores and answers the
 document's address, and a link that names no live document, nor one deleted within the
-89-day restore window, is refused as `unknown_document`. A document target is read as you
-read it: when your labels may hide a document of the namespace, a link passes over a form
-they hide, and a value that names no document you read is held as given instead of
-refused, so a hidden copy named by its address is still held and answers as an empty
-address does ([who sees a hold](../../architecture/legal-holds.md#who-sees-a-hold)).
-While a hold covers a document, `knowledge.delete`,
-`knowledge.bulk_delete`, `knowledge.move` and `knowledge.source.exclude` answer 423
-`LEGAL_HOLD`, and so does a write that would drop its `source:<name>` tag. The document
-stays searchable. How it is built, and why a hold refuses a table TTL:
+89-day restore window, is refused as `unknown_document`. When your labels may hide a
+document of the namespace, a document target is held as every address it may name a
+document by instead: the value as typed and each of its other forms, a link's thread and
+channel-day among them, so one link can add several targets, a copy you cannot read is
+held too, and nothing is refused as `unknown_document`. Removing the value removes each of
+those forms. The answers of `place`, `update` and a `release` that releases show a copy
+you cannot read as an address that holds nothing; `get`, `list` and a release dry run read
+every document ([who sees a hold](../../architecture/legal-holds.md#who-sees-a-hold)).
+While a hold covers a document, `knowledge.delete`, `knowledge.bulk_delete`,
+`knowledge.move` and `knowledge.source.exclude` answer 423 `LEGAL_HOLD`, and so does a
+write that would drop its `source:<name>` tag. The document stays searchable. How it is
+built, and why a hold refuses a table TTL:
 [legal holds](../../architecture/legal-holds.md). An operator leaves
 `LOOM_RETENTION_DOCUMENTS_DAYS` and `LOOM_RETENTION_CHUNKS_DAYS` unset while holds are in
 use: `place` refuses them, but nothing stops them being set after a hold is placed, and

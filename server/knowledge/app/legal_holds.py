@@ -221,9 +221,9 @@ def _admits(scope: LabelScope | None) -> Callable[[Mapping[str, Any]], bool] | N
 async def _op_scope(org: str, namespace: str) -> LabelScope:
     """The caller's label scope of the namespace a hold op names, loaded before the op
     reads a document or writes, with the request's store figures held back under it
-    (`request_work.scope_and_withhold`): the op reads the heads at its document targets'
-    addresses, which can hold a row the caller is not served, and its answer reads them
-    as the caller is served them (`_served`)."""
+    (`request_work.scope_and_withhold`): it decides how document targets are taken
+    (`_validated`, `_of_hold`), and the answer reads the heads at their addresses, which
+    can hold a row the caller is not served, as the caller is served them (`_served`)."""
     return await request_work.scope_and_withhold(org, [namespace])
 
 
@@ -1020,19 +1020,42 @@ def _targets(raw: Sequence[HoldTargetInput]) -> tuple[Target, ...]:
     return normalized_targets([(t.kind, t.value) for t in raw])
 
 
-async def _addresses(
-    org: str, namespace: str, values: Sequence[str], scope: LabelScope
-) -> dict[str, str | None]:
+async def _addresses(org: str, namespace: str, values: Sequence[str]) -> dict[str, str | None]:
     """The address of the stored document each of `values` names (a Slack or Drive link,
-    another form of its address), or None (`sources.document_addresses_in`): a form whose
-    newest row the caller's label scope `scope` leaves out holds nothing, so a link moves
-    on to its next form, as past a form with no row."""
+    another form of its address), or None (`sources.document_addresses_in`), every row
+    read: only for a caller who reads every row of the namespace."""
     # in-body: sources imports this module
     from server.knowledge.app import sources
 
     if not values:
         return {}
-    return await sources.document_addresses_in(org, namespace, values, scope=scope)
+    return await sources.document_addresses_in(org, namespace, values)
+
+
+async def _forms(org: str, namespace: str, values: Sequence[str]) -> dict[str, list[str]]:
+    """Every address each of `values` may name a document by, the value as typed first
+    (`sources.document_address_forms`): read from the text and the namespace's Slack team
+    ids, never from a document, so what is stored at a form, and whether the caller is
+    served it, changes nothing."""
+    # in-body: sources imports this module
+    from server.knowledge.app import sources
+
+    if not values:
+        return {}
+    return await sources.document_address_forms(org, namespace, values)
+
+
+def _every_form(
+    targets: Sequence[Target], forms: Mapping[str, Sequence[str]]
+) -> tuple[Target, ...]:
+    """`targets` with each document value taken as each of its `forms`, in their order
+    (as given when it has none), each target once."""
+    out: dict[str, Target] = {}
+    for t in targets:
+        values = (forms.get(t.value) or [t.value]) if t.kind == "document" else [t.value]
+        for one in (replace(t, value=v) for v in values):
+            out.setdefault(one.key(), one)
+    return tuple(out.values())
 
 
 def _readdressed(targets: Sequence[Target], found: Mapping[str, str | None]) -> tuple[Target, ...]:
@@ -1050,30 +1073,46 @@ def _readdressed(targets: Sequence[Target], found: Mapping[str, str | None]) -> 
 async def _of_hold(
     org: str, namespace: str, hold: Hold, targets: Sequence[Target], scope: LabelScope
 ) -> tuple[Target, ...]:
-    """Targets to remove from `hold` (or asked what removing them lets go) with each
-    document value the hold does not name taken as the address of the stored document it
-    names under the caller's label scope `scope` (`_addresses`); one that names none stays
-    as given, and is refused as no target of the hold."""
+    """Targets to remove from `hold` (or asked what removing them lets go). For a caller
+    who reads every row of the namespace, each document value the hold does not name is
+    taken as the address of the stored document it names (`_addresses`). For a caller
+    whose label scope `scope` leaves rows of it out, each document value is taken as every
+    form of it the hold names (`_forms`), as placing it held every form, and no document
+    is read. A value that names none stays as given, and is refused as no target of the
+    hold."""
     named = {t.value for t in hold.targets if t.kind == "document"}
+    if scope.leaves_out(namespace):
+        docs = [t.value for t in targets if t.kind == "document"]
+        forms = await _forms(org, namespace, docs)
+        return _every_form(targets, {v: [a for a in f if a in named] for v, f in forms.items()})
     asked = [t.value for t in targets if t.kind == "document" and t.value not in named]
-    return _readdressed(targets, await _addresses(org, namespace, asked, scope))
+    return _readdressed(targets, await _addresses(org, namespace, asked))
 
 
 async def _validated(
-    org: str, namespace: str, targets: Sequence[Target], scope: LabelScope, *, write: bool
+    org: str,
+    namespace: str,
+    targets: Sequence[Target],
+    scope: LabelScope,
+    *,
+    write: bool,
+    taken: bool = False,
 ) -> tuple[Target, ...]:
-    """`targets` with each source's id, once every source is one a hold may name, every
-    repository has a document in the namespace, and every document names a stored one of
-    the namespace: an address with a row, or a link or another form of a stored
-    document's address, taken as that address. A `write` naming a mirrored source or a
-    repository waits until every server of the fleet keeps what such a hold covers.
+    """`targets` with each source's id, once every source is one a hold may name and
+    every repository has a document in the namespace. A `write` naming a mirrored source
+    or a repository waits until every server of the fleet keeps what such a hold covers.
 
-    The documents are read under the caller's label scope `scope` (`_op_scope`). For a
-    caller whose scope leaves rows of the namespace out, a row it leaves out is none and a
-    document that names none is no refusal: it is held at its value as given, so a hidden
-    copy and an address that holds nothing answer alike and a copy stored there is held.
-    Only a caller who reads every row is refused an address with no row
-    (`unknown_document`), the one a mistyped address gets."""
+    For a caller who reads every row of the namespace, every document names a stored one
+    of the namespace: an address with a row, or a link or another form of a stored
+    document's address, taken as that address; an address with no row is refused
+    (`unknown_document`, the refusal a mistyped address gets). For a caller whose label
+    scope `scope` leaves rows of the namespace out (`_op_scope`), each document value is
+    taken as every address it may name a document by (`_forms`: the value as typed, then
+    its other forms, among them any address it resolves to), and no document is read: a
+    copy at any form is held whether or not the caller is served it, and the answer does
+    not depend on what is stored. `taken` when the documents are the targets an earlier
+    pass took (an update under its lease): that caller's are kept as given, since a form
+    of a link can have forms of its own."""
     sources = {s.name: s for s in await sources_store.list_sources(org, namespace)}
     repos = await store.repository_counts(
         org, namespace, [t.value for t in targets if t.kind == "repository"]
@@ -1109,10 +1148,11 @@ async def _validated(
     docs = [t.value for t in out if t.kind == "document"]
     if not docs:
         return tuple(out)
-    present = await store.source_tags_of(org, namespace, docs, admits=_served(scope, namespace))
-    found = await _addresses(org, namespace, [u for u in docs if u not in present], scope)
-    missing = [u for u in docs if u not in present and found.get(u) is None]
-    if missing and not scope.leaves_out(namespace):
+    if scope.leaves_out(namespace):
+        return tuple(out) if taken else _every_form(out, await _forms(org, namespace, docs))
+    present = await store.source_tags_of(org, namespace, docs)
+    found = await _addresses(org, namespace, [u for u in docs if u not in present])
+    if missing := [u for u in docs if u not in present and found.get(u) is None]:
         raise BadConfigError(
             f"no document {quoted_name(missing[0])} in {quoted_name(namespace)}",
             reason="unknown_document",
@@ -1190,6 +1230,8 @@ async def handle_knowledge_legal_hold_place(
     scope = await _op_scope(org, ns)
     await _refuse_table_ttl(org, ns)
     targets = await _validated(org, ns, targets, scope, write=not input.dry_run)
+    if len(targets) > MAX_TARGETS:  # a narrowed caller's link holds each of its forms
+        raise BadConfigError(_TARGET_LIMIT, reason="target_limit")
     if input.dry_run:
         if len(await _active_or_503(org, ns)) >= MAX_ACTIVE_HOLDS:
             raise BadConfigError(_HOLD_LIMIT, reason="hold_limit")
@@ -1330,7 +1372,7 @@ def _not_a_target(target: Target, hold: Hold) -> BadConfigError:
 @dataclass(frozen=True, slots=True)
 class _Change:
     """A hold as an update leaves it, the targets it lets go, and those it adds as
-    validated (a document link taken as its address)."""
+    validated (a document link taken as its address, or as each of its forms)."""
 
     targets: tuple[Target, ...]
     reason: str
@@ -1347,6 +1389,7 @@ async def _change(
     scope: LabelScope,
     *,
     write: bool,
+    taken: bool = False,
 ) -> _Change:
     if hold.state != "active":
         raise BadConfigError(f"{hold.label} was released; place a new hold", reason="hold_released")
@@ -1366,9 +1409,11 @@ async def _change(
         raise BadConfigError(_TARGET_LIMIT, reason="target_limit")
     added = [t for t in add if t.key() in named]
     if fresh:
-        added += await _validated(org, hold.namespace, fresh, scope, write=write)
+        added += await _validated(org, hold.namespace, fresh, scope, write=write, taken=taken)
         # A link to a document the hold already names is that target again.
         fresh = [t for t in added if t.key() not in named]
+        if len(kept) + len(fresh) > MAX_TARGETS:  # a narrowed caller's link holds its forms
+            raise BadConfigError(_TARGET_LIMIT, reason="target_limit")
     removed = tuple(t for t in hold.targets if t.key() in gone)
     reason = hold.reason if reason is None else reason.strip()
     return _Change(tuple(kept + fresh), reason, removed, tuple(added))
@@ -1537,7 +1582,7 @@ async def handle_knowledge_legal_hold_update(
     hold = await _stored_hold(org, ns, no)
     remove = await _of_hold(org, ns, hold, remove, scope)
     change = await _change(org, hold, add, remove, input.reason, scope, write=not input.dry_run)
-    # Links are resolved once, before the lease: under it the addresses are sent.
+    # Links are taken once, before the lease: under it the targets taken are sent.
     add = change.added
     _reason_changed.set(change.reason != hold.reason)
     wr, digest = await would_run(org, ns, hold, change.removed)
@@ -1559,7 +1604,7 @@ async def handle_knowledge_legal_hold_update(
         await _fleet_enforces_holds()
     async with _holds_lease(org, ns):
         hold = await _stored_hold(org, ns, no)
-        change = await _change(org, hold, add, remove, input.reason, scope, write=True)
+        change = await _change(org, hold, add, remove, input.reason, scope, write=True, taken=True)
         _reason_changed.set(change.reason != hold.reason)
         wr, digest = await would_run(org, ns, hold, change.removed)
         _require_confirm(hold, wr, digest, **confirm)  # this check binds
