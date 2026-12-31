@@ -267,8 +267,12 @@ relabel below reaches its head, or a `loom reconcile` after a restore covers its
 written since the restore point) and sends it again. While the record's head stands,
 `memory.record.query`, at present and at a past time, and `memory.record.history` still
 leave it out for a reader that row hides: they check the head's writer's row too
-(`pg_records.heads_by_ids`, `pg_records.hidden_heads`). The other reads of the projection
-(the search's records leg, the counts, the history of a record no head holds) judge such a
+(`pg_records.heads_by_ids`, `pg_records.hidden_heads`). The page statement of
+`memory.record.query` and the count of a namespace's records leave it out by ClickHouse's
+copy of that row (`record_query.writers_hidden_and`), read once the namespace's delivery
+barrier holds every memory row it committed (`past_time_records.records_scope`), so neither
+the page's `truncated` nor the count takes it. The other reads of the projection (the
+search's records leg, the other counts, the history of a record no head holds) judge such a
 version by the label it carries, and the decision reads of the history that take no
 `FINAL` (`records._DECISION_HISTORY_VERSIONS`, `_DECISION_RECORD_HISTORY`,
 `_FIRST_VERSIONS`) may judge a version `loom reconcile` or the record relabel sent again
@@ -350,12 +354,17 @@ by that row too, as the Postgres reads judge a head: they serve no version of a 
 whose writer's row, its newest version at the key, deleted or not, the request's label
 scope leaves out (`record_query.hidden_records`). The check reads the writer and key of
 each active record asked, then those rows' label columns, two reads for the whole page,
-and only for a request whose scope leaves out rows of the namespace. It covers whichever
-write gives the row the removal without that write touching the record: republishing the
-record from each such write would have every memory write path find and rewrite the key's
-active record. A record a later write superseded is judged by the label it was written
-with, as a closed version is under Postgres, and the other reads of the records (the
-search's records leg, the counts, the decision reads) judge a record by its own label.
+and only for a request whose scope leaves out rows of the namespace. The page statement of
+`memory.record.query`, now, for an audience and at a past time, and the count of a
+namespace's records judge each active record by that row in the statement itself
+(`record_query.writers_hidden_and`), so such a record takes no place on the page, in its
+`truncated` or in the count, as the history start leaves its versions out. It covers
+whichever write gives the row the removal without that write touching the record:
+republishing the record from each such write would have every memory write path find and
+rewrite the key's active record. A record a later write superseded is judged by the label
+it was written with, as a closed version is under Postgres, and the other reads of the
+records (the search's records leg, the other counts, the decision reads) judge a record by
+its own label.
 
 The head-state hash leaves the columns out, so it reads the same on builds with and
 without them. A namespace snapshot and an instance export carry a memory's entries and
@@ -1234,30 +1243,27 @@ among them. A record read under a scope that leaves removed rows out judges each
 its writer's row (`record_query.hidden_records`: under ClickHouse through
 `label_heads_by_identity_keys`, under Postgres inside the one statement of
 `pg_records.hidden_heads`), so it holds them back before its first statement, whatever it
-finds; under any other scope it reads nothing. `memory.record.query`'s page statement judges
-each record by its own label alone, so it finds a record that only its writer's memory row
-hides, which that check drops after: the op holds the figures back by the request's scope
-before the page statement, now, for an audience and at a past time
-(`server.memory.app.records.handle_memory_record_query`, `past_time_records.query_at`), so
-an empty page holds them as a page with such a record does. The answer still counts such a
-record in one place: its `truncated` compares the rows the page statement found with the
-limit, a record that only its writer's row hides among them, and at a past time also a
-record the head check drops because the scope leaves its current row out
-(`past_time_records._withheld`). The count of a namespace's active records
-(`record_query.active_record_tally`, which `namespace.inventory`, the counts of a
-`grants.create` to `public` and those of a label change that sets `working_for` read through
-`records.record_tally`) reads the namespace's records by its names and applies the condition
-after the merge, so it holds them back by the scope before its statement. Its count still
-takes a record that only its writer's memory row hides, since `hidden_records` judges the
-records a read serves one by one and the count reads no writer's row. The namespaces a
-decision part's bare key is hinted in are found by an org-wide lookup
-(`records.namespaces_holding`) that holds nothing back: its statement counts, and the rows
-and bytes it reads grow with the active decision records at the key that the caller's labels
-admit in namespaces the caller does not read. By the same sort as above, a read under the
-plain filter at a key in a granule at the edge of its namespace's rows reads the rows there
-of a neighbouring namespace (`team-eu` beside `team`), which the caller may not reach. In an
-org that may hold a labelled row the org check holds the read's figures back anyway; in an
-org that holds none, nothing holds them back for those rows.
+finds; under any other scope it reads nothing. Under such a scope `memory.record.query`'s
+page statement leaves out each record that only its writer's memory row hides
+(`record_query.writers_hidden_and`), so the rows it reads grow with such a record: the op
+holds the figures back by the request's scope before the page statement, now, for an
+audience and at a past time (`past_time_records.records_scope`), whatever it finds. Its
+`truncated` compares the rows the page statement found with the limit, so it counts only
+records the read may serve, except at a past time a record the head check drops because the
+scope leaves its current row out (`past_time_records._withheld`). The count of a
+namespace's active records (`record_query.active_record_tally`, which `namespace.inventory`,
+the counts of a `grants.create` to `public` and those of a label change that sets
+`working_for` read through `records.record_tally`) reads the namespace's records by its
+names, leaves out a record that only its writer's memory row hides as the page statement
+does, and applies the condition after the merge, so it holds them back by the scope before
+its statement. The namespaces a decision part's bare key is hinted in are found by an
+org-wide lookup (`records.namespaces_holding`) that holds nothing back: its statement
+counts, and the rows and bytes it reads grow with the active decision records at the key
+that the caller's labels admit in namespaces the caller does not read. By the same sort as
+above, a read under the plain filter at a key in a granule at the edge of its namespace's
+rows reads the rows there of a neighbouring namespace (`team-eu` beside `team`), which the
+caller may not reach. In an org that may hold a labelled row the org check holds the read's
+figures back anyway; in an org that holds none, nothing holds them back for those rows.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
@@ -1515,19 +1521,20 @@ The other labelled tables follow the same placement:
   bringing back the record it superseded. A requirement, hypothesis or experiment record
   is its writer's own, and a write supersedes only its writer's records of the key, so the
   record that applied is chosen in each writer's line and judged there, and each line's is
-  served: a hidden one drops that writer's line alone, and a record judged hidden by its
-  writer's row after the read drops its own. Where the record history starts, which a
-  query at a past time reports, is the oldest version the condition admits, after `FINAL`
-  when it reads a label column. While the condition leaves out a removal, the versions of
-  each active record whose writer's row carries one are left out too, as the read drops
-  that record. The decision reads serve a record's writer's row beside it
-  (`kind_records.writer_heads`) only when the condition admits the row, so a record whose
-  writer's row is hidden reads as headless, as one whose row is gone. A record write reads
-  that row whatever its label (`held_writer_heads`). A finding's record read takes the
-  condition over the namespaces' own rows alone, never their shadows': a finding links
-  only from the version its namespace holds. The record write's own read of that version
-  takes the plain filter (`scoped_record_rows` with `for_write`), so a version hidden from
-  its writer still moves the finding's link and retracts the stale confirmations.
+  served: a hidden one drops that writer's line alone, and so does a record its writer's
+  row hides, which the statement judges once the line's record is chosen. Where the record
+  history starts, which a query at a past time reports, is the oldest version the
+  condition admits, after `FINAL` when it reads a label column. While the condition leaves
+  out a removal, the versions of each active record whose writer's row carries one are
+  left out too, as the read drops that record. The decision reads serve a record's
+  writer's row beside it (`kind_records.writer_heads`) only when the condition admits the
+  row, so a record whose writer's row is hidden reads as headless, as one whose row is
+  gone. A record write reads that row whatever its label (`held_writer_heads`). A
+  finding's record read takes the condition over the namespaces' own rows alone, never
+  their shadows': a finding links only from the version its namespace holds. The record
+  write's own read of that version takes the plain filter (`scoped_record_rows` with
+  `for_write`), so a version hidden from its writer still moves the finding's link and
+  retracts the stale confirmations.
 - A Postgres record head is judged by its writer's memory row at the key, whose typed copy
   its record is, never by the label it stores, which its close publishes
   ([columns](#every-rewrite-carries-them)). So the head reads that serve

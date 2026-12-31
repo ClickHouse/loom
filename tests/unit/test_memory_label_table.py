@@ -162,10 +162,10 @@ PASSED: dict[str, tuple[str, ...]] = {
 # with that table, which a call of the read names for its condition there; its other
 # calls name a table of `TABLES` as any read's do.
 BESIDE: dict[str, str] = {
-    # The record history start renders the record tables' conditions, which hold no writer
-    # column (`label_scope.OWN_ACTOR_COLUMNS`), apart from its writers' names in
-    # `loom.memory` (`key_sql` naming that table).
-    "server.memory.store.record_query:record_history_start": "loom.memory_record_versions",
+    # The term that leaves out the records their writer's memory row hides renders the
+    # records' condition, which holds no writer column (`label_scope.OWN_ACTOR_COLUMNS`),
+    # apart from its writers' names in `loom.memory` (`key_sql` naming that table).
+    "server.memory.store.record_query:writers_hidden_and": "loom.memory_records",
     # The active decision records render the records' condition apart from that of their
     # writers' rows in `loom.memory` (`namespaces_sql` naming that table).
     "server.memory.store.records:active_decision_records": "loom.memory_records",
@@ -207,8 +207,8 @@ HANDED: dict[str, str] = {
 # printed lengths, the vectors' entity spellings, a key's `high` versions, a key's versions
 # at a time, the heads the history lacks, the repository keys `memory.instructions`
 # locates), `namespaces_sql` and `key_sql` (memory.inspect, the mentor's indexed writes,
-# the record history start's writers), `read_names` (a snapshot under Postgres) and
-# `where_pg` and `pg_namespaces` (the Postgres heads by key).
+# the writers of the records a statement leaves out), `read_names` (a snapshot under
+# Postgres) and `where_pg` and `pg_namespaces` (the Postgres heads by key).
 NAMED = (
     "server.memory.store.ask_precedents:evidence_for",
     "server.memory.app.ask.identity:memory_identity_where for server.memory.app.ask.reader:_trusted_in_pool",
@@ -242,7 +242,7 @@ NAMED = (
     "server.memory.store.past_time:_changes",
     "server.memory.store.past_time:heads_behind",
     "server.memory.store.instructions:locate_repo_keys",
-    "server.memory.store.record_query:record_history_start",
+    "server.memory.store.record_query:writers_hidden_and",
 )
 
 

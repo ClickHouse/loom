@@ -16,7 +16,9 @@ of each record of the page: a record with no current row, or with one tombstoned
 the history's newest row is not (an erasure stamped it in place), is dropped and counted
 nowhere. So is the key's active record when the request may not read its writer's
 memory row (`record_query.hidden_records`): a version written before that row took a
-removal lacks it. A redaction of a decision deletes its record and that record's history,
+removal lacks it. The content statement already leaves such a record out
+(`record_query.writers_hidden_and`), so it takes no place on the page and `truncated`
+does not count it. A redaction of a decision deletes its record and that record's history,
 so nothing of it is read and no other record stands in. Where the record history starts,
 which the coverage reports, is read over the versions the request's label scope admits.
 
@@ -27,10 +29,17 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import nullcontext
 from typing import Any
 
 from server.core import label_scope, pg, request_work
-from server.core.ch import caller_shaped, get_client, sequential_reads, uncounted_in_request
+from server.core.ch import (
+    caller_shaped,
+    decision_reads,
+    get_client,
+    sequential_reads,
+    uncounted_in_request,
+)
 from server.core.ifc import copied_class
 from server.core.past_time import (
     KIND_LEVELS,
@@ -62,6 +71,27 @@ from server.memory.store.record_query import (
 )
 from server.memory.store.rows import version_time
 from server.settings import settings
+
+
+async def records_scope(org: str, namespace: str) -> label_scope.LabelScope:
+    """The request's label scope of `namespace` for a statement over its records that, while
+    the scope leaves out a removal of the namespace, judges each record by its writer's
+    memory row (`record_query.judges_writers`): memory.record.query's page statement, now,
+    for an audience and at a past time, with the history start after it, and the count of
+    the namespace's records. The request's store figures are held back by the scope first
+    (`request_work.withhold_store_parts_under`): the statement prunes by the names and
+    judges each record after the merge, whatever it finds. Under the Postgres authority
+    ClickHouse's copy of a writer's row trails its commit, so a scope that judges writers
+    then waits at the namespace's delivery barrier for memory rows, or answers 503
+    PROJECTION_BEHIND: a writer's row whose removal ClickHouse lacks would leave its
+    record counted."""
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    if pg.enabled() and judges_writers(label, namespace):
+        from server.memory.app.search import pg_validation
+
+        await pg_validation.admit_review_rows(org, [namespace])
+    return label
 
 
 def _withheld(row: dict[str, Any], fence: Fence, heads: dict[str, bool]) -> bool:
@@ -151,17 +181,12 @@ async def _history_start(
     statement is sent. Otherwise one statement, uncounted in a request
     (`uncounted_in_request`), reads the oldest version of the namespace's records that
     `label` admits, the records of the fenced users left out. A fence over the whole
-    namespace answers as a history that holds nothing. Under the Postgres authority a
-    scope that leaves out a removal first waits at the namespace's delivery barrier for
-    memory rows, or answers 503 PROJECTION_BEHIND."""
+    namespace answers as a history that holds nothing. `label` came from `records_scope`,
+    so under the Postgres authority ClickHouse already holds the writers' rows the
+    statement judges records by."""
     dated = settings.past_time_retained_from
     if fence.whole or (held and not dated):
         return HistoryStart()
-    if pg.enabled() and judges_writers(label, namespace):
-        from server.memory.app.search import pg_validation
-
-        # ClickHouse's copy of the writers' rows trails their commits.
-        await pg_validation.admit_review_rows(org, [namespace])
     # The statement reads past the versions of records the caller may not read.
     with uncounted_in_request():
         oldest = await record_history_start(org, namespace, label, sorted(fence.users))
@@ -174,13 +199,11 @@ async def query_at(input: MemoryRecordQueryInput, instants: Instants) -> MemoryR
     ledger that fails fails the request: there is no partial answer."""
     started_s = int(time.time())
     org, namespace, schema = input.org, input.namespace, input.schema_name
-    label = await label_scope.scope(org, [namespace])
-    # The page statement checks a record against its own label alone: one only its
-    # writer's row hides is found and dropped after, so the scope decides the hold first.
-    await request_work.withhold_store_parts_under(org, label)
+    label = await records_scope(org, namespace)
     sql, params = _build_record_query_at(input, instants.record_ns, instants.world, label)
+    judged = decision_reads() if judges_writers(label, namespace) else nullcontext()
     # the caller's filters shape the statement: the caller-shaped ceilings apply
-    with sequential_reads(), caller_shaped():
+    with sequential_reads(), caller_shaped(), judged:
         rows = await get_client().query_all(sql, params=params)
     page = [dict(r) for r in rows[: input.limit]]
     # After the content statement: an erasure that started during it is seen.

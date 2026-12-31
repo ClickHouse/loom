@@ -30559,6 +30559,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       are the same on both. A rollback needs no step. `tests/unit/test_item_links_read.py`
       checks N's side; the mixed-version gate does not check this rule.
 
+1165. **A record only its writer's memory row hides takes no place in a record query's
+      page, its `truncated` or the count of a namespace's records** (no migration, no
+      setting, no stored form, no wire field; `record_query.writers_hidden_and`,
+      `past_time_records.records_scope`). Under a label scope that leaves out a removal of
+      the namespace, N's page statement of `memory.record.query`, now, for an audience and
+      at a past time, and its count of a namespace's active records
+      (`records.record_tally`, which `namespace.inventory`, the counts of a `grants.create`
+      to `public` and those of a `namespace.register` or `collection.settings_set` that
+      sets `working_for` read) leave out each active record whose writer's memory row at
+      the key, its newest version, carries a removal the caller does not hold. N-1's page
+      statement finds such a record and drops it after the page is cut, so its page can
+      serve fewer records than the limit while more follow, and its `truncated` reads
+      `true` where only such a record is left; its count and newest write take such a
+      record. While both serve, the same request can answer a fuller page with
+      `truncated: false` and a smaller count on N, and a shorter page with
+      `truncated: true` and a larger count on N-1. Under the Postgres authority N waits,
+      for such a scope, at the namespace's delivery barrier for memory rows before the
+      page statement on every path and before the count, and answers 503
+      `PROJECTION_BEHIND` while a memory delivery of the namespace is parked; N-1 waited
+      only at a past time, before it read where the record history starts. Both builds
+      write the same rows, and a rollback needs no step.
+      `tests/unit/test_record_query_per_writer.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -101,6 +101,7 @@ from server.core.errors import AuthInsufficientError
 from server.core.label_scope import LABEL_READER_MIGRATION, LabelScope
 from server.core.label_scope import ItemRef as LabelItem
 from server.core.naming import shadow_of
+from server.core.past_time import resolve_instants
 from server.core.store import governance_outbox
 from server.core.vectors.index import access_sets as mirror_ranges
 from server.core.vectors.index import domain as vi
@@ -283,7 +284,11 @@ from server.live.domain import reduce as live_reduce
 from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
-from server.memory.api.models_records import MemoryRecordWriteInput, RecordFieldInput
+from server.memory.api.models_records import (
+    MemoryRecordQueryInput,
+    MemoryRecordWriteInput,
+    RecordFieldInput,
+)
 from server.memory.api.models_unreadable import MemoryDeleteUnreadableInput
 from server.memory.app import (
     curation,
@@ -309,6 +314,8 @@ from server.memory.app import (
     items_gone,
     labels,
     link_ends,
+    past_time,
+    past_time_records,
     person_identity,
     records,
     run_reads,
@@ -3269,6 +3276,51 @@ async def _record_history_start(client: _SettingsRecorder) -> None:
     await record_query.record_history_start("acme", "team", label, ch=client)  # type: ignore[arg-type]
 
 
+# A label scope that leaves out a removal of `team`: a statement over its records judges
+# each by its writer's memory row (`record_query.writers_hidden_and`).
+_REMOVED = LabelScope(targets=("team",), unheld={"team": ("ops#0:default_label",)})
+_RECORDS_ASKED = MemoryRecordQueryInput(org="acme", namespace="team", schema_name="s")
+
+
+async def _record_page(client: _SettingsRecorder) -> None:
+    """memory.record.query's page statement with no time field, which leaves out the
+    records whose writer's memory row the scope leaves out, so its page, its limit and its
+    `truncated` count only records the read serves."""
+    await _through(records, records._matching(_RECORDS_ASKED, _REMOVED), client)
+
+
+async def _record_page_at(client: _SettingsRecorder) -> None:
+    """memory.record.query at a past record time: its page statement leaves those records
+    out as the page with no time field does, and the history start after it."""
+
+    async def no_erasure(*_: Any) -> Any:
+        return past_time.Fence()
+
+    async def removed(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return dataclasses.replace(_REMOVED, targets=targets)
+
+    asked = _RECORDS_ASKED.model_copy(update={"known_as_of": datetime(2026, 1, 1, tzinfo=UTC)})
+    instants = resolve_instants(
+        known_as_of=asked.known_as_of, as_of=None, now=datetime(2026, 2, 1, tzinfo=UTC)
+    )
+    assert instants is not None
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(label_scope, "_loader", removed)
+        patch.setattr(past_time, "_fence", no_erasure)
+        await _through(past_time_records, past_time_records.query_at(asked, instants), client)
+
+
+async def _record_tally(client: _SettingsRecorder) -> None:
+    """The count of a namespace's active records, which leaves those records out too."""
+
+    async def removed(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return dataclasses.replace(_REMOVED, targets=targets)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(label_scope, "_loader", removed)
+        await record_query.active_record_tally("acme", "team", ch=client)  # type: ignore[arg-type]
+
+
 async def _accountable_reread(client: _SettingsRecorder) -> None:
     """A user erasure's read again, under a namespace's sources lease, of the rows whose
     bindings name the person: the live rows it writes `<erased>` on. It reads at
@@ -5010,6 +5062,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "writers of the records a record read judges": _record_writers,
     # The record history's start leaves out those records by the same rows.
     "record history start under a removal": _record_history_start,
+    # So do memory.record.query's page statement, now and at a past time, and the count.
+    "record query page under a removal": _record_page,
+    "record query page at a past time under a removal": _record_page_at,
+    "records count under a removal": _record_tally,
     # The heads a write revises pick the version it keeps the label of.
     "label heads of revised keys": lambda c: label_heads_by_identity_keys(
         [("acme", "team", "a", "-", "-", "k1")],

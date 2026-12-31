@@ -59,7 +59,7 @@ from server.memory.api.models_records import (
 )
 from server.memory.app import labels, record_publish
 from server.memory.app.decisions import parse_record_json
-from server.memory.app.past_time_records import query_at
+from server.memory.app.past_time_records import query_at, records_scope
 from server.memory.app.read_coverage import present_read_coverage
 from server.memory.domain import decision_schema, record_constraints
 from server.memory.domain.decision_people import served_conflicts, served_record
@@ -2164,10 +2164,7 @@ async def handle_memory_record_query(
         return await query_at(input, instants)
     if reach.narrowed():
         return await _query_for_audience(input)
-    label = await label_scope.scope(input.org, [input.namespace])
-    # The page statement checks a record against its own label alone: one only its
-    # writer's row hides is found and dropped after, so the scope decides the hold first.
-    await request_work.withhold_store_parts_under(input.org, label)
+    label = await records_scope(input.org, input.namespace)
     rows = await _matching(input, label)
     served = await _served_page(input, rows)
     return MemoryRecordQueryOutput(
@@ -2179,11 +2176,10 @@ async def _query_for_audience(input: MemoryRecordQueryInput) -> MemoryRecordQuer
     """memory.record.query for an audience that narrows the read: the records written for
     no one user that the request's label scope, what both the caller and the audience
     read, admits, with what that cost the page counted beside it (`_beside_audience_cost`)
-    among the rows the page would have held (`_near_page`). The figures are held back by
-    that scope before the page statement, as `handle_memory_record_query` holds them."""
+    among the rows the page would have held (`_near_page`). The scope is taken as
+    `handle_memory_record_query` takes it (`records_scope`)."""
     with coverage_tally.collect() as tally:
-        label = await label_scope.scope(input.org, [input.namespace])
-        await request_work.withhold_store_parts_under(input.org, label)
+        label = await records_scope(input.org, input.namespace)
         rows, cost = await _beside_audience_cost(
             label,
             _matching(input, label, shared=True),
@@ -2206,10 +2202,12 @@ async def _matching(
     input: MemoryRecordQueryInput, label: label_scope.LabelScope, *, shared: bool = False
 ) -> list[dict[str, Any]]:
     """The records the query matches under `label`, `input.limit` + 1 at most
-    (`_build_record_query`)."""
+    (`_build_record_query`), less those the read drops by their writer's memory row: a
+    decision statement while the scope judges them."""
     sql, params = _build_record_query(input, label, shared=shared)
+    judged = record_query.judges_writers(label, input.namespace)
     # the caller's filters shape the statement: the caller-shaped ceilings apply
-    with caller_shaped():
+    with caller_shaped(), decision_reads() if judged else nullcontext():
         return await get_client().query_all(sql, params=params)
 
 
@@ -2354,7 +2352,9 @@ async def handle_memory_record_conflicts(
 
 async def record_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
     """How many active records the namespace holds under the request's label scope, and
-    the newest write."""
+    the newest write, those the reads drop by their writer's memory row left out, under
+    Postgres once ClickHouse holds those rows (`records_scope`)."""
+    await records_scope(org, namespace)
     return await active_record_tally(org, namespace)
 
 

@@ -23,6 +23,7 @@ import pytest
 from server.core import jobs, label_scope, pg
 from server.core.label_scope import LabelScope
 from server.memory.app import record_publish, records
+from server.memory.app.search import pg_validation
 from server.memory.store import pg_records, records_copy
 from server.memory.store.decision_purge import EXTRACTOR
 from server.memory.workers import pg_delivery
@@ -1646,6 +1647,12 @@ async def _hides_removed(org: str, targets: tuple[str, ...] | None) -> LabelScop
     return LabelScope(targets=targets, unheld={"team": (_REMOVAL,)})
 
 
+async def _writers_rows_held(org: str, namespaces: Any, **_: Any) -> bool:
+    """The delivery barrier a record read waits at under such a scope, before a statement
+    judges the records by their writers' rows in ClickHouse: every row is there."""
+    return False
+
+
 async def test_a_history_under_postgres_serves_no_version_of_a_record_its_head_hides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1763,6 +1770,7 @@ async def test_a_past_time_record_query_under_postgres_drops_a_record_its_head_h
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(label_scope, "_loader", _hides_removed)
+    monkeypatch.setattr(pg_validation, "admit_review_rows", _writers_rows_held)
     monkeypatch.setattr(past_time_records, "get_client", _CH)
     monkeypatch.setattr(past_time, "_fence", fence)
     monkeypatch.setattr(past_time_records, "record_heads", heads)
@@ -2076,7 +2084,8 @@ async def test_a_record_query_serves_no_record_to_a_reader_its_writers_row_leave
     from server.memory.api.models_records import MemoryRecordQueryInput
     from server.memory.app import records as h
 
-    kept = KeptCH(tmp_path, ddl("memory_records"), ddl("memory_record_fields"))
+    # ClickHouse holds no writer's memory row: the writer's row is the authority's.
+    kept = KeptCH(tmp_path, ddl("memory_records"), ddl("memory_record_fields"), ddl("memory"))
     reader = [LabelScope(targets=("team",))]
     sent: list[jobs.Job] = []
 
@@ -2088,6 +2097,7 @@ async def test_a_record_query_serves_no_record_to_a_reader_its_writers_row_leave
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg_validation, "admit_review_rows", _writers_rows_held)
     monkeypatch.setattr(h, "_schema_by_name", _vendor_schema)
     monkeypatch.setattr(h, "_schema_fields", _vendor_fields)
     monkeypatch.setattr(h, "naive_utc_now", lambda: NOW)

@@ -68,16 +68,21 @@ def _build_record_query(
 ) -> tuple[str, dict[str, Any]]:
     """Build (sql, params) for memory.record.query with no time field: each record `label`
     (the request's label scope of the namespace) admits after FINAL while it is served now
-    (`_served_at`), newest update first; with `shared`, those written for no one user alone
-    (`user_id` '-'), what a read for an audience serves. Pure (no I/O) so the predicate
-    logic is unit-testable. Every value is parameterized; field names are validated against
-    FIELD_RE; ops and states come from fixed allowlists, so no caller input is interpolated
-    into SQL."""
+    (`_served_at`), newest update first, less those the read drops by their writer's memory
+    row (`writers_hidden_and`), so the page's limit and `truncated` count only records it
+    may serve; with `shared`, those written for no one user alone (`user_id` '-'), what a
+    read for an audience serves. Pure (no I/O) so the predicate logic is unit-testable.
+    Every value is parameterized; field names are validated against FIELD_RE; ops and
+    states come from fixed allowlists, so no caller input is interpolated into SQL."""
     params = _record_params(input)
     names = label_scope.namespaces_sql(label, params, alias="r")
-    if not shared:
-        return _matching_records(input, names, params)
-    return _matching_records(input, f"{names} AND r.user_id = '-'", params, placed=True)
+    if shared:
+        names += " AND r.user_id = '-'"
+    hidden = writers_hidden_and(
+        label, input.namespace, params, column="r.record_id", of_schema=True
+    )
+    sql, params = _matching_records(input, names + hidden, params, placed=shared)
+    return sql + (_WRITER_SETTINGS if hidden else ""), params
 
 
 def build_audience_cost(input: Any, label: label_scope.LabelScope) -> tuple[str, dict[str, Any]]:
@@ -394,7 +399,9 @@ def _build_record_query_at(
     version row chosen, whether a later version exists (`since`, `next_version`), and
     under `world` where its start came from (`valid_basis`). Pure, with every value
     bound, as `_build_record_query` is. `label` is the request's label scope of the
-    namespace: a record whose row at the bound it leaves out is not served."""
+    namespace: a record whose row at the bound it leaves out is not served, nor is one the
+    read drops by its writer's memory row (`writers_hidden_and`), once its line's record is
+    chosen."""
     params: dict[str, Any] = {
         "org": input.org,
         "schema": input.schema_name,
@@ -421,6 +428,9 @@ def _build_record_query_at(
         rows = f"{_FIELDS_PASS}{' AND '.join(_row_terms(terms))})"
         held = " AND ".join(_json_terms(terms, "r.record_json"))
         fields = f" AND if(cityHash64(r.record_json) = r.latest_hash, {rows}, {held})"
+    hidden = writers_hidden_and(
+        label, input.namespace, params, column="r.record_id", of_schema=True
+    )
     sql = (
         "SELECT toString(r.record_id) AS rid, r.memory_key AS memory_key, "
         "ifNull(toString(r.memory_id), '') AS mid, r.record_json AS record_json, "
@@ -430,59 +440,87 @@ def _build_record_query_at(
         "multiIf(r.next_version = 0, 'current', r.retired_now, 'deleted', 'changed') AS since, "
         f"{basis} AS valid_basis "
         f"FROM ({source}) AS r "
-        f"WHERE {served}{fields} "
+        f"WHERE {served}{fields}{hidden} "
         "ORDER BY r.version DESC, r.record_id "
         "LIMIT {lim:UInt32}"
     )
+    sql += _WRITER_SETTINGS if hidden else ""
     return label_scope.fill(sql, label, params), params
 
 
-# The versions of the active records the read drops after it by their writer's memory row
-# at the key (`hidden_records`): a record carries the removals that row had when it was
-# written, so it lacks one the row took since, and none of its versions is served. At run
-# time the statement reads the records `hidden_records` judges (`_judged_records`) into a
-# set of their writers; reads `loom.memory` under FINAL in the namespace itself and none of
-# its shadows (`/*writers*/`), where each writer's row at the key is, keeping each row in
-# that set whose newest version, deleted or not, carries a removal the request does not
-# hold (`/*removals*/`, `label_scope.removals_and`); and reads the judged records again for
-# the ids of those the kept rows wrote. So it reads the namespace's memory rows at most,
-# and every set it builds is bound by the namespace's judged records.
-_HIDDEN_BY_WRITER = f"""
-  AND record_id NOT IN (
-    SELECT r.record_id FROM loom.memory_records AS r FINAL
-    WHERE {_judged_records("r.")}
-      AND (r.namespace, r.identity_agent, r.user_id, r.session_id, r.memory_key) IN (
-        SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND /*writers*/
-          AND (namespace, agent, user_id, session_id, memory_key) IN (
-            SELECT w.namespace, w.identity_agent, w.user_id, w.session_id, w.memory_key
-            FROM loom.memory_records AS w FINAL WHERE {_judged_records("w.")})
-          AND NOT (1/*removals*/)))"""
-
-
-# The most elements of a set the history start's statement hands the primary index, as
-# `sql.INDEX_SET_CAP` caps a key set, but lower. The setting caps each set of the statement
-# alike: the writer keys of the judged records, one a record (50 agents with 20 keys each
-# make 1,000), the writers' rows among them that carry a removal, and the ids of the
-# records those rows wrote. Under FINAL each writer key's rows in `loom.memory`
+# The most elements of a set a statement that judges the writers' rows hands the primary
+# index, as `sql.INDEX_SET_CAP` caps a key set, but lower. The setting caps each set of the
+# statement alike: the writer keys of the judged records, one a record (50 agents with 20
+# keys each make 1,000), the writers' rows among them that carry a removal, and the ids of
+# the records those rows wrote. Under FINAL each writer key's rows in `loom.memory`
 # (granularity 128) are a range of their own, and over 10,000,000 rows of a namespace,
 # 1,000 keys pruned read faster than all the rows, 2,000 took more CPU and 5,000 five
 # times the CPU. A set past the cap still filters, over the rows unpruned.
 # not a setting: follows the cost of ClickHouse's ranges under FINAL, not a deployment's load
 _WRITER_INDEX_MAX_KEYS = 1_000
-# The settings of a history start that judges the writers' rows: a decision statement's
-# consistency, as `label_heads_by_identity_keys` reads those rows, and each set the
-# statement hands the primary index kept from it past `_WRITER_INDEX_MAX_KEYS`.
+# The settings of a statement that judges the writers' rows (`writers_hidden_and`): a
+# decision statement's consistency, as `label_heads_by_identity_keys` reads those rows, and
+# each set the statement hands the primary index kept from it past `_WRITER_INDEX_MAX_KEYS`.
 _WRITER_SETTINGS = (
     f"\n{_SEQUENTIAL}, use_index_for_in_with_subqueries_max_values = {_WRITER_INDEX_MAX_KEYS}"
 )
 
 
 def judges_writers(label: label_scope.LabelScope, namespace: str) -> bool:
-    """Whether `record_history_start` under `label` judges records by their writers' rows in
-    `loom.memory` (`_HIDDEN_BY_WRITER`): while it leaves out a removal of `namespace`'s.
-    The statement and the barrier a caller waits at before it both ask it."""
+    """Whether a statement over `namespace`'s records under `label` judges them by their
+    writers' rows in `loom.memory` (`writers_hidden_and`): while it leaves out a removal of
+    `namespace`'s. The statement and the barrier a caller waits at before it both ask it."""
     return bool(label_scope.removals_and(label, namespace, {}))
+
+
+def writers_hidden_and(
+    label: label_scope.LabelScope,
+    namespace: str,
+    params: dict[str, Any],
+    *,
+    column: str = "record_id",
+    of_schema: bool = False,
+) -> str:
+    """The term that leaves out of a statement over `namespace`'s records, by the record id
+    in `column`, each record the reads drop after it by its writer's memory row at the key
+    (`hidden_records`), so a page, its `truncated` and a count take only the records a read
+    serves: a record carries the removals that row had when it was written, so it lacks one
+    the row took since, and none of its versions is served. At run time the term reads the
+    records `hidden_records` judges (`_judged_records`), with `of_schema` those of the
+    statement's schema (`{schema:String}`) alone, the only ones such a statement reads, into
+    a set of their writers; reads `loom.memory` under FINAL in the namespace itself and
+    none of its shadows, where each writer's row at the key is, keeping each row in that
+    set whose newest version, deleted or not, carries a removal the request does not hold
+    (`label_scope.removals_and`); and reads the judged records again for the ids of those
+    the kept rows wrote. So it reads the namespace's memory rows at most, and every set it
+    builds is bound by the namespace's judged records. Each value is bound in `params`,
+    and the term is rendered whole; '' while `label` leaves out no removal of the namespace
+    (`judges_writers`). A statement that takes the term is a decision statement and sends
+    `_WRITER_SETTINGS`."""
+    if not judges_writers(label, namespace):
+        return ""
+    judged, written = _judged_records("r."), _judged_records("w.")
+    if of_schema:
+        judged += " AND r.schema_name = {schema:String}"
+        written += " AND w.schema_name = {schema:String}"
+    # A writer's row at a record's key is in the record's namespace, never a shadow.
+    writers = label_scope.key_sql(
+        label_scope.without_shadows(label), params, prefix="hw", table="loom.memory"
+    )
+    removals = label_scope.removals_and(label, namespace, params, prefix="hw")
+    term = f"""
+  AND {column} NOT IN (
+    SELECT r.record_id FROM loom.memory_records AS r FINAL
+    WHERE {judged}
+      AND (r.namespace, r.identity_agent, r.user_id, r.session_id, r.memory_key) IN (
+        SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND {writers}
+          AND (namespace, agent, user_id, session_id, memory_key) IN (
+            SELECT w.namespace, w.identity_agent, w.user_id, w.session_id, w.memory_key
+            FROM loom.memory_records AS w FINAL WHERE {written})
+          AND NOT (1{removals})))"""
+    # The places left are the record tables', which name no writer column.
+    return label_scope.fill(term, label, params, table="loom.memory_records")
 
 
 async def record_history_start(
@@ -499,39 +537,32 @@ async def record_history_start(
     history reads take it; the plain filter names the namespace alone, which every copy of
     a version shares, and merges nothing. While the scope leaves out a removal, the
     versions of an active record whose writer's memory row carries one are left out too
-    (`_HIDDEN_BY_WRITER`), as the read drops that record: the statement then judges those
+    (`writers_hidden_and`), as the read drops that record: the statement then judges those
     rows as `hidden_records` does, as a decision statement at sequential consistency, by
     the copy of them ClickHouse holds. Under the Postgres authority that copy trails the
     rows' commits, so a caller first waits until ClickHouse holds every memory row the
-    namespace committed (`judges_writers` says when). Then no version the request may not
-    read says where the history it is served starts. It reads the namespace's whole range
-    of the history, so a caller reads it only when its answer is needed. `fenced_users`
-    are the users an erasure's fence holds, lowercased: their records are left out, as the
-    read drops them."""
+    namespace committed (`past_time_records.records_scope`). Then no version the request
+    may not read says where the history it is served starts. It reads the namespace's whole
+    range of the history, so a caller reads it only when its answer is needed.
+    `fenced_users` are the users an erasure's fence holds, lowercased: their records are
+    left out, as the read drops them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     terms = ""
     if fenced_users:
         terms = " AND lower(user_id) NOT IN {users:Array(String)}"
         params["users"] = list(fenced_users)
-    judged = judges_writers(label, namespace)
-    if judged:
-        # A writer's row at a record's key is in the record's namespace, never a shadow.
-        names = label_scope.key_sql(
-            label_scope.without_shadows(label), params, prefix="hw", table="loom.memory"
-        )
-        removals = label_scope.removals_and(label, namespace, params, prefix="hw")
-        terms += _HIDDEN_BY_WRITER.replace("/*writers*/", names).replace("/*removals*/", removals)
+    hidden = writers_hidden_and(label, namespace, params)
     final = " FINAL" if label.reads_labels else ""
     sql = (
         f"SELECT min(version) AS oldest FROM loom.memory_record_versions{final} "
-        f"WHERE org = {{org:String}} AND /*label*/{terms}"
+        f"WHERE org = {{org:String}} AND /*label*/{terms}{hidden}"
     )
-    if judged:
+    if hidden:
         sql += _WRITER_SETTINGS
-    # The places left are the record tables', which name no writer column.
+    # The place left is the record versions', which name no writer column.
     sql = label_scope.fill(sql, label, params, table="loom.memory_record_versions")
-    with decision_reads() if judged else nullcontext():
+    with decision_reads() if hidden else nullcontext():
         row = await ch.query_one(sql, params)
     return int(row["oldest"]) if row else 0
 
@@ -671,23 +702,27 @@ async def active_record_tally(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> tuple[int, datetime | None]:
     """Active records of the namespace under the request's label scope (a rewritten
-    record's earlier version is a `superseded` row), and the newest write among them. The
-    count reads the namespace's records by its names and applies the condition after the
-    merge, so the rows and bytes it reads grow with a record the scope leaves out: it holds
-    the request's store figures back by that scope before its statement
-    (`request_work.withhold_store_parts_under`). The count still takes a record that only
-    its writer's memory row hides (`hidden_records`), which judges records one by one."""
+    record's earlier version is a `superseded` row), and the newest write among them,
+    those a read drops by their writer's memory row left out (`writers_hidden_and`), as
+    the reads leave them out. The count reads the namespace's records by its names and
+    applies the condition after the merge, so the rows and bytes it reads grow with a
+    record the scope leaves out: it holds the request's store figures back by that scope
+    before its statement (`request_work.withhold_store_parts_under`). Under the Postgres
+    authority a caller first waits until ClickHouse holds the writers' rows
+    (`past_time_records.records_scope`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     label = await label_scope.scope(org, [namespace])
     await request_work.withhold_store_parts_under(org, label)
     names = label_scope.namespaces_sql(label, params)
-    row = await ch.query_one(
+    hidden = writers_hidden_and(label, namespace, params)
+    sql = (
         "SELECT count() AS n, if(n = 0, NULL, max(updated_at)) AS latest "
         f"FROM loom.memory_records FINAL WHERE org = {{org:String}} AND {names} "
-        f"AND {_live_record()}",
-        params,
+        f"AND {_live_record()}{hidden}"
     )
+    with decision_reads() if hidden else nullcontext():
+        row = await ch.query_one(sql + (_WRITER_SETTINGS if hidden else ""), params)
     return (int(row["n"]), row["latest"]) if row else (0, None)
 
 

@@ -161,8 +161,12 @@ async def test_a_record_query_at_a_world_time_judges_the_record_that_applied() -
         # The close of r1 keeps the end it stated.
         _record_version(_R1, 3, "superseded", "2026-01-01 00:00:00", ends="'2026-01-10 00:00:00'"),
     ]
+    # The current records and memory rows the statement judges writers by, under a scope
+    # that leaves out a removal: none here.
     ch = LocalCH(
         ddl("memory_record_versions"),
+        ddl("memory_records"),
+        ddl("memory"),
         f"INSERT INTO loom.memory_record_versions ({columns}) VALUES " + ", ".join(versions),
     )
     query = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name="s")

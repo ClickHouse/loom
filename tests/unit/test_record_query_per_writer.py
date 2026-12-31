@@ -1,18 +1,22 @@
-"""memory.record.query at a past time, under a label scope that leaves out a writer's
-records (`record_query._build_record_query_at`, `record_history_start`).
+"""memory.record.query and the count of a namespace's records, under a label scope that
+leaves out a writer's records (`record_query._build_record_query`,
+`_build_record_query_at`, `record_history_start`, `active_record_tally`).
 
 A requirement, hypothesis or experiment record is its writer's own: a write supersedes only
 that writer's records of the key, so several writers' records of one key stand side by
 side, and the query with no time field serves each. About a world time the query serves
 the record that applied in each writer's line, as it serves them now. A record carries the
 removals of its writer's memory row, so a reader who lacks one of them cannot read it, and
-one written before that row took the removal is dropped after the read. A hidden record
+one written before that row took the removal is judged by that row. A hidden record
 drops its writer's line alone, and a record another writer deleted serves nothing in its
 own line alone: neither hides the key. Where the record history starts counts the
-versions the reader may read alone."""
+versions the reader may read alone. A page, its `truncated` and the count take no record
+its writer's row hides, and under Postgres a read that judges the writers' rows waits for
+ClickHouse to hold them first."""
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from contextlib import nullcontext
@@ -20,9 +24,11 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 
+from server.auth import reach
 from server.core import ch as ch_module
 from server.core import label_scope, naming, pg, request_work
 from server.core.label_scope import LabelScope
@@ -184,7 +190,7 @@ async def test_a_record_written_before_its_writers_row_took_a_removal_drops_its_
 ) -> None:
     """agent-a writes the key's requirement, then agent-b, and agent-b's memory row takes
     the removal after that. agent-b's record carries no removal and passes the label
-    condition; the read drops it after, by its writer's row. The reader who lacks the
+    condition; the read leaves it out by its writer's row. The reader who lacks the
     removal is served agent-a's about a later world time, as now. Fails when the key's
     record is chosen across writers: agent-b's is chosen, then dropped, and that reader
     is served nothing."""
@@ -478,18 +484,112 @@ async def test_the_history_start_judges_the_writers_rows_as_the_barrier_does() -
     assert ["loom.memory FINAL" in sql for sql, _, _ in ch.answers] == judged
 
 
-async def test_under_postgres_the_history_start_waits_for_the_writers_rows_first(
+# memory.record.query's paths, each asked after both records were written: now, for an
+# audience that narrows the read, at a record time and about a world time.
+_AFTER = datetime(2026, 1, 5, tzinfo=UTC)
+_PATHS: dict[str, dict[str, datetime]] = {
+    "now": {},
+    "for an audience": {},
+    "at a record time": {"known_as_of": _AFTER},
+    "about a world time": {"as_of": _AFTER},
+}
+
+
+def _reading(monkeypatch: pytest.MonkeyPatch, ch: Any, scope: LabelScope) -> None:
+    """Every read of the request on `ch`, under `scope`, with no erasure running."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(scope, targets=targets)
+
+    async def no_erasure(*_: Any) -> past_time.Fence:
+        return past_time.Fence()
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(past_time, "_fence", no_erasure)
+    for module in (h, past_time_records):
+        monkeypatch.setattr(module, "get_client", lambda: ch)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+
+
+async def _page(path: str, limit: int = 1) -> tuple[list[str], bool]:
+    """The ids memory.record.query serves of the requirement schema along `path`, `limit`
+    a page, and whether it says records are left past the page (`truncated`)."""
+    query = MemoryRecordQueryInput(
+        org=ORG, namespace=NS, schema_name=SCHEMA, limit=limit, **_PATHS[path]
+    )
+    with mock.patch.object(reach, "narrowed", lambda: path == "for an audience"):
+        out = await h.handle_memory_record_query(query)
+    return [r.record_id for r in out.rows], out.truncated
+
+
+@pytest.mark.parametrize("path", sorted(_PATHS))
+async def test_a_page_counts_no_record_its_writers_row_hides(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """agent-a's record, then agent-b's a day later, neither carrying a removal; agent-b's
+    memory row carries the one the reader lacks, so the read drops agent-b's record. A page
+    of one record serves agent-a's and says no record is left past it: what a world
+    without agent-b's record answers. A page of two answers the same. A reader of every
+    row is served agent-b's on a page of one, which says a record is left. Fails when the
+    page statement judges a record by its own label alone: agent-b's, the newest, takes
+    the page's one place and is dropped after, so the page serves nothing and says a
+    record is left past it, which tells the reader a record it may not read exists."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    writers = {"agent-a": (), "agent-b": (REMOVAL,)}
+    seen = {}
+    for world, records_held in {"beside": {_A: (), _B: ()}, "without": {_A: ()}}.items():
+        _reading(monkeypatch, RecordedCH(*_setup(records_held, writers)), LACKING)
+        seen[world] = (await _page(path), await _page(path, limit=2))
+    assert seen["beside"] == seen["without"] == (([_A], False), ([_A], False))
+    _reading(monkeypatch, RecordedCH(*_setup({_A: (), _B: ()}, writers)), PLAIN)
+    assert await _page(path) == ([_B], True)
+
+
+async def test_the_records_count_leaves_out_a_record_its_writers_row_hides(
     monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The count of the namespace's active records (`records.record_tally`, which
+    `namespace.inventory`, a public grant's counts and a label change's counts read) over
+    agent-a's record and agent-b's, whose writer's memory row carries the removal the
+    reader lacks: one record and agent-a's write, what a world without agent-b's record
+    answers. A reader of every row counts both, with agent-b's write the newest. Fails
+    when the count judges each record by its own label alone: it counts agent-b's record
+    and its write."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    writers = {"agent-a": (), "agent-b": (REMOVAL,)}
+    seen = {}
+    for world, records_held in {"beside": {_A: (), _B: ()}, "without": {_A: ()}}.items():
+        _reading(monkeypatch, RecordedCH(*_setup(records_held, writers)), LACKING)
+        seen[world] = await h.record_tally(ORG, NS)
+    assert seen["beside"] == seen["without"]
+    assert seen["beside"][0] == 1
+    _reading(monkeypatch, RecordedCH(*_setup({_A: (), _B: ()}, writers)), PLAIN)
+    count, newest = await h.record_tally(ORG, NS)
+    assert count == 2 and newest != seen["beside"][1]
+
+
+# The reads of `_PATHS` and the records count, each read under Postgres after the barrier.
+_JUDGED_READS = {
+    **{f"memory.record.query {path}": functools.partial(_page, path) for path in _PATHS},
+    "records.record_tally": functools.partial(h.record_tally, ORG, NS),
+}
+
+
+@pytest.mark.parametrize("read", sorted(_JUDGED_READS))
+async def test_under_postgres_a_read_that_judges_writers_waits_for_their_rows_first(
+    monkeypatch: pytest.MonkeyPatch, read: str
 ) -> None:
     """Under the Postgres authority ClickHouse's copy of a writer's memory row trails its
     commit, so a reader who lacks a removal waits at the namespace's delivery barrier for
-    memory rows before the history start statement; a barrier that refuses (past the wait,
-    or under a parked delivery) answers 503 PROJECTION_BEHIND with no statement sent. A
-    reader who lacks none waits at no barrier. Fails when the statement is sent without
-    the wait: a writer's row whose removal is not published yet leaves its record
-    counted."""
+    memory rows once, before memory.record.query's page statement on each path (the
+    history start at a past time reads after it) and before the records count; a barrier
+    that refuses (past the wait, or under a parked delivery) answers 503
+    PROJECTION_BEHIND with no statement sent. A reader who lacks none waits at no barrier.
+    Fails when a statement is sent without the wait: a writer's row whose removal is not
+    published yet leaves its record on the page, in `truncated` or in the count."""
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
+    from server.memory.store import pg_records
 
     events: list[str] = []
 
@@ -498,7 +598,6 @@ async def test_under_postgres_the_history_start_waits_for_the_writers_rows_first
             events.append("statement")
             return await super().query_all(sql, params, **kw)
 
-    ch = _Logged(*_setup({_A: (), _B: ()}, {"agent-a": (REMOVAL,)}))
     behind = False
 
     async def admit(org: str, namespaces: list[str], **_: Any) -> bool:
@@ -507,22 +606,29 @@ async def test_under_postgres_the_history_start_waits_for_the_writers_rows_first
             raise ProjectionBehindError("a memory row is not in ClickHouse yet")
         return False
 
-    async def start(label: LabelScope) -> int:
-        fence = past_time.Fence()
-        held = await past_time_records._history_start(ORG, NS, label, _STAMPS[0], fence, held=False)
-        return held.oldest
+    async def no_heads(*_: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        return [], {}
+
+    async def none_hidden(*_: Any) -> set[str]:
+        return set()
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_validation, "admit_review_rows", admit)
-    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(pg_records, "heads_by_ids", no_heads)
+    monkeypatch.setattr(pg_records, "hidden_heads", none_hidden)
     monkeypatch.setattr(settings, "past_time_retained_from", True)
-    assert await start(LACKING) == _STAMPS[1]
-    assert events == [f"barrier {ORG} {[NS]}", "statement"]
+    ch = _Logged(*_setup({_A: (), _B: ()}, {"agent-a": (), "agent-b": (REMOVAL,)}))
+    _reading(monkeypatch, ch, LACKING)
+    await _JUDGED_READS[read]()
+    assert events[:2] == [f"barrier {ORG} {[NS]}", "statement"]
+    assert events.count(f"barrier {ORG} {[NS]}") == 1
     events.clear()
-    assert await start(PLAIN) == _STAMPS[0]
-    assert events == ["statement"]
+    _reading(monkeypatch, ch, PLAIN)
+    await _JUDGED_READS[read]()
+    assert events and set(events) == {"statement"}
     events.clear()
     behind = True
+    _reading(monkeypatch, ch, LACKING)
     with pytest.raises(ProjectionBehindError):
-        await start(LACKING)
+        await _JUDGED_READS[read]()
     assert events == [f"barrier {ORG} {[NS]}"]

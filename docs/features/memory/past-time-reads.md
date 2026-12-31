@@ -1119,11 +1119,11 @@ page lists; `namespace.history_coverage` leaves nothing.
   `PROJECTION_BEHIND`. Content then comes from ClickHouse's version history, and the
   head check and the refusal check read the authority's own heads
   ([storage authority](../../architecture/storage-authority.md)). A past-time
-  `memory.record.query` waits only before it reads where its record history starts, and
-  only for a caller whose label condition leaves out a removal: that statement judges
-  each record by ClickHouse's copy of its writer's memory row. It waits for every memory
-  row the namespace committed, and answers 503 `PROJECTION_BEHIND` while a memory
-  delivery of the namespace is parked.
+  `memory.record.query` waits only before its page statement, and only for a caller
+  whose label condition leaves out a removal: that statement, and the one that reads
+  where its record history starts, judge each record by ClickHouse's copy of its writer's
+  memory row. It waits for every memory row the namespace committed, and answers 503
+  `PROJECTION_BEHIND` while a memory delivery of the namespace is parked.
 - **An older build.** A server that does not read the time fields serves today's state
   with no past-time `coverage` and names the field in `ignored_args`. Every SDK turns
   that answer into an error ([a client checks the coverage](#a-client-checks-the-coverage)).
