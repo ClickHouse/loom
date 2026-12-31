@@ -84,7 +84,7 @@ async def erase_user(org: str, user_id: str, spellings: Sequence[str], *, saga: 
     A namespace being dropped is left to its own erasure. Any namespace of the org being
     restored when the step starts fails the step, which runs again, and so does a namespace
     being restored when a page that read it is about to write, or one moved since the page
-    read it (`_check_unchanged`)."""
+    read it (`_check_still_placed`)."""
     entries = await content_directory.org_entries(org)
     if any(e.state == "restoring" for e in entries):
         raise _restoring("a content namespace of the org")
@@ -160,7 +160,7 @@ async def _erase_versions(
             shard, entry.org_id, entry.ns_id, holds.shard, {v.doc_key for v in versions}
         )
     # After the page's reads and before its writes, so what it read was the owner's.
-    await _check_unchanged(entry)
+    await _check_still_placed(entry)
     waits = _waits(entry, versions, named, user_id, erasure)
     changes = [_user_entry(v) for v in versions if v.doc_key not in named]
     # A version refused would stay unerased, and a wait refused would never run: the step
@@ -174,7 +174,7 @@ async def _erase_versions(
     return len(changes)
 
 
-async def _check_unchanged(entry: Entry) -> None:
+async def _check_still_placed(entry: Entry) -> None:
     """BackendUnavailableError when `entry`'s namespace is being restored, or is no longer
     on the shards and at the generation the step read it: a restore keeps both until it
     ends, and its leases would refuse the page's writes at the writer; a shard a flip since
