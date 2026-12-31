@@ -883,6 +883,30 @@ _INSIDE_A_LONGER_WORD = [
         id="short value",
     ),
     pytest.param("ACME Corp", "## ACME Corporation", "masked", None, id="longer word"),
+    pytest.param(
+        "ACME Corp",
+        "## Renewal for \u00e9ACME Corp\u00e9 now",
+        "Renewal for masked now",
+        None,
+        id="letters past ASCII",
+    ),
+    pytest.param(
+        "ACME-70", "## Renewal for plan_ACME-70", "Renewal for masked", None, id="underscore"
+    ),
+    pytest.param(
+        "ACME-70",
+        "## Renewal for \u9867\u5ba2ACME-70\u69d8",
+        "Renewal for \u9867\u5ba2masked\u69d8",
+        "Renewal for \u9867\u5ba2masked\u69d8",
+        id="ideographs",
+    ),
+    pytest.param(
+        "ACME-",
+        "## Renewal for ACME-kg",
+        "Renewal for maskedkg",
+        "Renewal for maskedkg",
+        id="sign before a letter",
+    ),
 ]
 
 
@@ -897,9 +921,12 @@ async def test_a_text_of_cleaned_headings_masks_each_word_a_spelling_stands_in(
     monkeypatch: pytest.MonkeyPatch, stored: str, heading: str, cleaned: str, whole: str | None
 ) -> None:
     """A heading is cleaned of markup that stands between a value and a letter. Fails when
-    the path of such a heading, read as a text that spells cleaned headings, does not
-    read `masked` in place of each word a spelling of the value stands in, or is not
-    counted once; or when `masked` stands inside a word."""
+    the path of such a heading, read as a text that spells cleaned headings, does not read
+    `masked` in place of each word a spelling of the value stands in, a letter that is not
+    ASCII, a digit or an underscore beside a letter or digit of the spelling included, or
+    is not counted once; or when it reads `masked` in place of a character of a script
+    written without spaces between words beside the spelling, or of a letter beside a sign
+    the spelling ends on."""
     world = classed_world(
         monkeypatch,
         [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],
@@ -947,6 +974,16 @@ def test_a_cleaned_text_cut_at_a_side_masks_the_part_of_a_spelling_inside_a_word
     assert terms.mask(at_start, cut=Cut.START).text == at_start
 
 
+def test_a_spelling_widened_over_the_word_it_stands_in_keeps_its_class() -> None:
+    """Fails when a text that spells cleaned headings and holds a value of each of two
+    classes, each inside a longer word of its own, is not counted under both classes."""
+    terms = Terms.of([("customer_id", "ACME Corp"), ("contact", "low")])
+
+    m = terms.mask("Plans > Overflow of ACME Corporation", cleaned=True)
+
+    assert (m.text, m.classes) == (f"Plans > {MASKED} of {MASKED}", {"contact", "customer_id"})
+
+
 class _CountedEdge:
     """The word edge of `server.core.word_edges`, counting the places it is asked about."""
 
@@ -978,7 +1015,7 @@ def test_a_word_that_holds_a_spelling_many_times_is_one_range(
     m = Terms.of(("customer_id", s) for s in spellings).mask(text, cleaned=True)
 
     assert (m.text, m.cuts) == (MASKED, ((0, len(text)),))
-    assert edge.asked < 2 * len(text)
+    assert 400 <= edge.asked < 2 * len(text)
 
 
 _ONE_BRACKET = [
@@ -1073,6 +1110,27 @@ _ONE_BRACKET = [
         "## Renewal for <b>masked>",
         id="start of a closing tag after a bracket of the value",
     ),
+    pytest.param(
+        "*SLA < 4h",
+        "## Renewal *SLA < 4h* now",
+        "Renewal masked now",
+        "## Renewal masked* now",
+        id="start of emphasis before a bracket of the value",
+    ),
+    pytest.param(
+        'acme">ACME Corp',
+        '## Renewal for <a href="https://git.example/acme">ACME Corp</a>',
+        "Renewal for masked",
+        '## Renewal for <a href="https://git.example/masked</a>',
+        id="end of the attributes of a tag",
+    ),
+    pytest.param(
+        'acme">ACME Corp</a',
+        '## Renewal for <a href="https://git.example/acme">ACME Corp</a>',
+        "Renewal for masked",
+        '## Renewal for <a href="https://git.example/masked>',
+        id="end of the attributes of a tag and the start of its closing tag",
+    ),
 ]
 
 
@@ -1082,9 +1140,10 @@ async def test_a_read_looks_for_a_value_that_holds_one_bracket_as_a_heading_is_c
 ) -> None:
     """A heading is cleaned of both brackets of a tag or an autolink. Fails when the path
     of a heading that spells a value stored with one bracket of a pair, with one of each
-    tag of a pair or with one `<hN>` tag, read as a text that spells cleaned headings,
-    or the heading line as written, read by whole words, does not read `masked` in
-    place of the value, each counted once."""
+    tag of a pair, with one `<hN>` tag, with one end of an emphasis pair before a bracket
+    of its own or from inside the attributes of a tag on, read as a text that spells
+    cleaned headings, or the heading line as written, read by whole words, does not read
+    `masked` in place of the value, each counted once."""
     world = classed_world(
         monkeypatch,
         [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],
@@ -1113,14 +1172,19 @@ async def test_a_read_looks_for_a_value_that_holds_one_bracket_as_a_heading_is_c
         pytest.param(
             "Jane Doe <jane@acme.example>", ["Jane Doe jane@acme.example"], id="both brackets"
         ),
+        pytest.param("*SLA < 4h", ["SLA < 4h", "SLA 4h"], id="emphasis mark before less than"),
+        pytest.param("`x -> y", ["x -> y", "x - y"], id="code mark before an arrow"),
+        pytest.param("rate=5 > limit", ["rate=5 limit", "limit"], id="equals sign first"),
     ],
 )
 def test_a_bracket_a_value_holds_as_written_adds_only_the_forms_the_cleaner_reads(
     stored: str, forms: list[str]
 ) -> None:
     """Fails when a value that holds a bracket no heading is cleaned of gains a form
-    with a bracket put before or after it that the cleaner does not read, or loses the
-    form without its brackets."""
+    with a bracket put before or after it that the cleaner does not read, or the text
+    after its `>` where neither `=` nor a quote stands before that; or loses the form
+    without its brackets, the form that keeps them without the one emphasis or code
+    mark before them, or the text after its `>` where `=` stands before that."""
     assert list(field_masking._forms([stored])) == forms
 
 
@@ -1163,8 +1227,9 @@ def test_a_spelling_that_holds_no_bracket_is_cleaned_once_for_each_heading_text(
 ) -> None:
     """Fails when the forms of a spelling that holds markup and neither `<` nor `>` clean
     it with a bracket put beside it: it leaves no bracket open, so each of its heading
-    texts is cleaned once; or when a spelling that holds a bracket is no longer cleaned
-    with one put before it, after it and both."""
+    texts is cleaned once; when a spelling that holds a bracket is no longer cleaned with
+    one put before it, after it and both; or when the text after the attributes of a tag
+    a spelling begins inside, which holds no bracket, is not cleaned once more."""
     clean_title = field_masking._clean_title
     cleaned: list[str] = []
 
@@ -1182,6 +1247,9 @@ def test_a_spelling_that_holds_no_bracket_is_cleaned_once_for_each_heading_text(
     cleaned.clear()
     assert list(field_masking._forms(["b>ACME Corp"])) == ["bACME Corp", "ACME Corp"]
     assert len(cleaned) == 8
+    cleaned.clear()
+    assert list(field_masking._forms(['acme">ACME Corp'])) == ['acme"ACME Corp', "ACME Corp"]
+    assert (len(cleaned), cleaned[-1]) == (9, "ACME Corp")
 
 
 async def test_a_passage_masked_whole_is_counted_under_the_classes_its_masks_found(

@@ -297,8 +297,8 @@ class Terms:
         that happens to start or end a value is left in it. `cleaned` for a text that
         spells headings as they are cleaned, where a letter can stand beside a value: no
         word edge is required of a spelling or of a fragment, and each word it stands in
-        is replaced with it (`_in_words`). Occurrences and fragments that share a
-        character are replaced as one range (`_merged`). A text that holds a spelling
+        is replaced with it (`_in_words`, `_edges`). Occurrences and fragments that share
+        a character are replaced as one range (`_merged`). A text that holds a spelling
         longer than SCANNED_SPELLING_CHARS_MAX, or one that is not `cleaned` and holds a
         spelling and more characters of scripts written without spaces between words than
         can be set aside, is replaced whole (`_occurrences`)."""

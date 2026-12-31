@@ -139,9 +139,13 @@ _ITEM_TEXT: Final[Mapping[type[BaseModel], frozenset[str]]] = {
 # What a heading is cleaned of holds one of these (`section_split._clean_title`, with the
 # closing `#` run and the heading id): a spelling without any is its own cleaned form.
 _HEADING_MARKUP: Final = frozenset("<>`*#\x00")
-# The emphasis and code marks and the brackets a cleaned form still holds where the
-# spelling holds one end of a pair.
+# Left out of a cleaned form, which still holds them where the spelling holds one end of a
+# pair: the emphasis and code marks, and those with the brackets of a tag or an autolink.
+_PAIR_MARKS_OUT: Final = str.maketrans("", "", "*`")
 _MARKS_OUT: Final = str.maketrans("", "", "*`<>")
+# Stand before the first `>` of a spelling that begins inside the attributes of a tag
+# (`_after_attributes`).
+_ATTRIBUTE_MARKS: Final = frozenset("=\"'")
 # The one `<hN>` tag a spelling that is no whole heading line begins or ends with.
 _HEADING_TAG: Final = re.compile(r"^\s*<h[1-6][^>]*>|</h[1-6]>\s*$", re.IGNORECASE)
 # Stands where a bracket is put beside a spelling (`_closed`): no blank, and a character
@@ -580,13 +584,15 @@ def _forms(spellings: Iterable[str]) -> Iterator[str]:
     space; for a spelling that holds markup, as a heading is cleaned (`section_split`),
     which is the spelling, also the heading text of one that is an ATX or `<hN>` heading
     line and, of any other, the spelling without the one `<hN>` tag it begins or ends
-    with, each without the inline markup, the closing `#` run and the heading id, each
-    also as a heading is cleaned that closes a bracket the spelling leaves open at its
-    start, at its end or at both (`_closed`), and each cleaned form without any `*`,
-    backtick, `<` or `>`, which one end of an emphasis pair, of a code span, of a tag or
-    of an autolink leaves in it; and in the form quotes are compared in
-    (`compared_text`), which the passage around a quote is cut from. A form shorter than
-    MIN_TERM_CHARS is left out, as a stored spelling that short is."""
+    with, also the text after the first `>` of a spelling that begins inside the
+    attributes of a tag (`_after_attributes`), each without the inline markup, the
+    closing `#` run and the heading id, each also as a heading is cleaned that closes a
+    bracket the spelling leaves open at its start, at its end or at both (`_closed`),
+    and each cleaned form without any `*` or backtick, and without any `*`, backtick,
+    `<` or `>`, which one end of an emphasis pair, of a code span, of a tag or of an
+    autolink leaves in it; and in the form quotes are compared in (`compared_text`),
+    which the passage around a quote is cut from. A form shorter than MIN_TERM_CHARS is
+    left out, as a stored spelling that short is."""
     for s in spellings:
         forms = [" ".join(s.split()), compared_text(s)]
         if not _HEADING_MARKUP.isdisjoint(s):
@@ -598,14 +604,24 @@ def _forms(spellings: Iterable[str]) -> Iterator[str]:
                 texts.append(tagged.group(2))
             else:
                 texts.append(_HEADING_TAG.sub("", s))
+            texts += _after_attributes(texts[0])
             for text in dict.fromkeys(texts):
                 # A text that holds no bracket leaves none open.
                 closed = _closed(text) if "<" in text or ">" in text else ()
                 for cleaned in (_clean_title(text), *closed):
-                    forms += [cleaned, " ".join(cleaned.translate(_MARKS_OUT).split())]
+                    unmarked = (cleaned.translate(m) for m in (_PAIR_MARKS_OUT, _MARKS_OUT))
+                    forms += [cleaned, *(" ".join(u.split()) for u in unmarked)]
         for form in dict.fromkeys(forms):
             if form != s and len(form) >= MIN_TERM_CHARS:
                 yield form
+
+
+def _after_attributes(text: str) -> Iterator[str]:
+    """The text after the first `>` of a spelling that begins inside the attributes of a
+    tag: where the text before that `>` holds `=` or a quote and no `<`."""
+    before, closes, after = text.partition(">")
+    if closes and "<" not in before and not _ATTRIBUTE_MARKS.isdisjoint(before):
+        yield after
 
 
 def _closed(text: str) -> Iterator[str]:
