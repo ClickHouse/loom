@@ -39,6 +39,7 @@ from server.erasure.app import owner_notices
 from server.memory.domain.webhook_events import ERASURE_NOTICE
 from server.memory.workers import webhook_deliver
 from server.settings import settings
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration import _in_process
 from tests.integration._eventually import until_searchable
 from tests.integration._resources import auth_on_sync, unique_org
@@ -454,9 +455,11 @@ async def test_a_namespace_erasure_tells_the_push_sources_owner_webhook(
     await _push_pages(base, org, token, "page-a", "page-b")
 
     receipt = _erase_home(base, host, org)
-    assert (receipt["residue"], receipt["residue_count"]) == ({}, 0)
+    erasure_counts.withheld(receipt)
+    assert not any(erasure_counts.ledger_census(ch_client, receipt["erasure_id"]).values())
     (notice,) = receipt["owner_notices"]
-    assert (notice["source"], notice["namespace"], notice["documents"]) == ("notes", HOME, 2)
+    assert (notice["source"], notice["namespace"], notice["documents"]) == ("notes", HOME, None)
+    assert erasure_counts.notice_documents(ch_client, receipt["erasure_id"]) == {"notes": 2}
     # Nothing answers the webhook's port: the delivery is still trying.
     assert (notice["channel"], notice["state"], notice["raw_copy"]) == (
         "webhook",
@@ -482,8 +485,10 @@ async def test_a_notice_with_no_way_to_its_owner_is_recorded_failed(
     )
     await _push_pages(base, org, token, "page-a")
 
-    (notice,) = _erase_home(base, host, org)["owner_notices"]
-    assert (notice["source"], notice["documents"], notice["channel"]) == ("notes", 1, "none")
+    receipt = _erase_home(base, host, org)
+    (notice,) = receipt["owner_notices"]
+    assert (notice["source"], notice["documents"], notice["channel"]) == ("notes", None, "none")
+    assert erasure_counts.notice_documents(ch_client, receipt["erasure_id"]) == {"notes": 1}
     assert (notice["state"], notice["reason"]) == ("failed", "no_channel")
 
 
@@ -557,7 +562,8 @@ async def test_a_notice_the_owner_webhook_takes_reads_delivered_once_settled(
                 (notice,) = status.json()["owner_notices"]
                 if notice["state"] != "enqueued":
                     break
-        assert (notice["state"], notice["reason"], notice["documents"]) == ("delivered", "", 2)
+        assert (notice["state"], notice["reason"], notice["documents"]) == ("delivered", "", None)
+        assert erasure_counts.notice_documents(ch_client, receipt["erasure_id"]) == {"notes": 2}
     finally:
         receiver.server.shutdown()
         receiver.server.server_close()

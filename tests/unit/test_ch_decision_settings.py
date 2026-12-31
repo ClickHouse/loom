@@ -77,7 +77,7 @@ from server.cli import authority_switch, doctor_rollback, instance_export, journ
 from server.cli.journal_replay import Opened
 from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import person_rows, repo_admin
-from server.code.app.index import mirrors, repo_registry, retire
+from server.code.app.index import mirrors, orphans, repo_registry, retire
 from server.code.app.index import registry as code_registry
 from server.code.store.index import CodeRepo, code_repo_audience, preview_parts, preview_rows
 from server.core import (
@@ -285,7 +285,11 @@ from server.live.domain import reduce as live_reduce
 from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
-from server.memory.api.models_records import MemoryRecordWriteInput, RecordFieldInput
+from server.memory.api.models_records import (
+    MemoryRecordConflictsInput,
+    MemoryRecordWriteInput,
+    RecordFieldInput,
+)
 from server.memory.api.models_unreadable import MemoryDeleteUnreadableInput
 from server.memory.app import (
     curation,
@@ -346,6 +350,7 @@ from server.memory.store import (
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
 from server.memory.store import shared as shared_repo
+from server.memory.store.records import KindRecord
 from server.observability import invocation
 from server.tasks.store import repo as task_repo
 from server.tracker.app import github_feed as tracker_feed
@@ -1135,8 +1140,9 @@ async def _speaker_people_fields(client: _SettingsRecorder) -> None:
 
 async def _speaker_kept_decisions(client: _SettingsRecorder) -> None:
     """The reads that decide what a person erasure changes on a decision it keeps: the
-    stored records it judges by, the records it rewrites, the active record and the edges
-    a version stamp left, the memory ids of the scrubbed memory versions and the version
+    writers at its key and their rows, whose review leases its writes hold, the stored
+    records it judges by, the records it rewrites, the active record and the edges a
+    version stamp left, the memory ids of the scrubbed memory versions and the version
     each redacts, the proposals still stored, and the live rows holding the person's
     people tags and their heads."""
     key = ("docs", "notes", "-", "-", "decision-2")
@@ -1158,8 +1164,15 @@ async def _speaker_kept_decisions(client: _SettingsRecorder) -> None:
     async def redact_version(*_a: Any, **_kw: Any) -> Any:
         return SimpleNamespace(refused_head=False)
 
+    @asynccontextmanager
+    async def review_lease(*_a: Any, **_kw: Any) -> AsyncIterator[None]:
+        yield
+
     person = HashedPerson("acme", frozenset(), frozenset(), frozenset())
     with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(speaker_decisions, "review_lease", review_lease)
+        async with speaker_decisions.rewrite_lease("acme", key):
+            pass
         patch.setattr(speaker_decisions.store, "stamp_versions", stamp)
         patch.setattr(decision_purge_store, "version_ids", version_ids)
         patch.setattr(decision_purge_store, "tagged_heads", tagged_heads)
@@ -1176,6 +1189,7 @@ async def _speaker_kept_decisions(client: _SettingsRecorder) -> None:
         await speaker_decisions.delete_proposals("acme", key, ["p1"])
         await decision_purge.clear_people("acme", key, ("pk-1",))
     for sql in (
+        "SELECT agent, user_id, session_id, memory_key, maxIf(updated_at",
         "SELECT DISTINCT memory_key, identity_agent, user_id, session_id FROM loom.memory_records",
         "SELECT toString(record_id) AS rid",
         "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key, version",
@@ -1720,7 +1734,7 @@ async def _hold_change_waiting_erasures(client: _SettingsRecorder) -> None:
     """The erasures a hold update or release lets finish: one statement at sequential
     consistency, and no erasure where no row waits."""
     gone = ["a" * 64]
-    assert await _would_run_erasures("org-a", "a", 1, gone, ch=client) == []  # type: ignore[arg-type]
+    assert await _would_run_erasures("org-a", "a", 1, gone, scope=None, ch=client) == []  # type: ignore[arg-type]
     assert _sent_with(client) == [("SELECT toString(erasure_id) AS eid, any(", 1, 0)]
 
 
@@ -2686,10 +2700,10 @@ async def _decision_narrowing_reads(client: _SettingsRecorder) -> None:
     """What decides whether a narrowing waits for a source's decisions and what a split
     copies or leaves: whether a decision holds an edge from the source's documents, a
     writer's own edit, read from the key's memory versions and its records in any state,
-    the records at a mirror key a copy waits on,
-    the mirror's keys a stopped move of the decision whole left its ids at, which the run
-    removes, and the mirror's decision a part is copied into, by its served head and its
-    edges."""
+    the records at a mirror key a copy waits on, what each memory version of a mirror key
+    cites, which tells a mining's records there from a copy's, the mirror's keys a
+    stopped move of the decision whole left its ids at, which the run removes, and the
+    mirror's decision a part is copied into, by its served head and its edges."""
     n = decision_narrowing
     assert not await n._supported("acme", "team", "notes")
     change = n._Change("acme", "team", "team-items", "notes", "s1", "narrowed:s1:t")
@@ -2699,6 +2713,9 @@ async def _decision_narrowing_reads(client: _SettingsRecorder) -> None:
     assert await n._edits(change, read) == (True, False)
     # Nor at the mirror's key a copy waits on, where a pending send would.
     assert await n._stated_unlanded(change, n._Target("k", [], _HEAD, {})) == set()
+    # Nor any version at a mirror key whose records a mining may have written.
+    copy = KindRecord("k", EXTRACTOR_WRITER, "c1", json.dumps({"outcome": "x"}), naive_utc_now())
+    assert await n._cited(change, n._Target("k", [copy], _HEAD, {}), [copy]) == ()
     own = n._Own({"00000000-0000-4000-8000-00000000000a"}, {"00000000-0000-4000-8000-00000000000b"})
     assert await n._keys_moved_to(change, own) == set()
     assert await n._served_head("acme", ("team-items", *EXTRACTOR_WRITER, "k")) is None
@@ -2720,6 +2737,35 @@ async def _decision_narrowing_reads(client: _SettingsRecorder) -> None:
         patch.setattr(n, "_records", no_records)
         target = await n._target(change, read, plan.parts[0], [], set())
     assert (target.head, target.edges) == (_HEAD, {})
+
+
+async def _code_orphan_reads(client: _SettingsRecorder) -> None:
+    """The orphan sweeps: the paths whose facet, contract or registration rows outlived
+    their file, the live rows of the one found, and the files past the size cap that still
+    hold a chunk or symbol."""
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        await _SettingsRecorder.query_all(client, sql, params, settings)
+        return [{"path": "gone.py"}] if "GROUP BY path" in sql else []
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        repo = CodeRepo()
+        tables = (*orphans.FACET_TABLES, "code_registrations")
+        await orphans.retire_orphan_rows(repo, "acme", "code-app", tables, limit=10)
+        await orphans.oversize_leftovers(repo, "acme", "code-app", model="m", limit=10)
+    # The recorder keeps each statement's first 120 characters.
+    statements = " ".join(sql for sql, _ in client.sent)
+    for read in (
+        "FROM loom.code_test_facets FINAL",
+        "FROM loom.code_contract_facets FINAL",
+        "FROM loom.code_registrations FINAL",
+        "FROM loom.code_chunks FINAL",
+    ):
+        assert read in statements, read
+    assert len(client.sent) == 3 * 2 + 1  # each table's orphan read and live rows, one more
 
 
 async def _decision_sample_rows(client: _SettingsRecorder) -> None:
@@ -3282,6 +3328,15 @@ async def _record_history_start(client: _SettingsRecorder) -> None:
     judged as `hidden_records` judges them."""
     label = LabelScope(targets=("team",), unheld={"team": ("ops#0:default_label",)})
     await record_query.record_history_start("acme", "team", label, ch=client)  # type: ignore[arg-type]
+
+
+async def _record_conflicts(client: _SettingsRecorder) -> None:
+    """The record conflicts for a request whose label scope leaves out a removal: a row is
+    served only when its records are, those whose writer's memory row carries one left
+    out as `hidden_records` judges them."""
+    label = LabelScope(targets=("team",), unheld={"team": ("ops#0:default_label",)})
+    conflicts = MemoryRecordConflictsInput(org="acme", namespace="team")
+    await record_query.record_conflicts(conflicts, label, ch=client)  # type: ignore[arg-type]
 
 
 async def _accountable_reread(client: _SettingsRecorder) -> None:
@@ -4794,6 +4849,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "repository audience change audited": lambda c: code_repo_audience.change_audited(
         "acme", "code-app", "code.repo.audience_grants", "c" * 64
     ),
+    # The rows the retirement scan retires for files the index no longer holds, or holds
+    # past the size cap.
+    "code index orphan rows": _code_orphan_reads,
     "embedded preview inventory": lambda c: preview_parts.inventory(CodeRepo()._ch),
     "embedded preview symbol vote": lambda c: preview_rows.vote_names(
         CodeRepo()._ch, "acme", "code-app"
@@ -5022,6 +5080,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "writers of the records a record read judges": _record_writers,
     # The record history's start leaves out those records by the same rows.
     "record history start under a removal": _record_history_start,
+    # The record conflicts leave out the rows that quote those records.
+    "record conflicts under a removal": _record_conflicts,
     # The heads a write revises pick the version it keeps the label of.
     "label heads of revised keys": lambda c: label_heads_by_identity_keys(
         [("acme", "team", "a", "-", "-", "k1")],

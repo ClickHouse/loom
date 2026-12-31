@@ -175,6 +175,9 @@ than 2,048 UTF-8 bytes, with a message that gives the size sent and the bound.
 `outcome` and `next_step` every refusal of the route carries
 ([errors](errors.md#the-error-envelope-over-http)). `GET /v1/task/watch` answers
 `422 VALIDATION_FAILED` for such an `org`, with `field` naming it and the same message.
+`POST /v1/auth/login`, `POST /v1/auth/self-signup` and `POST /v1/auth/agent-signup`
+refuse such an `org` with the body's 422, whose `detail` names `["body", "org"]` and
+gives the same message.
 
 A streamed answer of `POST /v1/assistant/chat/completions` sends one `loom.chart` event
 per chart it declared over the rows of its own queries, after its text and before
@@ -589,6 +592,9 @@ Loom omits the database details from `Server-Timing` if the request:
   deletes `memory.apply` and `memory.set_from_messages` make at the version they read),
   whose put-back of the chunks that version shares reads rows the caller may not be served;
 - sweeps with a blacklist pattern (`blacklist.sweep`, or `blacklist.add` with `sweep`);
+- resolves a document's `decisions:` entries, or reads the decisions a document names, for a
+  caller whose read scope is narrowed to a user or a session
+  ([decision states](../architecture/decision-lineage.md#a-decisions-version-and-digests));
 - calls `cost.summary` with `compute` among its `measures`;
 - reads memory by key, id or working-memory block, or the source links of the memories
   search hits name (`memory.search`'s evidence support and `bodies: "source"`, `memory.ask`'s

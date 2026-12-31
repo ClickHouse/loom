@@ -491,11 +491,12 @@ class CorrectionReportLine(BaseModel):
         default="",
         description="resolved: the revision the report is resolved on, as decimal text, as"
         " the report holds it. Resolved by this accept on a procedure: the version of its row"
-        " as the accept read it. On any other memory row: the version of the head at the"
-        " item's key, which is the item's published version or that of a later copy of the"
-        " published row. Resolved before the accept read the report: the report's own"
-        " revision, which for a report with no target is that of the memory row, shared copy"
-        " or document its resolution names.",
+        " as the accept read it. On any other memory row the report is about: the version of"
+        " the head at the item's key, which is the item's published version or that of a"
+        " later copy of the published row. With no target: the revision the report record"
+        " stored, which it reads itself at the added row's key. Resolved before the accept"
+        " read the report: the report's own revision, which for a report with no target is"
+        " that of the memory row, shared copy or document its resolution names.",
     )
     reason: str = Field(
         default="",

@@ -181,9 +181,8 @@ async def _check_unmoved(entry: Entry) -> None:
     the generation the step read it: a shard a flip since took documents from no longer
     decides them (`Entry.owned`), so the step runs again on the row as it is now. A row
     renumbered or gone since is the namespace step's."""
-    placed = (entry.shards, entry.generation)
     for now in await content_directory.org_entries(entry.org, [entry.namespace]):
-        if now.ns_id == entry.ns_id and (now.shards, now.generation) != placed:
+        if now.ns_id == entry.ns_id and not now.placed_like(entry):
             raise BackendUnavailableError(
                 f"content namespace {quoted_name(entry.namespace)} moved while an erasure "
                 "read it: the erasure runs again",
@@ -245,10 +244,11 @@ async def finish_waits(result: content_holds.Released, stop_at: float) -> None:
     random, and walks the waits of a namespace with more than a page of them from one drawn
     at random and round once. Every pass reads the waits a hold still names again, so each
     shard has a share of the time left, and each namespace a share of its shard's
-    (`_share`): the waits that outlast one take no time from the walks after theirs, and a
-    walk from a fixed start would never reach the waits after them. `left` is set for a
-    shard or a namespace the time ran out before, and by a walk its share cuts over waits no
-    hold names (`_finish_on`)."""
+    (`_share`): a walk stops after the page that passes its share, so the waits that outlast
+    one take no more than that page from the walks after theirs, and a walk from a fixed
+    start would never reach the waits after them. `left` is set for a shard the time ran out
+    before, for a namespace its shard's share ran out before, and by a walk its share cuts
+    over waits no hold names (`_finish_on`)."""
     shards = _drawn_order(await content_directory.serving_shards())
     for at, shard_id in enumerate(shards):
         if (share := _share(stop_at, len(shards) - at)) is None:
@@ -571,18 +571,20 @@ async def _renumber(
     return fresh
 
 
-async def stop_move(entry: Entry) -> Entry:
+async def stop_move(entry: Entry, *, left_s: Callable[[], float] | None = None) -> Entry:
     """`entry`'s namespace as its row is now, with no unflipped move: a move found unflipped
     is aborted, and what an aborted move copied to its target is marked `dropping` there
     (`content_move_abort`). A namespace erasure and an org deletion's key step call it
-    before they take the namespace's leases."""
+    before they take the namespace's leases. The org deletion passes its time left
+    (`left_s`): an abort whose lease takes may run longer, or a drop whose wait for the
+    move's last announced write is longer, raises StillSending."""
     entry = await _now(entry)
     if entry.state == "moving":
-        await content_move_abort.abort(entry)
+        await content_move_abort.abort(entry, left_s=left_s)
         entry = await _now(entry)
     found = await content_moves.open_move(entry.org, entry.namespace)
     if found is not None and found.step == content_moves.ABORTED:
-        await content_move_abort.drop_aborted(entry, found)
+        await content_move_abort.drop_aborted(entry, found, left_s=left_s)
     return entry
 
 

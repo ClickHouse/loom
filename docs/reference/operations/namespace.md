@@ -1295,9 +1295,9 @@ List what waits for a person's decision in one namespace, by kind.
 | `entries` | `list[WorklistEntry]` | The listed things that are not memory rows: kinds in the order of `kinds`. |
 | `not_listed` | `list[WorklistNotListed]` | The kinds that were not read for the caller, in the fixed order, each with its cause. |
 | `unknown_kinds` | `list[str]` | The names the call gave in `kinds` that the server does not know. |
-| `served_recorded` | `bool` | False when the namespace recorded no served read in the window: every count is 0 and the order is by last write. |
+| `served_recorded` | `bool` | False when no served read of a row the caller may read is recorded in the window, and on a `count_only` answer, which reads none: every count is 0 and the order is by last write. |
 | `served_covers` | `str` | What the served count holds and what it leaves out. |
-| `served_total` | `int \| None` | Every served read the namespace recorded in the window, of any key: what an item's `served_count` is a share of. |
+| `served_total` | `int \| None` | Every served read recorded in the window of the rows of the namespace and its derived shadow the caller may read, of any key: what an item's `served_count` is a share of. |
 | `runs_evidence` | `Literal['recorded', 'not_recorded', 'unavailable'] \| None` | Whether the items' run numbers could be read. |
 | `graded_covers` | `str` | What a grade on an item says and which runs were graded. |
 | `fallback_steward` | `str \| None` | The namespace's fallback steward, who acts for a steward that cannot. '' when none is named; None when the stewards could not be read. |

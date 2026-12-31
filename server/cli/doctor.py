@@ -2216,6 +2216,7 @@ def _sql_surface_checks() -> list[tuple[str, str, str]]:
 
 # Not a setting: a bound on one content shard diagnostic's reads, not on serving.
 _CONTENT_READ_S = 60.0
+_CONTENT_CLOSE_S = 5.0  # not a setting: a bound on closing the shard clients after a read
 
 
 def _content_backups_checks() -> list[tuple[str, str, str]]:
@@ -2259,14 +2260,26 @@ def _findings_line(
 
     async def go() -> list[tuple[str, str]]:
         try:
-            return await findings()
+            async with asyncio.timeout(_CONTENT_READ_S):
+                return await findings()
         finally:
-            # No pool or shard client keyed by this loop stays behind once it closes.
-            await ch.disconnect_content_shard_clients()
-            await pg.close_pool()
+            # No pool or shard client keyed by this loop stays behind once it closes. A
+            # failed close neither skips the other nor replaces what the read answered.
+            # Only the shard clients' close is cut off: they leave their map before they
+            # close, so none is reused. asyncpg bounds the pool's close by its command
+            # timeout, and cutting it off would leave the pool registered to this loop.
+            try:
+                async with asyncio.timeout(_CONTENT_CLOSE_S):
+                    await ch.disconnect_content_shard_clients()
+            except Exception:  # noqa: BLE001 — closing is best effort; the line is the read's
+                pass
+            try:
+                await pg.close_pool()
+            except Exception:  # noqa: BLE001 — closing is best effort; the line is the read's
+                pass
 
     try:
-        found = asyncio.run(asyncio.wait_for(go(), timeout=_CONTENT_READ_S))
+        found = asyncio.run(go())
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return [(line, WARN, f"not checked: {_read_failure(e, _CONTENT_READ_S)}")]
     if not found:

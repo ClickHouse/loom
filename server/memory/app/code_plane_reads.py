@@ -18,8 +18,9 @@ from server.code.domain.declaration import fingerprint_version
 from server.code.domain.draft_doc import Scope
 from server.code.domain.extract import bounded_parse
 from server.code.domain.lesson import copied_class
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.background import gather_or_cancel
+from server.core.ch import uncounted_in_request
 from server.core.hashing import hash_text
 from server.core.per_item_scope import Rows
 from server.identity.app.request_scope import request_narrowed
@@ -214,8 +215,13 @@ async def lesson_names(org: str, namespaces: Sequence[str]) -> list[str]:
     """The names a lesson read of `namespaces` may serve a row under (`served_excerpts`):
     the namespaces and each shadow of them the request reads on loom.memory, with no
     version an open publication request lets in. A shadow row's links carry the shadow's
-    name, so the links of the lessons are read under these."""
+    name, so the links of the lessons are read under these. That read takes the links of
+    memories the caller is not served too, and whether the heads read after it runs
+    follows them (`code_links.heads_by_identity`, `path_hint_heads`), so the request holds
+    its store figures back by the scope and the org here, before the links are read
+    (`request_work.withhold_store_parts_under`)."""
     label = label_scope.without_requested(await label_scope.scope(org, namespaces))
+    await request_work.withhold_store_parts_under(org, label)
     return label_scope.read_names(label, table="loom.memory")
 
 
@@ -223,14 +229,19 @@ async def _lesson_links(
     org: str, trunk: str, paths: Sequence[str], namespaces: Sequence[str]
 ) -> list[LinkRow]:
     """The live links of `trunk` on `paths`, those there before a move or made there
-    included, of the memories the lesson read may serve (`lesson_names`)."""
-    return await links_store.for_paths(
-        org,
-        [trunk],
-        list(paths),
-        include_former=True,
-        namespaces=await lesson_names(org, namespaces),
-    )
+    included, of the memories the lesson read may serve (`lesson_names`). The link table
+    carries no label column and sorts by code path, then by symbol, before memory
+    namespace, so each of the three statements of `links_store.for_paths` reads the links
+    of every memory namespace linked to the files, those of namespaces the caller cannot
+    read among them: the names prune nothing inside a path's granules. So the statements
+    count in none of the request's figures (`ch.uncounted_in_request`), in any org. The
+    links they answer are the names' alone, and the reads of those links' memories after
+    them stay counted."""
+    names = await lesson_names(org, namespaces)
+    with uncounted_in_request():
+        return await links_store.for_paths(
+            org, [trunk], list(paths), include_former=True, namespaces=names
+        )
 
 
 def _note_lessons(served: Sequence[Mapping[str, Any]]) -> None:

@@ -108,7 +108,7 @@ from server.knowledge.store import link_checks as store
 from server.knowledge.store import sources as source_store
 from server.memory.domain import labels
 from server.observability import metrics
-from server.observability.budget_shape import note_budget_shape
+from server.observability.budget_shape import note_costlier_budget_shape
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
@@ -760,7 +760,7 @@ async def fill_unresolved(
     names = tuple(s.name for s in found if s.access == NAMESPACE_ACCESS)
     if not names:
         return None
-    note_budget_shape("unresolved")
+    note_costlier_budget_shape("knowledge.source.list", "unresolved")
     # Hides no check row of the namespace, so its holder candidates are every caller's.
     shared = not (await label_scope.scope(org, [namespace])).leaves_out(namespace)
     # Uncached, so `complete` turns true on the first list after the first walk ends, or

@@ -930,12 +930,18 @@ stored case-folded.
 An attestation made before review records were kept, by a server build that writes
 none, or restored by `namespace.restore`, reads `confirmed` at once: a read folds it as
 an `upgrade` record of the attestation's actor, and the `decision_cascade` worker stores
-that record. A decision holds at most 500 records; past that, `memory.verify` and
-`decision.review` answer 422 `review_history_full` and the decision reads `unconfirmed`. Record it again with
-`decision.record` to review it. A read that could not fold a decision's records names
-`decision_trust: review_records_unread` (or `review_records_over_cap`, past the limit)
-in `degraded` and serves it `unconfirmed`; the dashboard and `loom review show` then say
-the decision's reviews could not be read instead of labelling it.
+that record. A decision holds at most 500 records; past that, `memory.verify`,
+`stewardship.review` and `decision.review` answer 422 `review_history_full` and the
+decision reads `unconfirmed`. For a decision stored in its namespace's derived shadow,
+the limit counts the records the caller reads: past 500 of every record of the decision
+but not of those, a review is taken and folded from the records every reader of the
+decision reads, except a withdraw that would reopen it, which answers 422
+`review_history_full`; the decision's status there moves only towards `rejected`. Record
+it again with `decision.record` to review it. A read that could not fold a decision's
+records names `decision_trust: review_records_unread` (or `review_records_over_cap`,
+past the limit) in `degraded` and serves it `unconfirmed`; the dashboard and
+`loom review show` then say the decision's reviews could not be read instead of
+labelling it.
 
 A review writes its record, then what the records ask of the decision: its status, its
 quote's edges and the attestation. When a later write fails, a retry finishes it (a
@@ -1065,16 +1071,18 @@ takes back (`confirm` or `correct`, or `reject`: on a rejected decision, and on 
 one where their mark stands and no confirmation of theirs does). The meeting's emails are
 read for this even when the meeting lives in a namespace the caller cannot read; nothing
 else of it is served. A read that could not decide the actions offers none and names
-`decision_trust: item_facts_unread` or `roles_unread` in `degraded`. A decision a labelled
-write stored in the namespace's derived shadow offers neither `correct` nor `accept`, and
-no refusal of either, and its `review_kinds` never name `owner_inactive`:
-`decision.review` rewrites a decision only beside its record in the namespace itself, so a
-correction or an accept of it answers 404 with nothing written. A person's own kept
-version of a decision, which `memory.get` serves them when it is newer than the shared
-one, offers and refuses no action and names no `review_kinds` or `proposed_revision`:
-`decision.review` acts on the shared version. The actions are decided on the source that
-speaks for the decision, so a failed read of a later document its quote names offers none
-and names `decision_trust: item_facts_unread`.
+`decision_trust: item_facts_unread` or `roles_unread` in `degraded`. A decision stored in
+the namespace's derived shadow offers neither `correct` nor `accept`, and no refusal of
+either, and its `review_kinds` never name `owner_inactive`: `decision.review` rewrites a
+decision only beside its record in the namespace itself, so a correction of it, its dry
+run included, or an accept answers 422 `label_too_wide` with `cause: record` and no
+namespace named, as `memory.update_by_id` answers a revision of one, with nothing written.
+A caller the row's label leaves out is answered the 404 of a decision that is not there. A
+person's own kept version of a decision, which `memory.get` serves them when it is newer
+than the shared one, offers and refuses no action and names no `review_kinds` or
+`proposed_revision`: `decision.review` acts on the shared version. The actions are decided
+on the source that speaks for the decision, so a failed read of a later document its quote
+names offers none and names `decision_trust: item_facts_unread`.
 
 Every review but a correction's dry run runs under the decision's review lease and
 decides on the head it reads there: two reviews of one decision are ordered, and a review
@@ -1234,30 +1242,35 @@ personal detail that leaked into an earlier version.
 
 Such a record holds the fields its version's text was built from, so it is deleted with
 the version: `memory.record.history` of that record returns nothing. `records_deleted`
-counts the deleted records the caller's labels admit, as a record read judges them: by
-the removal entries each record carries, and by those of its writer's newest memory row at
-the key. A record they hide is deleted all the same. It is 0 for any other memory. A later
+counts the deleted records the caller's labels admit, as a record read judges them: by the
+removal entries each record carries, and by those of its writer's newest memory row at the
+key. A record they hide is deleted all the same. It is 0 for any other memory. A later
 call, a repeat included, also deletes and counts the records an earlier call kept for the
 live head of that time. The redacted version row stays as the marker. A record and the row
 its record op writes with it are stored in the namespace itself: a write of a decision's
 or another kind's row under a label apart from the namespace is refused
-(`label_too_wide`), and so is a copy of one (`memory.copy_to`, `memory.cross_promote`, a
-copy rule's run) whose label would store it apart. A `memory.consolidate` summary or a
-`namespace.restore` can still store such a row in the derived shadow, where it pairs with no
-record. A record goes with the version it was written with among the key's versions under
-the target, found by its stamp and the text it states, once that version is redacted, by
-this call or an earlier one, and is not of the live head's run of copies. The record of a
+(`label_too_wide`), a `memory.move` of one included, and so is a copy of one
+(`memory.copy_to`, `memory.cross_promote`, a copy rule's run) whose label would store it
+apart; a `namespace.restore` leaves such a row of its file out. A `memory.consolidate`
+summary can store such a row in the derived shadow, where it pairs with no record. A
+record goes with the version it was written with among the key's versions under the
+target, found by its stamp and the text it states, once that version is redacted, by this
+call or an earlier one, and is not of the live head's run of copies. The record of a
 version no redaction scrubbed stays even when it states the redacted text. A record that
 could be either of two versions with its text, an earlier one and a later one, goes only
-once both are redacted. A record whose text no version under the target holds, written
-beside a version stored in the derived shadow, goes only with a redaction of that version. A
-version stored in the derived shadow keeps no record, so the count does not depend on one
-the caller is not served. The key's other records keep every field; a conflict row that
-named the deleted record goes with it, and so does a decision proposal built on it
+once both are redacted. A record a person erasure emptied states no text and is paired
+with the version it was written with by the stamp it was first written at, which the
+erasure's rewrite keeps; it goes only with a call that names that version, or an earlier
+one whose text that version copies, and a removal an earlier call left pending for it
+waits for such a call. A record whose text no version under the target holds, written
+beside a version stored in the derived shadow, goes only with a redaction of that version.
+A version stored in the derived shadow keeps no record, so the count does not depend on
+one the caller is not served. The key's other records keep every field; a conflict row
+that named the deleted record goes with it, and so does a decision proposal built on it
 (`loom.decision_proposals`), which holds the record with the changes its source stated. A
 decision's lineage edges stay: their quotes are the source document's words, which the
-decision cascade empties once the document is removed for privacy, and so does an erasure of
-the document's writer or namespace.
+decision cascade empties once the document is removed for privacy, and so does an erasure
+of the document's writer or namespace.
 
 A record under a schema named `requirement`, `hypothesis`, `experiment` or `decision` is
 that kind's record here, whether Loom or a caller registered the schema
@@ -1425,7 +1438,7 @@ version it was written over, and the rollback's audit row names who rolled back
   not read; a row of a set it reads only on the rows it wrote is read when it wrote it.
   The keys of the namespace itself count the same way when a
   [lapsed removal](../../architecture/labels.md#lapsed-removals) the caller does not hold
-  hides some of its rows, or the removals cannot be read: a row that carries the removal
+  hides some of its rows: a row that carries the removal
   is a row the caller does not read. A key whose live row and version at `as_of` the
   caller reads counts as any key does. A key of which it reads one row counts as what it
   sees: under `reinstate` when it reads the version at `as_of` and not the live row, and
@@ -1447,15 +1460,30 @@ version it was written over, and the rollback's audit row names who rolled back
   session, in the namespace and its shadow, wherever it changed since `as_of`. A reader of
   that version without the administrator role cannot run the rollback, and no other op
   writes that version back.
+- While the caller's label scope hides rows it may read, a rollback answers 503
+  `label_state_unavailable` and plans and writes nothing, a dry run as an applied one,
+  since it would delete a key whose version at `as_of` is one of those rows where a whole
+  read sets it back. The scope hides such rows while the removals, the shadow's label
+  sets, a grant that decides what the caller reads or an item's access check could not be
+  read, or a check of them could not verify: send the rollback again. It hides them too
+  while the organization holds more removal entries than `label_removals_max`, the shadow
+  more label sets than one read loads (50,000), or the shadow's label sets that carry
+  items and whose entries the caller holds number more than 1,000 or hold more than 20,000
+  item rows. The rollback is then refused again until the organization holds fewer; only
+  `label_removals_max` is a setting an operator can raise.
 - In the shadow, and in the namespace when the caller's reads of it leave rows out, the
   call writes a key, to delete or to set back, only over the live row it read: a live row
-  written since, whatever its label, is left and counts under `skipped_already_gone`.
-  Under the Postgres authority that covers a write committed before the call that
-  ClickHouse did not hold yet when the call read the history. A live row written after the
-  call read it again stops the write with 503 `ADMISSION_CONTENDED` after its earlier
-  batches landed: send the same rollback again to finish it. A key whose live row was
-  protected since that read, or, for a set-back, deleted since, is left instead, and the
-  call goes on.
+  written since, whatever its label, is left and counts under `skipped_already_gone`;
+  `sample` and `held` do not name the key; and no required suite, blacklist pattern or
+  deletion check judges the key by it. Under the Postgres authority that covers a write
+  committed before the call that ClickHouse did not hold yet when the call read the
+  history. A live row written while the call writes its batch, protected since that read
+  or, for a set-back, deleted since, is left the same way: the batch reads its live rows
+  again and leaves that key, and the call goes on. When a batch's live rows keep changing
+  past `LOOM_PG_ADMISSION_ROUNDS` reads, or, under the Postgres authority, when the
+  organisation's blacklist or grants change while a batch is written, the call stops with
+  503 `ADMISSION_CONTENDED`: the batches before it stay, the audit row records what was
+  written with `completed: false`, and the same rollback can be sent again to finish it.
 - A key whose live row the caller reads is a delete over a version at `as_of` it does not
   read is gone already, as a key created after `as_of` and deleted since is: it counts
   under `skipped_already_gone`, takes no place in `max_keys` and is not written.
@@ -1482,23 +1510,23 @@ version it was written over, and the rollback's audit row names who rolled back
   reads is written as a delete of its live row, under that row's label, so the caller is
   listed nothing of a key it was not told of. A key that a required suite holds, that a
   blacklist pattern or a deletion refuses, or whose live row only a person may change is
-  left as it is, and so is a batch whose write fails; the call answers and audits the
-  same, and a key that comes into the caller's reads is counted as planned. These writes
-  leave an audit row of their own, with `apart: true`, that counts the keys written, those
-  a check `left` and those whose live row turned protected since (`skipped_protected`),
-  says whether the pass read every key and wrote every page it read (`completed`), and
-  carries the label of every row written, left or kept and every row under them, so only a
-  reader who reads all of them is served it. When they stop before they count any key,
-  because a read failed, every batch failed, the writes of a later rollback of the whole
-  namespace started first, the server shut down or, under Postgres, their wait for
-  publication (below) ran out, the server logs it and their audit row says
-  `completed: false` with every count 0, a row no reader is served, since what stopped
-  them can turn on rows the caller may not read. A server that shuts down while they run
-  stops them after a few seconds and logs the namespace and the instant: send the same
-  rollback again to write the keys left. Sending the same rollback again writes no key
-  twice: a key already at its version as of the instant is not planned again. A key whose
-  rows the caller stops reading between the plan and the answer is counted and not named,
-  in `sample`, `held` or a refusal.
+  left as it is, and a write that fails leaves the rest of its page, the keys it did not
+  write, as they are; the call answers and audits the same, and a key that comes into the
+  caller's reads is counted as planned. These writes leave an audit row of their own, with
+  `apart: true`, that counts the keys written, those a check `left` and those whose live
+  row turned protected since (`skipped_protected`), says whether the pass read every key
+  and wrote every page it read (`completed`), and carries the label of every row written,
+  left or kept and every row under them, so only a reader who reads all of them is served
+  it. When they stop before they count any key, because a read failed, every batch failed,
+  the writes of a later rollback of the whole namespace started first, the server shut
+  down or, under Postgres, their wait for publication (below) ran out, the server logs it
+  and their audit row says `completed: false` with every count 0, a row no reader is
+  served, since what stopped them can turn on rows the caller may not read. A server that
+  shuts down while they run stops them after a few seconds and logs the namespace and the
+  instant: send the same rollback again to write the keys left. Sending the same rollback
+  again writes no key twice: a key already at its version as of the instant is not planned
+  again. A key whose rows the caller stops reading between the plan and the answer is
+  counted and not named, in `sample`, `held` or a refusal.
 - Under the [Postgres authority](../../architecture/storage-authority.md) the call first
   waits until ClickHouse holds the committed writes it reads, within one wait for the
   namespace and its shadow together, and answers 503 `PROJECTION_BEHIND` when they are not
@@ -1725,9 +1753,19 @@ any other change to the row breaks it.
 
 `counts` names the rows of the third kind when there are any: `written_as_content`, of
 them `kept` (kept for the caller) and `labelled` (labelled by what the caller read), and
-`skipped_foreign_person`. A kept or labelled row carries the tag
-`restored:<snapshot_id>`, so the Memories list can show them. A restore answers 503 when
-a grant, the sealing root or the caller's reads cannot be read, and writes nothing.
+`skipped_foreign_person`. A kept or labelled row carries the tag `restored:<snapshot_id>`,
+so the Memories list can show them. A decision's, requirement's, hypothesis's or
+experiment's row, or one tagged a decision, whose label from any of the three would store
+it apart from the namespace is not written, since its typed record is stored in the
+namespace, and nor is such a row that matches a stored version the caller does not read,
+wherever that version is stored; `skipped_kind_row_apart` counts those. Save such a row's
+text with `memory.set` under a type of no kind and without the `decision` tag. A restore
+answers 503 when a grant, the sealing root, the caller's reads or the label state cannot be
+read, and writes nothing.
+
+A restore that matches a file's memories to stored versions has no `ch` or `pg` part in
+its `Server-Timing`, and its ledger row no statement figures: the match reads versions in
+every namespace of the organization, those the caller cannot read included.
 
 During a rolling upgrade, a replica of the earlier build can answer a restore. That build
 does not read `labelled_memories`: it restores the rest of the file, answers
@@ -2021,7 +2059,11 @@ person's entry, and the removals that lapsed whose namespace the reader reads, e
 why; a read that takes `fields` keeps the `label` its answer carries, whether or not they
 name it. A holder of a label namespace's declassify role removes it from the labels of
 selected rows after a dry run, and reviews the labelled outputs of the namespaces it
-answers for ([declassify](../../architecture/labels.md#declassify)).
+answers for ([declassify](../../architecture/labels.md#declassify)). A `filter` whose
+`tags` name a people tag of a decision (`decision:owner:<key>`, `decision:maker:<key>`)
+selects no memory whose sensitivity is `high`, on the dry run and on the confirm alike;
+`items` name one ([who decided, who owns
+it](../tasks-and-decisions.md#who-decided-who-owns-it)).
 
 ## Where to use it
 
