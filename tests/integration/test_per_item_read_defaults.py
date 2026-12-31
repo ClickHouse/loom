@@ -577,10 +577,10 @@ DECISION = "Quotes keep the list price until the quarter ends."
 
 
 async def _decided(writes: Writes, run: str, **more: Any) -> None:  # noqa: F811
-    """Bot w's decision `quote-decision` in `eng` with `more`, written by its run `run`,
-    which read `P`: labelled with `P`'s item set, as a decision drawn from `P` is."""
-    body = {"tags": ["decision"], "wait_for_verdict": True, **more}
-    await writes.bot_wrote(run, "quote-decision", DECISION, **body)
+    """Seed a stored decision from the copy that bot w read. A new write cannot
+    store a typed decision in the derived shadow."""
+    await writes.bot_wrote(run, "quote-decision", DECISION, wait_for_verdict=True, **more)
+    await writes.seed_labelled_decision("quote-decision")
 
 
 async def test_a_files_rows_drawn_from_a_copy_are_served_only_when_asked(
