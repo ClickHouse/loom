@@ -213,10 +213,11 @@ class MemoryAskInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # first, then tailored. None/True = on; False turns it off for this call,
     # so arms run on one server.
     personalize: bool | None = None
-    # LLM-free window cut: keep synthesis rows whose cosine is
-    # >= this fraction of the best row's (e.g. 0.75), never fewer than
-    # LOOM_MEMORY_ASK_RELEVANCE_GATE_MIN_KEEP rows. None or 0 = no cut.
-    # Reported via gate_mode="knee".
+    # LLM-free window cut: keep the rows whose cosine is >= this fraction of
+    # the best one's (e.g. 0.75), never fewer than
+    # LOOM_MEMORY_ASK_RELEVANCE_GATE_MIN_KEEP; a governed definition and a
+    # row of the bound code index are not measured and stay. None or 0 = no
+    # cut. Reported via gate_mode="knee".
     window_rel_floor: float | None = Field(default=None, ge=0.0, le=1.0)
     # Question decomposition: "" or "off" = none; "always" splits this
     # question into 2-4 sub-questions (the cheap tier) and retrieves each;
@@ -405,9 +406,9 @@ class MemoryAskOutput(AudienceEcho):
     escalated: bool = False
     # Similarity-knee telemetry (`window_rel_floor`). gate_mode
     # is "" when the cut was off or skipped, else knee | floor | kept_all; the
-    # counts say how many window rows the synthesizer actually read vs. dropped.
+    # counts are of the rows the cut measured: those it kept and those it removed.
     gate_mode: str = ""
-    # Window rows the synthesizer read after the similarity-knee cut.
+    # Rows the similarity-knee cut measured and kept.
     gate_kept: int = 0
     # Window rows the similarity-knee cut removed.
     gate_dropped: int = 0
