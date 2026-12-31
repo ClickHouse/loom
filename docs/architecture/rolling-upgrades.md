@@ -30318,25 +30318,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1159. **An erasure's hold counts go to a caller with a principal only in an org that may
       hold no labelled row** (no migration, no setting, no stored form; wire field
-      `hold_counts_withheld` on `erasure.request`, `erasure.status` and each
-      `erasure.list` row; `hold_waits.hold_counts_withheld`). In an org that may hold a
-      labelled row, or whose label state cannot be read
-      (`label_scope.may_hold_labelled_rows`), N answers a caller with a principal no
-      `held_skipped` and no `waiting_on_holds`, with `hold_counts_withheld: true`, and
-      reads no wait row for them. There N-1 answers both with their counts for every
-      scope, over every namespace the erasure reached, shadow documents the caller
-      cannot read included, since it withholds no receipt count either
-      (`counts_withheld`). For a request with no caller (auth off), and for every request
-      in an org that may hold no labelled row, this rule changes nothing: both builds
-      answer `held_skipped` and `waiting_on_holds` without `hold_counts_withheld`, N with
-      the counts its receipt rule (`counts_withheld`) leaves. Both builds keep and record
-      the same held documents. N-1's dashboard, given N's
+      `hold_counts_withheld` on `erasure.request`, `erasure.status` and each `erasure.list`
+      row; `hold_waits.hold_counts_withheld`). In an org that may hold a labelled row, or
+      whose label state cannot be read (`label_scope.may_hold_labelled_rows`), N answers a
+      caller with a principal no `held_skipped` and no `waiting_on_holds`, with
+      `hold_counts_withheld: true`, and reads no wait row for them. There N-1 answers both
+      with their counts for every scope, over every namespace the erasure reached whose
+      holds the caller reads, shadow documents the caller cannot read included, since it
+      withholds no receipt count either (`counts_withheld`). For a request with no caller
+      (auth off), and for every request in an org that may hold no labelled row, this rule
+      changes nothing: both builds answer `held_skipped` and `waiting_on_holds` without
+      `hold_counts_withheld`, N with the counts its receipt rule (`counts_withheld`) leaves.
+      Both builds keep and record the same held documents. N-1's dashboard, given N's
       withheld answer, shows a completed erasure's "Left behind" as "Nothing" and no hold
       badge; N's says "any held documents not counted". An older `loom erasure status`
       prints no "Left behind" line for it; N's prints that any held documents are not
-      counted. SDK clients of N-1 read the fields as absent.
-      A rollback needs no step. `tests/unit/test_erasure_hold_counts_served.py` checks
-      N's side; the mixed-version gate does not check this rule.
+      counted. SDK clients of N-1 read the fields as absent. A rollback needs no step.
+      `tests/unit/test_erasure_hold_counts_served.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 1144. **The conversation reads hold the request's store figures back, a session delete
       answers no counts where a row the caller is not served can count, and a clear none
