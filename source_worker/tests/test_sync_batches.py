@@ -220,6 +220,90 @@ async def test_an_entry_failed_for_itself_is_counted_and_the_rest_go_in_the_next
     assert _current(server, upstream) == ["doc-00", "doc-01", "doc-03", "doc-04"]
 
 
+def _refusing(refused: set[str]) -> Callable[..., Any]:
+    """An `entry_result` that answers each entry of `refused` `failed` for itself, as a
+    label a source's copy cannot carry refuses it (422 `label_too_wide`)."""
+
+    def answer(entry: dict[str, Any], batch: list[dict[str, Any]]) -> Any:
+        if entry["document_id"] in refused:
+            return {
+                "status": "failed",
+                "error_code": "VALIDATION_FAILED",
+                "reason": "label_too_wide",
+            }
+        return None
+
+    return answer
+
+
+async def test_a_run_of_entries_failed_for_themselves_is_not_sent_again_whole_for_each() -> None:
+    """Forty uploads in one batch, each answered `failed` for its own document. The server
+    decides every entry a call carries before it answers the first that fails, so each
+    entry a call carries is one it plans. Fails when the rest go whole again after each
+    failed entry, which plans n(n+1)/2 entries for n of them (820 here) where a few times
+    n do, or when an entry is not counted failed once."""
+    n = 40
+    upstream = _ids(n)
+    server = _held(_batching(), upstream)
+    server.entry_result = _refusing(set(upstream.documents))
+
+    report = await _turn(server, upstream)
+
+    assert (report.outcome, report.listing, report.error) == ("done", "complete", "")
+    assert report.counts == {**_NO_COUNTS, "listed": n, "failed": n}
+    assert report.failed_reasons == {"validation_failed": n}
+    assert len(server.sent("put_batch")) == n
+    assert sum(len(batch) for batch in _batches(server)) <= 4 * n
+    assert _current(server, upstream) == []
+
+
+async def test_entries_failed_for_themselves_are_answered_as_each_put_answers_them() -> None:
+    """Runs and single entries answered `failed` for themselves among stored ones, the
+    calls after the second sent at half of what its call left. Fails when an entry is
+    counted other than its put would be, is written twice, is not sent at all, or a call
+    reuses a key."""
+    upstream = _ids(24)
+    refused = {f"doc-{i:02d}" for i in (*range(2, 9), 11, 15, 22, 23)}
+    server = _held(_batching(), upstream)
+    server.entry_result = _refusing(refused)
+
+    report = await _turn(server, upstream)
+
+    assert (report.outcome, report.listing, report.error) == ("done", "complete", "")
+    assert report.counts == {**_NO_COUNTS, "listed": 24, "uploaded": 13, "failed": 11}
+    assert report.failed_reasons == {"validation_failed": 11}
+    assert _current(server, upstream) == sorted(set(upstream.documents) - refused)
+    assert set(server.writes.values()) == {1}
+    assert set(server.uploaded()) == set(upstream.documents)
+    assert len(set(_keys(server))) == len(server.sent("put_batch"))
+
+
+async def test_calls_sent_again_after_an_entry_failed_for_itself_stop_at_the_deadline() -> None:
+    """Twelve uploads of a 600 s turn, which a batching turn's deadline cuts at 390 s, each
+    answered `failed` for itself by calls that take 100 s. Fails when the calls sent again
+    after a failed entry go on past the deadline into the time the last commit needs,
+    where the claim lapses and the turn ends lost, or when the page's checkpoint is
+    committed over the uploads not sent."""
+    upstream, clock = _ids(12), _Clock()
+    server = _held(_batching(), upstream)
+    server.entry_result = _refusing(set(upstream.documents))
+
+    def slow(op: str, arguments: dict[str, Any]) -> None:
+        if op == "put_batch":
+            clock.t += 100
+            if clock.t >= server.turn_ends_in_s:
+                server.claim = ""
+
+    server.seam = slow
+
+    report = await _turn(server, upstream, clock=clock)
+
+    assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
+    assert report.counts == {**_NO_COUNTS, "listed": 12, "failed": 4}
+    assert [len(batch) for batch in _batches(server)] == [12, 11, 5, 2]
+    assert clock.t == 400 and server.checkpoint == "" and server.commits[-1]["done"]
+
+
 async def test_failed_entries_resend_under_new_seq() -> None:
     """Fails when an entry answered `failed` with a wait is not waited for, when it and
     the entries after it are sent again under the key that answered (the server would

@@ -71,7 +71,8 @@ the op's own bound (BATCH_TIMEOUT_S) or by half its reading time when that is le
 time the batch its deadline cuts has to answer before the last commit's reserve: in a
 claim of 390 s or more an answer at its first try lands before the reserve, and in a
 shorter one an answer slower than half the reading time can outlast it. A wait an entry
-asks that would end past that deadline ends the turn as a rate limit does. The absence
+asks that would end past that deadline ends the turn as a rate limit does, and past it
+no batch is sent again, for a split, a failed entry or a wait (`_Turn._flush`). The absence
 check after a listing that completed sends no batch and keeps that time, and so does a
 turn that binds a revision of the spec, which lists nothing. A reader failure that ends
 the turn sends the batch too, except when the binding is gone or its access revoked:
@@ -2497,17 +2498,30 @@ class _Turn(_Paced):
         an entry's field is sent again in halves until the entry at fault goes alone and
         is counted as its put would be; so is what an answer left after `BATCH_SPLIT`.
         An entry answered `failed` for itself is counted, and the rest go in the next
-        call; one answered `failed` with a wait, for a dependency that cannot answer
-        now, is waited for once a flush when the wait ends by the turn's deadline, and
-        a second wait, or one past the deadline, ends the turn as a rate limit does. A
+        call: whole after the flush's first such entry, and after a later one half of
+        what its call left, each call answered whole then letting the next take twice
+        as many. The server decides every entry of a call before it answers the first
+        that fails, so a run of n such entries sent whole again after each would cost it
+        n(n+1)/2 decisions; this way a flush costs it a few times its uploads. One
+        answered `failed` with a wait, for a dependency that cannot answer now, is
+        waited for once a flush when the wait ends by the turn's deadline, and a second
+        wait, or one past the deadline, ends the turn as a rate limit does. A call after
+        the flush's first starts before the turn's deadline: past it, the time left is
+        that of one call, and `_Spent` drops the rest and the page is read again. A
         server that does not serve the op takes these uploads, and the turn's later
-        ones, by put, as the put lane sends them: none past the turn's deadline, where
-        `_Spent` drops the rest and the page is read again."""
+        ones, by put, as the put lane sends them: none past the turn's deadline."""
         pending = self._pending
         self._pending, self._pending_ids, self._pending_bytes = [], set(), 0
         self._pending_threads = 0
-        take, waited = len(pending), False
+        take, waited, calls = len(pending), False, 0
+        # Whether an entry of the flush failed for itself, and whether `take` doubles
+        # after a call answered whole: once a later such entry halved it, and not after
+        # a split, whose parts follow at the size that fit.
+        failed_alone = grows = False
         while pending:
+            if calls and self._now() >= self._deadline:
+                raise _Spent
+            calls += 1
             batch = pending[:take]
             self._batches += 1
             try:
@@ -2526,7 +2540,7 @@ class _Turn(_Paced):
                 if e.code not in _BATCH_REFUSED:
                     raise
                 if len(batch) > 1:
-                    take = (len(batch) + 1) // 2
+                    take, grows = (len(batch) + 1) // 2, False
                 else:
                     self._count_refused(e)  # each code of _BATCH_REFUSED is counted
                     del pending[0]
@@ -2536,17 +2550,23 @@ class _Turn(_Paced):
             done = self._settle_batch(batch, results)
             del pending[:done]
             if done == len(batch):
+                if grows:
+                    take = min(2 * take, len(pending))
                 continue  # after a split the next part follows at the same size
             failed = results[done]
             if failed.get("status") != "failed":
                 raise LoomError("UNREADABLE")
             error, wait = answered_error(failed.get("error_code")), failed.get("retry_after_s")
-            if error.code in _ONE_PUT:  # that document alone: the rest go whole
+            if error.code in _ONE_PUT:  # that document alone
                 self._fail(error.code.lower())
                 del pending[0]
-                take = len(pending)
+                if failed_alone:
+                    take, grows = max(1, (len(batch) - done - 1) // 2), True
+                else:
+                    take = len(pending)
+                failed_alone = True
             elif error.code == _BATCH_SPLIT and len(batch) > 1:
-                take = (len(batch) - done + 1) // 2
+                take, grows = (len(batch) - done + 1) // 2, False
             elif type(error) is LoomError and type(wait) is int and wait > 0:
                 # A dependency of the write cannot answer now. A wait that ends past the
                 # deadline would leave the call after it less than the time kept for the

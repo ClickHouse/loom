@@ -1822,10 +1822,16 @@ key, and one answered `IDEMPOTENT_IN_PROGRESS` while its first copy still runs a
 again at doubling waits for 180 s in all. A call refused whole with 413 or 422, or an
 entry answered `BATCH_SPLIT`, is sent again in halves until the entry at fault goes
 alone and is counted as its `put` would be. An entry answered `failed` with a code that
-names its own document is counted `failed` and the rest go in the next call; one with
-`retry_after_s` is waited for once, and a second such wait, or one that would end after
-the turn stops reading, ends the turn as a rate limit does. A 404 for the op sends the
-queue, and the rest of the turn, by `put`, none past the turn's deadline. A batch of up
+names its own document is counted `failed` and the rest go in the next call, whole after
+the first such entry of a flush. After a later one the next call takes half of what its
+call left, and each call answered whole lets the next take twice as many: Loom decides
+every entry of a call before it answers the first that fails, so a run of n such
+entries, as when a label the source's copy cannot carry refuses each, costs it a few
+times n decisions and not n(n+1)/2. One with `retry_after_s` is waited for once, and a
+second such wait, or one that would end after the turn stops reading, ends the turn as a
+rate limit does. No call of a flush but its first starts after the turn stops reading:
+the page is not committed, and the next turn reads what was not sent. A 404 for the op
+sends the queue, and the rest of the turn, by `put`, none past the turn's deadline. A batch of up
 to 500 uploads spends one token of the `source.worker.write` bucket, as one `put` does.
 
 **Throughput.** The default `source.worker.write` bucket admits a namespace 0.5 calls a

@@ -1435,9 +1435,13 @@ same key, and while Loom still runs the first copy it is asked again at doubling
 waits for 180 seconds in all. A batch Loom refuses whole for its size or its
 input is halved until the document at fault goes alone, which is then counted as
 too large or failed. An entry answered `failed` for its own document is counted
-and the rest go in the next batch; one answered `failed` with a wait goes again
-after that wait, and a second wait in the same flush, or one that would end
-after the turn stops reading, ends the turn as a rate limit does. Against a
+and the rest go in the next batch: whole after the first such entry of a flush,
+and after a later one half of what its batch left, each batch answered whole
+letting the next take twice as many, so a run of such entries is not sent whole
+again for each. One answered `failed` with a wait goes again after that wait,
+and a second wait in the same flush, or one that would end after the turn stops
+reading, ends the turn as a rate limit does. No batch but a flush's first is
+sent after the turn stops reading: the next turn reads what was not sent. Against a
 server that answers the op 404, or a claim that does not list the word, the turn
 sends one `knowledge.source.worker.put` a document, none after the turn's
 deadline.
