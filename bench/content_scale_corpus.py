@@ -237,12 +237,12 @@ def query(spec: Spec, index: int) -> Query:
     if spec.query_anchors > pool:
         raise ValueError(f"{spec.query_anchors} anchors among {pool} documents")
     anchors = [int(d) for d in rng.choice(pool, size=spec.query_anchors, replace=False)]
-    drawn = [_head(spec, d) for d in anchors]
-    total = unit(np.sum([head.centre for head in drawn], axis=0))
+    heads = [_head(spec, d) for d in anchors]
+    total = unit(np.sum([head.centre for head in heads], axis=0))
     vector = _moved(rng, total, spec.query_spread, 1)[0]
-    words = list(dict.fromkeys(topic_word(head.topic) for head in drawn))
+    words = list(dict.fromkeys(topic_word(head.topic) for head in heads))
     text = " ".join([*words, *_words(rng, max(0, QUERY_WORDS - len(words)))])
-    return Query(index, drawn[0].topic, vector, text, tuple(anchors))
+    return Query(index, heads[0].topic, vector, text, tuple(anchors))
 
 
 def queries(spec: Spec, count: int) -> list[Query]:

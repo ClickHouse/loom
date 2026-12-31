@@ -693,10 +693,10 @@ def test_the_rigs_check_alone_writes_no_growth_and_a_rerun_without_it_adds_the_g
 
     drawn.clear()
     assert cli.main(argv) == 0
-    assert drawn == []  # a rerun measures nothing
+    assert drawn == []  # a rerun reads every generator measurement back
     assert json.loads(out.read_text()) == found
     # A rerun without --check-only reads the calibration and the held-out prediction back
-    # and measures the growth sizes alone.
+    # and draws the generator at the growth sizes alone.
     assert cli.main([a for a in argv if a != "--check-only"]) == 0
     assert drawn == [(n, False) for n in cli.GENERATOR_SIZES]
     grown = json.loads(out.read_text())
