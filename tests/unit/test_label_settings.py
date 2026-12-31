@@ -7,6 +7,7 @@ Every refused value writes nothing, and MCP refuses every label field."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -43,6 +44,7 @@ from server.identity.domain import settings_preview, widening
 from server.observability import degradations
 from server.operations.base import Role, grant_rank
 from server.operations.registry import OPERATIONS_BY_NAME
+from tests.unit.principals import acting_as, principal
 
 ROOT = Path(__file__).resolve().parents[2]
 ORG = "acme"
@@ -79,7 +81,7 @@ class Labels:
 
 
 @pytest.fixture
-def labels(monkeypatch: pytest.MonkeyPatch) -> Labels:
+def labels(monkeypatch: pytest.MonkeyPatch) -> Iterator[Labels]:
     w = Labels()
 
     async def stored_settings(org: str, ns: str) -> NamespaceLabelFacts:
@@ -159,9 +161,8 @@ def labels(monkeypatch: pytest.MonkeyPatch) -> Labels:
     monkeypatch.setattr(reach, "audience_namespaces", audience_namespaces)
     monkeypatch.setattr(namespace_labels, "holds", holds)
     monkeypatch.setattr(label_settings.audit, "emit", emit)
-    monkeypatch.setattr(label_settings, "current_auth", lambda: SimpleNamespace(subject=ADMIN))
-    monkeypatch.setattr(label_settings, "caller_in", lambda _org: ADMIN)
-    return w
+    with acting_as(principal(subject=ADMIN, service_account=False)):
+        yield w
 
 
 def _change(**fields: Any) -> CollectionSettingsSetInput:
@@ -806,11 +807,11 @@ class _OptOut:
 
 
 @pytest.fixture
-def registry(monkeypatch: pytest.MonkeyPatch, labels: Labels) -> SimpleNamespace:
-    """`t` registered, administered by the caller; `opt_out` is the attribution part a call
-    sending the opt-out list plans, `after` each such change audited and `rewrites` each
-    list's rewrite started, with the statement bound and sequential reads its task takes
-    from where it starts."""
+def registry(monkeypatch: pytest.MonkeyPatch, labels: Labels) -> Iterator[SimpleNamespace]:
+    """`t` registered by `OWNER`, who administers it; `opt_out` is the attribution part a
+    call sending the opt-out list plans, `after` each such change audited and `rewrites`
+    each list's rewrite started, with the statement bound and sequential reads its task
+    takes from where it starts."""
     ch = _CH()
     state = SimpleNamespace(ch=ch, admin=True, opt_out=_OptOut("a" * 64), after=[], rewrites=[])
 
@@ -833,12 +834,12 @@ def registry(monkeypatch: pytest.MonkeyPatch, labels: Labels) -> SimpleNamespace
 
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(register, "get_client", lambda: ch)
-    monkeypatch.setattr(register, "resolve_subject", lambda *_a, **_k: OWNER)
     monkeypatch.setattr(register, "_is_admin", is_admin)
     monkeypatch.setattr(attribution_settings, "plan", plan)
     monkeypatch.setattr(attribution_settings, "audit_change", audit_change)
     monkeypatch.setattr(attribution_settings, "start_rewrite", start_rewrite)
-    return state
+    with acting_as(principal(subject=OWNER, service_account=False)):
+        yield state
 
 
 def _register(**fields: Any) -> NamespaceRegisterInput:

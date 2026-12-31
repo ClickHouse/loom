@@ -138,16 +138,13 @@ log = logging.getLogger(__name__)
 def resolve_subject(org: str, input_subject: str | None = None) -> str:
     """Return the caller's identity in `org` for a self-service op.
 
-    Reads the request-scoped auth ContextVar, as the token acts in `org`
-    (`principals.subject_in`: an operator in another org is `platform:<subject>`); falls
-    back to an explicit `subject` field in dev mode. Raises `ValidationError` when neither
-    is available.
+    The request's caller as it is in `org` (`context.caller_in`); falls back to an explicit
+    `subject` field in dev mode. Raises `ValidationError` when neither is available.
     """
-    from server.auth.context import current_auth
+    from server.auth.context import caller_in
 
-    auth = current_auth()
-    if auth is not None and auth.subject:
-        return subject_in(auth, org)
+    if caller := caller_in(org):
+        return caller
     if input_subject:
         return input_subject
     # Single-user mode has no authenticated caller; synthesize a stable

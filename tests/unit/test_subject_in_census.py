@@ -136,7 +136,8 @@ def test_a_self_service_op_and_a_task_poster_name_the_operator_in_another_org() 
     """Fails when the caller a self-service op (`namespace.register`, `namespace.leave`,
     `collection.create`, `namespace.restore`) acts as, the poster a task op matches
     (`task.list` posted by me, `task.get`, `task.cancel`), or the key of a duplicate
-    check's remembered answers, is the member who shares the operator's handle."""
+    check's remembered answers, is the member who shares the operator's handle. With no
+    token the self-service op takes the dev-mode `subject` and the task op its fallback."""
     from server.identity.app.namespace import resolve_subject
     from server.tasks.app import common
     from server.tracker.app import dupcheck
@@ -150,6 +151,8 @@ def test_a_self_service_op_and_a_task_poster_name_the_operator_in_another_org() 
             assert spelled_in(ORG) == "platform:kim@example.com", spelled_in
             assert spelled_in(OPS) == "kim@example.com", spelled_in
         assert dupcheck._recent_scope(ORG, "code-a")[1] == "platform:kim@example.com"
+    assert resolve_subject(ORG, "dev") == "dev"
+    assert common._caller_subject(ORG, "poster") == "poster"
 
 
 async def test_an_operator_labels_an_answer_as_itself_in_another_org() -> None:
@@ -410,12 +413,13 @@ def test_the_rows_an_operator_writes_or_owns_in_another_org_name_it() -> None:
     edge's author, an ontology term's or a policy change's actor, a copy rule's owner, an
     invitation's maker, a forget request's actor, a link audit's labeller, a setting's or
     alias's changer, an adopting admin), the subject whose erasure fences a schema write,
-    or the person whose taken-up namespaces narrow a fan-out, is the member who shares
-    the operator's handle. At home it is the operator's subject."""
+    the person whose taken-up namespaces narrow a fan-out, or the caller a links cursor is
+    bound to, is the member who shares the operator's handle. At home it is the operator's
+    subject."""
     from server.auth import context, single_user
     from server.identity.app import invites, namespace_membership, org_admin
     from server.insights.app.admin_routes import _admin_actor
-    from server.knowledge.app import link_audits, schema_checks
+    from server.knowledge.app import item_links_read, link_audits, schema_checks
     from server.memory.app import copy_rules, pipeline
 
     with acting_as(OPERATOR):
@@ -427,6 +431,7 @@ def test_the_rows_an_operator_writes_or_owns_in_another_org_name_it() -> None:
             pipeline._forget_actor,
             namespace_membership._taker,
             lambda org: link_audits._labeller(org)["user_id"],
+            lambda org: item_links_read._cursor_scope(org, "team")[-1],
             org_admin.caller,
             lambda org: _admin_actor(OPERATOR, org),
             lambda org: "".join(schema_checks._callers(org)),
@@ -1063,7 +1068,6 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
         3,
         "a bot's own row, in its own org (`_own_org`)",
     ),
-    "server/identity/app/namespace.py::resolve_subject": (1, WHETHER),
     "server/identity/app/namespace.py::admit_restrict": (1, WHETHER),
     "server/identity/app/namespace.py::admit_person_rule": (1, WHETHER),
     "server/identity/app/namespace.py::_caller_completes": (1, WHETHER),
@@ -1219,7 +1223,6 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
         1,
         "a trace span's user, beside the token's own org",
     ),
-    "server/tasks/app/common.py::_caller_subject": (1, WHETHER),
     "server/tasks/app/per_item.py::identities": (1, WHETHER),
     "server/transport/_common.py::op_audit_actor": (1, "the actor of a row of no org (`-`)"),
     "server/transport/access_refusal.py::refusal": (1, REFUSAL),
