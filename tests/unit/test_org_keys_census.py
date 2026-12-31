@@ -24,10 +24,14 @@ ROOT = Path(__file__).resolve().parents[2]
 TENANT = "tenant"
 QUOTA = "quota"
 HELPER = ("server/auth/context.py", "set_org_keys")
-# The setters themselves.
-SETTERS = frozenset(
-    {("server/core/tenant_pool.py", "set_key"), ("server/core/ch.py", "set_quota_key")}
-)
+# The dotted path of each setter, and the key it sets.
+SETTER_PATHS = {
+    "server.core.tenant_pool.set_key": TENANT,
+    "server.core.ch.set_quota_key": QUOTA,
+    "server.core.ch.quota_key_var.set": QUOTA,
+}
+# `set_quota_key` is the setter: it sets `quota_key_var`.
+SETTERS = frozenset({("server/core/ch.py", "set_quota_key")})
 
 _CALLERS_QUOTA = "the caller's own quota key, `<org>:<subject>` (`quota_key_for`)"
 _FOR_ORG = (
@@ -49,11 +53,6 @@ LISTED: dict[tuple[str, str], tuple[frozenset[str], str]] = {
     ("server/auth/context.py", "set_current_auth"): (
         frozenset({QUOTA}),
         f"a request's caller: {_CALLERS_QUOTA}; its tenant key is its request's tenant slot",
-    ),
-    ("server/code/app/index_status.py", "_compute_repo_status"): (
-        frozenset({QUOTA}),
-        "runs in `shared_context()`, a copy of a request of the repository's org, which "
-        "holds that org's tenant key; its status slot counts under the org by name",
     ),
     ("server/core/background.py", "callers_keys"): (
         frozenset({TENANT, QUOTA}),
@@ -105,54 +104,25 @@ LISTED: dict[tuple[str, str], tuple[frozenset[str], str]] = {
 }
 
 
-class _Names:
-    """What a module binds to the key setters, by any import form, at any depth."""
-
-    def __init__(self, tree: ast.Module, rel: str) -> None:
-        self.tenant_modules = {"server.core.tenant_pool"}
-        self.ch_modules = {"server.core.ch"}
-        self.tenant_setters: set[str] = set()
-        self.quota_setters: set[str] = set()
-        self.quota_vars = {"quota_key_var"} if rel == "server/core/ch.py" else set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module:
-                for alias in node.names:
-                    self._bind(f"{node.module}.{alias.name}", alias.asname or alias.name)
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    self._bind(alias.name, alias.asname or alias.name)
-
-    def _bind(self, target: str, name: str) -> None:
-        bound = {
-            "server.core.tenant_pool": self.tenant_modules,
-            "server.core.ch": self.ch_modules,
-            "server.core.tenant_pool.set_key": self.tenant_setters,
-            "server.core.ch.set_quota_key": self.quota_setters,
-            "server.core.ch.quota_key_var": self.quota_vars,
-        }.get(target)
-        if bound is not None:
-            bound.add(name)
-
-    def keys_of(self, node: ast.AST, rel: str) -> set[str]:
-        """The keys `node` names a setter of, called or passed (`ctx.run(setter, ...)`)."""
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-            if node.id in self.tenant_setters:
-                return {TENANT}
-            return {QUOTA} if node.id in self.quota_setters else set()
-        if not isinstance(node, ast.Attribute):
-            return set()
-        owner = _dotted(node.value)
-        if node.attr == "set_key" and owner in self.tenant_modules:
-            return {TENANT}
-        if node.attr == "set_quota_key" and owner in self.ch_modules:
-            return {QUOTA}
-        if node.attr == "set" and (
-            owner in self.quota_vars or owner in {f"{m}.quota_key_var" for m in self.ch_modules}
-        ):
-            return {QUOTA}
-        if node.attr == "set" and rel == "server/core/tenant_pool.py" and owner == "_KEY":
-            return {TENANT}
-        return set()
+def _imports(tree: ast.Module, rel: str) -> dict[str, str]:
+    """Each name the module's imports bind, at any depth, and the dotted path it stands for:
+    a relative import is resolved against the module's package."""
+    package = rel.removesuffix(".py").split("/")[:-1]
+    bound: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            base = package[: len(package) - node.level + 1] if node.level else []
+            source = ".".join([*base, *([node.module] if node.module else [])])
+            for alias in node.names:
+                bound[alias.asname or alias.name] = f"{source}.{alias.name}"
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    bound[alias.asname] = alias.name
+                else:  # `import a.b` binds `a`
+                    head = alias.name.split(".")[0]
+                    bound[head] = head
+    return bound
 
 
 def _dotted(node: ast.AST) -> str:
@@ -164,13 +134,15 @@ def _dotted(node: ast.AST) -> str:
     return ""
 
 
-def _keys_set_in(path: Path) -> dict[tuple[str, str], frozenset[str]]:
-    rel = path.relative_to(ROOT).as_posix()
-    source = path.read_text()
+def _keys_set_in(source: str, rel: str) -> dict[tuple[str, str], frozenset[str]]:
+    """Each function of the module at `rel` that names a setter, called or passed
+    (`ctx.run(setter, ...)`), and the keys it sets. A name no import binds is the module's
+    own."""
     if not any(word in source for word in ("set_key", "set_quota_key", "quota_key_var")):
-        return {}  # a setter is named where it is used, so a file that never names one is skipped
-    tree = ast.parse(source, filename=str(path))
-    names = _Names(tree, rel)
+        return {}  # every path to a setter names one of these, so such a file sets no key
+    tree = ast.parse(source, filename=rel)
+    bound = _imports(tree, rel)
+    module = rel.removesuffix(".py").replace("/", ".")
     found: dict[tuple[str, str], set[str]] = {}
 
     def visit(node: ast.AST, function: str) -> None:
@@ -178,8 +150,11 @@ def _keys_set_in(path: Path) -> dict[tuple[str, str], frozenset[str]]:
             inner = function
             if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
                 inner = child.name
-            if keys := names.keys_of(child, rel):
-                found.setdefault((rel, inner), set()).update(keys)
+            if isinstance(child, ast.Name | ast.Attribute) and (named := _dotted(child)):
+                head, _, rest = named.partition(".")
+                path = ".".join(filter(None, (bound.get(head, f"{module}.{head}"), rest)))
+                if (key := SETTER_PATHS.get(path)) is not None:
+                    found.setdefault((rel, inner), set()).add(key)
             visit(child, inner)
 
     visit(tree, "<module>")
@@ -191,12 +166,50 @@ def _sites() -> dict[tuple[str, str], frozenset[str]]:
     """Each (file, function) under server/ that sets a key by hand, and the keys it sets."""
     found: dict[tuple[str, str], frozenset[str]] = {}
     for path in sorted((ROOT / "server").rglob("*.py")):
-        found.update(_keys_set_in(path))
+        found.update(_keys_set_in(path.read_text(), path.relative_to(ROOT).as_posix()))
     return found
 
 
 def _by_hand() -> dict[tuple[str, str], frozenset[str]]:
     return {site: keys for site, keys in _sites().items() if site != HELPER and site not in SETTERS}
+
+
+_FORMS = """
+import server.core.ch
+from server import core
+from server.core import ch as ch_mod
+from server.core.ch import quota_key_var, set_quota_key as quota
+from . import tenant_pool as pool
+from .tenant_pool import set_key
+
+
+def plain(org): set_key(org)
+def relative(org): pool.set_key(org)
+def package(org): core.tenant_pool.set_key(org)
+def renamed(key): quota(key)
+def full(key): server.core.ch.set_quota_key(key)
+def var(key): ch_mod.quota_key_var.set(key)
+def passed(ctx, key): ctx.run(quota_key_var.set, key)
+def reads(): return pool.current_key(), quota_key_var.get(), core.ch.set_query_tag("t")
+"""
+
+
+def test_a_setter_is_found_through_every_import_form() -> None:
+    rel = "server/core/forms.py"
+    assert _keys_set_in(_FORMS, rel) == {
+        (rel, "plain"): {TENANT},
+        (rel, "relative"): {TENANT},
+        (rel, "package"): {TENANT},
+        (rel, "renamed"): {QUOTA},
+        (rel, "full"): {QUOTA},
+        (rel, "var"): {QUOTA},
+        (rel, "passed"): {QUOTA},
+    }
+    deeper = "server/memory/app/forms.py"
+    source = "from ...core import tenant_pool\ndef up(org): tenant_pool.set_key(org)\n"
+    assert _keys_set_in(source, deeper) == {(deeper, "up"): {TENANT}}
+    own = "def set_key(org): ...\ndef local(org): set_key(org)\n"
+    assert _keys_set_in(own, "server/memory/app/forms.py") == {}
 
 
 def test_the_helper_sets_both_keys() -> None:

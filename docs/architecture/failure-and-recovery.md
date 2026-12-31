@@ -1222,6 +1222,8 @@ These are such reads and tasks, each named by its query tag:
 - the mentor's read of an agent (`insights.mentor_read`);
 - the history policy's live-row count (`policy.namespace_rows`);
 - the review brief's conventions call (`code.review_brief.conventions`);
+- a repository's code index status, which its callers share, also when a caller of another
+  org starts it (tagged with the call that started it, `code.index_status` or `code.repos`);
 - a namespace's vector-row count for the scan ceiling (`memory.scan_ceiling_count`);
 - the coverage sources read (`knowledge.coverage_sources`);
 - the read of an org's extractor serving index (`knowledge.extractor_serving`);
