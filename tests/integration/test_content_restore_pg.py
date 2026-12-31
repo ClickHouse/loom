@@ -1053,7 +1053,8 @@ async def test_a_move_whose_drop_was_claimed_ends_after_a_whole_restore_of_its_t
     source's row turned `dropping`. A whole restore of its target from a backup since the
     flip points the move at the new shard, so its run, with the lost service gone, drops the
     source copy and ends, and the namespace moves again. A restore stopped once it pointed
-    the move still names it, in its dry run and when it runs again."""
+    the move still names it, in its dry run and when it runs again, and no claimed move onto
+    the new shard since."""
     monkeypatch.setattr(settings, "acl_watermark_max_stale_seconds", 0.2)
     monkeypatch.setattr(org_lists, "start_check", lambda _entry: None)
     org = unique_org("cr-claimed")
@@ -1093,6 +1094,18 @@ async def test_a_move_whose_drop_was_claimed_ends_after_a_whole_restore_of_its_t
             await content_restore.restore_shard(lost)
     # A new process, as a dry run is, reads the lost shard `replaced`.
     content_directory.clear()
+    # Another org's move onto the new shard, stopped once it claimed its drop: the restore
+    # did not point it, so neither its dry run nor the run started again names it.
+    run = await restore_store.open_run(lost, "")
+    assert run is not None
+    other = unique_org("cr-claimed-other")
+    elsewhere = await directory_cases.place(other, "other", source)
+    assert await cw.submit(elsewhere, [_write(elsewhere, FIRST, "other notes")]) == [None]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(content_move, "_claim_drop", claimed_then_stopped)
+        with pytest.raises(ConnectionError):
+            await content_move.move(other, "other", run.target)
+    assert await _moves(other) == {"other": ("dropping", False)}
     assert (await content_restore.plan(lost))["moves_to_finish"] == [f"{org}/moved"]
 
     report = await content_restore.restore_shard(lost)

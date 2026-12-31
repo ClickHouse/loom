@@ -380,10 +380,11 @@ async def flipped_onto(shard: int) -> list[Move]:
 
 
 async def claimed_onto(shard: int) -> list[Move]:
-    """The open moves onto `shard` whose drop a run claimed (`claim_drop`), which a whole
-    restore of the shard points at the shard it restores into (`retarget`). No worker
-    runs a move, so each one's source copy stays, and every erasure batch of its namespace
-    writes it (`draining`), until `loom content move` runs it again."""
+    """The open moves onto `shard` whose drop a run claimed (`claim_drop`). A whole restore
+    names those it points at the shard it restores into (`retarget`), read on the lost shard
+    until then and on the new one after. No worker runs a move, so each one's source copy
+    stays, and every erasure batch of its namespace writes it (`draining`), until
+    `loom content move` runs it again."""
     return await _open_onto(shard, "dropping")
 
 

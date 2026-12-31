@@ -263,18 +263,30 @@ async def plan(
     onto = shard_id
     if run is not None and shard.state == content_directory.REPLACED:
         onto = run.target
-    claimed = [] if org else await content_moves.claimed_onto(onto)
     return {
         "shard": shard_id,
         "org": org,
         "namespaces": [f"{e.org}/{e.namespace}" for e in await _on(shard_id, org)],
         "set_back": [f"{m.org}/{m.namespace}" for m in moved if m not in ending],
         "sole_copies": sorted(sole.values()),
-        "moves_to_finish": sorted(f"{m.org}/{m.namespace}" for m in claimed),
+        "moves_to_finish": [] if org else await _pointed(onto, started),
         "backup": name,
         "backup_started_at": iso_utc_ms(started),
         "resumes_after": "" if run is None else run.step,
     }
+
+
+async def _pointed(onto: int, backup_started: datetime) -> list[str]:
+    """The namespaces of the claimed moves onto `onto` (`content_moves.claimed_onto`) that a
+    whole restore whose backup started at `backup_started` points at the shard it restores
+    into: those that flipped by then. Each claimed move onto the lost shard did, or the
+    backup was refused (`content_moves.check_backup`), and none flips onto the shard it
+    restores into before the transaction that sets the lost one `replaced` commits."""
+    return sorted(
+        f"{m.org}/{m.namespace}"
+        for m in await content_moves.claimed_onto(onto)
+        if m.flipped_at is not None and m.flipped_at <= backup_started
+    )
 
 
 def _end_only(shard: Shard, run: Run | None, *, warehouse: str, database: str, backup: str) -> bool:
@@ -1051,9 +1063,8 @@ async def restore_shard(
         await content_moves.end_from(w.conn, shard_id)
         # A move onto the shard whose drop was claimed drops its source copy from here on.
         await content_moves.retarget(w.conn, shard_id, run.target)
-    # Read after the commit, so a run started again once it committed names them too.
-    claimed = await content_moves.claimed_onto(run.target)
-    report.moves_to_finish = sorted(f"{m.org}/{m.namespace}" for m in claimed)
+    # Read after the commit, so a run stopped after it and started again names them too.
+    report.moves_to_finish = await _pointed(run.target, run.backup_started_at)
     report.left_over = await _drop_lost(lost)
     await store.finish(run, "done")
     report.target = run.target

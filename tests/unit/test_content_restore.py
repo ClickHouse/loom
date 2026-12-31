@@ -801,7 +801,7 @@ async def test_a_claimed_move_onto_the_lost_shard_goes_on_from_the_new_one_as_it
 
     async def claimed_onto(shard: int) -> list[content_moves.Move]:
         sent.append(("claimed_onto", shard))
-        return [_move("zeta", shard), _move("alpha", shard)]
+        return _claimed(shard)
 
     monkeypatch.setattr(store, "open_run", open_run)
     monkeypatch.setattr(store, "finish", finish)
@@ -820,7 +820,8 @@ async def test_a_claimed_move_onto_the_lost_shard_goes_on_from_the_new_one_as_it
     report = await restore.restore_shard(5)
 
     assert report.target == 9
-    # The report names the namespaces whose moves still drop their source copies.
+    # The report names the namespaces whose moves still drop their source copies, and not
+    # one whose move flipped onto the new shard after the backup started.
     assert report.moves_to_finish == ["acme/alpha", "acme/zeta"]
     # In the one transaction that replaces the lost shard: moves off it end, and a move onto
     # it whose drop was claimed points at the new shard, which holds what it copied. The
@@ -851,7 +852,7 @@ async def test_a_dry_run_names_the_claimed_moves_on_the_shard_a_committed_run_po
 
     async def claimed_onto(shard: int) -> list[content_moves.Move]:
         read.append(shard)
-        return [_move("zeta", shard), _move("alpha", shard)]
+        return _claimed(shard)
 
     async def no_sole_copies(*_a: Any) -> dict[int, str]:
         return {}
@@ -867,7 +868,8 @@ async def test_a_dry_run_names_the_claimed_moves_on_the_shard_a_committed_run_po
 
     # Until the run's transaction sets the lost shard `replaced`, the moves point at it.
     assert (await restore.plan(5))["moves_to_finish"] == ["acme/alpha", "acme/zeta"]
-    # A run stopped once that transaction committed: they point at its target.
+    # A run stopped once that transaction committed: they point at its target, where a move
+    # that flipped after the backup started is not one the run pointed.
     replaced = dataclasses.replace(LOST, state=content_directory.REPLACED)
     warehouses["registry"] = _registry([replaced, target])
     assert (await restore.plan(5))["moves_to_finish"] == ["acme/alpha", "acme/zeta"]
@@ -877,10 +879,21 @@ async def test_a_dry_run_names_the_claimed_moves_on_the_shard_a_committed_run_po
     assert read == [5, 9]
 
 
-def _move(namespace: str = "docs", target: int = 5) -> content_moves.Move:
-    """A move of acme's `namespace` from shard 4 onto `target`, flipped."""
+def _claimed(shard: int) -> list[content_moves.Move]:
+    """Claimed moves onto `shard`: alpha's and zeta's flipped by the start of `_run()`'s
+    backup, zeta's as it started, and beta's a second after."""
+    started = _run().backup_started_at
+    return [
+        _move("zeta", shard, started),
+        _move("beta", shard, started + SECOND),
+        _move("alpha", shard, started - timedelta(hours=1)),
+    ]
+
+
+def _move(namespace: str = "docs", target: int = 5, flipped: datetime = AT) -> content_moves.Move:
+    """A move of acme's `namespace` from shard 4 onto `target`, flipped at `flipped`."""
     return content_moves.Move(
-        "acme", SOURCE, namespace, 9, (ShardRange(0, 1, 4),), target, "flipped", flipped_at=AT
+        "acme", SOURCE, namespace, 9, (ShardRange(0, 1, 4),), target, "flipped", flipped_at=flipped
     )
 
 
