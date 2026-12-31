@@ -3523,6 +3523,17 @@ figures that name no row
 document's address, nor the cut of its reply. Its `args` hold `args_withheld = "true"`. The
 row of an op that retains no payload and touched no labelled row keeps every work column.
 
+A request whose statements read rows its caller's labels may hide holds its store parts
+back (`request_work.withhold_store_parts`), such as `memory.list` with `instruction_state`
+and `memory.instructions_sync`, which read the instruction-file refs of memories the caller
+is not served. Its `Server-Timing` has no `ch` or `pg` part, and its row, payload-free or
+not, keeps none of its statements' figures and holds `store_parts_withheld = "true"`
+(`event_args.request_work_columns`). `cost.summary` reads that entry: the CPU of the
+request's statements, and of every call of its operation under its request id, counts
+only for an org admin of the org (`usage_measures.compute_sql`), since a viewer could
+otherwise read what the hidden rows cost
+([held rows](../guides/debugging.md#1-capture-the-requests-ids)).
+
 A request touched a labelled row when it noted one (`audit_label.note`, the same rows an
 audit row takes labels from, `request_work.note_labelled_row`) or when its served record
 holds a shadow row, a row that carries a removal, or a row whose namespace could not be read
