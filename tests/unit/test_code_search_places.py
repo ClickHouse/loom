@@ -568,6 +568,7 @@ def test_test_setup_can_set_a_named_argument_and_describe_several_steps() -> Non
         "In test.py I call Queue.message(). What error does my assertion expect?",
         "In test.py I call Queue.message(). What is the next value?",
         "My test calls Queue.message(). What error does my assertion expect?",
+        "My test calls Queue.message(), then close(). What result does the second call return?",
     ],
 )
 def test_a_request_for_tests_or_another_method_keeps_ordinary_matches(query: str) -> None:
@@ -576,7 +577,10 @@ def test_a_request_for_tests_or_another_method_keeps_ordinary_matches(query: str
     assert _served({"query": query}, rows)["results"] == ordinary
 
 
-@pytest.mark.parametrize("other", ["Queue.close()", "Queue.close", "close()", "Other.message()"])
+@pytest.mark.parametrize(
+    "other",
+    ["Queue.close()", "Queue.close", "close()", ".close()", "`.close()`", "Other.message()"],
+)
 def test_a_competing_method_can_be_absent_from_the_results(other: str) -> None:
     rows = _message_places()
     rows[0] = _unit(

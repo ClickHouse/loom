@@ -142,17 +142,18 @@ def _test_scenario(query: str) -> tuple[str, str] | None:
     if not boundary or not parts[-1].endswith("?"):
         return None
     setup, request = " ".join(parts[:boundary]), " ".join(parts[boundary:])
-    calls = _QUALIFIED_CALL.findall(setup)
+    call = _QUALIFIED_CALL.search(setup)
     # Infer the target from setup only when the question leaves it implicit.
     # An explicit target may be absent from the returned page.
+    if not call or called_names(_QUALIFIED_CALL.sub(" ", query, count=1)):
+        return None
     if any(spelled_names(s, 1)[0] for s in parts[boundary:] if s.endswith("?")):
         return None
     # A class name like TestConnection can itself imply test intent. Keep
     # file names, docs requests and other explicit targets in the guard.
     rest = _TEST_CONTEXT.sub("", _QUALIFIED_CALL.sub("(", setup))
     if (
-        len(calls) != 1
-        or not re.search(r"\b(?:my|our|I|we)\b", setup, re.I)
+        not re.search(r"\b(?:my|our|I|we)\b", setup, re.I)
         or not _TEST_CONTEXT.search(setup)
         or _TEST_REQUEST.search(setup)
         or query_names_file(setup)
@@ -170,7 +171,7 @@ def _test_scenario(query: str) -> tuple[str, str] | None:
     )
     if asks_for_named_callers(intent, "it"):
         return None
-    return request, calls[0]
+    return request, call[1]
 
 
 def _named_function(rows: list[dict[str, Any]], query: str) -> int | None:
