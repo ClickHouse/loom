@@ -34405,6 +34405,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_list_change_watermark.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1307. **`memory.statuses` judges a memory held under two keys of one namespace by each
+      key** (no migration, setting or wire field; the answer differs by build). One id has
+      a row under two keys of a namespace after `namespace.restore` writes a snapshot of
+      that namespace into it with `rebind_agent`, which keeps each memory's id under the
+      other agent. N reads one entry for each key that holds the id, judged by that key's
+      newest version of it and by the request's label condition on that version, and
+      answers one of them: an undeleted one, then the newer, then the namespace's own, as
+      a read by id that serves no deleted row picks among those keys' heads. N-1 reads one
+      entry for each name, judged by the id's newest version under any key of that name.
+      The two differ where that newest version is one key's tombstone and another key
+      holds an undeleted row the request reads, and where the label condition leaves that
+      newest version out and another key's newest version is one the request reads: for
+      that name N answers the other key's entry, and N-1 `deleted` in the first state and
+      no entry in the second. The curator status reads the same statement, and under the
+      ClickHouse memory authority so does the search's walk from a replaced fact to the
+      fact that replaced it: N-1 reads such a memory as deleted, or as absent in the
+      second state. Under that authority the read of the revision a correction's reader is
+      told a memory reference has groups an id's versions the same way: N-1 reads such a
+      reference as one that finds nothing. Under the Postgres memory authority both builds
+      make that walk and read that revision from the keys' heads in Postgres. In every
+      other state both builds answer alike, an id held under one key among them. Nothing
+      is stored: no fleet gate, and a rollback leaves nothing behind.
+      `tests/unit/test_reads_by_id_version_tie_local_ch.py` and
+      `tests/unit/test_memory_keyed_label_reads.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 1307. **The audit rows of a source's stored copies, of the decision cascade, of the extractor's
       placements, said times, settles, moves and re-derivation receipts, and of the
       `decision.record` and `memory.delete_version` rows of `loom decisions extract` carry the
