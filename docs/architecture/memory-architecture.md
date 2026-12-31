@@ -1333,8 +1333,10 @@ retirement takes the row's operands out of the count, the sum and the item list 
 write to the table, and a restore brings them back. The test reads `loom.memory` at the
 keys of the operands the aggregate matched, never the namespace, and a failed read drops
 the aggregate. Under the Postgres memory authority it reads the published copy of the
-row. An operand row carries no hash of the value it was written for, so the operands of
-a value a live row was revised from still count.
+row. The test judges the row, not the value an operand was stated beside, so the operands
+of a value a live row was revised from still count. An operand row carries the content
+hash of that value (`content_sha256`), by which `memory.redact` deletes the operands
+stated beside the text it scrubs (`derived_fact_scrub`).
 
 Edges fence on a weaker rule (`HOLDS_VALUE_SQL`) that counts a proposal, so a proposal's
 co-occurrence edges are written when it is proposed. Its triples are not, and accepting

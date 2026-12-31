@@ -134,6 +134,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events
     `tool_call_id` String DEFAULT '',
     `operation` LowCardinality(String),
     `request_id` String,
+    `call_tag` UUID,
     `trace_id` String DEFAULT '',
     `latency_ms` UInt32,
     `input_tokens` UInt32 DEFAULT 0,
@@ -205,6 +206,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events_private
     `tool_call_id` String DEFAULT '',
     `operation` LowCardinality(String),
     `request_id` String,
+    `call_tag` UUID,
     `trace_id` String DEFAULT '',
     `latency_ms` UInt32,
     `input_tokens` UInt32 DEFAULT 0,
@@ -3033,7 +3035,8 @@ CREATE TABLE IF NOT EXISTS loom.derived_facts
     `occurred_at` Nullable(DateTime) DEFAULT NULL,
     `session_id` String DEFAULT '',
     `confidence` Float32 DEFAULT 1.,
-    `created_at` DateTime DEFAULT now()
+    `created_at` DateTime DEFAULT now(),
+    `content_sha256` String DEFAULT ''
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(created_at)
@@ -9154,6 +9157,21 @@ CREATE TABLE IF NOT EXISTS loom.sso_links
             org,
             namespace,
             email
+        ORDER BY
+            org,
+            namespace,
+            email
+    ),
+    PROJECTION by_org
+    (
+        SELECT
+            org,
+            namespace,
+            email,
+            linked,
+            version,
+            hosted_domain,
+            issuer
         ORDER BY
             org,
             namespace,

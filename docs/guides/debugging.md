@@ -57,11 +57,11 @@ the summary out. They are omitted too for a read by key, id or working-memory bl
 past time too, and for the read of the document `knowledge.get` serves at an address (in
 `knowledge.get`, `knowledge.outline`, `knowledge.synthesize`, `knowledge.bulk_add` or
 `knowledge.citations.check`, among others), under a label scope that can leave a row there
-out, for a list, a count, a search, or a report or pass that scans a namespace
-(`memory.inspect`, `memory.outline`, `namespace.audit`, `namespace.validate`,
+out, for a list, a count, a search, a namespace snapshot, or a report or pass that scans a
+namespace (`memory.inspect`, `memory.outline`, `namespace.audit`, `namespace.validate`,
 `memory.sweep_expired` and `memory.reindex`) under a label scope that can leave a row out,
-and, in an org that may hold a labelled row, for every such read and scan, a write's read
-of a key's head or versions and a change request's settling included, a knowledge write by
+and, in an org that may hold a labelled row, for every such read and scan, a write's read of
+a key's head or versions and a change request's settling included, a knowledge write by
 address or `governance.declassify`'s selection: a namespace's rows share storage granules
 with the rows of the names sorted beside it, a labelled shadow's among them ([reading
 labelled rows](../architecture/labels.md#reading-labelled-rows)). A missing run in a named
@@ -108,9 +108,9 @@ for an org admin
 ([compute](../features/observability/cost-and-usage.md#storage-index-memory-and-compute)).
 An operator finds a held request's statements in `system.query_log` by its request id
 ([below](#2-join-the-request-across-systems)). A compute summary's measure reads are
-private work, so their statements carry `cost.summary` in `log_comment` and no request id:
-an operator finds them by that comment within the request's time window. An absent entry
-reads as not recorded, never as 0.
+private work, so their statements carry `cost.summary` in `log_comment` and no request id
+or call tag: an operator finds them by that comment within the request's time window. An
+absent entry reads as not recorded, never as 0.
 
 ## 2. Join the request across systems
 
@@ -134,7 +134,11 @@ WHERE SpanAttributes['loom.request_id'] = 'dbg-0001'
 ORDER BY Timestamp;
 ```
 
-The `log_comment` tags are listed in
+A caller can send one `X-Request-Id` on several calls. The word after the id in each
+statement's `log_comment` is the call tag the server minted for that call, the `call_tag`
+of its ledger row as 32 hex digits, so
+`toUUIDOrZero(splitByChar(' ', log_comment)[3]) = '<call_tag>'` keeps one call's
+statements. The `log_comment` tags are listed in
 [query attribution](../operations/monitoring.md#logs-traces-and-query-attribution). The
 `LIKE` above misses the request's private work, which carries no request id
 ([ClickHouse query attribution](../architecture/clickhouse.md#query-attribution)): what

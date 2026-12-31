@@ -991,8 +991,8 @@ source runs none.
   `loom.knowledge.revalidation` counts the outcomes by kind
   ([telemetry](../features/observability/telemetry.md#backlogs-and-process-state)).
   Each statement of the pass, the revalidator's writes included, carries the turn's
-  `log_comment` with ` knowledge.revalidation` appended as its third word, so
-  `splitByChar(' ', log_comment)[3] = 'knowledge.revalidation'` finds them in
+  `log_comment` with ` knowledge.revalidation` appended as its fourth word, so
+  `splitByChar(' ', log_comment)[4] = 'knowledge.revalidation'` finds them in
   `system.query_log`, a statement digest or call site appended after it included
   ([query attribution](clickhouse.md#query-attribution)).
 
@@ -2958,9 +2958,10 @@ other kinds read every copy each turn: a `linear` turn of projects lists every d
 and retires on every complete listing, a `notion` turn reads its copies before it lists, and a
 mirrored, crawled or Slack turn reads every copy's list or day. The reads and the count
 are decision statements: they decide what is absent, the room left and what is
-unchanged. Each turn's statements carry `worker.<worker>.turn st_<id>` as their
-`log_comment`, whose id is the `request_id` of the turn's ledger row that names the
-source, so `system.query_log` gives the rows a turn read, per source; its start's carry
+unchanged. Each turn's statements carry `worker.<worker>.turn st_<id> <call tag>` as
+their `log_comment`, whose id and call tag are the `request_id` and `call_tag` of the
+turn's ledger row that names the source, so `system.query_log` gives the rows a turn read,
+per source; its start's carry
 `worker.<worker>:<source id>`, or `worker.<worker>` alone in a turn the request worker
 starts, whose marker names no source id. A mirrored turn's carry none: it runs as
 private work, which sends each of its statements with an empty `log_comment`.
@@ -5568,13 +5569,15 @@ answers, counts and facets judge an observed copy alike:
 - A bot under a person's delegation reads as that person (`reader_subject`); a bot on its
   own and a service token hold no presenter row and read nothing.
 - `ReadPlan.unpresented` lists, for a plan that read its sources and a caller who could
-  present (`source_access.could_present`: a primary sign-in session, or a token that
-  reads as its creator, held by no bot and acting for nobody), each observed source
-  whose row of theirs is neither presenting nor waiting. The search renderer adds a
-  `connect_to_read` note for each that the search's source filter selects
-  (`knowledge_search.connect_notes`, through `CoverageNotes.add`), so every search path
-  and its fallback carry the notes beside the other producers'. A re-prepare from a
-  pinned snapshot reads the observed sources' collections too, so the notes stay.
+  present (`source_access.could_present`: in its own org, and there a primary sign-in
+  session or a token that reads as its creator, held by no bot and acting for nobody),
+  each observed source whose row of theirs is neither presenting nor waiting. An operator
+  reading another org's namespace through a platform grant gets no note:
+  `knowledge.source.presenter_set` takes its person in the token's own org alone. The
+  search renderer adds a `connect_to_read` note for each that the search's source filter
+  selects (`knowledge_search.connect_notes`, through `CoverageNotes.add`), so every
+  search path and its fallback carry the notes beside the other producers'. A re-prepare
+  from a pinned snapshot reads the observed sources' collections too, so the notes stay.
 
 An observed source's listing pass builds a cover (`source_covering.cover_for`) of the
 tenant its options keep and hands it to `observed_listing.run_pass`, binding none, so the

@@ -523,6 +523,12 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_profile._texts": ("inner", "knowledge.app.source_profile.preview"),
     # the lineage of a mined decision records its document's head as stored
     "knowledge.app.document_state.head_facts": "writer",
+    # whether another document keeps each mined decision live, for the decision counts and
+    # ids of a removal preview and the deleted list (`decision_lineage._live_elsewhere`),
+    # which name no document. A withheld copy is stored all the same and keeps its decision
+    # live, as the cascade keeps it; the label condition leaves out a document the caller's
+    # labels hide
+    "knowledge.app.document_state.admitted_head_facts": "count",
     # whether the namespace stores a live document at each hash a keep-out entry holds, for
     # its count of documents kept out whole: a flag per hash its caller names, naming no
     # document, and a withheld copy is stored all the same
