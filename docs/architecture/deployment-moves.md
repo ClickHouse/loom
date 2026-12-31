@@ -421,25 +421,33 @@ instead of replacing:
   here for it), as the Postgres side refuses its rows (`consolidate_pg.held`), but for the
   directory row a start gives each org its configuration names, at version 1 with no claim
   (`consolidate_ch.STARTED`), which shows no use of the org. Once the claim names the org
-  and its checks passed, the pass deletes that row (`consolidate_ch.drop_started`), so
-  until the absorb lands the org has no directory row here and the writes that read one
-  refuse it, as before the start wrote it: `org.update`, `org.admin.add`, a claim's redeem
-  and the host's `loom org admin add`, and no start writes it again; the pass says so. Once
-  a pass or an abandon ends, done or failed, still holding the absorb's lease, each
-  configured org with no row that no absorb begun here brings gets the start's row back
-  (`instance_absorb.give_rows_back`), and the run names them: an org the absorb no longer
-  brings, every org of an abandoned absorb, and an org that landed from a source that held
-  no directory row of it, as on a deployment with auth off. The host's command gives an org
-  in use its row, a configured one included. The start's audit row is the deployment's (org
-  `-`), so no absorb copies or deletes it. A later pass refuses the same of each org new to
-  the absorb's record, one the source took on since, before the claim names it, and one
-  another absorb of the source began here (`_refuse_beside_named`): each pass deletes the
-  orgs' rows in the units it copies as its own (`instance_absorb._preflight`). Every pass
-  also refuses an org new to its record that an absorb from another deployment claims here
-  and has not landed (`_refuse_begun_elsewhere`): that absorb claims an org before its
-  first rows land, and until it lands each of its passes deletes the org's rows here, those
-  of an org of the same name another absorb landed meanwhile included. Once it landed, the
-  org's rows are held here, refused as above. The refusal names that absorb's source. Under
+  and its checks passed, the pass deletes that row under the org's lease, which every write
+  of an org's directory and admin rows takes with no router, after it read those rows again
+  (`instance_absorb._drop_started`). A write made under the lease before the pass took it
+  has landed or can no longer land, as each settles its inserts before the lease is free: a
+  start's row, or the same `config` row the host's command writes, is the row the pass
+  deletes, and any other, of `org.create`, `org.update`, an admin grant or the `backfill`
+  row the host's command writes for an org the configuration does not name, refuses the
+  org. A write after the pass finds the claim or no row. So until the absorb lands the org
+  has no directory row here and the writes that read one refuse it, as before the start
+  wrote it: `org.update`, `org.admin.add`, a claim's redeem and the host's
+  `loom org admin add`; no start writes the row again and no grant writes an admin row;
+  the pass says so. Once a pass or an abandon ends, done or failed, still holding the
+  absorb's lease, each configured org with no row that no absorb begun here brings gets
+  the start's row back (`instance_absorb.give_rows_back`), and the run names them: an org
+  the absorb no longer brings, every org of an abandoned absorb, and an org that landed
+  from a source that held no directory row of it, as on a deployment with auth off. The
+  host's command gives an org in use its row, a configured one included. The start's audit
+  row is the deployment's (org `-`), so no absorb copies or deletes it. A later pass
+  refuses the same of each org new to the absorb's record, one the source took on since,
+  before the claim names it, and one another absorb of the source began here
+  (`_refuse_beside_named`): each pass deletes the orgs' rows in the units it copies as its
+  own (`instance_absorb._preflight`). Every pass also refuses an org new to its record that
+  an absorb from another deployment claims here and has not landed
+  (`_refuse_begun_elsewhere`): that absorb claims an org before its first rows land, and
+  until it lands each of its passes deletes the org's rows here, those of an org of the
+  same name another absorb landed meanwhile included. Once it landed, the org's rows are
+  held here, refused as above. The refusal names that absorb's source. Under
   the ClickHouse authority it offers
   `loom instance merge --from-env <source settings file> --org <org>=<another name>`,
   which keeps two teams' orgs of one name apart, with the source's other orgs by `--org`;
@@ -465,8 +473,8 @@ instead of replacing:
   SharedMergeTree and on one server; on a self-managed ReplicatedMergeTree cluster a
   replica can miss a claim no quorum wrote (`loom doctor`'s `replica_consistency` line).
   An import or a merge into such an org, and an org created or signed up under its name,
-  are refused as well (`server/core/absorbs_here.py`). Two cases are not: an import or a
-  create that checked before the claim and writes after the pass's second check, and N-1,
+  are refused as well (`server/core/absorbs_here.py`). Two cases are not: an import that
+  checked before the absorb's claim and writes after the pass's second check, and N-1,
   serving beside N while a rollout runs a `--live` pass, whose `org.create`, sign-up and
   import worker read no absorb's claim: no import, merge, org create or sign-up names the
   orgs of an absorb under way. Rows of orgs new here collide with none: ids are random,

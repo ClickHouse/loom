@@ -2076,8 +2076,10 @@ async def _update_head(input: ConversationUpdateInput) -> ConversationUpdateOutp
 # sagas a page (`refusals.py`), so a person cannot fill it.
 SESSION_SAGAS_PER_REQUESTER = 3
 
-# The steps that delete a session's rows; the saga's census step deletes nothing.
-_SESSION_STEPS = frozenset(name for name, _ in SESSION_STEPS)
+# The steps that delete a session's rows, which the answer counts: the saga's census step
+# deletes nothing, and `instance_transfers.drop` drops the org's transfer bundles whole,
+# which only a platform admin reads.
+_SESSION_STEPS = frozenset(name for name, _ in SESSION_STEPS) - {"instance_transfers.drop"}
 
 
 async def handle_conversation_delete(
@@ -2102,7 +2104,8 @@ async def handle_conversation_delete(
     turns and chunks a capture stored there, whatever the caller is served, so the answer
     counts what each step deleted only in an org that holds no labelled row
     (`label_scope.may_hold_labelled_rows`, decided before the erasure): elsewhere a count
-    would tell the caller how many rows the session held that they cannot read."""
+    would tell the caller how many rows the session held that they cannot read. It never
+    counts the org's transfer bundles the erasure drops (`_SESSION_STEPS`)."""
     from fastapi import HTTPException
 
     from server.knowledge.store import conversations as conversation_repo

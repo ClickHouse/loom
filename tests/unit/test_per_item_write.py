@@ -693,6 +693,99 @@ async def test_a_mirror_read_no_longer_refuses_a_write_that_stores_content(
         await _write(BOT, op="memory.copy_to")
 
 
+# The ops that upload a source's copy (`ingest`).
+UPLOADS = ("knowledge.source.worker.put", "knowledge.source.worker.put_batch")
+
+
+@pytest.mark.parametrize("op", UPLOADS)
+async def test_an_upload_drawn_from_items_is_refused(
+    world: World, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when a source's upload that per-item reads attribute is labelled without
+    their items: its copy is stored in its home, where no item's list is checked, so every
+    reader of the namespace would read text drawn from documents their lists refuse them.
+    The items here came through a labelled row of the target's shadow, whose record holds
+    the target's entry and the items but no entry of the mirror, so no mirror read refuses
+    the upload. Refused under its writer's token run, under the run it cites, and for a
+    person; an upload whose reads hold no item keeps its implicit label."""
+    implicit = await labels.label_for_write(_ctx(BOT, op), labels.Declared.implicit_empty())
+    assert (implicit.entries, implicit.items, implicit.declaration) == ((), (), "implicit")
+    key = "tok:jti-b::"
+    world.records[key] = _record(key, _entry(1, "wid:bot:sa:helper", ""), entries=("team",))
+    with pytest.raises(DerivedFromMirrorError) as e:
+        await labels.label_for_write(_ctx(BOT, op), labels.Declared.implicit_empty())
+    assert e.value.to_detail()["message"] == labels.COPY_FROM_ITEMS_TEXT
+    del world.records[key]
+
+    async def cited(org: str, run_id: str, p: Any, *, marked: bool = False) -> RunReads:
+        return _record(f"run:{run_id}", _entry(1, f"run:{run_id}", ""), entries=("team",))
+
+    monkeypatch.setattr(run_reads, "cited", cited)
+    with pytest.raises(DerivedFromMirrorError):
+        await labels.label_for_write(_ctx(BOT, op), labels.Declared(derived_from_run="c1"))
+    key = "wid:ses:sid-1"
+    world.records[key] = _record(key, _entry(1, key))
+    with pytest.raises(DerivedFromMirrorError):
+        await labels.label_for_write(_ctx(PERSON, op), labels.Declared.implicit_empty())
+    assert world.counted == [("refused", "service_account")] * 2 + [("refused", "person")]
+
+
+@pytest.mark.parametrize("op", UPLOADS)
+async def test_an_upload_whose_writer_identity_lost_item_reads_is_held(
+    world: World, op: str
+) -> None:
+    """Fails when an upload is stored, or refused, while its writer identity's item reads
+    within the window are not all recorded: what they held cannot be told apart from
+    nothing, and every upload of that writer passes once they leave the window, so it is
+    held 503, retryable, as a content write is, and not counted as a refused write."""
+    key = "tok:jti-b::"
+    writer = "wid:bot:sa:helper"
+    world.records[key] = _record(key, items_lost=frozenset({writer}))
+    with pytest.raises(DerivationPendingError) as e:
+        await labels.label_for_write(_ctx(BOT, op), labels.Declared.implicit_empty())
+    detail = _classified(e.value)
+    assert (detail["retryable"], detail["message"]) == (True, labels.IDENTITY_ITEMS_LOST_TEXT)
+    assert detail["retry_after_s"] == int(settings.labels_token_run_window_s)
+    assert world.lost_asked == [writer] and world.counted == []
+
+
+@pytest.mark.parametrize("op", UPLOADS)
+async def test_an_upload_whose_run_lost_item_reads_is_refused_as_its_document(
+    world: World, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when an upload citing a run that lost item reads is stored, or held 503 as a
+    content write is: no resend passes such a hold, so a source's sync would stop at the
+    document for as long as the run's record lives. It is refused 422
+    `derived_from_mirror` as that one document, which the worker counts failed while its
+    turn goes on, and counted as a refused write."""
+
+    async def cited(org: str, run_id: str, p: Any, *, marked: bool = False) -> RunReads:
+        run = f"run:{run_id}"
+        return _record(run, entries=("team",), items_lost=frozenset({run}))
+
+    monkeypatch.setattr(run_reads, "cited", cited)
+    with pytest.raises(DerivedFromMirrorError) as e:
+        await labels.label_for_write(_ctx(BOT, op), labels.Declared(derived_from_run="c1"))
+    detail = e.value.to_detail()
+    assert (e.value.status_code, detail["reason"]) == (422, "derived_from_mirror")
+    assert detail["message"] == labels.COPY_ITEMS_LOST_TEXT
+    assert world.counted == [("refused", "service_account")]
+
+
+@pytest.mark.parametrize("op", UPLOADS)
+async def test_an_upload_whose_item_reads_are_too_many_to_read_is_refused(
+    world: World, op: str
+) -> None:
+    """Fails when an upload whose writer's item reads hold more than one read takes is
+    stored: the items left unread could be any, so it is refused 422 `label_too_wide`
+    with cause `reads`, as a content write is."""
+    key = "tok:jti-b::"
+    world.records[key] = _record(key, items_truncated=True)
+    with pytest.raises(LabelTooWideError) as e:
+        await labels.label_for_write(_ctx(BOT, op), labels.Declared.implicit_empty())
+    assert e.value.to_detail()["cause"] == "reads"
+
+
 async def test_a_record_takes_its_runs_reads_and_no_item(world: World, bot_read: Any) -> None:
     """Fails when memory.record.write's label leaves out a namespace its writer's token run
     read, or takes per-item reads into it: a record is stored in its namespace, where no

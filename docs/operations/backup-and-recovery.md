@@ -1147,7 +1147,11 @@ says; then:
    the owed thread purges of a governance pass, that would close a removal record, drop a
    stale-copy entry, or settle an owed purge with nothing purged, at its address (the
    namespace's release or the source's pass fails with the same 409 and runs again after the
-   reconcile); the reconcile publishes it again.
+   reconcile); the reconcile publishes it again. `knowledge.bulk_delete` from a caller who
+   is not served that head, at an address where the caller is served no live document,
+   answers instead, as it does at that address without the head, but neither answers nor
+   retires a chunk there, which stays for whoever is served the head
+   ([labels](../architecture/labels.md#one-current-version-per-key)).
    After a Postgres restore, the reconcile deletes the head of each document whose privacy
    removal record reads `purged`, with the deliveries and published copies of its address
    and its source's content key, and takes a live one from the org's document count; the

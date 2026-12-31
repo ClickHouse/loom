@@ -2,19 +2,20 @@
 (docs/architecture/labels.md).
 
 Every op marked `stores_content` or `ingest` computes it in its wire handler, before any
-lock or retry (`label_for_write`), one entry at a time on a bulk op, where the request's
-run evidence is read once for all entries (`one_call`). An ingest op declares an implicit
-`labels: []`, used only when neither the request's run nor its token's run recorded a
-read; a source that carries content built from Loom reads refuses an entry that declares
-nothing (`source_entry_declaration`). The evidence is the request's run and the runs it
-continues; for a bot, the run of its token for the write's delegator and audience, used
-only when the run recorded nothing; the run the write cites (`derived_from_run`), once the
-writer may cite it; the items `derived_from` names that the writer reads; and the
-namespaces `labels` declares, with `@me` read as the writer's personal collection. The
-pure rules (`server.memory.domain.labels.compute`) drop what every reader of the target
-reaches anyway, and refuse a label that names an access mirror or more namespaces than
-`write_label_max_namespaces`, and a bot's write that declares no derivation after reading
-nothing, on every op.
+lock or retry (`label_for_write`), one entry at a time on a bulk op, where the request's run
+evidence is read once for all entries (`one_call`). An ingest op declares an implicit
+`labels: []`, used only when neither the request's run nor its token's run recorded a read;
+a source that carries content built from Loom reads refuses an entry that declares nothing
+(`source_entry_declaration`), and an entry that per-item reads attribute is refused, since a
+source's copy carries no item (`_refuse_upload_items`). The evidence is the request's run
+and the runs it continues; for a bot, the run of its token for the write's delegator and
+audience, used only when the run recorded nothing; the run the write cites
+(`derived_from_run`), once the writer may cite it; the items `derived_from` names that the
+writer reads; and the namespaces `labels` declares, with `@me` read as the writer's personal
+collection. The pure rules (`server.memory.domain.labels.compute`) drop what every reader of
+the target reaches anyway, and refuse a label that names an access mirror or more namespaces
+than `write_label_max_namespaces`, and a bot's write that declares no derivation after
+reading nothing, on every op.
 
 A write whose label names a namespace is stored in its target's derived shadow
 (`store_namespace`) with the label columns (`label_columns`), once every live build stores
@@ -220,6 +221,22 @@ DECISION_FROM_ITEMS_TEXT: Final = (
     "was written. Save it with memory.set, which serves it only to readers those documents "
     "admit, or send it from a run that read none once this writer's reads of them have left "
     "labels_token_run_window_s."
+)
+# A source's copy drawn from per-item reads (`_refuse_upload_items`): a copy is stored in
+# its home alone and carries no item.
+COPY_FROM_ITEMS_TEXT: Final = (
+    "This upload draws on restricted documents this writer read, each served through its "
+    "own access list, and a source's copy is stored with no label of them; nothing was "
+    "stored. Write content derived from Loom reads with knowledge.upsert, which serves it "
+    "only to readers those documents admit, or upload from a run that read none once this "
+    "writer's reads of them have left labels_token_run_window_s."
+)
+# The same for an upload whose run's item reads were not all recorded, which no resend of
+# it passes: refused as the one document, so its source's sync goes on.
+COPY_ITEMS_LOST_TEXT: Final = (
+    "This run, a run it continues, the run the upload cites or the MCP session's run read "
+    "restricted documents whose reads were not all recorded, so what this upload draws on "
+    "is unknown; nothing was stored. " + RUN_INCOMPLETE_NEXT_STEP
 )
 # The same for a decision stored in an access mirror (`refuse_drawn_from_other_items`),
 # read through its own document's list alone: refused for text drawn from any other.
@@ -595,24 +612,27 @@ async def label_for_write(
     """The write's label, or its refusal: 422 `label_shadow`, `label_person` or
     `label_alias` for a declaration that names a derived shadow, a person's entry as an
     item's namespace or in a person's `labels`, or `@me` without a personal collection,
-    `declares_derivation_required` for `derived_from_complete` from a writer not
-    registered to declare, `derivation_unknown` for a run it may not cite,
-    `derived_from_mirror` for an op that stores no content, `label_too_wide` and
+    `declares_derivation_required` for `derived_from_complete` from a writer not registered
+    to declare, `derivation_unknown` for a run it may not cite, `derived_from_mirror` for an
+    op that stores no content, and for an ingest op's write that per-item reads attribute or
+    whose run lost item reads (`_refuse_upload_items`), `label_too_wide` and
     `derivation_required`, which a bot's write that declares nothing after reading nothing
     gets on every op, as does a personal agent's undeclared write into a namespace that
     labels people's writes; 503 `derivation_pending` when a record, label state, grant or
-    item it needs could not be read, or when a person's run, a run it continues or the run
-    it cites lost reads there. Last, a label that names a namespace waits for every live
-    build to store labelled rows, and one that drops a namespace for every reader of the
-    target for every build to apply removals: 503 `rollout_incomplete` until then. An op
-    that stores content then takes the per-item reads that attribute the write
-    (`resolve_outcome`): its label carries their items, and the write may be kept, withheld
-    or refused (422 `per_item_label_over_limit`). An op whose rows take no label from its
-    writer's reads (`per_item_only`) takes those per-item reads alone, and refuses only as
-    they do. `replaced`: the label of the version the write revises, when that version is
-    served to the writer, which the answer keeps (`labels.union`), refused
-    `label_too_wide` as a computed label is where the union widens past the limit
-    (`held_to_width`). The writer rule and kind go on the call's ledger row."""
+    item it needs could not be read, when a person's run, a run it continues or the run it
+    cites lost reads there, or, for an ingest op's write, while its writer identity's item
+    reads within `labels_token_run_window_s` are not all recorded (`_hold`). Last, a label
+    that names a namespace waits for every live build to store labelled rows, and one that
+    drops a namespace for every reader of the target for every build to apply removals: 503
+    `rollout_incomplete` until then. An op that stores content then takes the per-item reads
+    that attribute the write (`resolve_outcome`): its label carries their items, and the
+    write may be kept, withheld or refused (422 `per_item_label_over_limit`). An op whose
+    rows take no label from its writer's reads (`per_item_only`) takes those per-item reads
+    alone, and refuses only as they do. `replaced`: the label of the version the write
+    revises, when that version is served to the writer, which the answer keeps
+    (`labels.union`), refused `label_too_wide` as a computed label is where the union widens
+    past the limit (`held_to_width`). The writer rule and kind go on the call's ledger
+    row."""
     label = await _computed(ctx, declared)
     if replaced is not None:
         label = revised(replaced, label)
@@ -639,7 +659,8 @@ def held_to_width(label: LabelSet, *over: RowLabel) -> LabelSet:
 async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
     """`label_for_write`'s label from the write's own evidence and declarations; for an op
     whose rows take no label from its writer's reads (`per_item_only`), from the per-item
-    reads that attribute the write alone."""
+    reads that attribute the write alone. An ingest op's write that per-item reads
+    attribute is refused (`_refuse_upload_items`)."""
     p = ctx.principal
     if p is None:
         # Auth off: the one user reads every namespace, so no write is labelled.
@@ -648,19 +669,43 @@ async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
         return await _items_label(ctx, p)
     per_item = ctx.op.stores_content
     label, found = await _read_label(ctx, p, declared, per_item=per_item)
-    return await _attributed(ctx, label, found) if per_item else label
+    if per_item:
+        return await _attributed(ctx, label, found)
+    if ctx.op.ingest:
+        await _refuse_upload_items(ctx, found)
+    return label
+
+
+async def _refuse_upload_items(ctx: WriteContext, found: rules.ItemEvidence) -> None:
+    """Refuse an ingest op's write that the per-item reads `found` attribute, or may: a
+    source's copy is stored in its home alone, never in a derived shadow, and carries no
+    item, so no item's list would decide who reads it. 422 `label_too_wide` (cause `reads`)
+    for more reads than one read holds; 422 `derived_from_mirror` for reads a run lost,
+    which hold a content write for good (`_lost_for_good`): no resend of the document
+    passes, so it is refused as that one document, which a source worker counts failed while
+    its turn goes on; 503 `derivation_pending` while its writer identity's lost reads stay
+    within `labels_token_run_window_s`, which every upload of that writer waits out
+    (`_hold`); then 422 `derived_from_mirror` for reads that attribute it. Each
+    `derived_from_mirror` is counted as a refused write (`_refuse_drawn`)."""
+    if found.truncated:
+        raise _too_many_reads()
+    if _lost_for_good(found):
+        _refuse_drawn(ctx, COPY_ITEMS_LOST_TEXT)
+    await _hold(ctx, found)
+    if found.entries:
+        _refuse_drawn(ctx, COPY_FROM_ITEMS_TEXT)
 
 
 async def _read_label(
     ctx: WriteContext, p: Principal, declared: Declared, *, per_item: bool
 ) -> tuple[LabelSet, rules.ItemEvidence]:
     """`_computed`'s label before the per-item reads that attribute the write settle it,
-    and those reads, for a write that stores content (`per_item`)."""
+    and those reads, for a write that stores content (`per_item`) or ingests it."""
     declared = _named(ctx, declared, p.rule)
     if declared.complete and not await declares_derivation(ctx, p):
         raise ValidationError(DECLARES_DERIVATION_TEXT, reason="declares_derivation_required")
     try:
-        ev, facts, found = await _evidence(ctx, p, declared, items=per_item)
+        ev, facts, found = await _evidence(ctx, p, declared, items=per_item or ctx.op.ingest)
     except LabelSetsPastBound:
         raise  # the same write meets it again: no derivation is pending
     except (run_reads.RunReadsUnavailable, LabelStateUnavailable) as e:
@@ -960,11 +1005,18 @@ async def _hold(ctx: WriteContext, ev: rules.ItemEvidence) -> None:
     of a run, or of the run it cites, for good, so only a write from a new run passes
     (`run_incomplete`); the writer identity's until they leave `labels_token_run_window_s`
     (`held_s`, `_identity_held_s`)."""
-    if ev.incomplete or ev.mirror_without_items:
+    if _lost_for_good(ev):
         raise DerivationPendingError(RUN_ITEMS_LOST_TEXT, run_incomplete=True)
     if ev.identity_incomplete or ev.token_unrecorded:
         held_s = await _identity_held_s(ctx, ev)
         raise DerivationPendingError(IDENTITY_ITEMS_LOST_TEXT, held_s=held_s)
+
+
+def _lost_for_good(ev: rules.ItemEvidence) -> bool:
+    """Whether reads a write may draw on were lost for good (`_hold`): item reads a run, a
+    run it continues, the run it cites or its MCP session's run lost, or a mirror read with
+    no item entry under its run, which only a write from a new run passes."""
+    return bool(ev.incomplete or ev.mirror_without_items)
 
 
 async def refuse_drawn_from_items(ctx: WriteContext, text: str = DECISION_FROM_ITEMS_TEXT) -> None:
@@ -2155,13 +2207,13 @@ def _listed(names: Sequence[str]) -> tuple[tuple[str, ...], str]:
 async def _evidence(
     ctx: WriteContext, p: Principal, declared: Declared, *, items: bool
 ) -> tuple[Evidence, TargetFacts, rules.ItemEvidence]:
-    """The write's evidence, what holds for its target over the namespaces it names, and
-    the per-item reads that attribute it, for an op that stores content (`items`); for
-    another op, the items its `derived_from` cites alone, which refuse it. For a person's
-    write, whether the target labels people's writes is read first, from the org's cached
-    settings (`namespace_labels.label_person_writes`). The run records, the items, the
-    writer's reach on the declared namespaces and the declared person entries are read at
-    once, the first failure cancelling the rest; then the label state of the declared
+    """The write's evidence, what holds for its target over the namespaces it names, and the
+    per-item reads that attribute it, for an op that stores content or ingests it (`items`);
+    for another op, the items its `derived_from` cites alone, which refuse it. For a
+    person's write, whether the target labels people's writes is read first, from the org's
+    cached settings (`namespace_labels.label_person_writes`). The run records, the items,
+    the writer's reach on the declared namespaces and the declared person entries are read
+    at once, the first failure cancelling the rest; then the label state of the declared
     namespaces and of the items' targets in one read (`run_reads.label_state`), and the
     target's facts (`target_facts`). Inside `one_call` the setting and the run records are
     read once for every entry of the call. An ingest op's implicit `labels: []` stands only
@@ -2169,7 +2221,7 @@ async def _evidence(
     reads label the write."""
     person_reads = p.rule == "person" and await _labels_person_writes(ctx)
     # A person's run labels a write only where the target labels people's writes; an op
-    # that stores content reads it for the items it read wherever it writes.
+    # that stores or ingests content reads it for the items it read wherever it writes.
     labels_run = p.rule == "bot" or person_reads
     rid, cites = run_reads.request_run(), declared.derived_from_run
     # Tasks awaited together, so each result keeps its own type.

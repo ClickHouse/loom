@@ -138,11 +138,12 @@ namespace's active holds, and each statement built on the fragments binds the
 namespace erasure, whose scope names the shadow, and a user's erasure, which reaches every
 held namespace's shadow, keep a held shadow document with a wait row as any held
 document, and the funnel refuses its tombstone. Unlike a mirror's, a shadow's documents
-are the namespace's own, so its wait rows count under the namespace for whoever reads the
-namespace's holds: an erasure's `held_skipped` and `waiting_on_holds`, a hold's
-`waiting_erasures` and a release's `would_run.erasures`, where a shadow document counts
-apart from the namespace's document at the same address. A hold's coverage counts the
-namespace's own documents alone.
+are the namespace's own, so its wait rows count under the namespace: an erasure's
+`held_skipped` and `waiting_on_holds`, and, for a caller whose labels hide no document of
+the namespace ([counts and labels](#counts-and-labels)), a hold's `waiting_erasures` and a
+release's `would_run.erasures`, where a shadow document counts apart from the namespace's
+document at the same address and only where the caller is served its head. A hold's
+coverage counts the namespace's own documents alone.
 
 ### Held values
 
@@ -473,7 +474,8 @@ an erasure scrubbed, which keep the matter and its subjects until then.
 change lets go whose cause has an evaluator; `still_held` counts, per other active hold,
 those it keeps; `decisions_*` count the decisions mined only from the first 1,000 of them.
 `preview_sha256` covers each group's count and a digest of its addresses, so a record
-added or swapped after the preview makes the confirm stale.
+added or swapped after the preview makes the confirm stale. A `would_run` that withholds
+its counts ([counts and labels](#counts-and-labels)) reads none of these records.
 
 ## Revocation purges
 
@@ -547,8 +549,57 @@ document, and nothing about the matter. A caller whose request is narrowed to an
 learns the same and no more, an admin included. A hold's answers name a document by its
 address and, where the request reads every [field class](sharing.md#field-classes) of the
 hold's namespace, by its title; elsewhere a titled document's `title` reads `masked`, in
-the targets and in the document list, and every count, state and address is answered as
-to any admin.
+the targets and in the document list, and every state and address is answered as to any
+admin.
+
+### Counts and labels
+
+A hold's counts are the record of what it preserves, so they cover every document of its
+scope: a copy under a [removal](labels.md) and a document in the derived shadow too. A hold
+op answers them only to a caller whose label scope keeps every row of the namespace and
+of its shadow (`label_scope.keeps_every_row`): no removal hides a row of the namespace
+from them, and no label of the shadow is unread, capped or judged per item. To any other
+admin, `place`, `update`, `release`, `list` and `get` answer the hold with
+`counts_withheld: true` and every count null: `documents`, each target's
+`coverage[].documents`, `deferred_deletions`, `waiting_erasures` and `conflicts`, and in
+`would_run` `deferred_deletions`, `decisions_*`, `erasures`, `still_held`,
+`documents_let_go` and `let_go_kept`. The statements that would count are not run. The
+decision is made from the label state alone, before any count is read, so the answer does
+not depend on whether a hidden document is held.
+
+The label state names the sets this process loaded, so it cannot vouch for a shadow
+document stored under a set it has not loaded yet, or under one no longer stored. The
+statements that count the shadow's waiting documents (`waiting_erasure_counts`,
+`would_run_erasures`) therefore take the caller's scope too, and count a shadow
+document only where the caller is served its head (`_served_waits`): a caller whose
+counts are whole is answered no row they cannot read either. A request with no caller (a
+worker, auth off) has no reader to hide a row from, as `keeps_every_row` reasons, and
+counts every waiting document; its plain scope reads no shadow set, so judging its rows
+by it would leave out every shadow document and let a release skip its confirm.
+
+A withheld `would_run` always needs `confirm`: its `preview_sha256` binds the hold and
+the targets the change removes, with no count, so the confirm goes stale only when those
+change. What a caller reads in a hold's answers is judged with their own label scope: the
+document list of `get` (`documents_page` takes the caller's removal condition) and a
+document target's title (`page_document_presence`), so a document they cannot read is
+neither listed nor titled.
+
+`knowledge.source.list` and `knowledge.source.inspect` count `documents_on_hold` over the
+documents the caller is served (`on_hold_by_source` takes the caller's removal
+condition). A source's `deferred_deletions` counts the deferred records of every document,
+so a caller whose labels may hide a document of the namespace gets none, and
+`hold_counts_withheld: true`.
+
+Every reader of a namespace's audit lists the same row, so a hold op's audit subject
+records its counts (a placement's `documents`, a release's or an update's
+`would_run.documents` and `would_run.erasures`) only in an org where no reader can be
+hidden a row (`label_scope.may_hold_labelled_rows` is false). In an org that may hold a
+labelled row, or whose label state cannot be read, they are null for every caller, a
+caller who reads every row included: the audit row there keeps no record of what a
+placement covered or what a release let run. Such an org's hold ops also hold their
+store figures back from `Server-Timing` and the request ledger before their first
+statement (`request_work.withhold_store_parts`), since their reads cover rows the caller
+may not read.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
 the org that the caller may read. It needs an org admin signed in itself or a platform
@@ -569,7 +620,8 @@ stops preserving, and `let_go_kept`, those another active hold still preserves. 
 something waits on the hold, a dry run answers `would_run.preview_sha256`, and the change
 applies only with `confirm` set to the hold id and that hash; a different answer under the
 lease is 409 `PRECONDITION_FAILED`, `detail.reason` `preview_stale`, and the caller
-previews again. When nothing waits, the change applies at once.
+previews again. When nothing waits, the change applies at once; a change whose counts
+are withheld ([counts and labels](#counts-and-labels)) always waits for `confirm`.
 
 ## Why placement waits for every server
 
@@ -603,8 +655,11 @@ before rolling back. Before `273_legal_hold_targets.sql` no hold names a mirrore
 or a repository, so every statement reads what the build before it reads; release such
 holds before rolling back below it. A build that reads no hold for a derived shadow
 deletes a held shadow document as it always did, so during an upgrade a shadow's
-documents are kept only by the newer build's reads. The rules are in
-[rolling upgrades](rolling-upgrades.md).
+documents are kept only by the newer build's reads. A build that withholds a hold's
+counts from a caller whose labels may hide a document answers them null where the build
+before it answers them whole, and its `preview_sha256` for that caller binds no count, so
+a dry run on one build and a confirm on the other is stale and is previewed again. The
+rules are in [rolling upgrades](rolling-upgrades.md).
 
 ## A restore
 

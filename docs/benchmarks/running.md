@@ -2402,10 +2402,10 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
 - It runs in the server's environment: the ClickHouse that holds each set's `beir-<set>`
   namespace, whose live chunk rows under the server's embedding model it reads, a Postgres
   the content shards are registered in, and the embedding model the search report names.
-  It refuses a report of another set or of an arm other than the op's defaults with no
-  reranker, and a namespace whose windows are not the ones the report searched: other
-  documents, a window without the report's corpus tag (another corpus or model) or another
-  window count (other chunk settings).
+  It refuses a set named twice, a report of another set or of an arm other than the op's
+  defaults with no reranker, and a namespace whose windows are not the ones the report
+  searched: other documents, a window without the report's corpus tag (another corpus or
+  model) or another window count (other chunk settings).
 - The exhaustive way writes a set into one namespace on one shard, read whole. The lists
   way deals it over 16 namespaces on 16 shards, each slice trained on the rows it holds
   into lists of about 100 rows and read through them. The slices are written and trained
@@ -2414,10 +2414,11 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   embedder, as a write and a search embed them, and kept in
   `bench/datasets/vectors/answers.sqlite` (`--vectors`): the first run pays for the sets'
   embeddings once more beside the server's ingest, and a rerun pays nothing.
-- The stack's 17 shards are registered on its first run, and a later run must name the
-  same `--writer`, `--search` and `--target-bytes`. Each run places its sets' namespaces
-  afresh under the run id it prints and waits for the term statistics as rung `L` does;
-  the directory may hold only the ladder's orgs.
+- A stack's 17 shards are registered on its first run, in databases named after
+  `--database`. Every run names the same `--writer` and `--search`, and a later run of the
+  same `--database` names the same `--target-bytes`; a new `--database` registers a stack of
+  its own. Each run places its sets' namespaces afresh under the run id it prints and waits
+  for the term statistics as rung `L` does; the directory may hold only the ladder's orgs.
 - Each answer asks for 100 passages at `knowledge.search`'s lexical weight and fusion
   depth. `--uncut` lifts every search class's deadline, so a slow stack's cuts, which the
   latency gate judges, do not count against the answers. Each row holds the queries, each

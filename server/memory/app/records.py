@@ -585,11 +585,12 @@ def _fold_onto_active_record(
     real disagreement is recorded with both values before the incoming one wins. A record
     of a kind (decision, requirement, hypothesis, experiment) keeps nothing of the
     survivor, which for a requirement, hypothesis or experiment is its own writer's
-    record, and neither does one written `restated` (`_foreign_label`). A record that
-    keeps a value of the survivor, and each conflict row, which quotes both, take the
-    strictest of the two records' classes. A conflict row has no label columns and is read
-    namespace-wide (`memory.record.conflicts`), so a fold where either record carries a
-    label, `label` for the incoming one, records none."""
+    record, and neither does one written `restated` (`_foreign_label`) or over a survivor
+    filed under another user (`_kept_from`). A record that keeps a value of the survivor,
+    and each conflict row, which quotes both, take the strictest of the two records'
+    classes. A conflict row has no label columns and is read namespace-wide
+    (`memory.record.conflicts`), so a fold where either record carries a label, `label`
+    for the incoming one, records none."""
     own = _record_class(input)
     if prior_row is None:
         return _RecordFold(record_json, {}, "", [], [], source_class=own, fold_class=own)
@@ -602,7 +603,8 @@ def _fold_onto_active_record(
     # A kind's record is one writer's statement, and a decision's survivor may be another
     # writer's: keeping its fields would serve them past their writer's delete, and an
     # emptied field could never clear.
-    combine = restate if restated or input.schema_name in KINDS else fold
+    keeps = not restated and input.schema_name not in KINDS and _kept_from(input, prior_row)
+    combine = fold if keeps else restate
     result = combine(prior_json, record_json)
     # Text from both records: the strictest of the two classes (`strictest_of`).
     both = strictest_of(own, prior_row.source_class)
@@ -641,6 +643,14 @@ def _fold_onto_active_record(
         prior_json=prior_json,
         kept_prior=kept,
     )
+
+
+def _kept_from(input: MemoryRecordWriteInput, prior: ActiveRecord) -> bool:
+    """Whether a write of `input` may keep values of `prior`: a record filed under the
+    write's own user. A user erasure deletes the records filed under the user
+    (`delete_records_by_user`), so a value of theirs kept in a record filed under another
+    user would outlive it. A survivor whose user was not read ('') is another user's."""
+    return prior.user_id == input.user_id
 
 
 def _carries_label(row: Any) -> bool:
@@ -1250,13 +1260,14 @@ async def _write_in_postgres(
     record lock (`pg_records.write`): the head it replaces read (its writer's own, for a
     requirement, hypothesis or experiment), what that head keeps (`_over_prior`) and the
     fold, in Python, over the head only when the request is served it (`_served_head`)
-    and keeping none of its values when it is another writer's whose row carries a label
-    (`_foreign_label`), then the head replaced; a record with no key commits its rows
-    alone. The rows the commit owes ClickHouse carry their labels: the head's closed
-    version the one the head was published with, the record and its field rows the label
-    of the writer's own row at the key, read in that transaction, with `removals` added,
-    which the new head stores. A write whose own label carries a removal that label lacks
-    (`label_removals`) is refused there (`_refuse_unheld_removals`).
+    and keeping none of its values when it is filed under another user (`_kept_from`) or
+    is another writer's whose row carries a label (`_foreign_label`), then the head
+    replaced; a record with no key commits its rows alone. The rows the commit owes
+    ClickHouse carry their labels: the head's closed version the one the head was
+    published with, the record and its field rows the label of the writer's own row at
+    the key, read in that transaction, with `removals` added, which the new head stores.
+    A write whose own label carries a removal that label lacks (`label_removals`) is
+    refused there (`_refuse_unheld_removals`).
     Then the writer sends what the commit owes ClickHouse (`record_publish.send_held`). Once
     that send is in, the next memory.record.query sees the record; a write with
     `raise_pending` False also answers when the send failed, and the query finds the record
@@ -1398,6 +1409,7 @@ def _served_head(
         version=int(held["version"]),
         source_class=held["source_class"],
         valid_to=held["valid_to"],
+        user_id=held["user_id"],
         **{c: v for c, v in label.items() if c in ActiveRecord._fields},
     )
     return head if label_scope.admits(head, scope) else None
