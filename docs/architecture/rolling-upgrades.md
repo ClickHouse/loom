@@ -29904,6 +29904,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_repo.py` and `tests/unit/test_erasure_step_order.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1146. **A release or a purge of a held value judges the value's document by the caller's
+      label scope** (no migration, no setting, no stored form, no wire field;
+      `held_items._admitted_item` calls `documents.label_hidden`, and it and the list call
+      `request_work.withhold_store_parts_under` before their first read of
+      `loom.knowledge_held_items`). On N, `knowledge.source.held` with `release` or `purge`
+      answers 404 `RESOURCE_NOT_FOUND`, as for an unknown id, for a value whose document's
+      newest row, a deleted one included, carries a removal the caller does not hold, or any
+      removal while the removals are unread. It stores no decision, rewrites nothing, deletes
+      nothing and writes no audit row, with or without `confirm`. N-1 admits that value: it
+      answers 422 `CONFIRM_REQUIRED` naming the document's address, or stores the decision,
+      rewrites the head, for a purge deletes the document's older versions, and writes the
+      audit row. While both builds serve, a caller whose labels hide a document can still
+      release or purge its held value through an N-1 replica. N also holds the store figures
+      of the list, the release and the purge back under a scope whose condition reads a label
+      column, and under the plain filter where the org may hold a labelled row: no `ch` or
+      `pg` part in `Server-Timing` and no `out_ch_*` or `out_pg_*` figures on the ledger row.
+      N-1 keeps them. Labels are unreleased, so no deployment holds such a document before N.
+      No operator step is needed, and a rollback needs no step: a decision either build
+      stored is the same row. `tests/unit/test_held_items_labels.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

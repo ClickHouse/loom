@@ -1274,6 +1274,17 @@ name, so a granule at the edge of the target's rows can hold rows of a derived s
 sorted beside it, which the target's read takes too. The shadow's own read runs uncounted
 ([one current version per key](#one-current-version-per-key)).
 
+A source's held values (`knowledge.source.held`) are rows of `loom.knowledge_held_items`
+in the namespace the source's documents live in, which carry no label columns, so each
+item is judged by its document under the caller's scope of that namespace. The list
+leaves out an item whose document's head the condition hides (`documents.admitted_heads`).
+A release or a purge answers an item whose document's newest row, a deleted one included,
+the condition hides (`documents.label_hidden`) as an unknown id: the same 404, before its
+confirm, a legal hold's read or a decision, and with no audit row. Both decide the hold of
+the store figures by the same rule (`request_work.withhold_store_parts_under`) before
+their first read of the held rows, which takes a hidden document's rows and then judges
+them, so neither `Server-Timing` nor the ledger row tells such a row from none.
+
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
 beside the rows it names, with nothing that says it left one out, and `memory.backlinks`
