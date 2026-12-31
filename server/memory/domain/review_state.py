@@ -200,7 +200,7 @@ class RowFacts:
     no_reviewer: bool = False
     # Stored in its namespace's derived shadow, apart from the decision's records, which the
     # namespace alone keeps: decision.review refuses its rewrite 422 `label_too_wide`
-    # (`decision_review._refuse_rewrite_apart`).
+    # (`decision_review.handle_decision_review`).
     stored_apart: bool = False
 
 

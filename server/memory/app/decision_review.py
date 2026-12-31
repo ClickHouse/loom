@@ -912,7 +912,9 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
         raise AuthInsufficientError(
             refusal_text(input.action, reason, origin="recorded"), reason=reason
         )
-    _refuse_rewrite_apart(input.action, row)
+    # Before the checks below: a version of a shadow row would sit apart from its record.
+    if input.action in REWRITE_ACTIONS:
+        labels.refuse_kind_row_in_shadow(_REVIEW, row.namespace, row.memory_type, row.tags)
     _check_version(input, row)
     if input.action in HASHED_ACTIONS:
         _check_hash(row, input.if_match_sha256)  # refused early; decided under the lease
@@ -998,18 +1000,6 @@ def _changed(row: MemoryRow | None) -> PreconditionFailedError:
 
 def _versioned(input: DecisionReviewInput) -> bool:
     return input.if_version is not None or input.if_record_version is not None
-
-
-def _refuse_rewrite_apart(action: str, row: MemoryRow) -> None:
-    """Refuse 422 `label_too_wide`, cause `record`, a correction, its dry run included, or
-    an accept of the decision `row` stored in its namespace's derived shadow, as
-    memory.update_by_id and memory.restore refuse a revision of such a row
-    (`labels.refuse_kind_row_in_shadow`): its records are kept beside the namespace's row
-    alone, and a version written from it would be stored apart too. Only a caller served
-    the row gets here; one its label leaves out is answered as for an id nobody holds
-    (`_reviewed_row`)."""
-    if action in REWRITE_ACTIONS:
-        labels.refuse_kind_row_in_shadow(_REVIEW, row.namespace, row.memory_type, row.tags)
 
 
 def _check_version(input: DecisionReviewInput, row: MemoryRow) -> None:
@@ -1130,7 +1120,6 @@ async def _review(
             reads,
             stored,
             records,
-            answered.held,
             revision,
             actor,
             sha,
@@ -1759,7 +1748,7 @@ async def _live_writer(head: MemoryRow, active: ActiveRecord) -> WriterRecord:
     `head` is stored under: a version is rewritten there with no label
     (`rewrite_decision`), and a decision's records are kept only beside a row of the
     namespace itself; a decision stored in the derived shadow is refused before this read
-    (`_refuse_rewrite_apart`)."""
+    (`handle_decision_review`)."""
     writer = await live_writer_record(head.org, head.namespace, head.memory_key)
     if (
         writer is None
@@ -1944,7 +1933,6 @@ async def _review_revision(
     reads: _ReviewReads,
     stored: list[ReviewRecord],
     records: Sequence[ReviewRecord],
-    held: Sequence[ReviewRecord],
     revision: _Revision,
     actor: str,
     sha: str,
@@ -1954,8 +1942,9 @@ async def _review_revision(
     mark: str,
 ) -> DecisionReviewOutput:
     """Accept or decline the proposed revision `revision`, over the decision's `stored` review
-    records as `records` reads them and as its answer folds them, those of them the read holds
-    (`held`, `_Answered.held`). A revision already in the state the action asks for (another
+    records as `records` reads them. An accept reaches here only for a row of the namespace's
+    own name, the handler refusing one stored in the derived shadow, so its answer folds
+    every record. A revision already in the state the action asks for (another
     person's decision first, a decline sent again, or an accept sent again with the decision's
     current content_sha256) is a repeat, answered with nothing written, an accept with the
     caller's own standing review its answer folds; an accept sent again with the hash it was
@@ -1978,7 +1967,7 @@ async def _review_revision(
     if not revision.pending:
         if p.state != decided:
             raise _no_revision()
-        record = own_standing(held, actor) if action == "accept" else None
+        record = own_standing(records, actor) if action == "accept" else None
         return await _answer(
             head, stored, record, changed=False, sha=sha, action=action, reopening=False
         )

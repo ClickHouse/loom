@@ -780,29 +780,35 @@ async def test_a_writer_accepts_the_revision_as_the_current_version(people: _Peo
     assert len(people.rewrites) == 1
 
 
+@pytest.mark.parametrize("state", ["pending", "accepted", "declined"])
 async def test_a_revision_of_a_decision_stored_in_the_shadow_is_declined_and_never_accepted(
-    people: _People,
+    people: _People, state: str
 ) -> None:
     """A decision's row stored in the namespace's derived shadow while its proposed revision
     waits under the namespace (`decision_proposals.stored_key`), the key the review queue
     serves it by, beside the decision's active record, which is kept there alone. Fails when
-    decision.review looks the revision up under the name the row is stored in, so a decline
-    answers that the decision holds no such revision; or when an accept answers anything but
-    422 `label_too_wide` with `cause: record`, naming no namespace, as memory.update_by_id
-    and memory.restore refuse a revision of such a row, or writes anything: a version
-    written from the shadow's row would be stored apart from the record its namespace
-    keeps."""
+    an accept, of a revision in any state, one already accepted included, answers anything
+    but 422 `label_too_wide` with `cause: record`, naming no namespace, as
+    memory.update_by_id and memory.restore refuse a revision of such a row: answered as a
+    repeat, it could name a standing review of the caller's on a version they do not read.
+    Fails too when the accept writes anything or takes the review lease, since a version
+    written from the shadow's row would be stored apart from the record its namespace keeps;
+    or when decision.review looks a pending revision up under the name the row is stored in,
+    so a decline answers that the decision holds no such revision."""
     head = people.m.op.head
     shadow = shadow_of("ns")
     people.m.op.held[MID] = shadow
     people.m.op.world.heads[MID] = head.model_copy(update={"namespace": shadow, "label_set_id": 21})
-    people.propose(key=("ns", head.agent, head.user_id, head.session_id, head.memory_key))
+    named = ("ns", head.agent, head.user_id, head.session_id, head.memory_key)
+    people.propose(key=named, state=state)
     with pytest.raises(LabelTooWideError) as e:
         await _decide(BEN, "accept")
     _assert_stored_apart(e.value)
-    assert people.rewrites == [] and people.states == [] and people.m.op.world.records == []
-    out = await _decide(BEN, "decline")
-    assert people.states == ["declined"] and out.changed
+    assert (people.rewrites, people.states, people.m.op.world.records) == ([], [], [])
+    assert people.m.op.world.leases == []
+    if state == "pending":
+        out = await _decide(BEN, "decline")
+        assert people.states == ["declined"] and out.changed
 
 
 @pytest.mark.parametrize("action", ["correct", "accept"])
@@ -813,9 +819,9 @@ async def test_a_rewrite_of_a_decision_stored_in_the_shadow_writes_nothing_and_s
     and memory.get offer no correction or accept. Fails when either sent anyway writes
     anything, a correction's dry run included, or answers a caller who reads the row
     anything but 422 `label_too_wide` with `cause: record`, naming no namespace, refused
-    before the review lease and before the hash precondition, so a stale
-    `if_match_sha256` gets the 422 too, not a 409; or when the answer tells a caller the
-    label leaves the row out more than it tells of an id nobody holds."""
+    before the review lease and before the version and hash preconditions, so a stale
+    `if_version` or `if_match_sha256` gets the 422 too, not a 409; or when the answer
+    tells a caller the label leaves the row out more than it tells of an id nobody holds."""
     head = people.m.op.head
     shadow = shadow_of("ns")
     people.m.op.held[MID] = shadow
@@ -833,7 +839,9 @@ async def test_a_rewrite_of_a_decision_stored_in_the_shadow_writes_nothing_and_s
             people.m.op.world.records == [] and people.m.op.world.leases == []
         )
 
-    tries: list[dict[str, Any]] = [{"sha": OTHER}, {}]  # the first's hash is stale
+    stale_version = str(int(head.version) + 1)
+    # A stale hash, then a stale version, then neither.
+    tries: list[dict[str, Any]] = [{"sha": OTHER}, {"if_version": stale_version}, {}]
     tries += [{"dry_run": True}] if action == "correct" else []
     for kw in tries:
         with pytest.raises(LabelTooWideError) as e:
@@ -851,6 +859,32 @@ async def test_a_rewrite_of_a_decision_stored_in_the_shadow_writes_nothing_and_s
     with pytest.raises(NotFoundError) as missing:
         await send()
     assert hidden.value.to_detail() == missing.value.to_detail() and nothing_written()
+
+
+@pytest.mark.parametrize("action", ["correct", "accept"])
+async def test_a_reader_served_a_shadow_decision_is_refused_its_rewrite_422_not_403(
+    people: _People, action: str
+) -> None:
+    """A caller below writer who is served the decision's row stored in the namespace's
+    derived shadow. Fails when a correction or an accept is answered 403 `writer_required`
+    rather than 422 `label_too_wide` with `cause: record`: the row is refused before the
+    review's rights are judged. Fails too when anything is written or the review lease is
+    taken."""
+    head = people.m.op.head
+    people.m.op.held[MID] = shadow_of("ns")
+    people.m.op.world.heads[MID] = head.model_copy(
+        update={"namespace": shadow_of("ns"), "label_set_id": 21}
+    )
+    people.propose(key=("ns", head.agent, head.user_id, head.session_id, head.memory_key))
+    people.m.op.writers.clear()
+    with pytest.raises(LabelTooWideError) as e:
+        if action == "accept":
+            await _decide(BEN, "accept")
+        else:
+            await _review(BEN, "correct", if_match_sha256=SHA, fields=CorrectFields(owner="Dana"))
+    _assert_stored_apart(e.value)
+    assert (people.rewrites, people.states, people.restamps) == ([], [], [])
+    assert people.m.op.world.records == [] and people.m.op.world.leases == []
 
 
 @pytest.mark.parametrize("holder", ["none", "namespace"])
@@ -1044,61 +1078,6 @@ async def test_a_reader_is_refused_both_on_a_decision_marked_wrong(
             await _decide(ANA, action)
         assert e.value.to_detail()["reason"] == "writer_required"
     assert people.states == [] and people.rewrites == []
-
-
-async def test_an_accept_sent_again_answers_no_record_its_readers_do_not_fold(
-    people: _People,
-) -> None:
-    """Ben accepted a decision's revision, and a labelled write has since stored its row in
-    the derived shadow, where his `correct` record of that accept is on a version the
-    caller does not read. His accept sent again is refused 422 `label_too_wide`, as any
-    accept of such a decision, before any repeat is judged. Fails when it is answered as
-    a repeat, which could name the caller's standing review among every record of the
-    id and so serve the id of a record on a version they do not read, or writes
-    anything."""
-    head = people.m.op.head
-    people.m.op.held[MID] = shadow_of("ns")
-    people.m.op.world.heads[MID] = head.model_copy(
-        update={"namespace": shadow_of("ns"), "label_set_id": 21}
-    )
-    named = ("ns", head.agent, head.user_id, head.session_id, head.memory_key)
-    people.propose(key=named, state="accepted")
-    mine = people.m.op.world.add("correct", BEN, 1)
-    people.m.op.world.hidden.add(mine.review_id)
-    with pytest.raises(LabelTooWideError) as e:
-        await _decide(BEN, "accept")
-    _assert_stored_apart(e.value)
-    assert people.rewrites == [] and people.states == []
-
-
-async def test_an_accept_sent_again_answers_no_record_only_the_columns_stand_for(
-    people: _People,
-) -> None:
-    """As above, but Ben's record is a confirm on a version the caller does not read, and
-    the head's attestation columns, carried by the write that stored the row in the shadow,
-    still name him: an answer would fold a confirmation of his built from those columns,
-    stored nowhere. His accept sent again is refused 422 `label_too_wide`. Fails when it
-    is answered as a repeat, which could name that unstored record, whose id no record
-    holds, or writes anything."""
-    head = people.m.op.head
-    people.m.op.held[MID] = shadow_of("ns")
-    people.m.op.world.heads[MID] = head.model_copy(
-        update={
-            "namespace": shadow_of("ns"),
-            "label_set_id": 21,
-            "verified_by": BEN,
-            "verified_sha256": head.content_sha256,
-            "verified_at": T0,
-        }
-    )
-    named = ("ns", head.agent, head.user_id, head.session_id, head.memory_key)
-    people.propose(key=named, state="accepted")
-    mine = people.m.op.world.add("confirm", BEN, 0)
-    people.m.op.world.hidden.add(mine.review_id)
-    with pytest.raises(LabelTooWideError) as e:
-        await _decide(BEN, "accept")
-    _assert_stored_apart(e.value)
-    assert people.rewrites == [] and people.states == []
 
 
 async def test_a_decided_revision_is_settled_only_as_it_was_decided(people: _People) -> None:

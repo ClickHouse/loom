@@ -31451,17 +31451,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the `if_version` and `if_match_sha256` preconditions, the review's rights, the lease
       and any write. An N-1 that serves such a decision to the review (rule 1137) answers
       the same review as before: 403 to a caller the review's rights refuse
-      (`writer_required`), 409 to a stale `if_version` or `if_match_sha256`, an accept of
-      a revision already accepted as a repeat that changes nothing, and otherwise 404
-      `the decision has no live record to correct; read it again`; an older one refuses
-      it as rule 1137 says. So during the upgrade the same review is refused 403, 404 or
-      409, or answered unchanged, by an N-1 replica and refused 422 by an N replica, and
-      neither writes: a client that reads any of these refusals confirms, marks or
-      declines the decision instead, or writes its text again from a call that reads none
-      of the label. A caller whose
-      label scope leaves the row out is answered on both builds the 404 of an id nobody
-      holds (`no decision with that id`). Neither build's review queue or trust fields
-      offer either action on such a decision. A rollback needs no step: N stores nothing.
+      (`writer_required`); 409 to a stale `if_version` or `if_match_sha256`, to an accept
+      of a revision that is stale (`proposed_revision_stale`) or no longer pending
+      (`no_pending_revision`), and while a mined decision is derived again (`rederiving`);
+      422 `marked_wrong` to a correction or an accept of a decision marked wrong; an
+      accept of a revision already accepted as a repeat that changes nothing; and
+      otherwise 404 `the decision has no live record to correct; read it again`. An older
+      one refuses it as rule 1137 says. So during the upgrade the same review is refused
+      403, 404, 409 or 422 `marked_wrong`, or answered unchanged, by an N-1 replica and
+      refused 422 `label_too_wide` by an N replica, and neither writes: a client that
+      reads any of these refusals confirms, marks or declines the decision instead, or
+      writes its text again from a call that reads none of the label. A caller whose label
+      scope leaves the row out is answered on both builds the 404 of an id nobody holds
+      (`no decision with that id`). Neither build's review queue or trust fields offer
+      either action on such a decision. A rollback needs no step: N stores nothing.
       `tests/unit/test_decision_review_revisions.py` checks N's side, and the
       mixed-version gate does not check this rule.
 
