@@ -48,7 +48,10 @@ caller may not be served, and for a blacklist sweep (`blacklist.sweep`, or `blac
 with `sweep`), which also removes matches its caller cannot read. They are omitted too when
 a read by key or id runs under a label scope that can leave a version at the key out, and,
 in an org that may hold a labelled row, when a request reads a key's head or versions for a
-write or a change request's settling
+write or a change request's settling. `memory.inspect`, `memory.outline`,
+`namespace.audit`, `namespace.validate`, `memory.sweep_expired` and `memory.reindex` omit
+them under a label scope that can leave a row of the namespace out, and in an org that may
+hold a labelled row; `governance.declassify`'s selection omits them in such an org
 ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 A missing run in a named namespace can still show counts.
 

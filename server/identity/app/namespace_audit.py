@@ -37,7 +37,7 @@ import re
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import Any
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
 from server.identity.api.models_namespace_catalog import (
@@ -1176,7 +1176,11 @@ async def new_audit(inp: NamespaceAuditInput, ch: Any = None) -> _Audit:
     # The ceiling is read once: the setting is live, and the code list and the check judge
     # one value.
     ceiling = int(settings.namespace_scan_ceiling_rows)
-    label = label_scope.without_requested(await label_scope.scope(inp.org, [inp.namespace]))
+    scope = await label_scope.scope(inp.org, [inp.namespace])
+    # The checks prune by the names and apply the condition to the rows they read: the
+    # request's scope and the org decide the store figures before the first read.
+    await request_work.withhold_store_parts_under(inp.org, scope)
+    label = label_scope.without_requested(scope)
     return _Audit(ch if ch is not None else get_client(), inp, ceiling, label)
 
 

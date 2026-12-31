@@ -29758,6 +29758,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_keyed_read_store_figures.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1141. **A sweep or reindex an admin asks of a namespace reads only the rows its caller is
+      served, and the namespace scans that report on rows hold the request's store figures
+      back** (no migration, no setting, no stored form, no wire field;
+      `label_scope.removals_and`, `request_work.withhold_store_parts_under` and
+      `withhold_store_parts_in`). N's `memory.sweep_expired` and `memory.reindex` leave out
+      the namespace's rows a removal entry hides from the caller, so their counts, the
+      sweep's sample and a reindex page and its cursor follow only the rows the caller is
+      served; N-1 sweeps, counts, names and re-embeds such a row too. N decides the figures
+      of `memory.sweep_expired`, `memory.reindex`, `memory.inspect`, `memory.outline`,
+      `namespace.audit`, `namespace.validate` and the health summary built from the audit
+      by the request's scope and the org before their first read, and of
+      `governance.declassify`'s selection by the org: under a scope that can leave a row
+      out, and in an org that may hold a labelled row, such a request carries no `ch` or
+      `pg` part in `Server-Timing` and no `out_ch_*`, `out_pg_statements`,
+      `out_pg_elapsed_ms` or `out_pg_wait_ms` in its ledger row. N-1 reports them. While
+      both builds serve, a sweep or reindex that N-1 answers can still count or name a row
+      the caller is not served, which the worker's sweep or a reindex by a caller who is
+      served it handles on N, and the figures N-1 reports still follow such a row. A
+      reindex walk started on one build and continued on the other with its cursor is
+      walked by each build's rule for the pages it serves. A rollback needs no step.
+      `tests/unit/test_label_blind_scan_store_figures.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

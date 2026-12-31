@@ -41,10 +41,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.core import governance_journal, org_registry, pg
+from server.core import governance_journal, label_scope, org_registry, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import caller_text
+from server.core.label_scope import LabelScope
 from server.core.shielded import to_its_end
 from server.memory.app import graph_write_marks, webhooks
 from server.memory.domain import lock as _lock
@@ -81,6 +82,10 @@ class ExpiryConfig:
     org_filter: str | None = None
     namespace_filter: str | None = None
     dry_run: bool = False
+    # The caller's label scope of `namespace_filter` (`memory.sweep_expired`): a row of the
+    # namespace it leaves out is no candidate, so the answer counts and names none. The
+    # worker sweeps such a row on its own pass.
+    label: LabelScope | None = None
 
 
 @dataclass
@@ -239,13 +244,20 @@ async def run_pass(cfg: ExpiryConfig | None = None) -> ExpiryResult:
             batch_size=cfg.batch_size,
             org_filter=cfg.org_filter,
             namespace_filter=cfg.namespace_filter,
+            label=cfg.label,
             refused=refused,
         )
         now = naive_utc_now()
         current = await memory_repo.current_heads(rows, lambda _, h: _still_expired(h, now))
         # Equal-version replacements can renew expiry too; every selected source must
-        # still qualify before planning. Admission checks changes after that selection.
-        current = [head for head in current if _still_expired(head, now)]
+        # still qualify before planning. Admission checks changes after that selection. A
+        # head the caller's scope leaves out, the authority's newer one, has moved on.
+        current = [
+            head
+            for head in current
+            if _still_expired(head, now)
+            and (cfg.label is None or label_scope.admits(head, cfg.label))
+        ]
         res.moved_skipped = len(rows) - len(current)
         res.scanned += res.moved_skipped
         rows = current
