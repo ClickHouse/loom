@@ -2529,34 +2529,9 @@ async def handle_knowledge_source_list(
         )
     _fill_rates(found, entries, await _list_rates(input.org, rated, viewer), sync_details, now)
     await _count_withheld(input.org, input.namespace, found, entries)
-    counted = not found or await source_passes.counts_served(
-        input.org, input.namespace, op="knowledge.source.list"
+    counted = await _fill_counted(
+        input.org, input.namespace, found, entries, states, shown_details, viewer, now
     )
-    for entry in entries:
-        entry.counts_withheld = None if counted else True
-    _withhold_unserved(found, [e.sync for e in entries], counted)
-    await _fill_revocations(
-        input.org,
-        input.namespace,
-        found,
-        [e.sync for e in entries],
-        shown_details,
-        viewer,
-        "knowledge.source.list",
-        counted=counted,
-    )
-    await _fill_access_counts(
-        input.org,
-        input.namespace,
-        found,
-        entries,
-        states,
-        viewer,
-        now,
-        op="knowledge.source.list",
-        counted=counted,
-    )
-    await _count_held(input.org, input.namespace, found, entries, counted=counted)
     mail = await _mail_cards(found, viewer, synced, op="knowledge.source.list")
     await _fill_mailboxes(found, entries, states, viewer, mail, cards.contracts)
     await legal_holds.fill_sources(
@@ -2601,6 +2576,51 @@ async def handle_knowledge_source_list(
         admin=lambda: viewer.admin(found[0]),
     )
     return await _list_answer(input, found, entries, applied, viewer, now)
+
+
+async def _fill_counted(
+    org: str,
+    namespace: str,
+    found: list[KnowledgeSource],
+    entries: list[KnowledgeSourceEntry],
+    states: Mapping[str, Mapping[str, str]],
+    shown_details: Sequence[bool],
+    viewer: _WorkerViewer,
+    now: datetime,
+) -> bool:
+    """Take the list's one count decision (`source_passes.counts_served`; a namespace with
+    no source reads no scope), mark every entry's `counts_withheld` by it, and fill the
+    counts that take it: the sync blocks' turn counts, the revocations, the access counts
+    and the held values. The decision, which the list's later fills take too."""
+    counted = not found or await source_passes.counts_served(
+        org, namespace, op="knowledge.source.list"
+    )
+    for entry in entries:
+        entry.counts_withheld = None if counted else True
+    _withhold_unserved(found, [e.sync for e in entries], counted)
+    await _fill_revocations(
+        org,
+        namespace,
+        found,
+        [e.sync for e in entries],
+        shown_details,
+        viewer,
+        "knowledge.source.list",
+        counted=counted,
+    )
+    await _fill_access_counts(
+        org,
+        namespace,
+        found,
+        entries,
+        states,
+        viewer,
+        now,
+        op="knowledge.source.list",
+        counted=counted,
+    )
+    await _count_held(org, namespace, found, entries, counted=counted)
+    return counted
 
 
 async def _items_listed(
@@ -7628,7 +7648,6 @@ async def handle_knowledge_source_remove(
             # Copies kept in the namespace itself: a mirrored assignment's live in the
             # mirror and go as every mirrored source's do.
             assigned = domain.is_assigned(src) and src.access == domain.NAMESPACE_ACCESS
-            pending = 0
             on_hold = (
                 await legal_holds.held_count_of_source(src.org, src.namespace, src.name)
                 if input.delete_documents
@@ -7682,6 +7701,26 @@ async def handle_knowledge_source_remove(
     # After the lease: candidates are paged, and a failure leaves them to governance.
     await _cancel_candidates(src, unsettled.get(src.name, []))
     catalog_admin.start_index(src)
+    return await _removal_finished(
+        input, src, at, change, assigned=assigned, on_hold=on_hold, copies=copies
+    )
+
+
+async def _removal_finished(
+    input: KnowledgeSourceRemoveInput,
+    src: KnowledgeSource,
+    at: KnowledgeSource | None,
+    change: controls_domain.Change | None,
+    *,
+    assigned: bool,
+    on_hold: int,
+    copies: str,
+) -> KnowledgeSourceRemoveOutput:
+    """A removal's part after the sources lease, and its answer: a removal for good's
+    copies removed up to the request's bound (`change`, written at `at`), or a namespace
+    assignment's retired up to it, with what each leaves and what a legal hold keeps
+    (`on_hold`) withheld where the caller may not be shown them."""
+    pending = 0
     # A namespace assignment's copies carry their uploads' labels: a count of every copy
     # left would count one the caller's scope may hide, and which of those it reads the
     # bounded retirement reaches depends on the hidden ones it retires too.
