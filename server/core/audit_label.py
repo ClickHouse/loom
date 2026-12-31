@@ -127,6 +127,15 @@ def label_of(row: object, namespace: str = "") -> dict[str, Any] | None:
     return {"namespace": stored, **columns}
 
 
+def unread_entry(namespace: str) -> dict[str, Any]:
+    """The label entry of an audit row that stands for rows of `namespace`'s target it could
+    not name, since what it records turns on rows it did not read: an entry of the target's
+    shadow with no label set, whose columns no label scope admits, as an item entry's, so
+    the row is served to no reader."""
+    target = naming.target_of(namespace)
+    return {"namespace": naming.shadow_of(target), **_COLUMNS}
+
+
 def subject_field(*rows: object, namespace: str = "") -> dict[str, list[dict[str, Any]]]:
     """`{FIELD: [...]}` with the label entry of each labelled row of `rows`, once each, for
     a receipt that names those rows: empty when none is labelled, which keeps the labels
