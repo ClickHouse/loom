@@ -402,6 +402,9 @@ alone, so a record can keep a removal its row lost. A record whose writer has no
 the key is judged by its own label. A record a later write superseded is judged by the
 label it was written with, as a closed version is under Postgres, and the counts of the
 records judge a record by its own label.
+`memory.record.conflicts` judges the two records a conflict row quotes the same way under
+either authority, by their own label and by their writers' rows, in its one statement
+(`record_query.record_conflicts`, [reading labelled rows](#reading-labelled-rows)).
 
 The head-state hash leaves the columns out, so it reads the same on builds with and
 without them. A namespace snapshot and an instance export carry a memory's entries and
@@ -1960,6 +1963,24 @@ The other labelled tables follow the same placement:
   record history serve nothing of one whose writer's newest `loom.memory` row there,
   deleted or not, carries an entry the request does not hold
   (`record_query.hidden_records`, [columns](#every-rewrite-carries-them)).
+- A record conflict row carries no label columns and quotes the values of the two
+  records its fold compared. While the condition leaves out rows of the namespace,
+  `memory.record.conflicts` takes a row only when both of its records are records of the
+  namespace whose own row the condition admits after `FINAL`, neither of them an active
+  record whose writer's memory row at the key carries an entry the request does not hold
+  (`record_query.record_conflicts`, which reads those rows as where a record history
+  starts reads them). The judgement runs before the page's `LIMIT`, so
+  the page and its `truncated` are those of a namespace that never held a record the
+  request may not read, and the request's store figures are held back before the
+  statement (`request_work.withhold_store_parts`). The statement then reads the
+  namespace's records and its writers' memory rows, once for both records of every row,
+  each read of records limited by the request's schema and key filters. Under the
+  Postgres authority ClickHouse's copy of the writers' rows trails their commits, so such
+  a request first waits at the namespace's delivery barrier, and answers 503
+  `PROJECTION_BEHIND` past the wait. A request whose condition leaves out no row of the
+  namespace reads the conflict rows alone and keeps its figures: no conflict row carries
+  a label or is stored in a derived shadow, so every viewer of the namespace reads every
+  row that read takes.
 - The session brief listing takes each brief's newest version, then the condition on it;
   a get, a delete and a close read a hidden brief as missing. A save reads the newest
   version whatever the caller may see (`held_current`), so it continues the revision
@@ -3415,7 +3436,8 @@ person. Who reads such a decision is the current list of the item it governs fro
   before a decision's current one stores the removals of the decision's row on its
   closed record. A record write that carries a label, or folds over a record that does,
   writes no conflict row: `loom.memory_record_conflicts` has no label columns, and
-  `memory.record.conflicts` serves it to every viewer of the namespace.
+  `memory.record.conflicts` serves a row to every viewer of the namespace who reads both
+  of its records ([reading labelled rows](#reading-labelled-rows)).
 - **Postgres record heads.** Under the Postgres memory authority, whatever label a record
   head stores, a live record read judges a record by its writer's row (`pg_records`), and
   a record write judges the head it replaces by that row too. It folds onto the head only

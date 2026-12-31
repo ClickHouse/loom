@@ -2883,7 +2883,10 @@ class BackendUnavailableError(LoomServerError):
     With no router, every call in an org answers it while this process has not read the
     deployment's org directory within `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, and
     org.update answers it, with a 30 s wait, for a suspension while a live replica runs a
-    build that would still serve the org: resend once the rollout ends.
+    build that would still serve the org: resend once the rollout ends. Under the ClickHouse
+    authority, in an org that an absorb begun here brings and has not landed, a sign-up
+    with no invitation link and a private save by a person with no own namespace yet
+    answer it with a 60 s wait: send it again once the org lands.
     `live.source.check` answers it, with a 30 s wait, under `outbound_hosts_mode=enforce`
     with `outbound_hosts_implicit` true while its process has not read the approved live
     source hosts: nothing was checked.
