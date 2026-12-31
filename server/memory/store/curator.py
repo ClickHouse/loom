@@ -884,10 +884,16 @@ _OPINION_ROWS_ORDER = """
     LIMIT {lim:UInt32}
 """
 _OPINION_ROWS_SQL = _OPINION_ROWS + _OPINION_ROWS_ORDER
-# The same rows among the ids named: an id of a row that is decided, marked high, filed
-# under a user or a session, or of another namespace answers nothing.
+# The same rows among the ids named, the newest row of each id: an id of a row that is
+# decided, marked high, filed under a user or a session, or of another namespace answers
+# nothing. One id can name copies at several keys, so the cut at as many rows as ids comes
+# after one row an id, or it could drop another id's row.
 _OPINION_ROWS_BY_ID_SQL = (
-    _OPINION_ROWS + "\n      AND memory_id IN {ids:Array(UUID)}" + _OPINION_ROWS_ORDER
+    _OPINION_ROWS
+    + "\n      AND memory_id IN {ids:Array(UUID)}"
+    + "\n    ORDER BY created_at DESC, version DESC, memory_id"
+    + "\n    LIMIT 1 BY memory_id"
+    + "\n    LIMIT {lim:UInt32}\n"
 )
 
 # The text of the rows named, as the startup context prints a value, cut in the
@@ -913,7 +919,9 @@ _OPINION_TEXTS_SQL = """
 
 # The pending proposals of the namespace among the ids named, whatever their mark and
 # scope, each with both as a flag: a request for opinions says why it passes one over.
-# No value column is named, as in `_OPINION_ROWS`.
+# No value column is named, as in `_OPINION_ROWS`. Every row of an id is answered: one id
+# can name a row under each name and copies at several keys, so a cut at as many rows as
+# ids could drop another id's row. At most 20 ids are named.
 _CHOSEN_ROWS_SQL = """
     SELECT toString(memory_id) AS id, memory_key, version, content_sha256,
            sensitivity = 'high' AS high,
@@ -923,7 +931,6 @@ _CHOSEN_ROWS_SQL = """
     WHERE org = {org:String} AND /*label*/
       AND memory_id IN {ids:Array(UUID)}
       AND tombstoned_at IS NULL AND status = 'proposed'
-    LIMIT {lim:UInt32}
 """
 
 
@@ -933,13 +940,14 @@ async def chosen_rows(
     """The namespace's pending proposals among `ids`, each a UUID: each with its `id`,
     `memory_key`, live `version`, the stored `content_sha256` as text, whether it is
     marked `high` and whether it is `scoped`, filed under a user or a session, and the
-    `namespace` it is stored under with its label columns, which the audit row of a
-    filed request carries (`audit_label.subject_field`). An id of a decided or deleted
-    row, of another namespace, or of a row the caller's label scope leaves out, answers
-    nothing. No value is read."""
+    `namespace` it is stored under with its label columns: the plan passes over a row
+    of the shadow, and the audit row of a filed request carries the removals of the
+    others (`audit_label.subject_field`). Every row of an id is answered. An id of a
+    decided or deleted row, of another namespace, or of a row the caller's label scope
+    leaves out, answers nothing. No value is read."""
     if not ids:
         return []
-    params: dict[str, Any] = {"org": org, "ids": list(ids), "lim": len(ids)}
+    params: dict[str, Any] = {"org": org, "ids": list(ids)}
     sql = await label_scope.filled(
         _CHOSEN_ROWS_SQL, params, org=org, targets=[namespace], table="loom.memory", requested=False
     )
@@ -1022,7 +1030,8 @@ async def opinion_rows(
     """Up to `limit` of the namespace's pending proposals a model may be asked about,
     the newest first and, of those created in one second, the last written first: each
     with its `id`, `memory_key`, live `version` and the stored `content_sha256` as text.
-    With `ids`, only those among the ids named. No value is read."""
+    With `ids`, only those among the ids named, the newest row of each id. No value is
+    read."""
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
     sql = _OPINION_ROWS_SQL
     if ids is not None:

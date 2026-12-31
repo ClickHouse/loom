@@ -18,10 +18,11 @@ same, with no key. Under the Postgres memory authority the reads start once Clic
 holds every revision the namespace committed (`pg_validation.published_reads`); past
 that wait, or with Postgres down, the call answers that 503.
 
-The request row holds ids, keyed hash prefixes and counts. The requester is named in
-the audit row alone, which holds counts and the request's id, and carries the label of
-each proposal asked about that is stored with one, so that no reader the label hides is
-served counts of it (docs/architecture/curator.md).
+A proposal stored in the derived shadow is passed over as a missing id, since the worker
+never asks about one. The request row holds ids, keyed hash prefixes and counts. The
+requester is named in the audit row alone, which holds counts and the request's id, and
+carries the removal entries of the proposals asked about, so that no reader whose label
+scope leaves one out is served counts of it (docs/architecture/curator.md).
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.core import audit_label
+from server.core import audit_label, naming
 from server.core.ch import sequential_reads
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.leases import LeaseBusy, cluster_lease
@@ -89,8 +90,9 @@ class _Plan:
     chosen: list[tuple[str, str]] = field(default_factory=list)
     # The cut text of each proposal asked about, in the order of `asked`.
     texts: list[str] = field(default_factory=list)
-    # Every row read of each proposal asked about: what the counts and the estimate of
-    # the audit row turn on. A proposal passed over counts as a missing id does.
+    # Every row of the namespace's own name read of each proposal asked about: what the
+    # counts and the estimate of the audit row turn on. A proposal passed over counts as
+    # a missing id does.
     counted: list[Mapping[str, Any]] = field(default_factory=list)
 
 
@@ -227,11 +229,14 @@ async def _plan(
 ) -> _Plan:
     """What a request for `memory_ids` would ask about and pass over, each id once in
     the order sent. The rows are read by id inside the namespace, so an id of another
-    namespace reads as a missing one. An id that is no UUID is not bound."""
+    namespace reads as a missing one. An id that is no UUID is not bound. A row stored
+    in the derived shadow reads as missing too: the worker reads the namespace under
+    the plain filter, which holds no shadow row, so it would never ask about one."""
     sent = list(dict.fromkeys(memory_ids))
     found = await store.chosen_rows(org, namespace, [i for i in sent if codes.is_memory_id(i)])
     # A row without a content hash names no content an opinion could be stored on.
-    rows = {r["id"]: r for r in found if r["content_sha256"]}
+    target = [r for r in found if r["content_sha256"] and not naming.is_shadow(r["namespace"])]
+    rows = {r["id"]: r for r in target}
     sendable = [r for r in rows.values() if not r["high"] and not r["scoped"]]
     stored: set[tuple[str, str, int]] = set()
     texts: dict[str, str] = {}
@@ -258,7 +263,7 @@ async def _plan(
         plan.chosen.append((memory_id, prefix))
         plan.texts.append(text or "")
     asked = {a.memory_id for a in plan.asked}
-    plan.counted = [r for r in found if r["id"] in asked]
+    plan.counted = [r for r in target if r["id"] in asked]
     return plan
 
 

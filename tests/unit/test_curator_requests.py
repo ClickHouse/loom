@@ -67,7 +67,8 @@ def _sha(n: int) -> str:
 
 def _proposal(n: int, **more: Any) -> dict[str, Any]:
     """A pending proposal of the namespace, as the chosen-rows statement reads it, with
-    the `text` the texts statement would cut for it."""
+    the `text` the texts statement would cut for it: stored under the namespace's name
+    with no label unless said otherwise."""
     return {
         "id": _id(n),
         "memory_key": f"deploy/fact-{n}",
@@ -75,6 +76,10 @@ def _proposal(n: int, **more: Any) -> dict[str, Any]:
         "content_sha256": _sha(n),
         "high": False,
         "scoped": False,
+        "namespace": NS,
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [],
         "text": f"PROPOSAL-MARK-{n} the fact",
         **more,
     }
@@ -667,39 +672,80 @@ async def test_the_plan_writes_no_audit_row_and_an_applied_request_writes_one(
     assert not any(_id(n) in json.dumps(world.audits) for n in (1, 2, 3))
 
 
-async def test_the_audit_row_carries_the_label_of_each_proposal_it_asks_about(
+def _reads(monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope) -> None:
+    """Install a label scope loader that answers `scope` for every target."""
+
+    async def load(org: str, targets: Any) -> label_scope.LabelScope:
+        return scope
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+async def test_a_proposal_stored_in_the_shadow_is_passed_over_as_a_missing_id(
+    world: _World,
+) -> None:
+    """Fails when a request asks about, files, prices or audits a proposal stored in the
+    derived shadow. The worker reads the namespace under the plain filter, which holds
+    no shadow row, so it never asks about one; and the request row's `asked`, which
+    `curator.status` serves, and the audit row would count a proposal a reader the label
+    hides may not know of."""
+    shadow = naming.shadow_of(NS)
+    labelled = {"namespace": shadow, "input_namespaces": ["fin#0"], "label_set_id": 7}
+    # The id of a proposal of the namespace's own name can also name a person's kept
+    # version in the shadow: the proposal is asked about, and the kept version adds
+    # nothing.
+    kept = _proposal(3, **labelled, text="KEPT-MARK")
+    world.proposals = [_proposal(1, **labelled), _proposal(2), kept, _proposal(3)]
+    plan = await _call([_id(1), _id(2), _id(3)])
+    assert [a.memory_id for a in plan.asked] == [_id(2), _id(3)]
+    assert _passed(plan) == [
+        (_id(1), "", "not_pending", "Not a pending proposal of this namespace")
+    ]
+    assert plan.estimate.calls == 2
+
+    sent = await _call([_id(1), _id(2), _id(3)], dry_run=False)
+    assert (sent.asked, sent.passed_over, sent.estimate) == (
+        plan.asked,
+        plan.passed_over,
+        plan.estimate,
+    )
+    ((_, _, _, metadata),) = world.rows
+    assert metadata == codes.request_open_metadata(
+        [(_id(n), curator_opinions.hash_prefix(_sha(n))) for n in (2, 3)]
+    )
+    (row,) = world.audits
+    assert (row["subject"]["asked"], row["subject"]["passed_over"]) == (2, 1)
+    assert audit_label.FIELD not in audit_label.stored_subject(ORG, NS, row["subject"])
+
+    # A request of shadow proposals alone has nothing to ask about.
+    world.requests.clear()
+    alone = await _call([_id(1)], dry_run=False)
+    assert alone.state == "nothing_to_ask" and len(world.rows) == 1
+
+
+async def test_the_audit_row_carries_the_removal_of_each_proposal_it_asks_about(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the audit row of a filed request counts a proposal stored with a label
-    and does not carry that label: `audit.list` would serve its `asked`, `passed_over` and
-    estimate to a reader whose label scope hides the proposal. A labelled proposal passed
-    over counts as a missing id does, so its label rides no row, and a request that asks
-    about no labelled proposal stores no label."""
-    shadow = naming.shadow_of(NS)
-    asked = {"namespace": shadow, "input_namespaces": ["fin#0"], "label_set_id": 7}
-    passed = {"namespace": shadow, "input_namespaces": ["hr#0"], "label_set_id": 8}
-    world.proposals = [_proposal(1, **asked), _proposal(2), _proposal(3, high=True, **passed)]
+    """Fails when the audit row of a filed request counts a proposal that carries a
+    removal and does not carry its entry: `audit.list` would serve its `asked`,
+    `passed_over` and estimate to a reader whose label scope leaves the proposal out. A
+    proposal passed over counts as a missing id does, so its removal rides no row, and a
+    request that asks about no such proposal stores no label."""
+    removal, other = "fin#0:default_label", "hr#0:default_label"
+    world.proposals = [
+        _proposal(1, reach_removed=[removal]),
+        _proposal(2),
+        _proposal(3, high=True, reach_removed=[other]),
+    ]
     sent = await _call([_id(1), _id(2), _id(3)], dry_run=False)
     assert [a.memory_id for a in sent.asked] == [_id(1), _id(2)]
     (row,) = world.audits
-    label = {**asked, "reach_removed": []}
-    assert row["subject"][audit_label.FIELD] == [label]
+    entry = {"namespace": NS, "input_namespaces": [], "label_set_id": 0, "reach_removed": [removal]}
+    assert row["subject"][audit_label.FIELD] == [entry]
     subject = json.dumps(audit_label.stored_subject(ORG, NS, row["subject"]), sort_keys=True)
-
-    def reads(scope: label_scope.LabelScope) -> None:
-        async def load(org: str, targets: Any) -> label_scope.LabelScope:
-            return scope
-
-        monkeypatch.setattr(label_scope, "_loader", load)
-
-    reads(label_scope.LabelScope(targets=(NS,), shadows={shadow: (7,)}))
-    assert await audit_label.served(ORG, [subject]) == [True]
-    for scope in (
-        label_scope.LabelScope(targets=(NS,)),
-        label_scope.LabelScope(targets=(NS,), shadows={shadow: (8,)}),
-    ):
-        reads(scope)
-        assert await audit_label.served(ORG, [subject]) == [False]
+    for unheld, served in (((), True), ((other,), True), ((removal,), False)):
+        _reads(monkeypatch, label_scope.LabelScope(targets=(NS,), unheld={NS: unheld}))
+        assert await audit_label.served(ORG, [subject]) == [served], unheld
 
     world.audits.clear()
     world.requests.clear()
@@ -766,8 +812,27 @@ def _memory(n: int, **kw: Any) -> str:
         "tombstoned_at": "now()" if kw.get("deleted") else "NULL",
         "input_namespaces": str(kw.get("input_namespaces", [])),
         "label_set_id": str(kw.get("label_set_id", 0)),
+        "reach_removed": str(kw.get("reach_removed", [])),
     }
     return f"INSERT INTO loom.memory ({', '.join(cols)}) VALUES ({', '.join(cols.values())})"
+
+
+# Removal entries of a proposal of the namespace's own name: one the caller holds, and one
+# it does not, whose rows its label scope leaves out.
+HELD_REMOVAL, UNHELD_REMOVAL = "fin#0:default_label", "hr#0:default_label"
+
+
+def _scope_reads_set_7(monkeypatch: pytest.MonkeyPatch) -> str:
+    """Install a label scope that reads the namespace, the shadow's set 7 and every
+    removal but `UNHELD_REMOVAL`; the shadow's name."""
+    shadow = naming.shadow_of(NS)
+    _reads(
+        monkeypatch,
+        label_scope.LabelScope(
+            targets=(NS,), shadows={shadow: (7,)}, unheld={NS: (UNHELD_REMOVAL,)}
+        ),
+    )
+    return shadow
 
 
 @needs_clickhouse
@@ -775,17 +840,13 @@ async def test_the_statement_reads_the_chosen_pending_rows_with_their_mark_scope
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the chosen-rows statement returns a row of another namespace, a
-    decided or a deleted one, one that was not named or one of a label set the caller
-    does not read, drops a row for its mark or its scope, misreads either flag, names
-    the value column, or answers a row without the name it is stored under and its label
-    columns, which the filed request's audit row carries."""
+    decided or a deleted one, one that was not named, one of a label set the caller does
+    not read or one with a removal it does not hold, drops a row for its mark or its
+    scope, misreads either flag, names the value column, or answers a row without the
+    name it is stored under and its label columns, which the plan and the filed
+    request's audit row read."""
     assert "value" not in store._CHOSEN_ROWS_SQL
-    shadow = naming.shadow_of(NS)
-
-    async def load(org: str, targets: Any) -> label_scope.LabelScope:
-        return label_scope.LabelScope(targets=(NS,), shadows={shadow: (7,)})
-
-    monkeypatch.setattr(label_scope, "_loader", load)
+    shadow = _scope_reads_set_7(monkeypatch)
     ch = LocalCH(
         ddl("memory"),
         "SYSTEM STOP MERGES loom.memory",
@@ -800,15 +861,24 @@ async def test_the_statement_reads_the_chosen_pending_rows_with_their_mark_scope
         _memory(8),
         _memory(9, ns=shadow, input_namespaces=["fin#0"], label_set_id=7),
         _memory(10, ns=shadow, input_namespaces=["hr#0"], label_set_id=8),
+        _memory(11, reach_removed=[HELD_REMOVAL]),
+        _memory(12, reach_removed=[UNHELD_REMOVAL]),
     )
-    rows = await store.chosen_rows(ORG, NS, [_id(n) for n in (*range(1, 8), 9, 10)], ch=ch)
-    plain = {"namespace": NS, "input_namespaces": [], "label_set_id": 0}
+    named = [_id(n) for n in (*range(1, 8), 9, 10, 11, 12)]
+    rows = await store.chosen_rows(ORG, NS, named, ch=ch)
+    plain = {"namespace": NS, "input_namespaces": [], "label_set_id": 0, "reach_removed": []}
     marks = (
         (1, False, False, plain),
         (2, True, False, plain),
         (3, False, True, plain),
         (4, False, True, plain),
-        (9, False, False, {"namespace": shadow, "input_namespaces": ["fin#0"], "label_set_id": 7}),
+        (
+            9,
+            False,
+            False,
+            {**plain, "namespace": shadow, "input_namespaces": ["fin#0"], "label_set_id": 7},
+        ),
+        (11, False, False, {**plain, "reach_removed": [HELD_REMOVAL]}),
     )
     assert sorted(rows, key=lambda r: r["id"]) == [
         {
@@ -819,8 +889,31 @@ async def test_the_statement_reads_the_chosen_pending_rows_with_their_mark_scope
             "high": high,
             "scoped": scoped,
             **label,
-            "reach_removed": [],
         }
         for n, high, scoped, label in marks
     ]
     assert await store.chosen_rows(ORG, NS, [], ch=ch) == []
+
+
+@needs_clickhouse
+async def test_the_statement_answers_every_row_of_an_id_that_names_several(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the chosen-rows statement stops at as many rows as ids sent: an id can
+    name a row under the namespace's name and a person's kept version in the shadow,
+    and a cut there can drop the row of another id, which the plan then passes over as
+    missing and the audit row counts so."""
+    shadow = _scope_reads_set_7(monkeypatch)
+    ch = LocalCH(
+        ddl("memory"),
+        "SYSTEM STOP MERGES loom.memory",
+        _memory(1),
+        _memory(1, ns=shadow, input_namespaces=["fin#0"], label_set_id=7),
+        _memory(2),
+    )
+    rows = await store.chosen_rows(ORG, NS, [_id(1), _id(2)], ch=ch)
+    assert sorted((r["id"], r["namespace"]) for r in rows) == [
+        (_id(1), NS),
+        (_id(1), shadow),
+        (_id(2), NS),
+    ]
