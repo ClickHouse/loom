@@ -336,6 +336,8 @@ from server.memory.store import (
     label_rows_by_keys,
     label_sets,
     publication_requests,
+    read_chunks,
+    read_entity_summaries,
     record_query,
     refusals,
     review_gate,
@@ -351,6 +353,7 @@ from server.tracker.app import loom_gate
 from server.tracker.app import registry_sources as tracker_registry
 from server.tracker.domain.scope import ReadScope
 from tests.unit import speaker_world as sw
+from tests.unit.principals import acting_as, principal
 
 OFF = {"use_query_condition_cache": 0}
 # Kept before the unit suite's stand-in replaces it for every read of withheld sources.
@@ -2386,18 +2389,14 @@ async def _repo_add_registry_read(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(repo_admin, "account_change", claim)
         patch.setattr(repo_admin, "_namespace_taken", taken)
-        patch.setattr(
-            repo_admin,
-            "current_auth",
-            lambda: SimpleNamespace(subject="ada", org="acme", wields_platform_admin=False),
-        )
         patch.setattr(repo_admin.reg, "read_registry", lambda: read(client))
         patch.setattr(repo_registry, "set_registry_repos", lambda *_: None)
         patch.setattr(repo_registry, "_LOADED_AT", repo_registry._LOADED_AT)
         patch.setattr(repo_registry.settings, "code_self_service_enabled", True)
         patch.setattr(repo_registry.pg, "enabled", lambda: False)
         patch.setattr(repo_admin.code_repos, "configured_repos", lambda: [])
-        with pytest.raises(_AddStopped):
+        ada = principal(org="acme", subject="ada", service_account=False)
+        with acting_as(ada), pytest.raises(_AddStopped):
             await repo_admin._register(
                 org="acme",
                 namespace="code-x",
@@ -4485,6 +4484,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         limit=100,
         ch=c,  # type: ignore[arg-type]
     ),
+    "summaries stored without their link": lambda c: source_store.summaries_unlinked(
+        "acme",
+        "docs",
+        "source:calls",
+        after="",
+        limit=100,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "a stored transcript's map a summary is judged on": lambda c: recording_summaries._stored_maps(
         "acme", [("docs", "https://api.example.com/v2/meetings/m1/recordings", 1)]
     ),
@@ -5032,6 +5039,21 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "team",
         [WriterKey("a", "-", "k1")],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The chunks a search trace row's ids name decide which of those ids it lists.
+    "chunks a trace row lists": lambda c: read_chunks(
+        "acme",
+        "team",
+        [("s1", 0)],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The live summaries of the entities a search hit names decide which of those hits'
+    # keys a read of the searches served lists.
+    "entity summaries a trace row lists": lambda c: read_entity_summaries(
+        "acme",
+        "team",
+        ["alice"],
         ch=c,  # type: ignore[arg-type]
     ),
     "session digests named by served links": lambda c: _through(

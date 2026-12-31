@@ -1278,6 +1278,20 @@ async def test_a_cited_row_that_changed_or_vanished_is_a_fast_miss(fast_env) -> 
 
 
 @pytest.mark.asyncio
+async def test_a_window_row_with_no_live_row_is_a_miss_before_retrieval(fast_env) -> None:
+    """A precedent is served before retrieval only while every hashed row it lists has a
+    live row. A row of its window has none at the repeat, as after a `memory.delete` of
+    it: the ask retrieves, the retrieving check misses too, and the answer is synthesized
+    again. Fails when the read before retrieval compares only the pairs its read
+    returned."""
+    await _ask()
+    del fast_env.hashes["m2"]
+    out = await _ask()
+    assert fast_env.searches == 2 and out.source == "synthesized"
+    assert len(fast_env.llm.calls) == 2
+
+
+@pytest.mark.asyncio
 async def test_a_window_row_probation_holds_is_a_fast_miss(fast_env, settings_override) -> None:
     """A precedent whose window holds a key one of whose rows probation now holds (written
     by a build or a run that held out fewer rows) is served neither before retrieval nor

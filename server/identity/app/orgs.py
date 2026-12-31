@@ -22,7 +22,7 @@ from datetime import datetime
 from typing import Any
 
 from server.auth import authz, local_orgs, org_claims
-from server.auth.context import current_auth, current_caller
+from server.auth.context import caller_in, current_auth, current_caller
 from server.auth.self_signup import valid_signup_email
 from server.core import cell, org_admins, org_names
 from server.core.errors import (
@@ -35,7 +35,6 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.listed_names import quoted_name
-from server.core.principals import subject_in
 from server.erasure.app import org_delete
 from server.identity.api.models_org import (
     Org,
@@ -259,12 +258,10 @@ async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
 async def _refuse_unless_open(org: str) -> None:
     """Refuse a platform admin's org admin in an org that is not open to the caller
     (`org_claims.open_to`): making oneself org admin is a path to content. The caller's rows
-    and grants are read under who it is in the org (`principals.subject_in`), so a token of
+    and grants are read under who it is in the org (`context.caller_in`), so a token of
     another org passes none off as its own that a member of the same handle holds. Such an
     org gets its first admin from the host (`loom org admin add`)."""
-    auth = current_auth()
-    subject = subject_in(auth, org) if auth is not None else ""
-    if not await org_claims.open_to(org, subject):
+    if not await org_claims.open_to(org, caller_in(org)):
         raise PreconditionFailedError(
             f"org {quoted_name(org)} has an admin, or holds rows or grants of others: its "
             "org admins add one (org.admin.add), or the host does (`loom org admin add`)",

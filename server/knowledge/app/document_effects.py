@@ -408,7 +408,7 @@ async def _write_effects(
         for k, found in (await link_effects.source_changes(org, items)).items():
             effects.setdefault(k, []).extend(found)
         if effects:
-            await link_effects.write_effects(org, effects, actor=items[0].actor)
+            await link_effects.write_effects(org, effects, actor=items[0].actor, judged=True)
     except ClaimNested:
         raise
     except Exception as e:  # noqa: BLE001 — other documents' marks must not fail a stored write; the links leg repairs them
