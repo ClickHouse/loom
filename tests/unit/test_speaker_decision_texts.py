@@ -619,20 +619,36 @@ async def test_a_found_decision_of_sensitivity_high_is_found_without_its_outcome
 ) -> None:
     """A decision whose row is of sensitivity `high` is found with an empty outcome and
     with every other field as for a row of no label: its judgement, class, sources, turn
-    quotes, runs, quoted versions and `versioned`. The outcome of the unlabelled row is
-    its current record's, and its row's text with no record version."""
-    store.edges = [_turn_edge()]
+    quotes, runs, frozen reason, quoted versions and `versioned`, over a pinned row whose
+    texts hold a run of the person's words. The outcome of the unlabelled row is its
+    current record's, and its row's text with no record version."""
+    said = "We will ship the export on Friday after the review"
+    store.edges = [_edge(K1, (_quote(said, turn_id=2),))]
     if recorded:
-        store.records = {"eng": [_record(K1, "We ship on Friday")]}
-    store.rows = {K1: _row(K1)}
-    [plain] = await _found()
-    store.rows = {K1: _row(K1, sensitivity="high")}
-    [high] = await _found()
+        store.records = {"eng": [_record(K1, said)]}
+
+    async def found() -> speaker_decisions.FoundDecision:
+        [one] = await speaker_decisions.find_decisions(
+            "acme",
+            "eng",
+            {DOC: sm.quote_runs([said])},
+            person_labels={},
+            person_turn_ids={(DOC, 3): frozenset({2})},
+            needles=frozenset(),
+        )
+        return one
+
+    store.rows = {K1: _row(K1, pinned=True)}
+    plain = await found()
+    store.rows = {K1: _row(K1, pinned=True, sensitivity="high")}
+    high = await found()
     assert (plain.outcome, plain.quoting, plain.versioned) == (
-        "We ship on Friday" if recorded else "Decided.",
+        said if recorded else "Decided.",
         True,
         recorded,
     )
+    assert plain.runs and plain.frozen_by and plain.turn_quotes
+    assert plain.quoted == (frozenset({"r1"}) if recorded else frozenset())
     assert high == replace(plain, outcome="")
 
 
@@ -655,7 +671,7 @@ async def test_a_listed_outcome_is_empty_for_a_decision_of_sensitivity_high(stor
 @pytest.mark.parametrize(
     "row", [SimpleNamespace(), {}], ids=["an object without the field", "a mapping without the key"]
 )
-def test_a_row_read_without_its_sensitivity_lists_no_outcome(row: Any) -> None:
+def test_a_row_handed_over_without_its_sensitivity_lists_no_outcome(row: Any) -> None:
     """A row handed over without its `sensitivity` lists no outcome: the rule is the
     decision reads' (`decision_trust._value_withheld`), which serve no value of a row they
     cannot tell from a `high` one. A row that carries an empty label lists its text."""
