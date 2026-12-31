@@ -57,7 +57,6 @@ from server.knowledge.app import (
     ingest_jobs,
     item_links_write,
     legal_holds,
-    link_effects,
     protection,
     screening,
     source_claims,
@@ -821,11 +820,20 @@ def _arrival(copy: _Copy | None, there: DocumentRow | None) -> WriteContext | No
         if not copy.published:
             return None
         actor = str(copy.row["actor"])
-        return WriteContext.stored(copy.row, route=_ROUTE, actor=actor, prior=copy.there)
+        return WriteContext.stored(
+            copy.row, route=_ROUTE, actor=actor, prior=copy.there, answers=False
+        )
     if there is None:
         return None
     return WriteContext(
-        there.org, there.namespace, there.source_uri, _ROUTE, writer_actor(), None, there
+        there.org,
+        there.namespace,
+        there.source_uri,
+        _ROUTE,
+        writer_actor(),
+        None,
+        there,
+        answers=False,
     )
 
 
@@ -892,11 +900,7 @@ async def _delete_source(doc: DocumentRow) -> bool:
 
 async def _carry(doc: DocumentRow, dst: DocumentRow) -> None:
     """`doc`'s code state and edges, carried to `dst` where it moved."""
-    at = naive_utc_now_ms()
-    edges, ids = await link_effects.carry_on_move(doc, dst, actor=writer_actor(), at=at)
-    await anchoring.carry_code_state(
-        doc, dst, actor=writer_actor(), at=at, edges=edges, edge_ids=ids
-    )
+    await anchoring.carry_code_state(doc, dst, actor=writer_actor(), at=naive_utc_now_ms())
 
 
 async def _delete_and_record(
@@ -939,7 +943,7 @@ async def _delete_and_record(
         await item_links_write.carry_on_move(doc, arrived, actor=writer_actor())
     ctxs = [arrival] if arrival is not None else []
     if deleted:
-        ctxs.append(WriteContext.deleted(doc, route=_ROUTE, actor=writer_actor()))
+        ctxs.append(WriteContext.deleted(doc, route=_ROUTE, actor=writer_actor(), answers=False))
     await document_effects.after_publish_many(ctxs)
 
 

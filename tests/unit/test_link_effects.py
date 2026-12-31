@@ -60,7 +60,13 @@ from server.knowledge.domain.marks import Mark
 from server.knowledge.domain.sections import DOCUMENT_KEY
 from server.knowledge.store import document_anchors, document_links, document_marks, document_parses
 from server.knowledge.store.document_links import LinkRow
-from server.knowledge.store.document_marks import DocIdentity, DocRow, OpenMarkRow, open_row
+from server.knowledge.store.document_marks import (
+    DocIdentity,
+    DocRow,
+    EpisodeLabel,
+    OpenMarkRow,
+    open_row,
+)
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import decision_targets
 from server.memory.app.decision_targets import KeyState, Resolution
@@ -68,7 +74,7 @@ from tests.unit.source_claims_fake import FakeLeases
 
 ORG, NS = "acme", "docs"
 PAGE = (NS, "kb/summary.md")
-A, B = "kb/a.md", "kb/b.md"
+A, B, C = "kb/a.md", "kb/b.md", "kb/c.md"
 AT = datetime(2026, 12, 1, 9, 0)
 
 
@@ -118,13 +124,16 @@ class _Store:
     """The links and marks tables in memory, read by document, with the sources' heads;
     every insert is recorded with the claims held at it, and lands: an edge version
     replaces the edge's unless that one's is higher (`ReplacingMergeTree(version)`), an
-    open-mark version the document's source mark. Source claims
+    open-mark version the document's source mark, an episode version its episode's label
+    columns, which a shadow document's wave reads. Source claims
     are taken in memory (`leases`) and documents the reconcile is asked to look at are
     kept (`focused`)."""
 
     def __init__(self) -> None:
         self.edges: list[LinkRow] = []
         self.marks: dict[tuple[str, str], list[Mark]] = {}
+        # (org, namespace, source_uri, cause, mark_id) -> (version, label) of its newest
+        self.episodes: dict[tuple[str, ...], tuple[int, EpisodeLabel]] = {}
         self.reads: list[str] = []
         self.sequential: list[bool] = []  # whether each edges read was sequential
         self.dead: set[tuple[str, str]] = set()
@@ -163,13 +172,20 @@ class _Store:
             self.reads.append("marks")
             return {d: self.marks[d] for d in docs if d in self.marks}
 
-        async def open_rows_of_documents(org: str, docs: Any) -> list[OpenMarkRow]:
+        async def open_rows_of_documents(org: str, docs: Any, **_: Any) -> list[OpenMarkRow]:
             self.reads.append("marks")
             whose = DocRow(ORG, DocIdentity("-", "ada", "-"), "human:ada", {}, 1)
             return [open_row(m, whose) for d in docs for m in self.marks.get(d, [])]
 
         async def records(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
             return {}  # no parse record: each document's plan reads what it needs
+
+        async def text_stamps(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+            return {}  # no parse record, as `records` reads none
+
+        async def episode_labels(keys: Any, **_: Any) -> dict[Any, EpisodeLabel]:
+            self.reads.append("labels")
+            return {k: self.episodes[k][1] for k in keys if k in self.episodes}
 
         async def open_key_versions(org: str, keys: Any, **_: Any) -> dict[Any, int]:
             held = {
@@ -198,6 +214,13 @@ class _Store:
 
         async def marks_in(table: str, rows: Any, **_: Any) -> None:
             self._landed(table, rows)
+            for r in rows if table == document_marks.EPISODES else ():
+                key = (r["org"], r["namespace"], r["source_uri"], r["cause"], str(r["mark_id"]))
+                label = EpisodeLabel(
+                    (int(r["label_set_id"]), tuple(r["reach_removed"])), bool(r["withheld"])
+                )
+                if key not in self.episodes or self.episodes[key][0] <= r["version"]:
+                    self.episodes[key] = (int(r["version"]), label)
             if table == document_marks.OPEN:
                 for r in rows:
                     m = document_marks.mark_of(r)
@@ -216,6 +239,8 @@ class _Store:
         monkeypatch.setattr(document_marks, "open_rows_of_documents", open_rows_of_documents)
         monkeypatch.setattr(document_marks, "open_key_versions", open_key_versions)
         monkeypatch.setattr(document_parses, "records", records)
+        monkeypatch.setattr(document_parses, "text_stamps", text_stamps)
+        monkeypatch.setattr(document_marks, "episode_labels", episode_labels)
         monkeypatch.setattr(link_targets, "document_heads", document_heads)
         monkeypatch.setattr(link_targets, "heads", heads)
         monkeypatch.setattr(anchor_reconcile, "focus", focus)
@@ -247,6 +272,13 @@ class _Store:
         for i in self.inserts:
             out.setdefault(i.held, []).append(i)
         return list(out.values())
+
+
+def _foreign(store: _Store) -> link_effects.Foreign:
+    """The wave's lookup of the open marks a head does not serve (`WaveReads.foreign`),
+    over the marks `store` holds."""
+    marks_held = {(ORG, *k): list(ms) for k, ms in store.marks.items()}
+    return anchoring.WaveReads({}, marks_held).foreign
 
 
 @pytest.fixture
@@ -296,7 +328,9 @@ def _source_mark(*edges: LinkRow, now: int = 4, page: tuple[str, str] = PAGE) ->
 @pytest.mark.asyncio
 async def test_a_write_without_derived_from_reads_nothing(store: _Store) -> None:
     wave = LinkWave(ORG, AT)
-    await link_effects.plan_links(wave, [_item(None)], store.marks, links_open=False)
+    await link_effects.plan_links(
+        wave, [_item(None)], store.marks, links_open=False, foreign=_foreign(store)
+    )
     assert store.reads == [] and wave.to_plan().links == []
 
 
@@ -310,7 +344,11 @@ async def test_a_rebuild_at_the_live_revision_closes_its_part_and_answers_it_cle
     head = TargetHead(4, "h4", "-", False)
     wave = LinkWave(ORG, AT)
     await link_effects.plan_links(
-        wave, [_item(LinkPlan((_source(A, 4, head),)))], store.marks, links_open=False
+        wave,
+        [_item(LinkPlan((_source(A, 4, head),)))],
+        store.marks,
+        links_open=False,
+        foreign=_foreign(store),
     )
     plan = wave.to_plan()
     (row,) = plan.links
@@ -330,7 +368,11 @@ async def test_an_older_revision_links_with_its_part_open(store: _Store) -> None
     head = TargetHead(4, "h4", "-", False)
     wave = LinkWave(ORG, AT)
     await link_effects.plan_links(
-        wave, [_item(LinkPlan((_source(A, 3, head),)))], store.marks, links_open=False
+        wave,
+        [_item(LinkPlan((_source(A, 3, head),)))],
+        store.marks,
+        links_open=False,
+        foreign=_foreign(store),
     )
     plan = wave.to_plan()
     (row,) = plan.links
@@ -339,6 +381,171 @@ async def test_an_older_revision_links_with_its_part_open(store: _Store) -> None
     assert t.before is None and t.after.cause == "source"
     assert [(p["key"], p["state"]) for p in t.after.parts] == [(row["edge_id"], "revised")]
     assert plan.marks.raised == 1
+
+
+SHADOW_PAGE = (naming.shadow_of(NS), PAGE[1])  # a labelled page's address
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "label", [EpisodeLabel((9, ()), withheld=True), None], ids=["withheld", "no-episode"]
+)
+async def test_a_part_a_shadow_pages_rebuild_raises_goes_into_no_source_mark_its_head_does_not_serve(
+    store: _Store, label: EpisodeLabel | None
+) -> None:
+    """Page B of set 7 in the derived shadow, built from A through edge e1, is rebuilt
+    from A's revision 3 while A stands at 4, so e1's part is open. Over the page alone the
+    rebuild opens it in a new source episode; with the open source mark m1 there, holding
+    e1's part, whose episode B does not serve (withheld with set 9, or with no stored
+    version), m1 closes `rebuilt` and the part opens the same new episode, which the
+    outcome answers open. Fails when the part stays in m1 or goes into it, which no reader
+    of B is served."""
+    edge = _edge("e1", A, page=SHADOW_PAGE)
+    head = TargetHead(4, "h4", "-", False)
+    held = _source_mark(edge, page=SHADOW_PAGE)
+    if label is not None:
+        store.episodes[(ORG, *SHADOW_PAGE, "source", held.mark_id)] = (1, label)
+    runs: list[tuple[Any, ...]] = []
+    for marks_there in ([], [held]):
+        store.edges = [edge]
+        store.marks = {SHADOW_PAGE: list(marks_there)}
+        item = LinkItem(
+            key=SHADOW_PAGE,
+            prior=_doc(namespace=SHADOW_PAGE[0], label_set_id=7),
+            row=_doc(revision=3, sha="p3", namespace=SHADOW_PAGE[0], label_set_id=7),
+            links=LinkPlan((_source(A, 3, head),)),
+            actor="human:ada",
+            channel="cli",
+        )
+        wave = LinkWave(ORG, AT)
+        await link_effects.plan_links(
+            wave, [item], store.marks, links_open=False, foreign=_foreign(store)
+        )
+        changes = wave.to_plan().marks.transitions
+        opened = [(t.before, t.after) for t in changes if t.after.open]
+        closed = [(t.before, t.after) for t in changes if not t.after.open]
+        if marks_there:
+            ((before, after),) = closed
+            assert (before, [p["how"] for p in after.parts]) == (held, ["rebuilt"])
+        else:
+            assert closed == []
+        runs.append((opened, [r.mark_id for r in wave.outcomes[SHADOW_PAGE].marks_open]))
+    assert runs[0] == runs[1]
+    (((before, after),), answered) = runs[0]
+    assert before is None and answered == [after.mark_id]
+    assert [(p["key"], p["state"]) for p in after.parts] == [("e1", "revised")]
+
+
+# A shadow page's write over a source mark its head does not serve, and what it does to
+# that mark (m1, built from the page's edges as live): `edges`, the edges stored; `sent`,
+# the sources the write sends; `m1`, each of m1's parts with how it closes or, open, its
+# state; `opens`, the states of the parts a new episode opens.
+@dataclass(frozen=True)
+class _ShadowWrite:
+    edges: tuple[LinkRow, ...]
+    sent: tuple[tuple[str, int, TargetHead], ...]
+    m1: tuple[tuple[str, str], ...]
+    opens: tuple[str, ...] = ()
+
+
+_SHADOW_WRITES = {
+    # built again from A's live text
+    "rebuilt": _ShadowWrite(
+        (_edge("e1", A, page=SHADOW_PAGE),),
+        ((A, 4, TargetHead(4, "h4", "-", False)),),
+        (("e1", "rebuilt"),),
+    ),
+    # A no longer sent
+    "source_dropped": _ShadowWrite(
+        (_edge("e1", A, page=SHADOW_PAGE),), (), (("e1", "source_dropped"),)
+    ),
+    # A no longer sent, and source `kb/b.md` sent at an older revision than its head's
+    "dropped-beside-a-raise": _ShadowWrite(
+        (_edge("e1", A, page=SHADOW_PAGE),),
+        ((B, 2, TargetHead(3, "h3", "-", False)),),
+        (("e1", "source_dropped"),),
+        ("revised",),
+    ),
+    # A sent again at the revision e1 names, whose text its head holds again: nothing opens
+    "returned": _ShadowWrite(
+        (_edge("e1", A, page=SHADOW_PAGE, state="revised", target_revision_now=4),),
+        ((A, 3, TargetHead(5, "h3", "-", False)),),
+        (("e1", "returned"),),
+    ),
+    # A no longer sent, C sent as e3 names it (left as it is), and `kb/b.md` at an older
+    # revision: m1 closes e1's part `source_dropped` and the rest `rebuilt`
+    "two-parts-beside-a-raise": _ShadowWrite(
+        (
+            _edge("e1", A, page=SHADOW_PAGE, state="revised", target_revision_now=4),
+            _edge("e3", C, page=SHADOW_PAGE, state="revised", target_revision_now=4),
+        ),
+        ((C, 3, TargetHead(4, "h4", "-", False)), (B, 2, TargetHead(3, "h3", "-", False))),
+        (("e1", "source_dropped"), ("e3", "rebuilt")),
+        ("revised",),
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "label", [EpisodeLabel((9, ()), withheld=True), None], ids=["withheld", "no-episode"]
+)
+@pytest.mark.parametrize("case", list(_SHADOW_WRITES))
+async def test_a_shadow_pages_write_closes_the_parts_of_a_source_mark_its_head_does_not_serve(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, label: EpisodeLabel | None, case: str
+) -> None:
+    """Page B of set 7 in the derived shadow, built from its sources through its edges,
+    whose parts are open in the source mark m1, whose episode B does not serve (withheld
+    with set 9, or with no stored version). Its parts close as any other mark's: `rebuilt`
+    when the write builds B again from a source's live text, `source_dropped` when it
+    drops the source. A part that opens beside them goes into a new episode, and the rest
+    of m1 closes `rebuilt`; a return, which opens nothing, takes its state in m1, which
+    stays open. A caller not served m1 is answered as over the page with no source mark,
+    the other mark versions and the edges written are the same, and the wave reads m1's
+    label only when a part opens. Fails when a part of m1 stays open, closes otherwise,
+    m1 closes for a raise that opens nothing, or a return reads its label."""
+    monkeypatch.setattr(link_effects, "_new_edge_id", lambda: "e2")  # the same in each run
+    w = _SHADOW_WRITES[case]
+    held = _source_mark(
+        *(_edge(e["edge_id"], e["target_uri"], page=SHADOW_PAGE) for e in w.edges),
+        page=SHADOW_PAGE,
+    )
+    if label is not None:
+        store.episodes[(ORG, *SHADOW_PAGE, "source", held.mark_id)] = (1, label)
+    runs: list[tuple[Any, ...]] = []
+    for marks_there in ([], [held]):
+        store.edges, store.reads = list(w.edges), []
+        store.marks = {SHADOW_PAGE: list(marks_there)}
+        sources = tuple(_source(uri, rev, head, i) for i, (uri, rev, head) in enumerate(w.sent))
+        item = LinkItem(
+            key=SHADOW_PAGE,
+            prior=_doc(namespace=SHADOW_PAGE[0], label_set_id=7),
+            row=_doc(revision=3, sha="p3", namespace=SHADOW_PAGE[0], label_set_id=7),
+            links=LinkPlan(sources),
+            actor="human:ada",
+            channel="cli",
+        )
+        wave = LinkWave(ORG, AT)
+        await link_effects.plan_links(
+            wave, [item], store.marks, links_open=False, foreign=_foreign(store)
+        )
+        plan = wave.to_plan()
+        m1 = [t.after for t in plan.marks.transitions if t.after.mark_id == held.mark_id]
+        if marks_there:
+            (after,) = m1
+            parts = [
+                (p["key"], p["state"] if p["closed_at"] is None else p["how"]) for p in after.parts
+            ]
+            assert (after.open, parts) == (case == "returned", list(w.m1))
+        answer = document_effects._merged(AnchorOutcome(), wave.outcomes[SHADOW_PAGE])
+        answer = answer.without(frozenset({held.mark_id}))
+        others = [(t.before, t.after) for t in plan.marks.transitions if t.after not in m1]
+        edges = sorted((r["edge_id"], r["state"], r["tombstoned_at"]) for r in plan.links)
+        runs.append((answer, others, edges, store.reads))
+    assert runs[1][:3] == runs[0][:3]
+    assert runs[1][3] == runs[0][3] + (["labels"] if w.opens else [])
+    opened = [after for _, after in runs[0][1]]
+    assert [[p["state"] for p in m.parts] for m in opened] == ([list(w.opens)] if w.opens else [])
 
 
 class _Waves:
@@ -533,7 +740,9 @@ async def test_a_write_over_a_deleted_page_ends_the_edges_it_left_unless_it_rest
     }
     item = replace(_item(None, prior=_doc(superseded_at=AT)), inert_edges=inert)
     wave = LinkWave(ORG, AT)
-    await link_effects.plan_links(wave, [item], store.marks, links_open=False)
+    await link_effects.plan_links(
+        wave, [item], store.marks, links_open=False, foreign=_foreign(store)
+    )
     rows = wave.to_plan().links
     assert [(r["edge_id"], r["state"], r["tombstoned_at"] == AT) for r in rows] == written
 
@@ -544,7 +753,9 @@ async def test_a_moved_page_carries_its_edges_under_new_ids_and_its_new_identity
 ) -> None:
     store.edges = [_edge("e1", A), _edge("e2", B)]
     dst = _doc("kb/moved.md", namespace="team", user_id="-", agent="bot")
-    rows, ids = await link_effects.carry_on_move(_doc(), dst, actor="human:ada", at=AT)
+    rows, ids = await link_effects.carry_on_move(
+        _doc(), dst, actor="human:ada", at=AT, rests_on=True
+    )
     assert store.sequential == [True]  # a replica behind would carry a stale version
     assert sorted(ids) == ["e1", "e2"] and len(set(ids.values())) == 2
     for row in rows:
@@ -563,7 +774,9 @@ async def test_a_page_moved_away_and_back_holds_one_edge_per_source(store: _Stor
     store.edges = [_edge("e1", A), _edge("e2", B)]
     away = _doc(namespace="team")
     for src, dst in ((_doc(), away), (away, _doc())):
-        rows, _ = await link_effects.carry_on_move(src, dst, actor="human:ada", at=AT)
+        rows, _ = await link_effects.carry_on_move(
+            src, dst, actor="human:ada", at=AT, rests_on=True
+        )
         await document_links.insert(rows)
     live = [e for e in store.edges if e["tombstoned_at"] is None]
     back = [e for e in live if (e["namespace"], e["source_uri"]) == PAGE]
@@ -885,7 +1098,11 @@ async def test_a_new_replaces_link_closes_every_open_mark_of_its_target_naming_t
     store.marks[OLD] = [_source_mark(edge, page=OLD), _code_mark()]
     wave = LinkWave(ORG, AT)
     await link_effects.plan_links(
-        wave, [_item(LinkPlan(None, (_replaced(),)))], store.marks, links_open=False
+        wave,
+        [_item(LinkPlan(None, (_replaced(),)))],
+        store.marks,
+        links_open=False,
+        foreign=_foreign(store),
     )
     (row,) = wave.to_plan().links
     assert (row["kind"], row["declared_by"], row["target_uri"]) == ("replaces", "field", OLD[1])
@@ -936,7 +1153,9 @@ async def test_a_replaced_document_restored_records_its_changed_source_and_opens
     monkeypatch.setattr(link_targets, "heads", heads)
     restored = replace(_item(None, prior=_doc(superseded_at=AT)), inert_edges="revive")
     wave = LinkWave(ORG, AT)
-    await link_effects.plan_links(wave, [restored], store.marks, links_open=False)
+    await link_effects.plan_links(
+        wave, [restored], store.marks, links_open=False, foreign=_foreign(store)
+    )
     plan = wave.to_plan()
     assert [(r["edge_id"], r["state"], r["target_revision_now"]) for r in plan.links] == [
         ("e1", "revised", 4)
@@ -950,7 +1169,11 @@ async def test_an_older_revision_on_a_replaced_page_links_with_no_part(store: _S
     head = TargetHead(4, "h4", "-", False)
     wave = LinkWave(ORG, AT)
     await link_effects.plan_links(
-        wave, [_item(LinkPlan((_source(A, 3, head),)))], store.marks, links_open=False
+        wave,
+        [_item(LinkPlan((_source(A, 3, head),)))],
+        store.marks,
+        links_open=False,
+        foreign=_foreign(store),
     )
     plan = wave.to_plan()
     (row,) = plan.links
@@ -964,7 +1187,9 @@ async def test_a_deleted_document_ends_its_replaces_links(store: _Store) -> None
     store.edges = [_replaces_edge("r1", PAGE, OLD)]
     wave = LinkWave(ORG, AT)
     gone = LinkItem(key=PAGE, prior=_doc(), row=None, links=None, actor="human:ada", channel="cli")
-    await link_effects.plan_links(wave, [gone], store.marks, links_open=False)
+    await link_effects.plan_links(
+        wave, [gone], store.marks, links_open=False, foreign=_foreign(store)
+    )
     (row,) = wave.to_plan().links
     assert row["edge_id"] == "r1" and row["tombstoned_at"] is not None
     assert PAGE not in wave.outcomes and not wave.effects
@@ -1064,18 +1289,24 @@ async def test_a_later_builds_rests_on_edges_survive_revisions_end_on_delete_and
     store.edges = [_replaces_edge("r1", PAGE, OLD), _rests_on_edge()]
     revised = replace(_item(None), older_record=True)
     wave = LinkWave(ORG, AT)
-    await link_effects.plan_links(wave, [revised], store.marks, links_open=False)
+    await link_effects.plan_links(
+        wave, [revised], store.marks, links_open=False, foreign=_foreign(store)
+    )
     assert _rests_on_rows(wave.to_plan()) == []
 
     gone = LinkItem(key=PAGE, prior=_doc(), row=None, links=None, actor="human:ada", channel="cli")
     wave = LinkWave(ORG, AT)
-    await link_effects.plan_links(wave, [gone], store.marks, links_open=False)
+    await link_effects.plan_links(
+        wave, [gone], store.marks, links_open=False, foreign=_foreign(store)
+    )
     ended = {r["edge_id"]: r["tombstoned_at"] for r in wave.to_plan().links}
     assert ended == {"r1": AT, "d1": AT}
 
     moved = replace(_item(None), row=_doc(revision=3, sha="p3", user_id="-", agent="bot"))
     wave = LinkWave(ORG, AT)
-    await link_effects.plan_links(wave, [moved], store.marks, links_open=False)
+    await link_effects.plan_links(
+        wave, [moved], store.marks, links_open=False, foreign=_foreign(store)
+    )
     (row,) = _rests_on_rows(wave.to_plan())
     assert (row["edge_id"], row["user_id"], row["agent"]) == ("d1", "-", "bot")
     assert (row["tombstoned_at"], row["state"], row["target_revision"]) == (None, "revised", 3)
@@ -1088,7 +1319,9 @@ async def test_a_moved_document_carries_its_rests_on_edges(store: _Store) -> Non
     dst = _doc("kb/moved.md", namespace="team", user_id="-", agent="bot")
     left = document_links.link_row(_rests_on_edge("d0"), namespace="team", source_uri="kb/moved.md")
     store.edges = [_edge("e1", A), _rests_on_edge(), _replaces_edge("r1", PAGE, OLD), left]
-    rows, ids = await link_effects.carry_on_move(_doc(), dst, actor="human:ada", at=AT)
+    rows, ids = await link_effects.carry_on_move(
+        _doc(), dst, actor="human:ada", at=AT, rests_on=True
+    )
     assert sorted(ids) == ["d1", "e1"]  # the arrival's frontmatter plans its replaces again
     (copy,) = [r for r in rows if r["edge_id"] == ids["d1"]]
     assert (copy["namespace"], copy["source_uri"], copy["kind"]) == (
@@ -1118,7 +1351,9 @@ async def test_a_revision_naming_no_decision_ends_rests_on_edges_and_closes_part
     item = replace(_item(None), fm_decisions=(), previous_decisions=True)
     assert not item.quick
     assert replace(item, previous_decisions=False).quick
-    await link_effects.plan_links(wave, [item], store.marks, links_open=links_open)
+    await link_effects.plan_links(
+        wave, [item], store.marks, links_open=links_open, foreign=_foreign(store)
+    )
     plan = wave.to_plan()
     assert [(r["edge_id"], r["tombstoned_at"]) for r in plan.links] == [("d1", AT)]
     (t,) = plan.marks.transitions
@@ -1151,7 +1386,9 @@ async def test_a_linkable_decision_links_only_once_the_gate_opens(
     monkeypatch.setattr(document_links, "link_row", link_row)
     wave = LinkWave(ORG, AT)
     item = replace(_item(None), fm_decisions=(DECISION,))
-    await link_effects.plan_links(wave, [item], store.marks, links_open=links_open)
+    await link_effects.plan_links(
+        wave, [item], store.marks, links_open=links_open, foreign=_foreign(store)
+    )
     rows = _rests_on_rows(wave.to_plan())
     warnings = [(w.key, w.code) for w in wave.outcomes[PAGE].link_warnings]
     if links_open:
@@ -1187,7 +1424,9 @@ async def test_a_new_document_over_a_deleted_one_ends_the_rests_on_edges_left_li
     )
     assert item.quick == (inert == "ended")  # the move's arrival plans nothing
     wave = LinkWave(ORG, AT)
-    await link_effects.plan_links(wave, [item], store.marks, links_open=False)
+    await link_effects.plan_links(
+        wave, [item], store.marks, links_open=False, foreign=_foreign(store)
+    )
     plan = wave.to_plan()
     assert [(r["edge_id"], r["tombstoned_at"], r["user_id"]) for r in plan.links] == (
         [("d1", AT, user)] if ends else []
@@ -1227,7 +1466,9 @@ async def test_a_revision_keeping_the_key_leaves_rests_on_edges(store: _Store) -
     store.marks[PAGE] = [_decision_mark()]
     wave = LinkWave(ORG, AT)
     item = replace(_item(None), older_record=True)
-    await link_effects.plan_links(wave, [item], store.marks, links_open=False)
+    await link_effects.plan_links(
+        wave, [item], store.marks, links_open=False, foreign=_foreign(store)
+    )
     plan = wave.to_plan()
     assert plan.links == [] and plan.marks.transitions == []
     assert [r.mark_id for r in wave.outcomes[PAGE].marks_open] == ["m-decision"]
@@ -1242,10 +1483,16 @@ async def test_a_write_over_an_older_builds_record_ends_the_frontmatter_link_its
     store.edges = [_replaces_edge("r1", PAGE, OLD)]
     dropped = replace(_item(None), fm_links=(), previous_fm_links=())
     wave = LinkWave(ORG, AT)
-    await link_effects.plan_links(wave, [dropped], store.marks, links_open=False)
+    await link_effects.plan_links(
+        wave, [dropped], store.marks, links_open=False, foreign=_foreign(store)
+    )
     assert store.reads == [] and wave.to_plan().links == []
     await link_effects.plan_links(
-        wave, [replace(dropped, older_record=True)], store.marks, links_open=False
+        wave,
+        [replace(dropped, older_record=True)],
+        store.marks,
+        links_open=False,
+        foreign=_foreign(store),
     )
     (row,) = wave.to_plan().links
     assert row["edge_id"] == "r1" and row["tombstoned_at"] is not None
@@ -1772,7 +2019,9 @@ async def test_a_write_whose_row_does_not_land_gives_back_the_sources_a_hidden_d
     restored = hidden.model_copy(update={"version": hidden.version + 1, "superseded_at": None})
     restore = LinkItem(HIDDEN, hidden, restored, None, "human:hid", "cli", inert_edges="revive")
     wave = LinkWave(ORG, AT)
-    await link_effects.plan_links(wave, [restore], store.marks, links_open=False)
+    await link_effects.plan_links(
+        wave, [restore], store.marks, links_open=False, foreign=_foreign(store)
+    )
     observed = [(r["edge_id"], r["state"], r["target_revision_now"]) for r in wave.to_plan().links]
     expected = ([("h1", "hid")], [("h1", "revised", 4)]) if back else ([], [])
     assert (live, observed) == expected
@@ -1874,7 +2123,9 @@ async def test_a_batch_whose_rows_do_not_land_gives_back_the_sources_a_hidden_do
     restored = hidden.model_copy(update={"version": hidden.version + 1, "superseded_at": None})
     restore = LinkItem(page, hidden, restored, None, "human:hid", "cli", inert_edges="revive")
     wave = LinkWave(ORG, AT)
-    await link_effects.plan_links(wave, [restore], store.marks, links_open=False)
+    await link_effects.plan_links(
+        wave, [restore], store.marks, links_open=False, foreign=_foreign(store)
+    )
     observed = [(r["edge_id"], r["state"], r["target_revision_now"]) for r in wave.to_plan().links]
     expected = ([("h1", "hid")], [("h1", "revised", 4)]) if back else ([], [])
     assert (live, observed) == expected

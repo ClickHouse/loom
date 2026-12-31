@@ -122,27 +122,102 @@ key takes the defaults, but a document written with `moved_from` takes the label
 document it replaces, which is in the same org and namespace, and the new key of a
 `memory.move` takes the label of the row it renames, its item set included, so a row of a
 derived shadow is renamed within that shadow and served to no reader the old key did not
-have. A build that knows the columns therefore keeps a label a later build wrote through
-its own appends, replacements and deletes. A working-memory write instead stores the label
-it computes, with its head's added when it keeps the head's text
-([working memory](#working-memory)).
+have; a move with a `value` joins the mover's label to it (below). A build that knows the
+columns therefore keeps a label a later build wrote through its own appends, replacements
+and deletes. A working-memory write instead stores the label it computes, with its head's
+added when it keeps the head's text ([working memory](#working-memory)).
 
-Over a version of the new key whose label carries items, the moved row keeps the outcome
-of the row it renames, never the one the mover's own reads would settle: kept for that
-row's person when it was kept, labelled otherwise. A move whose row would then hold
-another kept entry, or none in place of one, is refused 422 and stores nothing
-(`labels.CARRIED_OUTCOME_TEXT`). A rename adds no namespace, so its label is held to its
-row's width, not to a lower `write_label_max_namespaces` set since the row was stored. The
-move removes an edge from the old key only when no other live row there rests on it:
-another writer's, the writer's own other version (its version under the target's other
-name, a kept version beside its shared one), or a row its caller cannot read, which it
-reads with no label condition as private work (`move._old_key_held`). A kept version and
-the shared one beside it can hold one identity, so the move reads each name apart
-(`move._live_rows`): read together, the newer of the two would stand for both. They can
-hold one memory id too, so a lineage marker on the row's version under the other name
-counts only when that version was deleted by the write that stored the row under its own
-name (`labels.SUPERSEDED_TRACE`, `move._moved_across`). That deleted version is the row's
-own and keeps no edge, though a replica whose history lacks the deletion, or under the
+A move without a `value` writes the row's own text. Over a version of the new key whose
+label carries items, it keeps the outcome of the row it renames, never the one the mover's
+own reads would settle: kept for that row's person when it was kept, labelled otherwise. A
+move whose row would then hold another kept entry, or none in place of one, is refused 422
+and stores nothing (`labels.CARRIED_OUTCOME_TEXT`), and its outcome is counted nowhere
+(`labels.record_carried`). A move with a `value` writes the mover's text, which can hold
+what the mover's runs read, so it is labelled as `memory.set` labels a revision of the row
+(`write.rewritten_label`): the mover's label, computed from those reads, with the row's
+entries, removals and items joined and the outcome settled again over both labels' items
+for the mover, then settled over the version of the new key it is served as any labelled
+`memory.set` is, and counted as a write its own reads settled. The label leaves out the
+row's `derived_from_run`, since the text is the mover's, and is refused as `memory.set`
+refuses it: 422 `label_too_wide` where the mover's reads widen the row past the limit,
+`person_entry_user` for a row of another user than a person entry names,
+`kept_beside_shared` or `row_key_held` at the new key, `per_item_label_over_limit` past
+`kept_label_max_items`, 503 `derivation_pending` or `rollout_incomplete` while the label
+cannot be computed; such a refusal is counted as the write's own, as `memory.set` counts
+it (`write.outcome_counted`). The move retires its row for the new one, which `memory.set`
+never does for a row it keeps for one person or files under one: it stores such a row
+beside the version every other reader reads. So a move whose row would land under
+another user than the one it renames (a person entry, from a bot reading for one person,
+files it under that person), or hold other kept entries (kept for the mover or withheld
+for its writer where the row is not, shared where it is kept), is refused 422 and stores
+nothing (`labels.refuse_renamed_readers`), checked on the label the row would store,
+under the user it would land under, once the version at the new key has settled it:
+redirected to a row only one person reads, every other reader would lose the fact at
+both keys. A person entry alone changes neither: a bot reading for the person whose row
+it moves labels the row with their entry and leaves it under their user, which
+`memory.set` over the key stores in place of the row too. The old key's redirect names the
+row it points to as stored: the new row, or on a merge the row the write merged into. Where
+that row's label is narrower than the moved row's, the redirect takes its label columns
+and is stored where that row is (`move._redirect_source`), so it is never written under a
+label set no row was stored with. The redirect states the moved row's text and names the
+other row, so it carries the removal entries of both (`move._joined_removals`): a reader
+that a lapsed removal of either leaves out reads neither the redirect nor the row it
+names. A row of the moved row's label set that carries a removal entry the moved row
+does not, such as a value written from a read of a namespace granted to the public, gives
+the redirect that entry under the moved row's name and label. Under the moved row's name,
+its vectors take those columns too, or are retired where that fails. Where they can be neither relabelled nor retired,
+the move fails with its writes standing: the new row, the redirect, the moved row's chunks
+retired and its edges moved, so a retry answers 409 `ALREADY_REDIRECTED`. The moved row's
+version under the target is tombstoned in the same insert, as `memory.set` tombstones a
+key's version under the other name than the row it stores (`labels.SUPERSEDED_TRACE`, with
+no webhook), and the redirect is written over the identity's version of the old key in the
+shadow, a deleted one included. A reader of the moved row who does not read that label
+then finds the old key missing, with `follow` or without, as after `memory.set` of the
+text over it, and is sent no id; the row's readers follow the redirect. A row merged into
+with no label keeps the redirect under the moved row's label: every reader of the moved
+row reads it. Where the identity holds a kept version of the old key in the shadow, which
+`memory.set` never writes over, a move whose own label narrows the row is refused before
+its write, as `memory.set` of that label at the old key is: 422 `kept_beside_shared`, or
+`row_key_held` for a caller who does not read the kept version
+(`move._refuse_redirect_beside`). Where only the version of the new key the caller is
+served narrows it, the kept version stays, the old key holds no redirect
+(`redirected: false`), and the moved row is deleted as a move without a redirect deletes
+it, its tombstone naming the new row so what rests on the old key follows it; a row locked
+`no_delete` is then refused 423 `LOCKED` before the write, uncounted in the write outcomes
+as the move's other lock refusals are. A version of the new key the caller does not read
+narrows nothing, as `memory.set` joins only the version it serves. Each of these depends
+on a version the caller may not read: the refusal, `redirected`, and what the deletion in
+place of a redirect does, the `memory.tombstoned` webhook to the target, the vectors,
+chunks, procedure run ledger and typed record `_retire_derived` retires, the consolidated
+summaries `_retire_summaries` judges, and which statements run. Together they tell the one
+bit `row_key_held` tells after `memory.set`, which this design accepts. A decision,
+requirement, hypothesis or experiment keeps its record only beside a row of its namespace,
+so the move's `memory.set` refuses such a row, moved with or without a value, a kind row
+already in the shadow included, whose label, joined with that of the version of the new
+key the caller is served, would store it in the shadow:
+422 `label_too_wide` with cause `record` (`MemorySetInput._kind_row`), naming the label's
+namespaces, or none where restricted documents' items alone store it apart, whatever a
+kept version of the old key would answer. A move that changes such a row's type or drops
+its `decision` tag is refused the same while it keeps a redirect, which keeps the row's
+type and tags. The op takes no declaration, so, as an ingest op, it stands on an implicit
+`labels: []` when no run of the request recorded a read: a bot that read nothing is not
+refused `derivation_required`, and its text takes the row's label alone. A stored label's
+counters (`labels.count_stored`) name `memory.move`: `loom.write.label_declared_empty` for
+such a move, and `loom.write.token_run_excluded` for a bot's move whose label left out
+what only its token run read. A `tags` or `entities` override without a `value` is stored
+under the row's label. Either way a rename that adds no namespace is held to its row's
+width, not to a lower `write_label_max_namespaces` set since the row was stored
+(`MemorySetInput._renamed_label`). The move removes an edge from the old key only when no
+other live row there rests on it: another writer's, the writer's own other version (its
+version under the target's other name, a kept version beside its shared one), or a row its
+caller cannot read, which it reads with no label condition as private work
+(`move._old_key_held`). A kept version and the shared one beside it can hold one identity,
+so the move reads each name apart (`move._live_rows`): read together, the newer of the two
+would stand for both, and a hidden one would hide the other. They can hold one memory id
+too, so a lineage marker on the row's version under the other name counts only when that
+version was deleted by the write that stored the row under its own name
+(`labels.SUPERSEDED_TRACE`, `move._moved_across`). That deleted version is the row's own
+and keeps no edge, though a replica whose history lacks the deletion, or under the
 Postgres authority a head the history lacks yet, still reads it live (`move._OwnRows`).
 The move's answer (`old_edges_kept`, and `rows_sharing_edges`, counted once per writer
 identity, as `memory.list` counts a key's rows) counts only the rows the caller reads, by
@@ -2435,19 +2510,19 @@ it, so the write stores only what such a record can carry:
   versions of its key alone. A write of one whose label, joined with that of the version
   of the key it is served, is stored apart (`memory.set`, `memory.pin`, a labelled
   `memory.bulk_set` entry, the kind and decision ops, an accepted user correction, a
-  curated document's import, each setting `MemorySetInput._kind_row`, judged by the type
-  a classify hook gives) is refused 422 `label_too_wide` with `cause: record` and
-  `limit: 0`, naming the label's namespaces (`write._set_fetch_existing`). So is one a
-  held restatement makes a kind's row by keeping the held head's type (`_as_held`),
-  judged again by its final type and tags, and a revision or a restore of one stored in
-  the shadow, naming none (`labels.refuse_kind_row_in_shadow`); nothing is stored. A copy
-  keeps its source's type and tags, so a copy of such a row (`memory.copy_to`,
-  `memory.cross_promote`, a copy rule's run) whose own label names a namespace or a
-  person is refused too, naming them (`labels.label_for_copy`). It is judged by the
-  source row the caller is served and the label the copy computes, before the destination
-  is read, so the refusal says nothing of what the destination holds; a copy rule's run
-  reports the row `refused` with `kind_row_apart`
-  ([copy rules](./copy-rules.md#refusals-and-failures)). `memory.move`, a correction
+  curated document's import, `memory.move`, each setting `MemorySetInput._kind_row`,
+  judged by the type a classify hook gives) is refused 422 `label_too_wide` with
+  `cause: record` and `limit: 0`, naming the label's namespaces
+  (`write._set_fetch_existing`). So is one a held restatement makes a kind's row by
+  keeping the held head's type (`_as_held`), judged again by its final type and tags, and
+  a revision or a restore of one stored in the shadow, naming none
+  (`labels.refuse_kind_row_in_shadow`); nothing is stored. A copy keeps its source's type
+  and tags, so a copy of such a row (`memory.copy_to`, `memory.cross_promote`, a copy
+  rule's run) whose own label names a namespace or a person is refused too, naming them
+  (`labels.label_for_copy`). It is judged by the source row the caller is served and the
+  label the copy computes, before the destination is read, so the refusal says nothing of
+  what the destination holds; a copy rule's run reports the row `refused` with
+  `kind_row_apart` ([copy rules](./copy-rules.md#refusals-and-failures)). A correction
   plan's item, a disclosure's copy of a kept row and `namespace.restore` judge no kind's
   row and still store one there when its label is stored apart. Such a row pairs with no
   record, and the key's records stay paired with its versions under the target, so a
@@ -2789,8 +2864,11 @@ carry its head's label:
   target check (`link_target_checks`) carries the removals of its one link row with
   `label_set_id = 0`, and in `holder_removed` those of the rows that hold its target,
   which decide per reader whether the link resolves and never hide the row
-  ([links](links.md#target-checks)). These eight tables are the `carries_removals`
-  tables.
+  ([links](links.md#target-checks)). A shadow document's mark episodes
+  (`document_marks`) carry the label columns of the document version each describes, and
+  `withheld`, which keeps a version from every reader; a target's carry
+  `label_set_id = 0` and no removals ([reading a shadow](#reading-a-shadow)). These nine
+  tables are the `carries_removals` tables.
 - Until every live build runs `label_scope.DERIVED_LABEL_MIGRATION`, an owner document that
   is a shadow row or carries a label set or removals derives no link, facet or record: the
   rows its source wrote are tombstoned and its record reads `pending`, so the sync's
@@ -3367,27 +3445,108 @@ the name that stores the row the report serves (`InspectDocument._stored_in`): a
 person's kept document and the shared one at its address each show their own, and a
 caller whose labels do not admit the shadow's row is served the target's and reads the
 target's sections alone, with the statements of an address the shadow holds nothing at.
-A mark row holds no label column, and one shadow address holds in turn the documents of
-label sets a caller may not read: a write over a document its writer is not served
-removes it and stores its own. So a history reads no episode and no ended edge of a
-shadow (`marks_read`'s `open_only`): a document stored there shows its open marks alone,
-and the shadow lends no episode to a document moved from it. A document stored in the
-shadow takes the episodes of the target when a labelled write moved it from there
-(`serving.in_history_of`), as its revisions do. The notes are worded from the row stored
+One shadow address holds in turn the documents of label sets a caller may not read: a
+write over a document its writer is not served removes it and stores its own. So each
+episode version of a shadow document carries the label set and removals of the document
+version it describes (`mark_writes.write_wave`), and a history reads the shadow's episodes
+under the caller's label condition, each judged on its newest version
+(`document_marks.history_reads`): a reader is served the closed episodes of the document
+versions it reads, and none of a document it is not served. An open mark of the document a
+head replaced can stay at the address after it (that document's delete effects deferred,
+or a writer who reads both labels rewrote it under another), and the head's wave may close
+or carry it, or the wave that ends what that document left closes it before a writer it is
+not served stores its own (`document_effects.end_left_behind`); until the head's parse
+lands, a pass reads the anchors and sections of the document the head replaced, as it does
+when the head's write stored its marks and failed before its parse. Such a version keeps
+the label of the version the episode describes and sets `withheld`, which no reader's
+condition admits: one of an episode whose newest stored version carries another label than
+the head's or is withheld, one written while another text's parse is in force, one whose
+open mark outlived its stored versions, and a new one raised from a parse of another text,
+which takes the label of the version that parse was taken from, read from that version's
+row or, once a merge took the row, from its chunks, and none when neither is stored
+(`mark_writes._episode_label`). An open row carries no label, so a shadow's open marks are
+read only where the row's episode is one the caller's condition admits on its newest
+version and not withheld, in each statement that reads them
+(`document_marks.served_open_rows`): a page's, the report's sources' and a confirm's
+(`open_reads`), and a stale list's page, with each document's `since` and count, and its
+`stale` filter (`stale_page`, `open_documents_term`). A write plans over every open mark
+at its document's address, and its answer names only those the condition admits: the read
+its plans take selects the same condition as a column, in its one statement
+(`document_marks.held_marks`), and the answer's `marks_cleared` and `marks_open`, and the
+decision mark its `decisions` warnings are worded from, leave out the others
+(`AnchorOutcome.without`), on every op that writes or deletes a document. A wave whose
+route answers none (a move's, a restore's, a bulk delete's, and the one that ends what a
+document its writer is not served left) reads the open marks without the condition and
+plans over them all (`WriteContext.answers`). A part a head's own plan opens goes into no
+open mark whose episode the head does not serve (`document_marks.foreign_marks`: its
+newest stored version is withheld or carries another label, or none is stored): that mark
+closes, `text_changed` for a code mark and `rebuilt` for a page's source mark, and the
+part opens a new episode, which takes the head's label (`anchor_plan.plan_marks`,
+`link_effects.LinkWave`). Such a source mark's parts otherwise close as any other's,
+`rebuilt` when the page is built again from a source's live text and `source_dropped` when
+the page drops the source, before a part that opens closes what is left of it; a return,
+which opens nothing, takes its state there as in any other mark. The wave reads those
+labels once (`WaveReads.foreign`), when the first of its plans that parses a text at a
+shadow address holding open marks asks for them, or else the first shadow page holding a
+source mark whose build opens a part, once the read of whether a live document replaces
+the page finds none.
+Inside a request, a wave that holds a shadow's document runs uncounted in it, from its
+reads of the records and marks through its plans to their insert
+(`ch.uncounted_in_request`), over copies of the request's memos and of those bound to its
+principal (`context.uncounted_apart`): the read returns the marks the caller is not served
+too, which decide what the plans read, and a close of one writes its rows with the labels
+it reads, so none of it may add to the request's statements, bytes or `Server-Timing`, nor
+leave a fact a later read of the request would skip a statement for. A check it could not
+verify still marks the answer the server's. A move carries to where the document goes only
+the open marks whose episode's newest version is not withheld and carries the document's
+label (`anchoring.carry_code_state`), since each copy is a new episode there, which takes
+the destination's label, served, as in a declassification's move to the target; the others
+close `moved` with no copy. While the parse in force was taken from the document's text,
+it carries those marks, the parse record, the anchor rows and the rests_on edges. A write
+whose effects failed before its parse leaves the record, the repositories and scope it
+names, the anchors, the decisions and the code and decision marks of the text before it,
+which no parse where the document goes compares with: the move then carries only what does
+not come from the text, the derived_from edges and the source mark (through the same label
+check out of a shadow), ends the rests_on edges where the document was, closes the code
+and decision marks `moved`, in a namespace as in a shadow, and tombstones the record and
+the anchors there, and the destination's parse starts afresh. A carry out of a shadow, and
+a restore's revive of what its delete closed at one (`anchoring.revive`), run uncounted in
+their request too. An open mark carried through or raised from another text's parse, one
+whose episode lost its stored versions, and one an earlier build opened, whose episode
+carries no label, are served to no reader: a document whose open marks are all such is
+stale to none, a confirm of its section answers `not_open` and leaves it open, a write's
+answer does not name it, and a move does not carry it. No reader reads such an episode
+again, open or closed, and a reach erasure of its label still finds it once its versions
+merge. An open row and its episode are matched by key, not by version: an erasure's scrub
+rewrites each table apart, at a version of its own
+(`steps_living_documents._scrub_decision_parts`), so a match on versions would hide a
+scrubbed mark from its readers. A replica that holds an open row's new version before the
+episode version written with it judges the row by the episode's older version, so while it
+lags, an open row carried while another text's parse is in force, whose new episode
+version is withheld, is served by the older one, with that parse's section path. The heads
+are read as a write reads its own, and the episodes' stored labels, the parses and the
+versions' labels at sequential consistency. A target's episodes carry neither label column
+and are never withheld, and its history reads them under the condition without the
+shadows. An edge row holds no label column, so a history reads a shadow's live edges
+alone, never its ended ones. A document's history takes the episodes the other name holds
+when a write moved it between the two, and the target's ended edges when it moved from
+there (`serving.in_history_of`), as its revisions do. It reads no open mark, parse record
+or live edge under the other name (`marks_read.marks_for`'s `lent`): the document there is
+deleted, so what is open there is what a failed, deferred or unpublished delete left, of a
+document of a label the reader may not read. The notes are worded from the row stored
 under that name when the condition admits it, by the target's review rules, and a code
 document's redraft command names the target, in every reader's notes
-(`text_owner.text_owner`). The open marks and live edges under the stored name are those
-every reader of the document's marks and links reads (`knowledge.get` among them),
-including what the write path leaves there: a write over a document its writer is not
-served decides and stores its own as over none, and ends what that document left at the
-address before it stores (`document_effects.end_left_behind`), so the new document holds
-none of its marks or edges; a removal that cannot finish, for a legal hold, for holds
-that cannot be read, or for a head moved or not yet published
-(`writes._head_after_removing_unserved`), refuses the write, which stores nothing above
-that document. A `knowledge.bulk_add` entry the batch writes does the same
-(`writes._hidden_lineage_ended`), and a removal that cannot finish refuses that entry
-alone, or the whole call for holds that cannot be read or an unfinished erasure
-(`writes._head_stayed`).
+(`text_owner.text_owner`). The live edges under the stored name are those every reader of
+the document's links reads (`knowledge.get` among them), including what the write path
+leaves there: a write over a document its writer is not served decides and stores its own
+as over none, and ends what that document left at the address before it stores
+(`document_effects.end_left_behind`), so the new document holds none of its marks or
+edges; a removal that cannot finish, for a legal hold, for holds that cannot be read, or
+for a head moved or not yet published (`writes._head_after_removing_unserved`), refuses
+the write, which stores nothing above that document. A `knowledge.bulk_add` entry the
+batch writes does the same (`writes._hidden_lineage_ended`), and a removal that cannot
+finish refuses that entry alone, or the whole call for holds that cannot be read or an
+unfinished erasure (`writes._head_stayed`).
 
 `knowledge.links.audit` checks each sample's owner and ends as a links read checks them,
 a labelled end in its target's shadow by the caller's label scope and an owner that
@@ -4580,8 +4739,9 @@ upload, which store no content of their own, refuse a label that names a mirror,
 set is stored, before the checks that follow it (a precondition, a quota, a conflict), so
 a write they refuse is counted too, and each refusal past `kept_label_max_items` as it is
 refused, unless the write is a dry run (`loom.write.derived_from_mirror`). A `memory.move`
-over a version with items is counted neither way: it stores the outcome of the row it
-renames, which no read of the move settled (`labels.record_carried`).
+without a `value` over a version with items is counted neither way: it stores the outcome
+of the row it renames, which no read of the move settled (`labels.record_carried`). One
+with a `value` is counted as the write its reads settled.
 
 ## Tasks and the run board
 
@@ -5348,20 +5508,22 @@ tombstoned one included.
   or not, leaves that head and runs as for a deleted one. A list reads the parse records
   and open marks of its documents, which hold no label column, under
   `label_scope.read_names`, keeps a mark only when the condition admits its document, and
-  matches protection rules, `protected_prefix` and the items under stewardship of a stale
-  or `mine` list by the document's target. The repositories a stale list, an inspection's
-  anchor and repository totals and the document check read as a namespace's scope are
-  those of the live parse records of the documents the condition admits under either name
-  (`document_parses.repos_of_namespaces`), so a hidden document names no repository and
-  takes no place of the cut. `exclude_replaced` leaves out a document under either name
-  that a live replaces edge names by the name it is stored under, as a get's
-  `replaced_by` matches it, and counts only an edge whose declaring document no label
-  hides from the caller: one the condition admits, or a plain document of another
-  namespace that carries no removal entry, which a get names `readable: false` to a caller
-  without a grant there. A document of another namespace's shadow, or one there that
-  carries a removal, is one the list's scope cannot judge, so its edge leaves nothing out
-  (`document_links.replaced_targets_sql`). `links_read.serve` names a replacer a label
-  hides from the caller nowhere, not even as `readable: false`, on a get, a search page,
+  a shadow's open mark only when it also admits the mark's episode
+  (`document_marks.served_open_rows`); it matches protection rules, `protected_prefix` and
+  the items under stewardship of a stale or `mine` list by the document's target. The
+  repositories a stale list, an inspection's anchor and repository totals and the document
+  check read as a namespace's scope are those of the live parse records of the documents
+  the condition admits under either name (`document_parses.repos_of_namespaces`), so a
+  hidden document names no repository and takes no place of the cut. `exclude_replaced`
+  leaves out a document under either name that a live replaces edge names by the name it
+  is stored under, as a get's `replaced_by` matches it, and counts only an edge whose
+  declaring document no label hides from the caller: one the condition admits, or a plain
+  document of another namespace that carries no removal entry, which a get names
+  `readable: false` to a caller without a grant there. A document of another namespace's
+  shadow, or one there that carries a removal, is one the list's scope cannot judge, so
+  its edge leaves nothing out (`document_links.replaced_targets_sql`).
+  `links_read.serve` names a replacer a label hides from the caller nowhere, not even as
+  `readable: false`, on a get, a search page,
   a list row or a mark's history: it judges each replacer's newest row, a deleted one
   included, by the label condition before anything else (`documents.label_hidden`) and
   leaves a hidden one out with its edges, with no reach check and no titles read, while
@@ -6585,38 +6747,69 @@ left holds, through the purge of named revisions (`speaker_documents.purge_revis
 its parse, turn map, held values, anchors, datasets, extractor audit samples and published
 copies. A version that shares its revision with one that stays holds that one's text,
 which stays. Each version's rows of `loom.documents` go last, since a rerun reads the
-versions from them. A document a hold covers stays, with a `label_reached` wait row of the
-erasure that carries the erasure's reference and whose `decision_keys` name the versions
-the step would take (`version:<n>`; such a row names no decision). A derived shadow holds
-no hold of its own: every target of its target's holds keeps its documents, here as in the
-target's own erasure ([legal holds](legal-holds.md)). Once no hold keeps the document, the
-release leg reads its stored versions and takes the named ones
-(`label_reach.release_reached`): the whole document when no other version is stored, and
-the named versions alone when it was written again during the hold, since the release
-cannot judge a version the step never read; a version written after the release's read
-goes with a whole document. Their vector copies go at the leg's index rebuild, which keeps
-the row waiting until they are gone, as for every other runner. Meanwhile the receipt
-counts the document in `held_skipped` and `waiting_on_holds` for a caller who reads the
-holds of its namespace, a shadow's document under its target. The memory index of each
-namespace that lost a row, and the document index of each that lost a document or version
-with vector copies, are built again at their next audit; the document index's rebuild is
-asked for once the documents are gone, also when the step stopped part way, since a rerun
-no longer finds them. A page of whole documents, in the step or at the release, reads the
-document index's two tables, `loom.chunk_vectors_staging` and `loom.chunk_vectors`, before
-its steps; a page whose documents had no vector copy in either reads both again after
-them, once `chunk_ivf.recentre` waited out the index build's fill statements that may have
-read their chunks, and asks for the rebuild when a copy is stored then; a page whose steps
-or second read failed asks for it unread
-([legal holds](legal-holds.md#erasures-and-legal-holds)).
+versions from them. In a derived shadow, once its documents went, so do the open row and
+every version of each episode with a reached version the plan admits whose label no version
+left at its address carries (`label_reach._erase_episodes`): the step took that version, a
+tombstone or retired-version purge took it before, or a merge kept a newer one. The open
+rows go first, since a rerun finds the episodes by their versions. An open row goes by its
+episode's id: at its key the rows of an earlier episode end with that episode's tombstone,
+written below the next episode's first row, so no other episode's open mark is served
+again. Each episode version carries the label of the document version the episode
+describes, withheld or served, so the version a merge keeps still names it. An episode a
+version that stays carries stays. Left alone are an episode whose newest version an earlier
+build wrote, which carries no label, once a merge took its labelled versions; the episodes
+at an address a hold covers, which the step neither takes nor counts outside the
+requester's reach; a withheld episode version that holds the text of a version other than
+the one it names (a later document's close, a carry's section path, a section of the
+replaced parse), which an erasure of that other version's label does not take; and a new
+episode raised from another text's parse once that version's row merged away and a
+retired-version purge took its chunks, which carries no label; and an episode a wave wrote
+of an erased version's label once the sweep that would have taken it ran: its wave read
+the label from the version's row before the row went and wrote after the step's sweep or
+the release's second one, or wrote between the rows' delete and a second sweep a failure
+stopped. None of them is served. A namespace erasure, a whole privacy purge of the address
+and a user erasure of the user one of its rows or its open mark names take each of them,
+and an erasure of the label a row carries takes it too. A document a hold covers stays,
+with a `label_reached` wait row of the erasure that carries the erasure's reference and
+whose `decision_keys` name the versions the step would take (`version:<n>`; such a row
+names no decision). A derived shadow holds no hold of its own: every target of its
+target's holds keeps its documents, here as in the target's own erasure
+([legal holds](legal-holds.md)). Once no hold keeps the document, the release leg reads
+its stored versions and takes the named ones (`label_reach.release_reached`): the whole
+document when no other version is stored, and the named versions alone when it was written
+again during the hold, since the release cannot judge a version the step never read; a
+version written after the release's read goes with a whole document. A document it takes
+whole takes every episode at its address. In a derived shadow, before the versions it
+takes alone go, go the open rows and every version of the episodes of their labels that no
+other version carries: the labels are read from the versions' rows of `loom.documents`,
+which go last, so a release stopped part way reads them again while one is left. The same
+sweep runs again once the versions went, with the labels read, for an episode a wave wrote
+of one of them meanwhile: a pass raises an episode from a taken version's parse while it
+is still in force, and reads that version's label from its row. An episode there whose
+label neither a stored version nor a taken one carries stays. Their vector copies go at
+the leg's index rebuild, which keeps the row waiting until they are gone, as for every
+other runner. Meanwhile the receipt counts the document in `held_skipped` and
+`waiting_on_holds` for a caller who reads the holds of its namespace, a shadow's document
+under its target. The memory index of each namespace that lost a row, and the document
+index of each that lost a document or version with vector copies, are built again at their
+next audit; the document index's rebuild is asked for once the documents are gone, also
+when the step stopped part way, since a rerun no longer finds them. A page of whole
+documents, in the step or at the release, reads the document index's two tables,
+`loom.chunk_vectors_staging` and `loom.chunk_vectors`, before its steps; a page whose
+documents had no vector copy in either reads both again after them, once
+`chunk_ivf.recentre` waited out the index build's fill statements that may have read their
+chunks, and asks for the rebuild when a copy is stored then; a page whose steps or second
+read failed asks for it unread ([legal holds](legal-holds.md#erasures-and-legal-holds)).
 
 The reached rows a scoped plan does not admit stay, and are counted into `detail` as
 `label_outside`: each version its table keeps once merged (a key's versions in one
 partition count as their newest, a document's versions of other months each), each link
 once, in `item_links`, less the versions a held document's wait row names, which its
-release takes. `erasure.status` answers the count as `derived_outside_scope`. An org
-admin's later erasure of the name erases those rows. A rerun recomputes the same rows
-whatever merged since, and the residue census counts the scope alone, since those rows live
-outside it.
+release takes. An episode a hold keeps at its address is not counted: the requester
+reaches it. `erasure.status` answers the count as `derived_outside_scope`. An org admin's
+later erasure of the name erases those rows. A rerun recomputes the same rows whatever
+merged since, and the residue census counts the scope alone, since those rows live outside
+it.
 
 `namespace.delete`, which keeps the data for a restore, moves no incarnation. A user
 erasure deletes the label sets that hold a person entry of the user, plain, kept or in a
@@ -6715,11 +6908,12 @@ label columns of a derived row it rewrites: an entity summary, a community, a th
 link, a facet or a derivation record. Until every live build runs the migration, a
 derivation leaves out every row that carries removals, so no derived row needs them. Such
 a build has no `label_reached.erase` step, and a namespace saga it resumed would complete
-without it: until every live build runs the migration, a `namespace` or `namespace_list`
-erasure whose reach names another namespace answers 503 `OVERLOADED`, reason
-`rollout_incomplete`, and starts no saga; one that reaches none runs at once. The reach is
-read from the label state, which outlives the rows an earlier erasure deleted, so such a
-name waits for the rollout too.
+without it, as one a build before `label_scope.EPISODE_LABEL_MIGRATION` resumed would
+complete leaving a derived shadow's reached episodes: until every live build runs that
+later migration, a `namespace` or `namespace_list` erasure whose reach names another
+namespace answers 503 `OVERLOADED`, reason `rollout_incomplete`, and starts no saga; one
+that reaches none runs at once. The reach is read from the label state, which outlives the
+rows an earlier erasure deleted, so such a name waits for the rollout too.
 
 A build before `label_scope.PER_ITEM_LABEL_MIGRATION` reads a label set by its entries
 alone, so it would serve a row whose label carries items to every reader those entries

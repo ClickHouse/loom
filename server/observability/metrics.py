@@ -1479,7 +1479,8 @@ def _init_run_instruments(meter: Any) -> None:
     )
     # Writes stored as content from outside Loom (`labels: []`, or a declaration that adds
     # no namespace to a run that read nothing), by op and declaration: `external`, or
-    # `implicit` for an ingest write whose runs recorded no read.
+    # `implicit` for an ingest write, or a memory.move with a value, whose runs recorded
+    # no read.
     _write_label_declared_empty = meter.create_counter(
         name="loom.write.label_declared_empty",
         description="Writes stored as content from outside Loom, by op and declaration",

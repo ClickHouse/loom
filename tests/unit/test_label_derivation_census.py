@@ -400,7 +400,8 @@ TURNS: dict[str, str] = {
 # Ops that store content in a labelled table with no label computed from the writer's
 # reads yet: each row is stored in the namespace itself. Shrinks as each one is labelled.
 # A fork and the move store a row they read, with what their content fields override in
-# it, and an override takes no label from the writer's reads.
+# it, and a fork's override, or a move's `tags` or `entities` without a `value`, takes no
+# label from the writer's reads.
 UNLABELLED: dict[str, str] = {
     "decision.outcome": (
         "rewrites a decision with the outcome it sends, under its row's label; an outcome "
@@ -436,8 +437,9 @@ UNLABELLED: dict[str, str] = {
     ),
     "memory.import_curated": "stores a curated file's memories in the namespace",
     "memory.move": (
-        "moves a memory to a new key in the namespace under its row's label; a value, tags "
-        "or entities override is stored under that label with none from the mover's reads"
+        "moves a memory to a new key in the namespace under its row's label, with the "
+        "mover's joined for a value; a tags or entities override without a value is stored "
+        "under the row's label with none from the mover's reads"
     ),
     "memory.proposal_decide": (
         "writes each decided proposal again with every column of its row; a reject stores "
