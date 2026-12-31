@@ -136,7 +136,7 @@ from server.observability import degradations
 from server.observability.consumer import INSPECTOR_CONSUMERS
 from server.operations.base import grant_rank
 from server.operations.registry import OPERATIONS_BY_NAME
-from server.settings.catalog import OP_BUDGETS_P99_MS
+from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
 from server.tasks.app import questions as questions_app
 from server.tasks.domain.session_runs import SESSION_RUN_ID_SQL
 from server.tasks.store import questions as questions_store
@@ -4261,7 +4261,6 @@ def test_a_served_total_matched_to_the_readable_rows_is_priced_as_its_shape(
     Fails when the shape is noted inside a task, or for a plain scope's call."""
     from server.core import label_scope
     from server.observability.budget_shape import current_budget_shape
-    from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
 
     ch = RecordingCH()
     ch.on(RANKING, [_row("conflict", 1, served=1)])

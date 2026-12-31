@@ -685,8 +685,8 @@ def _waits_for_shared(row: Row) -> bool:
 class _Lineage(NamedTuple):
     """What the reads of the mined decisions' lineage found: the rows that keep their
     lineage (every mined row but a waiting one `_lineage_served` does not take), the edges
-    of the keys those rows hold, the documents the rows cite and the ids of those kept rows
-    re-derived (None: unread)."""
+    of the keys those rows hold, the documents the mined rows cite and the ids of those kept
+    rows re-derived (None: unread)."""
 
     rows: dict[str, Row]
     edges: dict[MemoryKey, list[LineageEdge]]
