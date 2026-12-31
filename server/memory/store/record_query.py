@@ -537,10 +537,10 @@ def judges_writers(label: label_scope.LabelScope, namespace: str) -> bool:
 
 
 def _unfenced(fenced_users: Sequence[str], params: dict[str, Any]) -> str:
-    """The term that leaves out of a read of records, or of their versions, the rows of
-    `fenced_users`, the users an erasure's fence holds, lowercased (`past_time.Fence`), as
-    `memory.record.query` at a past time drops a record of theirs, its value bound in
-    `params` (`sql.unfenced_user_sql`); empty for no user, which binds nothing."""
+    """The term (`sql.unfenced_user_sql`) that leaves out of a read of records, or of their
+    versions, the rows of `fenced_users`, the users an erasure's fence holds, lowercased
+    (`past_time.Fence`), as `memory.record.query` at a past time drops a record of theirs,
+    its value bound in `params`; empty for no user, which binds nothing."""
     if not fenced_users:
         return ""
     params["users"] = list(fenced_users)

@@ -101,6 +101,21 @@ def run(
     )
 
 
+# A capital Python's `str.lower` keeps and the binary's `lowerUTF8` lowers, and what it
+# lowers it to. A test of a stored id folded alone against a name Python lowered catches
+# that fold on this capital only while the two folds differ on it (`assert_folds_apart`).
+NEWER_CAPITAL, NEWER_CAPITAL_LOWERED = "\ua7dc", "\u019b"
+
+
+def assert_folds_apart() -> None:
+    """Fails once Python lowers `NEWER_CAPITAL` or `lowerUTF8` no longer lowers it to
+    `NEWER_CAPITAL_LOWERED`: a test that relies on the two folds differing on it would then
+    pass with either fold, and the pair has to name a capital the two still fold apart."""
+    assert NEWER_CAPITAL.lower() == NEWER_CAPITAL
+    low = run([], "SELECT lowerUTF8({c:String}) AS low", {"c": NEWER_CAPITAL})
+    assert low == [{"low": NEWER_CAPITAL_LOWERED}]
+
+
 class KeptClient:
     """The `query` and `command` of a clickhouse-connect client, over clickhouse-local kept
     under `path`, in the database `loom`, which the tools' client connects to."""
