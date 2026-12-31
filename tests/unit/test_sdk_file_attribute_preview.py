@@ -137,6 +137,10 @@ async def test_a_stale_opening_or_checkout_prevents_the_comparison() -> None:
         "Where do we use cargo.tracking?",
         "Which file defines cargo.tracking?",
         "What source file provides cargo.tracking?",
+        "Where in src/other is cargo.tracking defined?",
+        "Where is cargo.tracking implemented under billing/?",
+        r"Where in src\other is cargo.tracking defined?",
+        "Where is cargo.tracking set? What calls it? What happens next?",
         "Where was cargo.tracking referenced?",
     ],
 )
@@ -318,6 +322,27 @@ async def test_a_child_package_outside_the_source_set_can_replace_an_import() ->
     files[_MODULE] += "import cargo.test\nlookup = lambda: 'X'\n"
     files["src/cargo/test/__init__.py"] = "def utility(): pass\n"
     assert not await _inspect(edits=files)
+
+
+@pytest.mark.parametrize("path", [_MODULE, _FORMAT])
+@pytest.mark.parametrize("statement", ["yield 'other'", "yield from ()"])
+async def test_a_generator_does_not_run_the_returned_call_immediately(
+    path: str, statement: str
+) -> None:
+    assert not await _inspect(edits={path: _FILES[path] + f"    {statement}\n"})
+
+
+async def test_a_generator_returned_by_the_factory_also_waits_for_iteration() -> None:
+    text = _FACTORY[_MODULE].replace(
+        "    return __getattr__", "        yield 'other'\n    return __getattr__"
+    )
+    assert not await _inspect(edits=_FACTORY | {_MODULE: text}, links=_NESTED)
+
+
+@pytest.mark.parametrize("name", ["globals", "locals", "vars"])
+async def test_qualified_namespace_access_can_override_the_attribute(name: str) -> None:
+    text = _FILES[_MODULE] + f"import builtins as b\nb.{name}()['tracking'] = 4\n"
+    assert not await _inspect(edits={_MODULE: text})
 
 
 @pytest.mark.parametrize("name", ["release", "extern"])

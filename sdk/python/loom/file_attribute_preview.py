@@ -15,6 +15,7 @@ from loom.file_links import Link
 from loom.file_local_calls import _mutations
 from loom.file_lookups import _body, _params
 from loom.file_passages import _SEARCH_SCOPE, _limited
+from loom.file_result_uses import _generator
 from loom.file_selection import (
     _ONE_LOCATION,
     _OTHER_INTENT,
@@ -70,6 +71,12 @@ def _replaced(
     # Even a nested class can redirect its assignment to a module global.
     if watched & _scope(tree).redirected:
         return True
+    # Qualified access to a namespace can also hand a writable mapping to an alias.
+    if any(
+        isinstance(n, ast.Attribute) and n.attr in ("globals", "locals", "vars")
+        for n in ast.walk(tree)
+    ):
+        return True
     for receiver, name in _mutations(tree, namespace_aliases=True):
         if name in watched or name in ("__dict__", "__class__"):
             return True
@@ -89,8 +96,8 @@ def _getter(tree: ast.Module, edge: Link) -> tuple[ast.FunctionDef, set[str]] | 
         ):
             continue
         if caller.qualified == root + "::__getattr__" and node.name == caller.name:
-            return node, set()
-        if caller.qualified != root + "::" + node.name + "::__getattr__":
+            return None if _generator(node) else (node, set())
+        if caller.qualified != root + "::" + node.name + "::__getattr__" or _generator(node):
             continue
         # A nested name alone does not put the getter on the package.
         match _body(node):
@@ -204,7 +211,12 @@ def _compare(edge: Link, key: str, checked: dict[str, str], files: set[str]) -> 
         return ()
     guard, call = site
     helper = _target(edge, call, target, origin, hidden | _bindings(fn).keys(), files)
-    if not helper or guard.test.end_lineno != guard.lineno or call.end_lineno != call.lineno:
+    if (
+        not helper
+        or _generator(helper)
+        or guard.test.end_lineno != guard.lineno
+        or call.end_lineno != call.lineno
+    ):
         return ()
     watched = {key, *edge.caller.qualified.split("::")[1:], *edge.target.qualified.split("::")[1:]}
     # A class body mangles private names even on a global or another class.
@@ -236,6 +248,8 @@ def suggest(
     words = " ".join(query.replace("-", " ").split())
     if (
         len(anchors) != 1
+        or query.count("?") > 2
+        or any(c in query for c in ("/", "\\", "\x60"))
         or anchors[0].count(".") != 1
         or query.count(anchors[0]) != 1
         or _OTHER_INTENT.search(words)
