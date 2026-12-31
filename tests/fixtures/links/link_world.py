@@ -349,8 +349,8 @@ class LinkWorld:
         }
 
     async def readable(self, org: str, targets: Iterable[tuple[str, str]], **_: Any) -> set:
-        """`link_targets.readable`: the gate refuses a reserved name, a shadow's among them,
-        whatever the reader reads."""
+        """`link_targets.readable` and `readable_rows`: the gate refuses a reserved name, a
+        shadow's among them, whatever the reader reads."""
         return {
             t
             for t in targets
@@ -462,15 +462,12 @@ class LinkWorld:
         monkeypatch.setattr(read, "load_relations", self.load_relations)
         monkeypatch.setattr(link_audits, "downgrade_for", downgrade_for)
         monkeypatch.setattr(read, "namespaces_to_search", self.namespaces_to_search)
-        monkeypatch.setattr(
-            read,
-            "current_auth",
-            lambda: SimpleNamespace(subject=subject, wields_platform_admin=False),
-        )
+        monkeypatch.setattr(read, "caller_in", lambda _org: subject)
         monkeypatch.setattr(read, "is_end_user", lambda _auth: False)
         monkeypatch.setattr(read.label_scope, "scope", scope)
         monkeypatch.setattr(read.source_access, "prepare", self.prepare)
         monkeypatch.setattr(read.link_targets, "readable", self.readable)
+        monkeypatch.setattr(read.link_targets, "readable_rows", self.readable)
         monkeypatch.setattr(read.documents, "head_columns", self.head_columns)
         monkeypatch.setattr(read.sources_store, "source_kinds", self.source_kinds)
         monkeypatch.setattr(read.store, "end_rows", self.end_rows)

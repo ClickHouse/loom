@@ -159,6 +159,7 @@ from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.document_formats import MEDIA_FORMATS
 from server.core.errors import (
     ChecksRequiredError,
+    EmbeddingRouteHeld,
     HoldsUnreadableError,
     LegalHoldError,
     OverloadedError,
@@ -3137,11 +3138,13 @@ async def room_for_new(src: KnowledgeSource, turn: TurnResult) -> bool:
     return True
 
 
-def hold_for_quota(turn: TurnResult) -> None:
+def hold_for_quota(turn: TurnResult) -> str:
     """A new copy whose write the org's documents limit refused, reached since the turn
-    read its room: counted `quota_held`, and no later new copy of the turn is fetched."""
+    read its room: `skipped`, counted `quota_held`, and no later new copy of the turn is
+    fetched."""
     turn.quota_held += 1
     turn.org_room = 0
+    return "skipped"
 
 
 def took_room(turn: TurnResult) -> None:
@@ -4335,10 +4338,11 @@ async def _fetch_and_write(
                 hidden=fetched.hidden,
             )
     except QuotaExceededError:  # the org reached its limit since the item was checked
-        hold_for_quota(turn)
-        return "skipped"
+        return hold_for_quota(turn)
     except ChecksRequiredError as e:
         return hold_for_checks(f, turn, e)
+    except EmbeddingRouteHeld as e:
+        return route_held(turn, e)
     except mirror_readiness.NotServing:
         raise  # a wait for mirror readiness, which the commit guard read (`_sync_turn`)
     except ValidationError as e:
@@ -4441,6 +4445,14 @@ def _meet_export(
         participants_known=bool(turn_map.participants),
     )
     return DiscussionItem(meta, title, content, turn_map, extra)
+
+
+def route_held(turn: TurnResult, error: EmbeddingRouteHeld) -> str:
+    """A write whose embedding call the org's embedding route held: `stop`, with the turn
+    held for the route's wait and nothing charged to the item. The hold is the source's
+    alone, never the process's shared embedder hold: no other org's work waits on it."""
+    turn.set_dependency_hold(dependency_holds.held_for("embedder", error.hold_s).record())
+    return "stop"
 
 
 def hold_for_checks(f: dict[str, Any], turn: TurnResult, error: ChecksRequiredError) -> str:

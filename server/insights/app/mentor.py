@@ -76,7 +76,7 @@ from typing import Any
 from server.auth import fail_closed, namespace_labels, org_host, reach
 from server.auth.context import current_auth, org_quota_key, set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import ch, label_scope
+from server.core import ch, label_scope, tenant_pool
 from server.core.background import create_deferred_task, shared_load_context
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import public_diagnostics
@@ -602,10 +602,12 @@ async def _read_and_keep(key: _ReadKey, scope: LabelScope | None) -> _AgentRead:
     made with no scope and one under a scope that left out every row carrying a removal it
     does not hold (`summary_unread`: the org holds more than `label_removals_max`): those
     are this process's own and, like a failed one, remembered for `FAILURE_TTL_SECONDS` at
-    most. Its statements carry their own tag and the org's quota key. Never raises."""
+    most. Its statements carry their own tag, the org's quota key and the org's key in the
+    pools' tenant reserve. Never raises."""
     org, namespace, agent, window_seconds, _ = key
     ch.set_query_tag("insights.mentor_read")
     ch.set_quota_key(org_quota_key(org))
+    tenant_pool.set_key(org)
     started = time.monotonic()
     ttl = _ttl()
     retry_s = min(ttl, FAILURE_TTL_SECONDS)

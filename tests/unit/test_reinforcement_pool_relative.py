@@ -48,8 +48,8 @@ def _rows():
 def test_ranks_within_the_pool_and_never_exceeds_the_weight() -> None:
     rows, now = _rows()
     folded = {
-        ("a", "-", "generic"): Folded(1000, now, "memory-generic"),
-        ("a", "-", "specific"): Folded(30, now, "memory-specific"),
+        ("", "a", "-", "generic"): Folded(1000, now, "memory-generic"),
+        ("", "a", "-", "specific"): Folded(30, now, "memory-specific"),
     }
     holds = {
         hold_key(r): Hold(pinned=False, held=False, memory_id=f"memory-{r['memory_key']}")

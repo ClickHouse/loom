@@ -9,7 +9,7 @@ does not read were missing, under ClickHouse and under the Postgres authority al
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import replace
 from datetime import datetime
 
@@ -183,7 +183,7 @@ async def _served_count(
 ) -> int:
     """The `reinforcement_count` served on a hit of the row at `hit`, (key, stored name),
     over the stored `rows` and the fold's rows `folds`, as `fetch_reinforcement` reads them
-    for each name it is asked."""
+    for the names it is asked."""
     (count,) = await _served_counts(monkeypatch, [hit], rows, *folds)
     return count
 
@@ -197,13 +197,13 @@ async def _served_counts(
     """The `reinforcement_count` served on each of `hits`, as `_served_count` reads one."""
 
     async def fetch(
-        _ch: object, *, org: str, namespace: str, memory_keys: list[str]
-    ) -> dict[tuple[str, str, str], reinforcement.Folded]:
+        _ch: object, *, org: str, namespaces: Collection[str], memory_keys: Collection[str]
+    ) -> dict[reinforcement.FoldKey, reinforcement.Folded]:
         assert org == ORG
         return {
-            (agent, "-", key): reinforcement.Folded(count, datetime(2026, 9, 1), mid)
+            (ns, agent, "-", key): reinforcement.Folded(count, datetime(2026, 9, 1), mid)
             for ns, agent, key, mid, count in folds
-            if ns == namespace and key in memory_keys
+            if ns in namespaces and key in memory_keys
         }
 
     monkeypatch.setattr(reinforcement, "fetch_reinforcement", fetch)

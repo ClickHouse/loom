@@ -232,7 +232,10 @@ async def test_a_declared_writes_heads_are_read_by_the_ids_its_audit_rows_name(
     assert "memory_id IN {ids:Array(UUID)}" in memory and memory_params["ids"] == [memory_id]
     assert "namespace IN {names:Array(String)}" in memory
     assert memory_params["names"] == ["team", "team~derived"] and memory_params["cap"] == 1
-    assert "ORDER BY item_id, version DESC LIMIT 1 BY item_id LIMIT {cap:UInt32}" in memory
+    # At one version of the target's row of an id and its shadow's, the target's own, whose
+    # name sorts first: ordered by version alone, either could be the row listed.
+    tie = "ORDER BY item_id, version DESC, namespace LIMIT 1 BY item_id LIMIT {cap:UInt32}"
+    assert memory.endswith(tie) and document.endswith(tie)
     assert "source_uri IN {ids:Array(String)}" in document
     assert document_params["ids"] == ["kb://acme/a.md"]
     assert heads[memory_id.upper()].label_set_id == 7

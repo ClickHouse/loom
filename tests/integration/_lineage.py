@@ -317,6 +317,7 @@ async def record_as_extractor(
     from server.memory.domain.decision_scope import item_scope
     from server.memory.domain.provenance import pipeline_actor
 
+    scope = item_scope(collection, namespace, "", item) if item else None
     with pipeline_actor(SYNC_WORKER_ACTOR):
         out = await handle_decision_record(
             DecisionRecordInput(
@@ -332,7 +333,8 @@ async def record_as_extractor(
                 source_resource_id=citation,
                 valid_at=valid_at,
             ),
-            scope=item_scope(collection, namespace, "", item) if item else None,
+            key=scope.key("design:fake", scenario) if scope else None,
+            scope=scope,
             origin_item=item,
         )
     return str(out.memory_key)

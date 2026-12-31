@@ -41,7 +41,11 @@ def env(monkeypatch: pytest.MonkeyPatch):
         events.append(kw)
 
     def live(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"mid": f"id-{k}", "memory_key": k} for k in params["keys"] if k in LIVE]
+        return [
+            {"mid": f"id-{k}", "namespace": "n", "memory_key": k}
+            for k in params["keys"]
+            if k in LIVE
+        ]
 
     ch = RecordingCH(strict=False)
     ch.on("FROM loom.agent_runs FINAL", [_run_row()])

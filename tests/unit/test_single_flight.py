@@ -116,6 +116,41 @@ def _gated(
     return make
 
 
+def test_a_caller_on_another_loop_starts_a_task_of_its_own_beside_the_recorded_one() -> None:
+    """A task belongs to the event loop it started on, and a caller on another loop cannot
+    wait for it: that caller starts its own, which is the key's task from then on, and the
+    end of the older one on its own loop leaves it recorded."""
+    flights: SingleFlight[str, str] = SingleFlight()
+    calls: list[str] = []
+    gates = {"first": asyncio.Event(), "second": asyncio.Event()}
+    loops = {"first": asyncio.new_event_loop(), "second": asyncio.new_event_loop()}
+
+    async def started(name: str) -> asyncio.Future[str]:
+        task = flights.start("k", _gated(calls, gates[name], name))
+        await asyncio.sleep(0)  # its task runs to its gate
+        return task
+
+    async def ended(name: str, task: asyncio.Future[str]) -> str:
+        gates[name].set()
+        return await task
+
+    async def recorded() -> asyncio.Future[str] | None:
+        return flights.running("k")
+
+    try:
+        old = loops["first"].run_until_complete(started("first"))
+        new = loops["second"].run_until_complete(started("second"))
+        assert new is not old, "the second loop was handed the first loop's task"
+        assert calls == ["first", "second"] and not old.done()
+        assert loops["first"].run_until_complete(ended("first", old)) == "first"
+        assert loops["second"].run_until_complete(recorded()) is new
+        assert loops["second"].run_until_complete(ended("second", new)) == "second"
+        assert loops["second"].run_until_complete(recorded()) is None
+    finally:
+        for loop in loops.values():
+            loop.close()
+
+
 def test_a_waiting_caller_joins_a_task_only_while_it_is_younger_than_max_age() -> None:
     """`run` takes the caller's `max_age_s` as `start` does: a caller waits for the
     running task while it is younger than that, and one that asks later waits for a task

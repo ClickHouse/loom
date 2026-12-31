@@ -185,15 +185,18 @@ def test_a_hit_is_counted_by_what_answered_it(
     assert idempotency.outcomes()[("memory.test_idem_probe", counted)] == before + 1
 
 
+@pytest.mark.parametrize("stored", ["team", "team~derived"], ids=["target", "shadow"])
 @pytest.mark.parametrize("held", [True, False])
 def test_a_committed_update_by_id_is_served_on_the_namespace_that_holds_its_row(
-    monkeypatch: pytest.MonkeyPatch, held: bool
+    monkeypatch: pytest.MonkeyPatch, held: bool, stored: str
 ) -> None:
     """Under Postgres a resend of a keyed memory.update_by_id whose answer was lost is
     answered from the revision it committed once the caller holds the op's role on the
-    namespace that holds the row, as its stored answer is. Fails when the committed answer
-    records no namespace: the gate would not serve it, and the resend, sent on as a call
-    with no key, would write a second revision."""
+    namespace that holds the row, as its stored answer is: for a revision stored in a
+    derived shadow, its target, which the handler checks (`id_namespace.namespace_for_id`).
+    Fails when the committed answer records no namespace, or the shadow's reserved name,
+    which no caller holds a role on: the gate would not serve it, and the resend, sent on
+    as a call with no key, would write a second revision."""
     from unittest.mock import AsyncMock, Mock
 
     from server.auth import authz
@@ -201,13 +204,13 @@ def test_a_committed_update_by_id_is_served_on_the_namespace_that_holds_its_row(
     from server.operations.registry import OPERATIONS_BY_NAME
 
     revision = {
-        "namespace": "team",
+        "namespace": stored,
         "seq": 1,
         "memory_key": "deploy_day",
         "memory_id": "22222222-2222-2222-2222-222222222222",
         "version": 120,
         "content_sha256": "a" * 64,
-        # the label columns of the journal's row: a plain row of `team`
+        # the label columns of the journal's row: no label set or removal
         "has_row": True,
         "label_set_id": None,
         "reach_removed": None,
@@ -216,7 +219,7 @@ def test_a_committed_update_by_id_is_served_on_the_namespace_that_holds_its_row(
     asked: list[tuple[str, str, Role, bool]] = []
 
     async def _check_owned(owner: Any, operation: str, body_hash: str) -> idempotency.CacheResult:
-        row = {"operation": operation, "revisions": [["acme", "team", 1]]}
+        row = {"operation": operation, "revisions": [["acme", stored, 1]]}
         return idempotency.CacheResult(
             hit=await idempotency._committed_hit(conn, row), conflict=False
         )
@@ -278,6 +281,45 @@ def _alice(**claims: str) -> AuthInfo:
         is_service_account=True,
         **claims,
     )
+
+
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+def test_an_operators_replay_row_names_it_in_the_org_it_acted_in(
+    monkeypatch: pytest.MonkeyPatch, reads: list[Any], postgres: bool
+) -> None:
+    """Fails when the replay row of an operator's call in acme names acme's member who
+    shares its handle, under either authority. The key stays hashed over the operator's
+    own org and subject, and the member's row names the member."""
+    from server.core import pg
+
+    owned: list[idempotency.Scope] = []
+
+    async def _check_owned(
+        owner: idempotency.Scope, operation: str, body_hash: str
+    ) -> idempotency.CacheResult:
+        owned.append(owner)
+        return idempotency.CacheResult(hit=None, conflict=False)
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(idempotency, "check_owned", _check_owned)
+    operator = AuthInfo(
+        subject="alice",
+        org="ops",
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+    away = _decide(_op(), operator, "k", _In(text="x")).scope
+    member = _decide(_op(), _alice(), "k", _In(text="x")).scope
+    assert away is not None and member is not None
+    assert (away.org, away.subject) == ("acme", "platform:alice")
+    assert away.key == idempotency.scoped_key(
+        "k", org="ops", subject="alice", operation="memory.test_idem_probe"
+    )
+    assert (member.org, member.subject) == ("acme", "alice")
+    # Postgres claims the row under the decided scope; ClickHouse reads by its key alone.
+    assert owned == ([away, member] if postgres else [])
+    assert [key for key, _ in reads] == ([] if postgres else [away.key, member.key])
 
 
 # What org `acme`, subject `alice`, the probe op and the client key `k` alone hash to, and

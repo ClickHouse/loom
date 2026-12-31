@@ -45,7 +45,7 @@ from server.core.hashing import valid_unicode
 from server.core.key_range import key_json
 from server.core.listed_names import quoted_name
 from server.core.naming import RESERVED_REFUSED, sent_name_refusal
-from server.core.principals import COLLECTION_PREFIX, personal_name, subject_in
+from server.core.principals import COLLECTION_PREFIX, personal_name
 from server.core.read_envelope import NextCall
 from server.erasure.api.erasure import (
     AddedOutcome,
@@ -103,6 +103,7 @@ from server.erasure.domain.receipts import (
     outside_left,
     reached_namespaces,
     reached_stamp,
+    uncounted,
 )
 from server.erasure.domain.scope_sentences import (
     ADDED_NAMESPACES_LABEL,
@@ -153,7 +154,11 @@ from server.identity.domain.label_settings_audit import names_an_admin
 from server.insights.app import audit_pages, export_receipts
 from server.knowledge.app import removal_requests
 from server.knowledge.app.sources_unread import sources_without_reader
-from server.memory.app.copy_rule_audit import readable_names, scoped_ledger_row
+from server.memory.app.copy_rule_audit import (
+    counted_sources,
+    readable_names,
+    scoped_ledger_row,
+)
 from server.memory.app.provenance import session_owner, writer_actor
 from server.memory.domain.sensitivity import reads_high
 from server.observability import audit, degradations
@@ -344,7 +349,8 @@ async def handle_erasure_request(
     input: ErasureRequestInput, *, answers_its_id: bool = True
 ) -> ErasureRequestOutput:
     """`erasure.request`. `answers_its_id`: as `run_saga` takes it, False for a caller that
-    reads an error as its failure (`namespace_purge.erase_namespaces`)."""
+    reads an error as its failure (`namespace_purge.erase_namespaces`). A session scope's
+    answer carries no count (`receipts.uncounted`)."""
     _require_encodable_names(input)
     # Scope-specific authz beyond the wire-level WRITER check: erasure needs
     # admin on the target. namespace and session scopes → ADMIN on the namespace;
@@ -394,6 +400,8 @@ async def handle_erasure_request(
         )
     if row.get("mirror_marked"):
         return ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
+    if input.scope_type == "session":
+        out = ErasureRequestOutput.model_validate(uncounted(out.model_dump()))
     # Sequential: the saga wrote its hold rows moments ago, perhaps on another replica.
     with ch.sequential_reads():
         held = await _hold_fields(
@@ -847,6 +855,7 @@ async def _as_answered(
         ),
     )
     ledger = [scoped_ledger_row(r, readable, org) for r in evt_rows]
+    counted = await counted_sources(org, events, readable, op="erasure.export")
     audited = [
         {
             **r,
@@ -858,6 +867,7 @@ async def _as_answered(
                 readable_names=readable | {str(r.get("namespace"))},
                 listed_namespaces=listed,
                 names_admins=str(r.get("namespace")) in admin_of,
+                counted_sources=counted,
             ),
         }
         for r, (event, subject) in zip(aud_rows, events, strict=True)
@@ -1200,7 +1210,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         users = (input.scope_value,) if input.scope_type == "user_id" else ()
         shown = await _export_shown(input, auth, users=users)
     scope = export_pages.cursor_scope(
-        subject_in(auth, input.org) if auth is not None else "",
+        auth_context.caller_in(input.org),
         input.org,
         input.scope_type,
         input.scope_value,
@@ -1219,12 +1229,13 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         )
     subjects: tuple[tuple[str, str], ...] = ((input.scope_type, input.scope_value),)
     if person is not None:
-        # Resolving who is a Loom user can read the org's whole ledger: the first page
-        # does, and its cursors carry the answer.
+        # Resolving who is a Loom user can read the org's whole ledger, or the exported
+        # namespaces' for a namespace admin: the first page does, and its cursors carry the
+        # answer.
         if cursor is not None:
             loom_users = cursor.user_ids
         else:
-            loom_users = await person_export.loom_users(input.org, person.scope)
+            loom_users = await person_export.loom_users(person)
         person = replace(person, loom_users=loom_users)
         # The per-user sections are an org-wide requester's alone, read with its view,
         # and only for a person who is a Loom user.
@@ -1420,6 +1431,8 @@ async def _authorize_status_read(
 
 
 async def handle_erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
+    """`erasure.status` of one saga as the caller may read it (`_authorize_status_read`); a
+    session erasure's answers no count (`receipts.uncounted`)."""
     with repositories_read_once():  # its views and hold waits read the registry once
         return await _erasure_status(input)
 
@@ -1532,6 +1545,8 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
     ).get(out.erasure_id)
     if fields is not None:
         _set_hold_fields(out, fields)
+    if scope_type == "session":
+        return ErasureStatusOutput.model_validate(uncounted(out.model_dump()))
     return out
 
 
@@ -2152,7 +2167,7 @@ async def handle_erasure_list(input: ErasureListInput) -> ErasureListOutput:
     """Audit-shaped roll-up of the org's erasures the caller may see: the
     org-wide view for an org admin, the namespace sagas of the caller's own
     namespaces otherwise. Every answer, an empty one included, says what a user
-    erasure erases."""
+    erasure erases; a session erasure's row answers no count (`receipts.uncounted`)."""
     with repositories_read_once():  # its scope, views and hold waits read the registry once
         out = await _erasure_list(input)
     out.user_erasure_sentence = USER_ERASURE_SENTENCE
@@ -2190,6 +2205,7 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
             cursor_scope, rows[-1]["requested_at"], str(rows[-1]["id"])
         )
     rows = [codes_only(r) if r.get("mirror_marked") else r for r in rows]
+    rows = [uncounted(r) if r["scope_type"] == "session" else r for r in rows]
     # One read of the page's wait rows; a withheld mirror receipt carries no hold field.
     fields = await _hold_fields(
         "erasure.list",

@@ -448,7 +448,8 @@ async def test_the_hourly_full_read_drops_a_key_no_row_holds(
     store.write("lost")
     for n in range(revocation._KEPT):
         store.write(f"tok-{n}")
-    clock = ManualClock(t=time.monotonic())
+    # A fractional start can round the elapsed hour down by one clock tick.
+    clock = ManualClock(t=1_000.0)
     monkeypatch.setattr(revocation.time, "monotonic", clock.monotonic)
     await revocation.refresh()
     del store.rows[("revoked_tokens", "lost")]  # below the rows kept: no delta sees it go

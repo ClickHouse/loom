@@ -20,10 +20,11 @@ from server.memory.domain.context_layout import _DEFAULT_SECTION_TOKENS
 Section = Literal["proposals", "flagged", "stale", "primer", "pin", "unpin"]
 SECTIONS: tuple[Section, ...] = get_args(Section)
 # What `curator.status` computes: the sections a pass counts, the model's opinions on the
-# pending proposals, which a pass stores and never counts, the namespace's daily cost
-# cap with the curator's share of it, and the items under stewardship by state with the
-# inbox of the weekly reminder, which no pass counts, and the drafted answers that wait
-# for review, each beside the question it answers and the passage it quotes.
+# pending proposals, which a pass stores and never counts, the namespace's daily cost cap
+# with the curator's share of it, and the items under stewardship by state with the inbox
+# of the weekly reminder, which no pass counts, and the drafted answers that wait for
+# review: their count, and each one whose cited document the request's label condition
+# keeps, beside the question it answers and the passage it quotes.
 OPINIONS = "opinions"
 BUDGET = "budget"
 STEWARDSHIP = "stewardship"
