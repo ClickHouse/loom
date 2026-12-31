@@ -98,8 +98,7 @@ def last_admin(org: str, subject: str) -> PreconditionFailedError:
 
 def lease_name(org: str) -> str:
     """The lease every write of `org`'s directory row and admin rows takes with no router,
-    and an absorb's pass takes to delete the row a start gave the org
-    (`instance_absorb._drop_started`)."""
+    as an absorb's pass does to delete a start's row (`instance_absorb._drop_started`)."""
     return f"org-directory:{org}"
 
 
@@ -183,9 +182,8 @@ async def grant(org: str, subject: str) -> bool:
     """Make `subject` an org admin of `org`, again if it was revoked. Whether this call
     made it one: False for a subject that held a live row, which is left as it is. With no
     router, LeaseRefused when the org's lease was not taken, and OrgExistsError for an org
-    an absorb begun here and not landed brings (`absorbs_here.refusal`), read under the
-    lease, which the absorb's pass takes too: its passes delete the org's rows here as their
-    own copies. Nothing was written then."""
+    an absorb begun here and not landed brings, read under the lease
+    (`instance_absorb._drop_started`). Nothing was written then."""
     granted = {"org": org, "subject": subject, "revoked_at": None}
     return await governance_journal.governed_write(
         TABLE, [granted], lambda: _grant(org, subject), wrote=bool
@@ -199,8 +197,7 @@ async def _grant(org: str, subject: str) -> bool:
         row = await _admin_row(org, subject)
         if row is not None and row["revoked_at"] is None:
             return False
-        if absorbed := await absorbs_here.unlanded(get_client(), [org]):
-            raise absorbs_here.refusal(org, absorbed)
+        await absorbs_here.refuse_unlanded(get_client(), org)
         now = datetime.now(UTC).replace(tzinfo=None)
         await _insert_admin(org, subject, now, None, _next_version(row))
         return True

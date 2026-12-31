@@ -37,7 +37,7 @@ from server.auth import (
 )
 from server.auth.jwt import TokenError, mint_token, verify_token
 from server.auth.passwords import hash_password_off_loop
-from server.core import ch_names, org_admins
+from server.core import ch_names, org_admins, rmt_carry
 from server.core.ch import get_client
 from server.core.errors import AuthInsufficientError, NotFoundError, OrgExistsError
 from server.core.principals import USER, end_user_revocation_subject
@@ -410,6 +410,15 @@ async def test_an_absorb_counts_an_org_that_holds_only_its_start_row_as_new_here
         ia._target_checks(ch_client, "loom", None, [reissued])
 
 
+async def _drop_started(ch_client: Any, orgs: list[str]) -> list[str]:
+    """The pass's step under the orgs' leases (`instance_absorb._drop_started`), from a
+    pass's thread, on this loop as the run holding the absorb's lease."""
+    from server.cli import instance_absorb as ia
+
+    runner = (asyncio.get_running_loop(), None)
+    return await asyncio.to_thread(ia._drop_started, runner, ch_client, "loom", orgs)
+
+
 @pytest.mark.usefixtures("ch_target_required")  # the CLI reads LOOM_CH_* itself
 async def test_once_an_absorb_claims_an_org_holding_its_start_row_nothing_here_changes_it(
     ch: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
@@ -439,7 +448,7 @@ async def test_once_an_absorb_claims_an_org_holding_its_start_row_nothing_here_c
     ia._target_checks(ch_client, "loom", None, [org])
     cc.claim_orgs(ch_client, "loom", key, [org])
     try:
-        assert await ia._drop_started(ch_client, "loom", [org], None) == [org]
+        assert await _drop_started(ch_client, [org]) == [org]
         assert cc.drop_started(ch_client, "loom", [org]) == []
         # An account a sign-up wrote meanwhile, so `--subject` reaches the org's row.
         await self_signup.provision_account(
@@ -516,7 +525,7 @@ async def test_an_org_update_holding_the_orgs_lease_refuses_the_absorb_that_clai
     await holding.wait()
     cc.claim_orgs(ch_client, "loom", key, [org])
     try:
-        step = asyncio.create_task(ia._drop_started(ch_client, "loom", [org], None))
+        step = asyncio.create_task(_drop_started(ch_client, [org]))
         await asyncio.sleep(0.5)
         assert not step.done()  # it waits for the update's lease
         go_on.set()
@@ -528,6 +537,29 @@ async def test_an_org_update_holding_the_orgs_lease_refuses_the_absorb_that_clai
     with acting_as(ADMIN):
         got = await handlers.handle_get(OrgGetInput(name=org))
     assert (got.version, got.display_name) == (2, "Renamed")
+
+
+async def test_a_directory_write_whose_audit_insert_goes_unanswered_lands_and_frees_the_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A directory write's audit row is sent once the org's lease is free. Sent under the
+    lease, which settles every insert sent under it, an audit insert the server never
+    answered would fail the start or org.update whose row landed, and keep the lease to its
+    TTL. `audit.emit` logs the failed insert, and the write answers its row."""
+    org = unique_org("audited")
+    client = get_client()
+    insert = client.insert
+
+    async def audit_unanswered(table: str, rows: Any, *args: Any, **kwargs: Any) -> Any:
+        if table == "loom.audit_log":
+            rmt_carry.note_send(f"audit-{uuid.uuid4().hex}")  # sent; no answer comes
+            raise ConnectionResetError("the server closed the connection")
+        return await insert(table, rows, *args, **kwargs)
+
+    monkeypatch.setattr(client, "insert", audit_unanswered)
+    assert await local_orgs.configure({org}) == [org]
+    updated = await local_orgs.update(org, 1, "operator:test", display_name="Renamed")
+    assert (updated["version"], updated["display_name"]) == (2, "Renamed")
 
 
 @pytest.mark.usefixtures("ch_target_required")  # the CLI reads LOOM_CH_* itself

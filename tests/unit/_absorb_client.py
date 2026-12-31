@@ -35,13 +35,19 @@ def opening(opened: list[FakeClient]) -> Callable[[Any], FakeClient]:
 class Runner:
     """The run holding the absorb's lease, as `instance_absorb.alone` records it, with the
     leases of the orgs (`org_admins.lease_name`) in memory: `steps` lists each take and
-    release, and a name in `busy` is held by another change."""
+    release, a name in `busy` is held by another change, and the take of one in
+    `unavailable` finds its store not answering."""
 
     def __init__(self, steps: list[str]) -> None:
         self.steps = steps
         self.busy: set[str] = set()
+        self.unavailable: set[str] = set()
 
     async def take(self, name: str, **_: Any) -> Any:
+        from server.core import leases
+
+        if name in self.unavailable:
+            raise leases.LeaseUnavailable("the lease store did not answer", operation=name)
         if name in self.busy:
             return None
         self.steps.append(f"take {name}")

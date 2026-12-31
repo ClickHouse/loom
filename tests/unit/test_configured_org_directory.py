@@ -18,7 +18,7 @@ import pytest
 from server import boot
 from server.auth import local_orgs, org_claims
 from server.cli import org as org_cli
-from server.core import cell, leases, org_admins, org_registry
+from server.core import cell, leases, org_admins, org_registry, rmt_carry
 from server.core.errors import OrgExistsError
 from server.identity.app import org_admin_changes
 from server.identity.store import namespaces as namespaces_repo
@@ -32,7 +32,7 @@ class _Tables:
     """ClickHouse's `loom.org_directory` and `loom.org_admins`: every insert kept, FINAL
     answering the row of the highest version. A read yields first, so two starts both read
     before either takes the lease. `absorbing` holds the absorbs not landed (record key ->
-    orgs)."""
+    orgs), and `settled` each lease taken, with settle_writes."""
 
     def __init__(self) -> None:
         self.inserts: dict[str, list[dict[str, Any]]] = {
@@ -41,6 +41,7 @@ class _Tables:
         }
         self.audited: list[tuple[str, dict[str, Any]]] = []
         self.leases_taken: list[str] = []
+        self.settled: list[tuple[str, bool]] = []
         self.absorbing: dict[str, list[str]] = {}
         self.absorb_reads = 0
 
@@ -82,11 +83,17 @@ def tables(monkeypatch: pytest.MonkeyPatch) -> _Tables:
     monkeypatch.setattr(local_orgs, "get_client", lambda: fake)
     monkeypatch.setattr(org_admins, "get_client", lambda: fake)
     fake.leases_taken = memory_claims(monkeypatch).taken
+    holding = leases.holding
+
+    def _holding(name: str, **kw: Any) -> Any:
+        fake.settled.append((name, kw.get("settle_writes", False)))
+        return holding(name, **kw)
 
     async def _emit(event_type: str, **kw: Any) -> str:
         fake.audited.append((event_type, kw))
         return ""
 
+    monkeypatch.setattr(leases, "holding", _holding)
     monkeypatch.setattr(audit, "emit", _emit)
     assert org_admins.local() and org_registry.gates_locally()
     return fake
@@ -127,11 +134,42 @@ async def test_starts_together_write_one_config_row_with_no_claim_and_keep_an_ex
         ("org.create", "beta", "root", {"origin": "admin"}),
         ("org.create", "-", "-", {"org": "acme", "origin": "config"}),
     ]
+    # Each write settles its insert before the lease is free, so an absorb's pass that
+    # takes the lease next reads the row (`instance_absorb._drop_started`).
+    assert sorted(tables.settled) == [
+        ("org-directory:acme", True),
+        ("org-directory:acme", True),
+        ("org-directory:beta", True),
+    ]
     # A later start reads the row, and takes no lease for it and reads no absorb.
     taken, absorb_reads = len(tables.leases_taken), tables.absorb_reads
     assert await local_orgs.configure({"acme"}) == []
     assert (len(tables.leases_taken), tables.absorb_reads) == (taken, absorb_reads)
     assert len(tables.inserts[local_orgs.TABLE]) == 2
+
+
+async def test_an_audit_row_the_server_never_answered_fails_no_write_of_the_org(
+    tables: _Tables, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write's audit row is sent once the org's lease is free. The lease settles every
+    insert sent under it, so an audit insert the server never answered, which `audit.emit`
+    logs and drops, would fail a start, org.update or org.create whose row landed, and keep
+    the org's lease to its TTL. Fails when the audit row is sent under the lease."""
+
+    async def unanswered(event_type: str, **kw: Any) -> str:
+        rmt_carry.note_send(f"audit-{len(tables.audited)}")  # no answer comes
+        tables.audited.append((event_type, kw))
+        return ""
+
+    monkeypatch.setattr(audit, "emit", unanswered)
+    assert await local_orgs.configure({"acme"}) == ["acme"]
+    updated = await local_orgs.update("acme", 1, "root", display_name="Acme")
+    made = await local_orgs.create(
+        "beta", "Beta", "admin", "root", nonce="", claim_hash=b"\x01" * 32, claim_ttl_s=60
+    )
+    assert (updated["version"], made["version"]) == (2, 1)
+    assert [e for e, _ in tables.audited] == ["org.create", "org.update", "org.create"]
+    assert [settled for _, settled in tables.settled] == [True] * 3
 
 
 async def test_a_start_gives_no_row_to_a_configured_org_an_absorb_not_landed_brings(

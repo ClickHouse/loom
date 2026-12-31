@@ -46,6 +46,7 @@ from server.cli._apply import add_apply_flags
 from server.cli.instance_wait import add_erasure_wait
 from server.core import absorbs_here
 from server.core.datetimes import as_aware_utc, iso_utc_ms
+from server.core.listed_names import leading_names, quoted_name
 from server.core.lite_command import lite_flags
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.identity.domain import deployment_versions as rules
@@ -1746,23 +1747,19 @@ class _Landing:
         before = cc.recorded_orgs(done)
         left = self.orgs_left(done, committed)
         new = sorted(set(orgs) - set(before))
-        # A start writes the row under ClickHouse alone; the step that deletes it runs on
-        # the loop of the run holding `ABSORB_LEASE`.
+        # A start writes the row under ClickHouse alone.
         runner = _runner_here() if new and self.side is None else None
         claimed = cc.claim_orgs(dst, database, self.absorb_id, [*before, *orgs])
         if new:
             begun = cc.ORGS_RECORD in done
             try:
                 _check_claimed(self.checked, new, self.absorb_id, resuming=begun)
-                if runner is not None:
-                    loop, ch = runner
-                    step = _drop_started(dst, database, new, ch)
-                    if cleared := asyncio.run_coroutine_threadsafe(step, loop).result():
-                        say(
-                            f"  deleted the directory row a start gave {', '.join(cleared)} "
-                            "here: org.update and org.admin.add refuse them until the absorb "
-                            "lands them or lets them go"
-                        )
+                if runner and (cleared := _drop_started(runner, dst, database, new)):
+                    say(
+                        f"  deleted the directory row a start gave {', '.join(cleared)} here: "
+                        "org.update and org.admin.add refuse them until the absorb lands them "
+                        "or lets them go"
+                    )
             except BaseException:
                 # The claim back to the record, whatever stopped the check. Should that
                 # write fail too, the claim still refuses others the new orgs, and the
@@ -1820,48 +1817,63 @@ class _Landing:
 
 
 def _runner_here() -> tuple[asyncio.AbstractEventLoop, Any]:
-    """The loop and client of the run holding `ABSORB_LEASE` (`alone`). AbsorbRefused for
-    a pass that applies outside one, which no runner starts."""
+    """The loop and client of the run holding `ABSORB_LEASE` (`alone`), which every runner
+    of a pass that applies holds."""
     if (runner := _RUNNER.get()) is None:
-        raise AbsorbRefused(
-            "this pass runs outside the absorb's lease: run it with `loom instance absorb` "
-            "or `instance.absorb`"
-        )
+        raise RuntimeError("a pass that applies runs outside the absorb's lease")
     return runner
 
 
-async def _drop_started(dst: Any, database: str, orgs: list[str], ch: Any) -> list[str]:
-    """`consolidate_ch.drop_started` of `orgs`, under the lease every write of an org's
-    directory and admin rows takes with no router (`org_admins.lease_name`), once a second
-    read finds none of those rows but the start's: a start, an org.create, an org.update
-    or an admin row either landed before, and the orgs are refused, or comes after and
-    finds the claim or no row. The statements run in a thread, so this loop keeps renewing
-    `ABSORB_LEASE`, and the block waits for them, so it settles no write as a server's
-    does. The orgs whose row it deleted; AbsorbRefused when a lease is busy, its store does
-    not answer or the block ran past its share of the lease."""
+def _drop_started(
+    runner: tuple[asyncio.AbstractEventLoop, Any], dst: Any, database: str, orgs: list[str]
+) -> list[str]:
+    """`consolidate_ch.drop_started` of `orgs` under their leases (`org_admins.lease_name`),
+    once a second read of their directory and admin rows finds none but a start's, so that
+    no write of them is missed (docs/architecture/deployment-moves.md, "Absorbing an
+    installation"). The step runs on `runner`'s loop (`_runner_here`), and its statements in
+    a thread, so that loop keeps renewing `ABSORB_LEASE`; this pass's thread waits for it.
+    The orgs whose row it deleted; AbsorbRefused when a lease is busy or not taken, or the
+    step ran past its share of the leases."""
     from server.cli import consolidate_ch as cc
     from server.core import leases, org_admins
     from server.core.shielded import in_thread
 
+    loop, ch = runner
+    named = _orgs_named(orgs)
+
     def drop() -> list[str]:
-        tables = ("org_admins", "org_directory")
-        if rows := cc.held_rows(dst, database, orgs, but_started=True, tables=tables):
+        if rows := cc.held_rows(dst, database, orgs, but_started=True, tables=cc.LEASED_TABLES):
             raise _rows_refusal(rows, _NEW_HERE)
         return cc.drop_started(dst, database, orgs)
 
-    which = " or ".join(orgs)
-    names = [org_admins.lease_name(o) for o in orgs]
-    try:
-        async with leases.holding_all(
-            names, ttl_s=org_admins.LEASE_TTL_S, wait_s=org_admins.LEASE_WAIT_S, ch=ch
-        ) as held:
-            if not held:
-                raise AbsorbRefused(f"another change of org {which} is running: run the pass again")
-            return await in_thread(drop)
-    except leases.LeaseUnavailable as e:
-        raise AbsorbRefused(
-            f"the step under the lease of org {which} did not complete ({e}): run the pass again"
-        ) from None
+    async def leased() -> list[str]:
+        names = [org_admins.lease_name(o) for o in orgs]
+        try:
+            async with leases.holding_all(
+                names, ttl_s=org_admins.LEASE_TTL_S, wait_s=org_admins.LEASE_WAIT_S, ch=ch
+            ) as held:
+                if not held:
+                    raise AbsorbRefused(f"another change of {named} is running: run the pass again")
+                return await in_thread(drop)
+        except leases.ClaimExpired:
+            raise AbsorbRefused(
+                f"reading and deleting the start's rows of {named} ran past its share of "
+                "their leases, and may have deleted them: run the pass again"
+            ) from None
+        except leases.LeaseUnavailable as e:
+            raise AbsorbRefused(
+                f"the leases of {named} were not taken ({e}): run the pass again"
+            ) from None
+
+    return asyncio.run_coroutine_threadsafe(leased(), loop).result()
+
+
+def _orgs_named(orgs: Sequence[str]) -> str:
+    """`orgs` as a refusal names them: quoted, the leading ones and how many follow."""
+    listed, more = leading_names([quoted_name(o) for o in orgs])
+    if more:
+        listed += f" and {more} more"
+    return f"org {listed}" if len(orgs) == 1 else f"orgs {listed}"
 
 
 def _changed_since_copy(before: Sequence[str], now: Sequence[str]) -> AbsorbRefused:

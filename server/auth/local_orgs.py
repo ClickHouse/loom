@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -224,35 +225,50 @@ async def _used(org: str) -> bool:
     return await directory().org_in_use(org)
 
 
+# The audit rows `_write` made in the `_changing` block running in this task.
+_AUDITS: ContextVar[list[tuple[str, dict[str, Any]]]] = ContextVar("org_directory_audits")
+
+
 @asynccontextmanager
 async def _changing(org: str) -> AsyncIterator[dict[str, Any] | None]:
     """`org`'s row, read under its lease, which is held for the block. The org's admin rows
     are written under the same lease (`org_admins.lease_name`), and an absorb's pass deletes
-    a start's row under it. A row sent under it has landed or can no longer land once the
-    lease is free, so the next holder reads it."""
-    async with leases.holding(
-        org_admins.lease_name(org),
-        ttl_s=org_admins.LEASE_TTL_S,
-        wait_s=org_admins.LEASE_WAIT_S,
-        settle_writes=True,
-    ) as held:
-        if not held:
-            raise OverloadedError(
-                f"another change of org {quoted_name(org)} is running; retry", retry_after_s=1
-            )
-        yield await _read(org)
+    a start's row under it (`instance_absorb._drop_started`). A row sent under it has landed
+    or can no longer land once the lease is free, so the next holder reads it. The audit
+    rows of the block's writes are sent once the lease is free: an audit send the server
+    never answered would keep the lease to its TTL and fail a write that landed."""
+    audits: list[tuple[str, dict[str, Any]]] = []
+    staged = _AUDITS.set(audits)
+    try:
+        async with leases.holding(
+            org_admins.lease_name(org),
+            ttl_s=org_admins.LEASE_TTL_S,
+            wait_s=org_admins.LEASE_WAIT_S,
+            settle_writes=True,
+        ) as held:
+            if not held:
+                raise OverloadedError(
+                    f"another change of org {quoted_name(org)} is running; retry",
+                    retry_after_s=1,
+                )
+            yield await _read(org)
+    finally:
+        _AUDITS.reset(staged)
+    for event_type, event in audits:
+        await audit.emit(event_type, **event)
 
 
 async def _write(
     row: dict[str, Any], actor: str, action: str, *, audit_org: str | None = None, **detail: Any
 ) -> dict[str, Any]:
-    """Write `row`, and its audit row in the org, or in `audit_org` with the org in its
-    subject."""
+    """Write `row` under the org's lease (`_changing`), and its audit row in the org, or in
+    `audit_org` with the org in its subject, once the lease is free."""
     await get_client().insert(TABLE, [{c: row[c] for c in COLUMNS}])
     org = row["org"]
     if audit_org is not None:
         org, detail = audit_org, {"org": org, **detail}
-    await audit.emit(f"org.{action}", org=org, namespace="-", actor=actor, subject=detail)
+    event = {"org": org, "namespace": "-", "actor": actor, "subject": detail}
+    _AUDITS.get().append((f"org.{action}", event))
     return answer(row)
 
 
@@ -298,7 +314,7 @@ async def create(
                 f"org {quoted_name(name)} exists: another request created it", name
             )
         # `in_use` with the row read above and the absorbs read for every origin.
-        await _refuse_absorbed(name)
+        await absorbs_here.refuse_unlanded(get_client(), name)
         if origin != "admin" and await _used(name):
             raise OrgExistsError(f"org {quoted_name(name)} exists: it is in use", name)
         new = _first_row(
@@ -310,13 +326,6 @@ async def create(
             owner_email=owner_email,
         )
         return await _write(new, actor, "create", origin=origin)
-
-
-async def _refuse_absorbed(org: str) -> None:
-    """OrgExistsError where an absorb begun here and not landed brings `org`
-    (`absorbs_here.refusal`)."""
-    if absorbed := await absorbs_here.unlanded(get_client(), [org]):
-        raise absorbs_here.refusal(org, absorbed)
 
 
 def _first_row(
@@ -360,12 +369,11 @@ async def _give_row(
     """Write `org` a row with no owner claim unless it has one, under the org's lease, so
     concurrent calls write one, and its audit row as `_write` does. Whether this call wrote
     it. OrgExistsError for an org an absorb begun here and not landed brings, read under
-    the lease: the absorb's pass deletes a start's row under it, so a row written here
-    either lands before the pass's read, which refuses the org, or sees its claim."""
+    the lease (`instance_absorb._drop_started`)."""
     async with _changing(org) as row:
         if row is not None:
             return False
-        await _refuse_absorbed(org)
+        await absorbs_here.refuse_unlanded(get_client(), org)
         new = _first_row(org, org_names.display_for(org), origin)
         await _write(new, actor, "create", audit_org=audit_org, origin=origin)
     return True
@@ -399,7 +407,7 @@ async def register(org: str, actor: str) -> None:
     (`_give_row`); NotFoundError for a name in no use: org.create makes a new org."""
     if await _read(org) is not None:
         return
-    await _refuse_absorbed(org)
+    await absorbs_here.refuse_unlanded(get_client(), org)
     if org in cell.ORG_FREE or not await _used(org):
         raise NotFoundError(
             f"org {quoted_name(org)} has no row in the org directory and is not in use here: "

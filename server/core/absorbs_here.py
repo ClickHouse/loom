@@ -102,12 +102,13 @@ async def unlanded(ch: Any, orgs: list[str]) -> dict[str, tuple[str, str]]:
     return out
 
 
-def refusal(org: str, absorbed: dict[str, tuple[str, str]]) -> OrgExistsError:
-    """The refusal of a write of `org`, which an absorb begun here and not landed brings
-    (`absorbed`, as `unlanded` answers): each of its passes deletes the org's rows here as
-    its own copies, and its directory row lands last."""
-    return OrgExistsError(
-        f"org {quoted_name(org)} exists: an absorb from deployment {absorbed[org][0]} brings "
-        "it here and has not landed",
-        org,
-    )
+async def refuse_unlanded(ch: Any, org: str) -> None:
+    """OrgExistsError naming the deployment an absorb begun here and not landed brings `org`
+    from: each of its passes deletes the org's rows here as its own copies, and its
+    directory row lands last."""
+    if absorbed := await unlanded(ch, [org]):
+        raise OrgExistsError(
+            f"org {quoted_name(org)} exists: an absorb from deployment {absorbed[org][0]} "
+            "brings it here and has not landed",
+            org,
+        )

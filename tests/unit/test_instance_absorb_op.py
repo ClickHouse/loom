@@ -2234,8 +2234,8 @@ def _second_read(
     admin rows finds `found` (table -> org -> rows). That read and the deletion of a start's
     rows are logged in `steps`."""
 
-    def held_rows(c: Any, db: str, orgs: Any, *, tables: Any = (), **_: Any) -> Any:
-        if not tables:
+    def held_rows(c: Any, db: str, orgs: Any, *, tables: Any = None, **_: Any) -> Any:
+        if tables is None:
             return {}
         steps.append(f"read {', '.join(tables)} of {', '.join(orgs)}")
         return found
@@ -2325,10 +2325,8 @@ def test_a_row_written_between_the_check_and_the_orgs_lease_refuses_the_pass(
     assert (records.orgs, records.claims, records.dropped) == (*before, [])
     new = "sandbox" if resuming else "acme, sandbox"
     if meanwhile == "a change holding the lease":
-        which = "sandbox" if resuming else "acme or sandbox"
-        assert str(refused.value) == (
-            f"another change of org {which} is running: run the pass again"
-        )
+        which = "org 'sandbox'" if resuming else "orgs 'acme', 'sandbox'"
+        assert str(refused.value) == f"another change of {which} is running: run the pass again"
         assert not any(step.startswith("read") for step in runner.steps)
     else:
         table = next(iter(_WRITTEN_MEANWHILE[meanwhile]))
@@ -2344,7 +2342,63 @@ def test_a_row_written_between_the_check_and_the_orgs_lease_refuses_the_pass(
         ]
 
 
-def test_a_pass_outside_the_absorbs_lease_refuses_before_it_claims(
+_LEASE_FAILURES = {
+    "a lease store that does not answer": (
+        "the leases of orgs 'acme', 'sandbox' were not taken (the lease store did not answer"
+    ),
+    "a step past its share of the leases": (
+        "reading and deleting the start's rows of orgs 'acme', 'sandbox' ran past its share "
+        "of their leases, and may have deleted them: run the pass again"
+    ),
+}
+
+
+@pytest.mark.parametrize("failure", _LEASE_FAILURES)
+def test_a_pass_whose_step_under_the_orgs_leases_fails_puts_its_claim_back(
+    monkeypatch: pytest.MonkeyPatch, runner: Runner, failure: str
+) -> None:
+    """The pass refuses, saying what happened, and puts its claim back as it was, so no
+    record names the orgs and the next pass checks them again. A step past its share of the
+    leases was waited for, and deleted the start's rows: the run that ends the pass gives a
+    configured org its row back (`give_rows_back`)."""
+    from server.core import org_admins
+
+    own = "absorb:d:*"
+    records = _Records(monkeypatch)
+    _second_read(monkeypatch, records, runner.steps, {})
+    late = failure == "a step past its share of the leases"
+    if late:
+        monkeypatch.setattr(org_admins, "LEASE_TTL_S", 1.0)  # 0.4 s for the step
+        drop = cc.drop_started
+
+        def slow_drop(dst: Any, database: str, orgs: list[str]) -> list[str]:
+            time.sleep(0.8)
+            return drop(dst, database, orgs)
+
+        monkeypatch.setattr(cc, "drop_started", slow_drop)
+    else:
+        runner.unavailable.add("org-directory:sandbox")
+    checked = _checked(None, held=("acme", "sandbox"))
+    landing = ia._Landing(checked, ["acme", "sandbox"], own, None, None)  # type: ignore[arg-type]
+    with pytest.raises(ia.AbsorbRefused) as refused:
+        landing._track_orgs({}, False, lambda line: None)
+    assert str(refused.value).startswith(_LEASE_FAILURES[failure])
+    assert records.claims == records.orgs == {}
+    assert records.dropped == ([["acme", "sandbox"]] if late else [])
+    if late:
+        assert runner.steps == [
+            "take org-directory:acme",
+            "take org-directory:sandbox",
+            "read org_admins, org_directory of acme, sandbox",
+            "delete the start's rows of acme, sandbox",
+            "release org-directory:acme",
+            "release org-directory:sandbox",
+        ]
+    else:  # acme's lease, taken before sandbox's failed, is given back
+        assert runner.steps == ["take org-directory:acme", "release org-directory:acme"]
+
+
+def test_a_pass_outside_the_absorbs_lease_fails_before_it_claims(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The step under the orgs' leases runs on the loop of the run holding the absorb's
@@ -2352,7 +2406,7 @@ def test_a_pass_outside_the_absorbs_lease_refuses_before_it_claims(
     records = _Records(monkeypatch)
     checked = _checked(None, held=("acme",))
     landing = ia._Landing(checked, ["acme"], "absorb:d:acme", None, None)  # type: ignore[arg-type]
-    with pytest.raises(ia.AbsorbRefused, match="runs outside the absorb's lease"):
+    with pytest.raises(RuntimeError, match="runs outside the absorb's lease"):
         landing._track_orgs({}, False, lambda line: None)
     assert records.claims == records.orgs == {}
 

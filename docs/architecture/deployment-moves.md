@@ -423,14 +423,17 @@ instead of replacing:
   (`consolidate_ch.STARTED`), which shows no use of the org. Once the claim names the org
   and its checks passed, the pass deletes that row under the org's lease, which every write
   of an org's directory and admin rows takes with no router, after it read those rows again
-  (`instance_absorb._drop_started`): a start, `org.create`, `org.update`, an admin row or
-  the host's `loom org admin add` either landed before, and the pass refuses the org, or
-  comes after and finds the claim or no row. So until the absorb lands the org has no
-  directory row here and the writes that read one refuse it, as before the start wrote it:
-  `org.update`, `org.admin.add`, a claim's redeem and the host's `loom org admin add`, and
-  no start or admin grant writes one again; the pass says so. Once a pass or an abandon
-  ends, done or failed, still holding the absorb's lease, each configured org with no row
-  that no absorb begun here brings gets the start's row back
+  (`instance_absorb._drop_started`). A write made under the lease before the pass took it
+  has landed or can no longer land, as each settles its inserts before the lease is free: a
+  start's row, or the same `config` row the host's command writes, is the row the pass
+  deletes, and any other, of `org.create`, `org.update`, an admin grant or the host's
+  command for an org in use, refuses the org. A write after the pass finds the claim or no
+  row. So until the absorb lands the org has no directory row here and the writes that read
+  one refuse it, as before the start wrote it: `org.update`, `org.admin.add`, a claim's
+  redeem and the host's `loom org admin add`; no start writes the row again and no grant
+  writes an admin row; the pass says so. Once a pass or an abandon ends, done or failed,
+  still holding the absorb's lease, each configured org with no row that no absorb begun
+  here brings gets the start's row back
   (`instance_absorb.give_rows_back`), and the run names them: an org the absorb no longer
   brings, every org of an abandoned absorb, and an org that landed from a source that held
   no directory row of it, as on a deployment with auth off. The host's command gives an org
