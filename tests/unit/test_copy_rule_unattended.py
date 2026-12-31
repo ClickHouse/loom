@@ -414,6 +414,30 @@ async def test_receipts_off_records_refused_usage_unavailable(
     )
 
 
+EVIDENCE = '{"evidence":{"min_reused_runs":2,"within_days":30},"key_prefix":"runbook/"}'
+
+
+async def test_an_unevaluated_condition_records_refused_conditions_unsupported(
+    world: Any,
+) -> None:
+    """A scheduled rule that states a condition this build names but does not evaluate
+    is recorded refused and reads nothing, though the source holds a matching runbook
+    entry: a run recorded `ran` would have proposed the entry on the conditions that
+    remain, past the stored evidence condition. It is due again one interval later."""
+    world.rules["runbooks"] = _scheduled(conditions=EVIDENCE)
+    world.read = [_memory("runbook/deploy", actor="human:alice")]
+    out = await unattended(world)
+    assert (out.state, out.outcome, out.reason) == (
+        "recorded",
+        "refused",
+        "conditions_unsupported",
+    )
+    assert _recorded(world.runs[-1]) == ("refused", "conditions_unsupported", 0, 0, 0)
+    assert (world.calls, world.written) == ([], [])
+    early = await unattended(world, now=NOW + timedelta(hours=23))
+    assert (early.state, early.next_due) == ("not_due", NOW + timedelta(hours=24))
+
+
 async def test_a_failing_receipts_read_proposes_nothing(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

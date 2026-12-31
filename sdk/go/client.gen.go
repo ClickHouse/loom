@@ -2267,6 +2267,9 @@ type EventRef = wire.EventRef
 // EventStaleSample is a model used by Loom operations.
 type EventStaleSample = wire.EventStaleSample
 
+// Evidence is a model used by Loom operations.
+type Evidence = wire.Evidence
+
 // EvidenceChunk is a model used by Loom operations.
 type EvidenceChunk = wire.EvidenceChunk
 

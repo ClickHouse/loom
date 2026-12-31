@@ -669,6 +669,28 @@ async def test_a_rule_this_build_cannot_parse_previews_nothing(preview: Any) -> 
     assert (preview.asked, preview.published, preview.restricted) == ([], [], [])
 
 
+async def test_a_rule_with_an_unevaluated_condition_previews_nothing(preview: Any) -> None:
+    """A stored rule that states a condition this build names but does not evaluate —
+    `evidence` on a `runbook/` prefix asking for two relied runs within 30 days, a
+    matching entry with no qualifying runs behind it, and likewise
+    `no_open_problem_reports` and `max_sensitivity` — is refused before the source is
+    read: running it on the conditions that remain would select the entry the stored
+    evidence condition was saved to hold back."""
+    for stored in (
+        '{"evidence":{"min_reused_runs":2,"within_days":30},"key_prefix":"runbook/"}',
+        '{"key_prefix":"runbook/","no_open_problem_reports":true}',
+        '{"key_prefix":"runbook/","max_sensitivity":"low"}',
+    ):
+        preview.rules["runbooks"] = _rule(conditions=stored)
+        with pytest.raises(ValidationError, match="does not evaluate") as refusal:
+            await run()
+        assert refusal.value.extra == {"reason": "conditions_unsupported"}
+    # The caller's read of the source was checked; no read was published and the
+    # client that refuses every statement was never reached.
+    assert preview.asked == [(SOURCE, Role.VIEWER)] * 3
+    assert preview.published == []
+
+
 async def test_a_deleted_rule_is_not_found(preview: Any) -> None:
     preview.rules["runbooks"] = _rule(tombstoned_at=NOW)
     for rule_id in ("runbooks", "absent"):

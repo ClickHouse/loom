@@ -155,7 +155,8 @@ async def _made(
     the outcome and reason to record (`RUN_REASONS`). Conditions this build cannot evaluate
     and an owner whose standing is not `ok` end the run before a memory is read. A rule
     that selects more than one evaluation judges is refused, and so is one that holds
-    `served_to` while read receipts are off. Any other failure of the evaluation is the
+    `served_to` while read receipts are off or a condition this build names but does
+    not evaluate. Any other failure of the evaluation is the
     run's, recorded `failed` for the next run to try again: `usage_unavailable` for a
     rule that holds `served_to`, whose candidates are read through the receipts, so the
     run never falls back to the conditions that remain."""
@@ -196,6 +197,8 @@ async def _made(
             return _nothing(stored, truncated=True), "refused", "rule_too_wide"
         if refusal == "usage_unavailable":
             return _nothing(stored), "refused", "usage_unavailable"
+        if refusal == "conditions_unsupported":
+            return _nothing(stored), "refused", "conditions_unsupported"
         log.exception("copy rule %s: the unattended run failed", stored["rule_id"])
         code = "usage_unavailable" if conditions.served_to is not None else "error"
         return _nothing(stored), "failed", code

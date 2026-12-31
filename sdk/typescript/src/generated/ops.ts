@@ -21931,10 +21931,20 @@ export interface CopyRuleConditions {
   updated_within_days?: number | null;
   agent?: string | null;
   served_to?: ServedTo | null;
+  evidence?: Evidence | null;
+  no_open_problem_reports?: true | null;
+  max_sensitivity?: "normal" | "low" | null;
 }
 
 export interface ServedTo {
   readers: number;
+  within_days: number;
+}
+
+export interface Evidence {
+  min_reused_runs: number;
+  min_positive_reliance_rate?: number | null;
+  max_harm_runs?: number;
   within_days: number;
 }
 

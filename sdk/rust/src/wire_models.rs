@@ -110993,6 +110993,75 @@ impl ServedTo {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct Evidence {
+    pub min_reused_runs: Integer,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub min_positive_reliance_rate: Option<Option<f64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub max_harm_runs: Option<Integer>,
+    pub within_days: Integer,
+}
+impl Evidence {
+    pub fn new(min_reused_runs: impl Into<Integer>, within_days: impl Into<Integer>) -> Self {
+        Self {
+            min_reused_runs: min_reused_runs.into(),
+            min_positive_reliance_rate: None,
+            max_harm_runs: None,
+            within_days: within_days.into(),
+        }
+    }
+    pub fn min_positive_reliance_rate(mut self, min_positive_reliance_rate: f64) -> Self {
+        self.min_positive_reliance_rate = Some(Some(min_positive_reliance_rate));
+        self
+    }
+    pub fn min_positive_reliance_rate_null(mut self) -> Self {
+        self.min_positive_reliance_rate = Some(None);
+        self
+    }
+    pub fn max_harm_runs(mut self, max_harm_runs: impl Into<Integer>) -> Self {
+        self.max_harm_runs = Some(max_harm_runs.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CopyRuleConditionsNoOpenProblemReports;
+impl Serialize for CopyRuleConditionsNoOpenProblemReports {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let value: Value = serde_json::from_str("true").expect("schema constant");
+        value.serialize(serializer)
+    }
+}
+impl<'de> Deserialize<'de> for CopyRuleConditionsNoOpenProblemReports {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        let expected: Value = serde_json::from_str("true").expect("schema constant");
+        if value != expected {
+            return Err(serde::de::Error::custom("unexpected constant"));
+        }
+        Ok(Self)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CopyRuleConditionsMaxSensitivity {
+    #[serde(rename = "normal")]
+    Normal,
+    #[serde(rename = "low")]
+    Low,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CopyRuleConditions {
     #[serde(
         default,
@@ -111048,6 +111117,24 @@ pub struct CopyRuleConditions {
         deserialize_with = "present_nullable"
     )]
     pub served_to: Option<Option<ServedTo>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub evidence: Option<Option<Evidence>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub no_open_problem_reports: Option<Option<CopyRuleConditionsNoOpenProblemReports>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub max_sensitivity: Option<Option<CopyRuleConditionsMaxSensitivity>>,
 }
 impl Default for CopyRuleConditions {
     fn default() -> Self {
@@ -111066,6 +111153,9 @@ impl CopyRuleConditions {
             updated_within_days: None,
             agent: None,
             served_to: None,
+            evidence: None,
+            no_open_problem_reports: None,
+            max_sensitivity: None,
         }
     }
     pub fn memory_type(mut self, memory_type: impl Into<String>) -> Self {
@@ -111130,6 +111220,33 @@ impl CopyRuleConditions {
     }
     pub fn served_to_null(mut self) -> Self {
         self.served_to = Some(None);
+        self
+    }
+    pub fn evidence(mut self, evidence: Evidence) -> Self {
+        self.evidence = Some(Some(evidence));
+        self
+    }
+    pub fn evidence_null(mut self) -> Self {
+        self.evidence = Some(None);
+        self
+    }
+    pub fn no_open_problem_reports(
+        mut self,
+        no_open_problem_reports: CopyRuleConditionsNoOpenProblemReports,
+    ) -> Self {
+        self.no_open_problem_reports = Some(Some(no_open_problem_reports));
+        self
+    }
+    pub fn no_open_problem_reports_null(mut self) -> Self {
+        self.no_open_problem_reports = Some(None);
+        self
+    }
+    pub fn max_sensitivity(mut self, max_sensitivity: CopyRuleConditionsMaxSensitivity) -> Self {
+        self.max_sensitivity = Some(Some(max_sensitivity));
+        self
+    }
+    pub fn max_sensitivity_null(mut self) -> Self {
+        self.max_sensitivity = Some(None);
         self
     }
 }

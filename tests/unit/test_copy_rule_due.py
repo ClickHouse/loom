@@ -126,6 +126,7 @@ def test_a_run_row_takes_only_the_closed_codes() -> None:
             "rule_too_wide",
             "usage_unavailable",
             "conditions_unreadable",
+            "conditions_unsupported",
         ),
         "failed": ("standing_unverified", "usage_unavailable", "error"),
     }

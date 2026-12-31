@@ -27,6 +27,9 @@ Every condition a rule states must hold for a memory to be selected.
 | `updated_within_days` | Memories updated within that many days, 1 to 3650. It narrows a rule and does not make one by itself.                                                                       |
 | `agent`               | Memories one agent label of the source wrote. It narrows a rule and does not make one by itself.                                                                            |
 | `served_to`           | Memories whose current content was served to at least `readers` readers other than the writer within `within_days` days. It narrows a rule and does not make one by itself. |
+| `evidence`            | Memories whose current content the stated reliance evidence backs: at least `min_reused_runs` distinct runs relied on it within `within_days` days, at least `min_positive_reliance_rate` of the relied runs positive when one is stated, and at most `max_harm_runs` runs harmed by it. It narrows a rule and does not make one by itself. |
+| `no_open_problem_reports` | Memories no open problem report names. Only `true` is accepted. It narrows a rule and does not make one by itself. |
+| `max_sensitivity`     | Memories of at most the stated sensitivity, `normal` or `low`. It narrows a rule and does not make one by itself. |
 
 A rule states at least one of the first six, so it never selects a whole namespace, everything one agent wrote or everything that was read.
 
@@ -39,9 +42,13 @@ A rule states at least one of the first six, so it never selects a whole namespa
 
 Being served is a signal of use. It accepts nothing and verifies nothing: a run still only proposes. A user erasure that removes a reader's receipts lowers the count, so a memory may stop matching; a copy already accepted is then listed among the copies whose source stopped matching. `memory_type`, `key_prefix`, `tags_all` and `tags_any` have the meaning of the same fields of a `memory.apply` filter.
 
+`evidence` is an object with two required numbers, `min_reused_runs` (1 to 100) and `within_days` (1 to 90), a `min_positive_reliance_rate` (0.5 to 1.0) that may be left out, a `max_harm_runs` that defaults to 0, and no other key. The rate is taken over a total floored at `min_reused_runs`, so a stated rate needs a floor of 2 or more: a single positive run of a single run meets no rate. `max_harm_runs` counts harm against the memory's current content revision over all time; `within_days` bounds only the reliance counts, so harm does not age out while the content is unchanged.
+
 An unknown condition is refused. The conditions are stored as JSON with only the stated fields, the tags sorted and without repeats, and the keys in order, so two bodies that select the same memories store the same text.
 
 A rule whose stored conditions this build cannot parse, such as one that a later build saved with a condition this build does not know, is listed with `readable: false` and its conditions as stored. This build treats it as selecting nothing: reading the conditions it does know would select more than the owner saved.
+
+`evidence`, `no_open_problem_reports` and `max_sensitivity` are named and stored by this build but not evaluated: no candidate query and no row check applies them. A preview or a run of a rule that states one is refused with `conditions_unsupported`, and a run with nobody present records that refusal, rather than select on the conditions that remain.
 
 ## Operations
 

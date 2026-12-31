@@ -7361,15 +7361,18 @@ type CopyRule struct {
 
 // CopyRuleConditions is a model used by Loom operations.
 type CopyRuleConditions struct {
-	MemoryType        Optional[string]   `json:"memory_type,omitempty"`
-	KeyPrefix         Optional[string]   `json:"key_prefix,omitempty"`
-	TagsAll           *[]string          `json:"tags_all,omitempty"`
-	TagsAny           *[]string          `json:"tags_any,omitempty"`
-	Pinned            Optional[bool]     `json:"pinned,omitempty"`
-	Verified          Optional[bool]     `json:"verified,omitempty"`
-	UpdatedWithinDays Optional[int64]    `json:"updated_within_days,omitempty"`
-	Agent             Optional[string]   `json:"agent,omitempty"`
-	ServedTo          Optional[ServedTo] `json:"served_to,omitempty"`
+	MemoryType           Optional[string]   `json:"memory_type,omitempty"`
+	KeyPrefix            Optional[string]   `json:"key_prefix,omitempty"`
+	TagsAll              *[]string          `json:"tags_all,omitempty"`
+	TagsAny              *[]string          `json:"tags_any,omitempty"`
+	Pinned               Optional[bool]     `json:"pinned,omitempty"`
+	Verified             Optional[bool]     `json:"verified,omitempty"`
+	UpdatedWithinDays    Optional[int64]    `json:"updated_within_days,omitempty"`
+	Agent                Optional[string]   `json:"agent,omitempty"`
+	ServedTo             Optional[ServedTo] `json:"served_to,omitempty"`
+	Evidence             Optional[Evidence] `json:"evidence,omitempty"`
+	NoOpenProblemReports Optional[bool]     `json:"no_open_problem_reports,omitempty"`
+	MaxSensitivity       Optional[string]   `json:"max_sensitivity,omitempty"`
 }
 
 // CopyRuleLastRun is a model used by Loom operations.
@@ -10365,6 +10368,14 @@ type EventStaleSample struct {
 	Cue         string  `json:"cue"`
 	By          string  `json:"by"`
 	Phrase      string  `json:"phrase"`
+}
+
+// Evidence is a model used by Loom operations.
+type Evidence struct {
+	MinReusedRuns           int64             `json:"min_reused_runs"`
+	MinPositiveRelianceRate Optional[float64] `json:"min_positive_reliance_rate,omitempty"`
+	MaxHarmRuns             *int64            `json:"max_harm_runs,omitempty"`
+	WithinDays              int64             `json:"within_days"`
 }
 
 // EvidenceChunk is a model used by Loom operations.

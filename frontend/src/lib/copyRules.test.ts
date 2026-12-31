@@ -553,6 +553,7 @@ describe("runWords", () => {
       rule_too_wide: "Stopped: the rule selects more than 1,000 memories. Narrow it.",
       usage_unavailable: "Stopped: read receipts are off, so the served-to condition cannot be checked.",
       conditions_unreadable: "Stopped: this server cannot read what the rule selects.",
+      conditions_unsupported: "Stopped: this server does not check one of the rule's conditions yet.",
     };
     for (const [reason, sentence] of Object.entries(stopped)) expect(runWords("refused", reason)).toBe(sentence);
     expect(runWords("failed", "standing_unverified")).toBe(

@@ -495,6 +495,7 @@ const RUN_STOPPED: Record<string, string> = {
   rule_too_wide: `Stopped: the rule selects more than ${MOST} memories. Narrow it.`,
   usage_unavailable: "Stopped: read receipts are off, so the served-to condition cannot be checked.",
   conditions_unreadable: "Stopped: this server cannot read what the rule selects.",
+  conditions_unsupported: "Stopped: this server does not check one of the rule's conditions yet.",
 };
 
 /** A failed run is tried again whatever its code; one code says what failed. */

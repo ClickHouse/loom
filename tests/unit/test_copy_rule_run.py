@@ -169,6 +169,23 @@ async def test_a_manual_run_passes_the_requests_scope_and_actor(writes: Any) -> 
     assert writes.calls[0][-1] == "own_user"
 
 
+async def test_a_run_with_an_unevaluated_condition_writes_no_proposal(writes: Any) -> None:
+    """The owner's run of a stored rule that states `evidence` — a `runbook/` prefix
+    asking for two relied runs within 30 days — is refused before any proposal is
+    written, though the source holds a matching runbook entry: this build names the
+    condition and does not evaluate it, so the entry's zero qualifying runs are never
+    the run's to excuse, and no candidate is read."""
+    writes.rules["runbooks"] = _rule(
+        enabled=True,
+        conditions='{"evidence":{"min_reused_runs":2,"within_days":30},"key_prefix":"runbook/"}',
+    )
+    writes.read = [_memory("runbook/deploy")]
+    with pytest.raises(ValidationError, match="does not evaluate") as refusal:
+        await real()
+    assert refusal.value.extra == {"reason": "conditions_unsupported"}
+    assert (writes.calls, writes.written) == ([], [])
+
+
 async def test_only_the_owner_runs_a_rule(writes: Any) -> None:
     writes.read = [_memory("a")]
     with pytest.raises(AuthInsufficientError, match="only its owner runs a copy rule"):

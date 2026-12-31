@@ -105,6 +105,7 @@ from server.memory.domain.copy_rules import (
     served_since,
     served_to_enough,
     stored_conditions,
+    unevaluated,
 )
 from server.memory.domain.delete_marks import copy_rule_trace
 from server.memory.domain.sensitivity import HIGH
@@ -162,6 +163,22 @@ def _refuse_without_receipts(conditions: CopyRuleConditions) -> None:
     condition would read as one nothing matches."""
     if conditions.served_to is not None and not settings.read_receipts_enabled:
         raise ValidationError(USAGE_UNAVAILABLE, reason="usage_unavailable")
+
+
+def _refuse_unevaluated(conditions: CopyRuleConditions) -> None:
+    """Refuse `conditions` that hold one this build names but does not evaluate,
+    before an evaluation reads a memory: neither the candidate query nor the row
+    check applies them, so the rule would select more than the owner saved."""
+    held = unevaluated(conditions)
+    if held:
+        raise ValidationError(
+            "this server does not evaluate "
+            + ", ".join(f"`{name}`" for name in held)
+            + " yet: a rule that states "
+            + ("it" if len(held) == 1 else "one of them")
+            + " cannot be previewed or run",
+            reason="conditions_unsupported",
+        )
 
 
 def _run_claim(org: str, namespace: str, rule_id: str) -> str:
@@ -935,8 +952,11 @@ async def _evaluate(
     run that would cover only a part of what the rule selects is refused before the
     destination is read. A rule that holds `served_to` is refused before any statement
     while read receipts are off, and otherwise keeps the candidates whose current
-    content enough readers besides the writer were served (`_served`)."""
+    content enough readers besides the writer were served (`_served`). A rule that
+    holds a condition this build names but does not evaluate is refused before any
+    statement too."""
     _refuse_without_receipts(conditions)
+    _refuse_unevaluated(conditions)
 
     def still(_: Any, head: Any) -> bool:
         return head.tombstoned_at is None and matches(conditions, head, now)

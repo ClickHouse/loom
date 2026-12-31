@@ -49,6 +49,14 @@ MAX_SERVED_READERS = 20
 # receipts it counts.
 # not a setting: the setting's floor follows it (tests/unit/test_retention_overrides.py)
 MAX_SERVED_DAYS = 90
+# The most distinct runs an `evidence` condition can ask to have relied on a memory's
+# current content.
+# not a setting: a namespace's relied runs are counted in tens, as its readers are; the
+# bound caps the count's state
+MAX_EVIDENCE_RUNS = 100
+# The longest window an `evidence` condition looks back over, in days.
+# not a setting: it matches the longest window a `served_to` condition states
+MAX_EVIDENCE_DAYS = 90
 # Types whose rows are not copied one by one: a profile is one person's, and a
 # definition is published through its own review.
 UNCOPIED_TYPES = frozenset({"profile", "definition"})
@@ -135,14 +143,44 @@ class ServedTo(ClosedModel):
     within_days: int = Field(ge=1, le=MAX_SERVED_DAYS)
 
 
+class Evidence(ClosedModel):
+    """Reliance on a memory's current content revision: at least `min_reused_runs`
+    distinct runs relied on it within the last `within_days` days, at least
+    `min_positive_reliance_rate` of the relied runs were positive when one is stated,
+    and at most `max_harm_runs` runs were harmed by it. The harm count covers the
+    current content revision over all time: `within_days` bounds the reliance counts,
+    never the harm count, so harm does not age out while the content is unchanged."""
+
+    # Distinct runs that relied on the current content, 1 to 100.
+    min_reused_runs: int = Field(ge=1, le=MAX_EVIDENCE_RUNS)
+    # Positive relied runs over total relied runs, 0.5 to 1.0. The total is floored at
+    # `min_reused_runs`, which a stated rate therefore holds at 2 or more, so a single
+    # positive run of a single run cannot meet a rate on its own.
+    min_positive_reliance_rate: float | None = Field(default=None, ge=0.5, le=1.0)
+    # Runs the current content harmed, over all time; 0 unless stated.
+    max_harm_runs: int = Field(default=0, ge=0)
+    # The window the reliance counts fall in, in days before the evaluation, 1 to 90.
+    within_days: int = Field(ge=1, le=MAX_EVIDENCE_DAYS)
+
+    @model_validator(mode="after")
+    def _rate_needs_its_floor(self) -> Evidence:
+        if self.min_positive_reliance_rate is not None and self.min_reused_runs < 2:
+            raise ValueError(
+                "a stated min_positive_reliance_rate needs min_reused_runs of 2 or "
+                "more: the rate is taken over a total floored at min_reused_runs"
+            )
+        return self
+
+
 class CopyRuleConditions(ClosedModel):
     """Predicates over the source namespace's live memories; every one given must hold.
 
     `memory_type`, `key_prefix`, `tags_all` and `tags_any` select as the same fields of
     a `memory.apply` filter do. `pinned` and `verified` select rows that are pinned or
-    verified. `updated_within_days`, `agent` and `served_to` only narrow: a rule needs
-    one of the other six, so it never selects a whole namespace, everything one agent
-    wrote or everything that was read.
+    verified. `updated_within_days`, `agent`, `served_to`, `evidence`,
+    `no_open_problem_reports` and `max_sensitivity` only narrow: a rule needs one of
+    the other six, so it never selects a whole namespace, everything one agent wrote or
+    everything that was read.
     """
 
     # Memories of this type; `profile` and `definition` are refused.
@@ -165,6 +203,14 @@ class CopyRuleConditions(ClosedModel):
     # other than the writer within this many days; it only narrows a rule, and needs
     # read receipts on.
     served_to: ServedTo | None = None
+    # Memories whose current content the stated reliance evidence backs; it only
+    # narrows a rule.
+    evidence: Evidence | None = None
+    # Memories no open problem report names; true is the only value, and it only
+    # narrows a rule.
+    no_open_problem_reports: Literal[True] | None = None
+    # Memories of at most this sensitivity; it only narrows a rule.
+    max_sensitivity: Literal["normal", "low"] | None = None
 
     @model_validator(mode="after")
     def _selects(self) -> CopyRuleConditions:
@@ -213,6 +259,22 @@ def stored_conditions(text: str) -> tuple[dict[str, Any], bool]:
     return body, True
 
 
+def unevaluated(conditions: CopyRuleConditions) -> tuple[str, ...]:
+    """The conditions `conditions` states that this build names but does not evaluate,
+    in the order the conditions are declared. This build stores `evidence`,
+    `no_open_problem_reports` and `max_sensitivity` and reads them back, and neither
+    the candidate query nor `matches` applies them, so a rule that states one is
+    refused at evaluation rather than run on the conditions that remain."""
+    held = []
+    if conditions.evidence is not None:
+        held.append("evidence")
+    if conditions.no_open_problem_reports is not None:
+        held.append("no_open_problem_reports")
+    if conditions.max_sensitivity is not None:
+        held.append("max_sensitivity")
+    return tuple(held)
+
+
 def schedule_live(row: Mapping[str, Any]) -> bool:
     """Whether the stored rule `row` may run unattended: it holds a schedule its owner
     consented to at the revision the rule is at, and the rule is enabled and not
@@ -251,6 +313,8 @@ RUN_REASONS: dict[str, tuple[str, ...]] = {
         "usage_unavailable",
         # The stored conditions hold one this build does not know.
         "conditions_unreadable",
+        # The stored conditions hold one this build names but does not evaluate.
+        "conditions_unsupported",
     ),
     "failed": (
         # The owner's access could not be read.
