@@ -37,7 +37,7 @@ from typing import Any
 import server.memory.store as memory_repo
 from server.core import pg
 from server.core.ch import sequential_reads
-from server.memory.app import curation, handlers, projection_failures, webhooks
+from server.memory.app import curation, handlers, webhooks
 from server.memory.domain.lineage import MemoryKey
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import apart_turns, pg_memory, version_over
@@ -206,23 +206,12 @@ async def shadow_turns(
     (evidence id -> the session and user of each row that names it), with the chunks that
     copy them (`apart_turns.copied`), deleted with `apply`, the chunks first: a chunk's user
     is read from the evidence row of the turn it copies. A label namespace's erasure takes
-    them so (`label_reach`). A turn an evidence link held for retry names stays, and every
-    turn does while more failures are held than one read takes
-    (`projection_failures.held_link_turns`). The chunks that meet `left`, a condition with
-    its parameters, stay: the step takes those raw-turn chunks itself, after the turns, so
-    until the turns are gone a rerun and the census still find them through those chunks."""
+    them so (`label_reach`). The chunks that meet `left`, a condition with its parameters,
+    stay: the step takes those raw-turn chunks itself, after the turns, so until the turns
+    are gone a rerun and the census still find them through those chunks."""
     if not named:
         return {}
-    with sequential_reads():  # a held link this read misses would lose its turn
-        held = await projection_failures.held_link_turns(org, namespace)
-    if held is None:
-        log.warning("turns of %s kept: more evidence links held than one read takes", namespace)
-        return {}
-    users = {eid: {user for _, user in rows} for eid, rows in named.items() if eid not in held}
-    if not users:
-        return {}
-    sessions = {session for eid in users for session, _ in named[eid]}
-    found = {namespace: await apart_turns.copied(org, namespace, sessions, users)}
+    found = {namespace: await apart_turns.copied(org, namespace, named)}
     return await _scrubbed(org, found, left=left, apply=apply)
 
 

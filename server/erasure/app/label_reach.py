@@ -48,7 +48,7 @@ from typing import Any, Final
 from server.auth import machines
 from server.core import instances, label_scope, pg
 from server.core.ch import decision_reads
-from server.core.naming import is_reserved_name, is_shadow
+from server.core.naming import is_reserved_name, is_shadow, target_of
 from server.core.vectors.index import state as index_state
 from server.erasure.app import hold_waits
 from server.erasure.domain.scopes import ERASURE_ACTOR
@@ -142,10 +142,14 @@ async def erase_label_reached(org: str, namespace: str | Sequence[str]) -> int:
     reference = str(row.get("reference") or "")
     erased = left = 0
     with decision_reads():
-        for n, r, admitted in await _by_plan(org, names, plan):
+        passes = await _by_plan(org, names, plan)
+        for n, r, admitted in passes:
             waiting: Mapping[str, Sequence[int]] = {}
             if admitted is None or admitted:
-                taken, waiting = await _erase(org, erasure_id, n, r, admitted, reference=reference)
+                target = _target_reach(passes, n)
+                taken, waiting = await _erase(
+                    org, erasure_id, n, r, admitted, target=target, reference=reference
+                )
                 erased += taken
             # After the erase: a key it took whole leaves no version to count, and a held
             # document's versions its release takes are not counted.
@@ -179,13 +183,16 @@ async def residue(org: str, namespace: str | Sequence[str], row: RequestRow) -> 
         return {}
     out: dict[str, int] = {}
     with decision_reads():
-        for n, r, admitted in await _by_plan(org, names, plan):
+        passes = await _by_plan(org, names, plan)
+        for n, r, admitted in passes:
             if admitted == []:
                 continue
             sets, entries = r.label_set_ids, r.entries
             counts = await steps_labels.count_reached(org, n, sets, entries, admitted)
             if is_shadow(n):
-                for table, count in (await _turns(org, n, r, admitted, apply=False)).items():
+                target = _target_reach(passes, n)
+                turns = await _turns(org, n, r, admitted, target=target, apply=False)
+                for table, count in turns.items():
                     counts[table] = counts.get(table, 0) + count
             docs = await steps_labels.reached_documents(org, n, sets, entries, admitted)
             held = await legal_holds.held_documents(org, n, [d.uri for d in docs]) if docs else {}
@@ -207,11 +214,30 @@ async def _by_plan(
     """Each namespace the erased `names` reach (`labels.label_reached_rows`, at every
     incarnation below the one the erasure gave them) with what it holds of them and the
     label set ids `plan` (the decoded `PLAN_KEY` of the request's `detail`) admits there:
-    None for every one under an org-wide plan, empty for none."""
+    None for every one under an org-wide plan, empty for none. A derived shadow comes before
+    its target: the shadow's pass reads the target's keys its plan takes, which keep no turn
+    of the shadow they link (`_turns`), before the target's pass deletes them."""
     reached = await labels.label_reached_rows(
         org, names, before=incarnation_at(recorded().timestamp())
     )
-    return [(n, r, None if plan == "org" else list(plan.get(n) or [])) for n, r in reached.items()]
+    return [
+        (n, r, None if plan == "org" else list(plan.get(n) or []))
+        for n, r in sorted(
+            reached.items(), key=lambda item: (target_of(item[0]), not is_shadow(item[0]))
+        )
+    ]
+
+
+def _target_reach(
+    passes: Sequence[tuple[str, labels.Reached, list[int] | None]], n: str
+) -> steps_labels.TargetReach | None:
+    """The reach in `passes` of the target of the derived shadow `n`, with the set ids the
+    plan admits there; None for a namespace that is no shadow, or a target the plan does
+    not reach."""
+    if not is_shadow(n):
+        return None
+    target = target_of(n)
+    return next(((r.label_set_ids, r.entries, a) for t, r, a in passes if t == target), None)
 
 
 async def _erase(
@@ -221,6 +247,7 @@ async def _erase(
     r: labels.Reached,
     admitted: Sequence[int] | None,
     *,
+    target: steps_labels.TargetReach | None,
     reference: str,
 ) -> tuple[int, dict[str, tuple[int, ...]]]:
     """The rows of `n` `r` reaches that `admitted` admits (None: every one), the documents
@@ -228,7 +255,8 @@ async def _erase(
     left carries the label of (`_erase_episodes`). The Postgres heads go first: their
     delete waits out every publisher that may still land a copy, which the ClickHouse
     deletes after it then find. In a derived shadow the turns those rows name go next,
-    before the rows (`_turns`). A held document's wait row carries `reference`. The rows,
+    before the rows (`_turns`, judged with the reach of its `target` in the plan). A held
+    document's wait row carries `reference`. The rows,
     documents and document versions erased, a held document not one of them, and the
     versions each held document's wait row names."""
     rows = 0
@@ -238,7 +266,7 @@ async def _erase(
         )
         rows += await pg_steps.delete_pg_reached(org, n, reach)
     if is_shadow(n):  # a capture stores its turns apart in a shadow alone
-        rows += sum((await _turns(org, n, r, admitted, apply=True)).values())
+        rows += sum((await _turns(org, n, r, admitted, target=target, apply=True)).values())
     rows += await steps_labels.erase_reached(org, n, r.label_set_ids, r.entries, admitted)
     if rows:
         # The memory index and the memory chunk index still hold vector copies of the rows
@@ -253,23 +281,34 @@ async def _erase(
 
 
 async def _turns(
-    org: str, n: str, r: labels.Reached, admitted: Sequence[int] | None, *, apply: bool
+    org: str,
+    n: str,
+    r: labels.Reached,
+    admitted: Sequence[int] | None,
+    *,
+    target: steps_labels.TargetReach | None,
+    apply: bool,
 ) -> dict[str, int]:
     """table -> the rows of the turns a capture stored apart in the derived shadow `n` that
     the step takes (`steps_labels.reached_turns`): those the links of a memory key it takes
-    whole, or a raw-turn chunk it reaches, name, and no link of another memory names, with
-    the chunks that copy them but the reached ones; deleted with `apply`, chunks first
+    whole, or a raw-turn chunk it reaches, name, and no other row names: a link of a memory
+    it does not take, in the shadow or in its `target`, a chunk it does not take, or a link
+    held for retry (`projection_failures.held_link_turns`, read first, so a retry that
+    links a turn after the read of the links and is then resolved is still seen). With the
+    chunks that copy them but the reached ones; deleted with `apply`, chunks first
     (`derived_erasure.shadow_turns`). Taken before the rows that name them go, and the
     reached chunks with those rows, so a rerun and the census find each turn left through
     the row that names it, and a person erasure that runs in between still finds each
     chunk's user through its turn."""
     # The memory writes it loads import the saga's steps, which import this module.
-    from server.memory.app import derived_erasure
+    from server.memory.app import derived_erasure, projection_failures
 
+    held = await projection_failures.held_link_turns(org, n)
     sets, entries = r.label_set_ids, r.entries
-    named = await steps_labels.reached_turns(org, n, sets, entries, admitted)
+    named = await steps_labels.reached_turns(org, n, sets, entries, admitted, target=target)
     left = steps_labels.reached_where(n, sets, entries, admitted)
-    return await derived_erasure.shadow_turns(org, n, named, left=left, apply=apply)
+    taken = {eid: rows for eid, rows in named.items() if eid not in held}
+    return await derived_erasure.shadow_turns(org, n, taken, left=left, apply=apply)
 
 
 async def _erase_episodes(

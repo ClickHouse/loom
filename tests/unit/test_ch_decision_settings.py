@@ -1334,7 +1334,7 @@ _SHADOW_ROW = (shadow_of(sw.NS), "bot", "p1", "s1", "notes/ship")
 _SHADOW_TURN = "00000000-0000-0000-0000-0000000000e1"
 _SHADOW_TURNS: dict[str, Rows] = {
     "FROM loom.memory_belief_sources": [
-        {"namespace": _SHADOW_ROW[0], "user_id": "p1", "eid": _SHADOW_TURN}
+        {"namespace": _SHADOW_ROW[0], "session_id": "s1", "user_id": "p1", "eid": _SHADOW_TURN}
     ],
     "FROM loom.memory_chunk_sources": [
         {

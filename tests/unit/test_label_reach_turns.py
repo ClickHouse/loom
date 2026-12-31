@@ -2,18 +2,21 @@
 it takes (`label_reach`, `steps_labels.reached_turns`), on clickhouse-local over the
 production tables: the evidence rows of a derived shadow that the links of a memory key the
 step takes whole name, or that a raw-turn chunk it reaches copies under its own user and
-agent, with the chunks that copy them, unless a link of another memory names them, in the
-shadow or in its target, or an evidence link held for retry does. Its census counts those
-still stored, as the step reads them.
+agent, with the chunks that copy them, unless another row names them: a link of a memory
+the erasure does not take, in the shadow or in its target, a chunk the step does not take,
+or an evidence link held for retry. Its census counts those still stored, as the step reads
+them.
 
 A defect these fail on: a step that takes the facts and their chunks and leaves the turns
 (`loom.memory_evidence` carries no label column); a step that takes a turn a fact of
 another label, a key whose newest version stays, a memory of the target, a memory whose
-copy has not reached ClickHouse, or a link held for retry still names, or a turn of the
-target, or of another capture that chunked the same text; a step that takes the facts
-before the turns, or the reached chunks before the turns, so a rerun no longer finds them,
-or the turns before the chunks that copy them, whose user a person erasure reads from the
-turn; a census that misses a turn beside a reached fact stored after the step.
+copy has not reached ClickHouse, a chunk the plan leaves or a link held for retry still
+names, or a turn of the target, or of another capture that chunked the same text; one that
+leaves a turn only a target memory the same erasure takes links; a step that takes the
+facts before the turns, or the reached chunks before the turns, so a rerun no longer finds
+them, or the turns before the chunks that copy them, whose user a person erasure reads from
+the turn; one that binds every session of the turns to one parameter; a census that misses
+a turn beside a reached fact stored after the step.
 """
 
 from __future__ import annotations
@@ -43,7 +46,7 @@ pytestmark = [
 
 TARGET = "eng"
 SHADOW = shadow_of(TARGET)
-REACHED, OTHER = 7, 8
+REACHED, OTHER, LEFT = 7, 8, 9
 
 
 def _id(n: int) -> str:
@@ -72,19 +75,29 @@ _LINKS = [
     (SHADOW, "k1", 1, 4),
     (TARGET, "t1", 5, 4),  # an unlabelled memory of the target links it too: stays
     (SHADOW, "k3", 3, 7),  # k3's newest version stays: stays
-    (SHADOW, "k4", 4, 8),  # k4 goes whole: goes
+    (SHADOW, "k4", 4, 8),  # k4 goes whole, but chunk 3, which stays, copies it: stays
+    (SHADOW, "k4", 4, 10),  # k4's alone: goes
 ]
-# (chunk index, hash character, turn, label set id) of each raw-turn chunk of the shadow:
-# turn 5 no fact links (its link write failed), and a reached chunk copies it; chunk 3, of
-# another label, copies turn 8, which goes.
-_CHUNKS = [(0, "a", 1, REACHED), (1, "b", 5, REACHED), (2, "c", 3, OTHER), (3, "d", 8, OTHER)]
+# (chunk index, hash character, turn, label set id, parent key) of each raw-turn chunk of
+# the shadow: turn 5 no fact links (its link write failed), and a reached chunk copies it;
+# chunk 3, of another label under k1, which the step does not take whole, stays and keeps
+# turn 8; chunk 4, of another label under k4, which the step takes whole, goes with turn 10.
+_CHUNKS = [
+    (0, "a", 1, REACHED, "k1"),
+    (1, "b", 5, REACHED, "k1"),
+    (2, "c", 3, OTHER, "k1"),
+    (3, "d", 8, OTHER, "k1"),
+    (4, "e", 10, OTHER, "k4"),
+]
 # The turns of the shadow, and the target's own turn 6.
-_TURNS = [(SHADOW, n) for n in (1, 2, 3, 4, 5, 7, 8)] + [(TARGET, 6)]
+_TURNS = [(SHADOW, n) for n in (1, 2, 3, 4, 5, 7, 8, 10)] + [(TARGET, 6)]
+# The turns the step leaves.
+_KEPT = [(SHADOW, 2), (SHADOW, 3), (SHADOW, 4), (TARGET, 6), (SHADOW, 7), (SHADOW, 8)]
 
 
-def _facts(facts: list[tuple[str, str, str, int, int, int]]) -> str:
+def _facts(facts: list[tuple[str, str, str, int, int, int]], session: str = "s1") -> str:
     rows = ", ".join(
-        f"('o', '{ns}', 'a', '{user}', 's1', '{key}', '{_id(mid)}', {version}, {set_id})"
+        f"('o', '{ns}', 'a', '{user}', '{session}', '{key}', '{_id(mid)}', {version}, {set_id})"
         for ns, user, key, mid, version, set_id in facts
     )
     return (
@@ -101,8 +114,10 @@ def _links(links: list[tuple[str, str, int, int]]) -> str:
     )
 
 
-def _turns(turns: list[tuple[str, int]]) -> str:
-    rows = ", ".join(f"('o', '{ns}', 'a', 'p1', 's1', '{_id(e)}', 'said')" for ns, e in turns)
+def _turns(turns: list[tuple[str, int]], session: str = "s1") -> str:
+    rows = ", ".join(
+        f"('o', '{ns}', 'a', 'p1', '{session}', '{_id(e)}', 'said')" for ns, e in turns
+    )
     return (
         "INSERT INTO loom.memory_evidence (org, namespace, agent, user_id, session_id,"
         f" evidence_id, content) VALUES {rows}"
@@ -121,6 +136,21 @@ def _sources(sources: list[tuple[str, int, str, int]]) -> str:
     )
 
 
+def _chunks(chunks: list[tuple[int, str, int, int, str]]) -> list[str]:
+    """The raw-turn chunks of the shadow in session s1, and their links to their turns."""
+    rows = ", ".join(
+        f"('o', '{SHADOW}', 'a', 'p1', 's1', {i}, repeat('{sha}', 64), 'said', {VECTOR}, 'm',"
+        f" 'memory.set_from_messages:s1', '{parent}', {set_id})"
+        for i, sha, _e, set_id, parent in chunks
+    )
+    return [
+        "INSERT INTO loom.memory_chunks (org, namespace, agent, user_id, session_id, chunk_index,"
+        " content_sha256, content, embedding, embedding_model, source_url, parent_memory_key,"
+        f" label_set_id) VALUES {rows}",
+        _sources([("a", i, sha, e) for i, sha, e, _set, _parent in chunks]),
+    ]
+
+
 def _failure(namespace: str, projection: str, status: str, turns: list[int]) -> str:
     """A failed evidence link of memory 10, held for retry, naming `turns`."""
     payload = json.dumps({"evidence_ids": [_id(e) for e in turns], "memory_ids": [_id(10)]})
@@ -132,11 +162,6 @@ def _failure(namespace: str, projection: str, status: str, turns: list[int]) -> 
 
 
 def _setup() -> list[str]:
-    chunks = ", ".join(
-        f"('o', '{SHADOW}', 'a', 'p1', 's1', {i}, repeat('{sha}', 64), 'said', {VECTOR}, 'm',"
-        f" 'memory.set_from_messages:s1', 'k1', {set_id})"
-        for i, sha, _e, set_id in _CHUNKS
-    )
     return [
         "SET enable_quantized_codec = 1",
         ddl("memory"),
@@ -151,10 +176,7 @@ def _setup() -> list[str]:
         _facts(_FACTS),
         _links(_LINKS),
         _turns(_TURNS),
-        _sources([("a", i, sha, e) for i, sha, e, _set in _CHUNKS]),
-        "INSERT INTO loom.memory_chunks (org, namespace, agent, user_id, session_id, chunk_index,"
-        " content_sha256, content, embedding, embedding_model, source_url, parent_memory_key,"
-        f" label_set_id) VALUES {chunks}",
+        *_chunks(_CHUNKS),
     ]
 
 
@@ -195,12 +217,15 @@ def ch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
     monkeypatch.setattr(hold_waits, "record_waits", AsyncMock(return_value=0))
     monkeypatch.setattr(label_reach.index_state, "request_purge", AsyncMock())
     monkeypatch.setattr(redaction.index_state, "request_purge", AsyncMock())
+    _reach(monkeypatch, {SHADOW: Reached((REACHED,), ())})
+    return client
 
+
+def _reach(monkeypatch: pytest.MonkeyPatch, reach: dict[str, Reached]) -> None:
     async def label_reached_rows(org: str, names: Any, *, before: int) -> Any:
-        return {SHADOW: Reached((REACHED,), ())}
+        return reach
 
     monkeypatch.setattr(labels, "label_reached_rows", label_reached_rows)
-    return client
 
 
 def _row(plan: Any) -> dict[str, Any]:
@@ -234,13 +259,13 @@ async def _left(ch: KeptCH) -> tuple[list[tuple[str, int]], list[int]]:
 async def test_the_step_takes_the_turns_only_the_facts_it_takes_link(ch: KeptCH, plan: Any) -> None:
     await _step(_row(plan))
     turns, chunks = await _left(ch)
-    # 1 (k1's alone), 5 (a reached chunk copies it) and 8 (k4, taken whole) go; 2 (k2 of
+    # 1 (k1's alone), 5 (a reached chunk copies it) and 10 (k4, taken whole) go; 2 (k2 of
     # another label), 3 (k2's), 4 (an unlabelled memory of the target), 7 (k3, whose newest
-    # version stays) and the target's own 6 stay.
-    assert turns == [(SHADOW, 2), (SHADOW, 3), (SHADOW, 4), (TARGET, 6), (SHADOW, 7)]
-    # The reached chunks went, and so did the chunk of another label that copies turn 8;
-    # the one that copies turn 3 stays.
-    assert chunks == [2]
+    # version stays), 8 (a chunk the step leaves copies it) and the target's own 6 stay.
+    assert turns == _KEPT
+    # The reached chunks went, and so did chunk 4, of a key taken whole; the chunks of
+    # another label under a key the step leaves stay.
+    assert chunks == [2, 3]
     # A rerun finds nothing more, and the census counts nothing.
     await _step(_row(plan))
     assert await _left(ch) == (turns, chunks)
@@ -251,6 +276,27 @@ async def test_a_plan_that_leaves_the_set_leaves_its_turns(ch: KeptCH) -> None:
     await _step(_row({SHADOW: [OTHER]}))
     turns, _chunks = await _left(ch)
     assert turns == sorted(_TURNS, key=lambda t: (t[1], t[0]))
+
+
+async def test_a_chunk_of_a_set_the_plan_leaves_keeps_the_turn_it_copies(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One capture's turns and chunks carry set 9, which the erasure reaches and the plan
+    leaves; its fact k7 settled to set 7, which the plan admits, and alone links turns 12
+    and 13. Turn 12, which a chunk of set 9 copies, stays with that chunk; turn 13, whose
+    chunk is of set 7, goes with it."""
+    _reach(monkeypatch, {SHADOW: Reached((REACHED, LEFT), ())})
+    await ch.execute(_facts([(SHADOW, "p1", "k7", 11, 1, REACHED)]))
+    await ch.execute(_links([(SHADOW, "k7", 11, 12), (SHADOW, "k7", 11, 13)]))
+    await ch.execute(_turns([(SHADOW, 12), (SHADOW, 13)]))
+    for statement in _chunks([(5, "f", 12, LEFT, "k7"), (6, "g", 13, REACHED, "k7")]):
+        await ch.execute(statement)
+    row = _row({SHADOW: [REACHED]})
+    await _step(row)
+    turns, chunks = await _left(ch)
+    assert turns == sorted([*_KEPT, (SHADOW, 12)], key=lambda t: (t[1], t[0]))
+    assert chunks == [2, 3, 5]
+    assert await _residue(row) == {}
 
 
 async def test_the_census_counts_the_turns_beside_a_reached_fact_stored_after_the_step(
@@ -276,10 +322,10 @@ async def test_the_census_counts_the_turns_beside_a_reached_fact_stored_after_th
 async def test_a_run_cut_off_before_the_turns_go_leaves_them_to_the_census_and_a_rerun(
     ch: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The first delete of the turns fails after the chunk of another label that copies
-    turn 8 went: the reached chunks, which the step takes after the turns, still name turn
-    5, which no fact links, so the census counts every turn the step should have taken, and
-    a rerun takes them."""
+    """The first delete of the turns fails after chunk 4, which copies turn 10, went: the
+    reached chunks, which the step takes after the turns, still name turn 5, which no fact
+    links, so the census counts every turn the step should have taken, and a rerun takes
+    them."""
     real = redaction.mutate_org
     failed: list[str] = []
 
@@ -293,14 +339,43 @@ async def test_a_run_cut_off_before_the_turns_go_leaves_them_to_the_census_and_a
     row = _row("org")
     with pytest.raises(RuntimeError):
         await _step(row)
-    assert (await _left(ch))[1] == [0, 1, 2]
+    assert (await _left(ch))[1] == [0, 1, 2, 3]
     residue = await _residue(row)
     assert residue["label_reached:loom.memory_evidence"] == 3
     assert residue["label_reached:loom.memory_chunks"] == 2
     await _step(row)
-    turns, chunks = await _left(ch)
-    assert turns == [(SHADOW, 2), (SHADOW, 3), (SHADOW, 4), (TARGET, 6), (SHADOW, 7)]
-    assert chunks == [2]
+    assert await _left(ch) == (_KEPT, [2, 3])
+    assert await _residue(row) == {}
+
+
+async def test_the_turns_of_many_sessions_are_bound_with_their_sessions(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A parameter carries one session here, and the turns the step takes span two: each
+    read and delete of the turns binds the sessions of its own slice of them."""
+    monkeypatch.setattr(apart_turns, "FIELD_BYTES", 10)
+    await ch.execute(_facts([(SHADOW, "p1", "k8", 12, 1, REACHED)], session="s2"))
+    await ch.execute(_links([(SHADOW, "k8", 12, 14)]))
+    await ch.execute(_turns([(SHADOW, 14)], session="s2"))
+    real = redaction.mutate_org
+    bound: list[dict[str, Any]] = []
+
+    async def mutate_org(orgs: Any, sql: str, **kw: Any) -> Any:
+        if sql.startswith("DELETE FROM loom.memory_evidence"):
+            bound.append(kw["params"])
+        return await real(orgs, sql, **kw)
+
+    monkeypatch.setattr(redaction, "mutate_org", mutate_org)
+    row = _row("org")
+    await _step(row)
+    assert await _left(ch) == (_KEPT, [2, 3])
+    assert sorted(t for p in bound for t in p["turns"]) == [
+        ("s1", _id(1)),
+        ("s1", _id(5)),
+        ("s1", _id(10)),
+        ("s2", _id(14)),
+    ]
+    assert all(p["sessions"] == sorted({s for s, _ in p["turns"]}) for p in bound)
     assert await _residue(row) == {}
 
 
@@ -312,7 +387,7 @@ async def test_a_link_of_a_memory_clickhouse_does_not_hold_keeps_its_turn(ch: Ke
     row = _row("org")
     await _step(row)
     turns, _chunks = await _left(ch)
-    assert turns == [(SHADOW, 1), (SHADOW, 2), (SHADOW, 3), (SHADOW, 4), (TARGET, 6), (SHADOW, 7)]
+    assert turns == [(SHADOW, 1), *_KEPT]
     assert await _residue(row) == {}
 
 
@@ -327,30 +402,18 @@ async def test_a_link_of_a_memory_clickhouse_does_not_hold_keeps_its_turn(ch: Ke
 async def test_a_link_held_for_retry_keeps_its_turn(
     ch: KeptCH, namespace: str, projection: str, status: str, *, kept: bool
 ) -> None:
-    """The capture's link of memory 10 to turn 1 failed and waits for its retry, which runs
-    once no erasure does, of a row stored apart (recorded under the shadow) or of one of
-    the capture's own rows (under the target): the turn stays while the failure is
-    active."""
+    """The capture's link of memory 10 to turns 1 and 10 failed and waits for its retry,
+    which runs once no erasure does, of a row stored apart (recorded under the shadow) or
+    of one of the capture's own rows (under the target): the turns stay while the failure
+    is active, beside other active failures of the namespace."""
     await ch.execute(_failure(namespace, projection, status, [1]))
+    await ch.execute(_failure(namespace, projection, status, [10]))
+    await ch.execute(_failure(namespace, "memory_chunks", "active", [5]))
     row = _row("org")
     await _step(row)
     turns, _chunks = await _left(ch)
-    assert ((SHADOW, 1) in turns) is kept
+    assert ((SHADOW, 1) in turns) is kept and ((SHADOW, 10) in turns) is kept
     assert (SHADOW, 5) not in turns
-    assert await _residue(row) == {}
-
-
-async def test_more_held_links_than_one_read_takes_keep_every_turn(
-    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A shadow holding as many failed links as one read takes keeps every turn the step
-    names: one it did not read might name any of them."""
-    monkeypatch.setattr(projection_failures, "HELD_LINKS_READ", 1)
-    await ch.execute(_failure(SHADOW, projection_failures.BELIEF_SOURCES_APART, "active", [3]))
-    row = _row("org")
-    await _step(row)
-    turns, _chunks = await _left(ch)
-    assert turns == sorted(_TURNS, key=lambda t: (t[1], t[0]))
     assert await _residue(row) == {}
 
 
@@ -370,13 +433,13 @@ async def test_a_reached_chunk_names_only_the_turn_its_own_capture_stored(ch: Ke
 
 
 @pytest.mark.parametrize("target_first", [True, False])
-async def test_a_target_memory_the_erasure_takes_still_keeps_the_shadows_turn(
+async def test_a_target_memory_the_erasure_takes_keeps_no_turn_of_the_shadow(
     ch: KeptCH, monkeypatch: pytest.MonkeyPatch, *, target_first: bool
 ) -> None:
     """t1 of the target carries a removal naming the erased name at its newest version, so
-    the erasure takes it too, in the target's own pass: its link names turn 4 by an id no
-    key the shadow's pass takes holds, so turn 4 stays, whichever namespace goes first. A
-    leftover, never a loss: the link reads as one of a memory whose copy has not landed."""
+    the erasure takes it too, in the target's own pass: the shadow's pass, which runs first
+    whatever order the reach lists them in, reads the keys the target's pass takes, so turn
+    4, which only k1 and t1 link, goes."""
     entry = "r#5:everyone"
     await ch.execute(
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
@@ -384,12 +447,10 @@ async def test_a_target_memory_the_erasure_takes_still_keeps_the_shadows_turn(
         f" '{_id(5)}', 2, ['{entry}'])"
     )
     reach = [(SHADOW, Reached((REACHED,), ())), (TARGET, Reached((), (entry,)))]
-
-    async def label_reached_rows(org: str, names: Any, *, before: int) -> Any:
-        return dict(reversed(reach) if target_first else reach)
-
-    monkeypatch.setattr(labels, "label_reached_rows", label_reached_rows)
-    await _step(_row("org"))
+    _reach(monkeypatch, dict(reversed(reach) if target_first else reach))
+    row = _row("org")
+    await _step(row)
     turns, _chunks = await _left(ch)
-    assert turns == [(SHADOW, 2), (SHADOW, 3), (SHADOW, 4), (TARGET, 6), (SHADOW, 7)]
+    assert turns == [t for t in _KEPT if t != (SHADOW, 4)]
     assert not await ch.query_all(f"SELECT 1 FROM loom.memory WHERE namespace = '{TARGET}'")
+    assert await _residue(row) == {}

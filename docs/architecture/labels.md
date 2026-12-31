@@ -8239,28 +8239,36 @@ them through the rows it takes, before it takes them, in one statement
 (`steps_labels.reached_turns`): the turns that the links of a memory key it takes whole
 name (`loom.memory_belief_sources`, by every memory id the key's versions hold, the taken
 ids), and those that a reached raw-turn chunk copies (`loom.memory_chunk_sources`, under
-the chunk's agent) whose evidence row the chunk's user holds, so the turn of another
-capture that chunked the same text stays. A turn stays while a link of the shadow or its
-target names it by a memory id that is not a taken id, whatever that memory is: a fact of
-the same capture whose label settled otherwise, a key whose newest version the plan
-leaves, a memory of the target, or a memory whose copy has not reached ClickHouse, which
-under the Postgres authority is published after the commit. A link held for retry keeps
-its turn too (`projection_failures.held_link_turns`): the active failures of the evidence
-links of the shadow and of its target name the turns their retry links once no erasure
-runs in the org, and while either namespace holds more of them than one read takes, every
-turn stays. So the step takes no turn that a memory it leaves may cite, and when in doubt
-it leaves the turn: a turn linked by a memory id that never lands, or by a memory of the
-target that the same erasure takes in the target's own pass, stays, which no read serves,
-and the census does not count it.
+the chunk's agent) whose evidence row the chunk's user holds. So the turn of another
+capture that chunked the same text under another user or agent stays; two captures of one
+user and agent in a session that chunk the same text share a chunk row, and a reached one
+names the turns of both.
+
+A named turn stays while another row names it, whatever that row is, so the step takes no
+turn that a row it leaves may cite. That is a link of the shadow or its target by a memory
+id that is not a taken id: a fact of the same capture whose label settled otherwise, a key
+whose newest version the plan leaves, a memory of the target, or a memory whose copy has
+not reached ClickHouse, which under the Postgres authority is published after the commit.
+The taken ids count the keys of the target that the plan's pass there takes whole: the
+pass over a shadow runs before the pass over its target and reads them, so a target memory
+the same erasure takes keeps no turn. It is a raw-turn chunk the step does not take,
+neither reached and admitted nor a dependent of a key it takes whole, such as a chunk of a
+set the plan leaves or of another label under a key that stays. And it is a link held for
+retry (`projection_failures.held_link_turns`): the active failures of the evidence links
+of the shadow and of its target name the turns their retry links once no erasure runs in
+the org, every one read, before the links are. When in doubt the step leaves the turn: a
+turn that a link names by a memory id that never lands, or of a memory deleted since,
+whose links outlive it, stays, which no read serves, and the census does not count it.
 
 The step deletes the turns as a person erasure deletes the turns of a fact it erases
 (`derived_erasure.shadow_turns`): the chunks that copy them first, each bound to the user
-of its turn's evidence row, then the evidence rows. A reached raw-turn chunk stays for the
-step's delete of the reached rows, which comes next. Every row that names a turn so goes
-after it: a rerun of a run cut off part way finds each turn left again, and a person
-erasure that runs in between still finds each chunk's user through its turn. The census
-counts the turns that the shadow's reached rows the plan admits still name, read as the
-step reads them, as `label_reached:loom.memory_evidence`, and the chunks that copy them as
+of its turn's evidence row, then the evidence rows, a slice of the turns at a time with
+the sessions they are in. A reached raw-turn chunk stays for the step's delete of the
+reached rows, which comes next. Every row that names a turn so goes after it: a rerun of a
+run cut off part way finds each turn left again, and a person erasure that runs in between
+still finds each chunk's user through its turn. The census counts the turns that the
+shadow's reached rows the plan admits still name, read as the step reads them, as
+`label_reached:loom.memory_evidence`, and the chunks that copy them as
 `label_reached:loom.memory_chunks`, beside the reached chunks: a reached fact or chunk a
 late write stored after the step's read fails the try with its turns, and the step's next
 run takes them. A turn that no reached row names when the step reads stays: one of a

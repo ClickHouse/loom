@@ -149,7 +149,7 @@ async def test_an_erased_facts_turns_and_their_chunks_go_and_no_other(
     ch = KeptCH(tmp_path, *_setup())
     found = await apart_turns.linked("o", [(KEY, 1)], ch=ch)
     chunks = [("s1", 0, "a" * 64, "p1"), ("s1", 1, "b" * 64, "p1")]
-    assert found == {SHADOW: apart_turns.Turns(["s1"], [_id(1), _id(2)], chunks)}
+    assert found == {SHADOW: apart_turns.Turns([("s1", _id(1)), ("s1", _id(2))], chunks)}
     counts = await redaction.run_scrubs(apart_turns.scrubs("o", found), apply=True, ch=ch)
     assert counts == {"loom.memory_chunks": 2, "loom.memory_evidence": 2}
     assert purged.await_count == 1  # the chunk index's copies of the deleted chunks

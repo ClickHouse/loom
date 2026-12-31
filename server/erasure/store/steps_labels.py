@@ -160,11 +160,16 @@ OPEN_MARKS: Final = "loom.document_open_marks"
 _OUTSIDE_TABLES: Final = tuple(
     sorted({*label_scope.LABELLED_TABLES, *label_scope.CARRYING_DERIVED} - {ENDS_TABLE})
 )
-_REACHED: Final = (
-    "(label_set_id IN {reach_sets:Array(UInt64)}"
-    " OR hasAny(reach_removed, {reach_entries:Array(String)}))"
+# The reach and the plan's admission, each parameter's name after a prefix: none for the
+# namespace a step reads, `TARGET` for the target of a derived shadow it reads beside it.
+_REACH_TERMS: Final = (
+    "(label_set_id IN {{{p}reach_sets:Array(UInt64)}}"
+    " OR hasAny(reach_removed, {{{p}reach_entries:Array(String)}}))"
 )
-_ADMITTED: Final = "label_set_id IN {admitted:Array(UInt64)}"
+_ADMITTED_TERM: Final = "label_set_id IN {{{p}admitted:Array(UInt64)}}"
+_REACHED: Final = _REACH_TERMS.format(p="")
+_ADMITTED: Final = _ADMITTED_TERM.format(p="")
+TARGET: Final = "target_"
 # (address, version) pairs of documents.
 _PAIRS: Final = "{pairs:Array(Tuple(String, UInt64))}"
 
@@ -241,22 +246,28 @@ APPENDED: Final = tuple(
 )
 
 
-def _hit(admitted: Sequence[int] | None) -> str:
-    """A reached row the plan admits (`admitted` None: every reached row)."""
-    return _REACHED if admitted is None else f"{_REACHED} AND {_ADMITTED}"
+def _hit(admitted: Sequence[int] | None, prefix: str = "") -> str:
+    """A reached row the plan admits (`admitted` None: every reached row), its parameters
+    named after `prefix`."""
+    reached = _REACH_TERMS.format(p=prefix)
+    return reached if admitted is None else f"{reached} AND {_ADMITTED_TERM.format(p=prefix)}"
 
 
 def _reach_params(
-    namespace: str, sets: Sequence[int], entries: Sequence[str], admitted: Sequence[int] | None
+    namespace: str,
+    sets: Sequence[int],
+    entries: Sequence[str],
+    admitted: Sequence[int] | None,
+    prefix: str = "",
 ) -> dict[str, Any]:
-    """The parameters `NS_EQ` and `_hit(admitted)` bind."""
+    """The parameters `NS_EQ` and `_hit(admitted)` bind, each named after `prefix`."""
     params: dict[str, Any] = {
-        "ns": namespace,
-        "reach_sets": list(sets),
-        "reach_entries": list(entries),
+        f"{prefix}ns": namespace,
+        f"{prefix}reach_sets": list(sets),
+        f"{prefix}reach_entries": list(entries),
     }
     if admitted is not None:
-        params["admitted"] = list(admitted)
+        params[f"{prefix}admitted"] = list(admitted)
     return params
 
 
@@ -327,31 +338,58 @@ def _key_versions(where: str, hit: str) -> str:
     )
 
 
-def _reached_turns(hit: str) -> str:
-    """The turns of the derived shadow `{ns}` the step takes, each with the session and the
-    user of a row that names it.
+# The reach of a derived shadow's target in a plan: its label set ids, its removal entries
+# and the set ids the plan admits there (None: every one).
+TargetReach = tuple[Sequence[int], Sequence[str], Sequence[int] | None]
 
-    A turn is named by the links of a memory key whose newest version is a hit (`hit`),
-    which `erase_reached` takes whole, through every memory id its versions hold (the taken
-    ids), and by a raw-turn chunk that is a hit, through the chunk's links in
-    `loom.memory_chunk_sources` under the chunk's agent, to the turn whose evidence row the
-    chunk's user holds. A named turn is kept while a link of the shadow or its target
-    (`{spaces}`) names it by a memory id that is not a taken id: a memory of another label,
-    a key whose newest version stays, a memory of the target, or a memory whose copy has
-    not reached ClickHouse yet. The kept turns are read by an `IN` subquery over the named
-    ones, so the links are read once whatever the number of turns."""
-    at = f"org = {{org:String}} AND {NS_EQ}"
+
+def _taken_keys(ns: str, hit: str) -> str:
+    """Each memory key of the namespace `ns` (a parameter's term) whose newest version is a
+    hit (`hit`), which `erase_reached` takes whole: its user and session, every memory id
+    its versions hold (`ids`), and whether one of them is not a hit (`whole`), which takes
+    its dependent rows too (`_whole_keys`)."""
+    at = f"org = {{org:String}} AND namespace = {ns}"
     keys = f"SELECT agent, user_id, session_id, memory_key FROM loom.memory WHERE {at} AND ({hit})"
     versions = _key_versions(
-        f"{NS_EQ} AND (agent, user_id, session_id, memory_key) IN ({keys})", hit
+        f"namespace = {ns} AND (agent, user_id, session_id, memory_key) IN ({keys})", hit
     )
-    taken = f"""
-        SELECT memory_key, arrayJoin(groupUniqArray(memory_id)) AS memory_id, user_id,
-            session_id
+    return f"""
+        SELECT agent, user_id, session_id, memory_key, groupUniqArray(memory_id) AS ids,
+            NOT min(h) AS whole
         FROM ({versions})
         GROUP BY agent, user_id, session_id, memory_key
         HAVING argMax(h, version)
     """
+
+
+def _reached_turns(hit: str, target_hit: str | None) -> str:
+    """The turns of the derived shadow `{ns}` the step takes, each with the session and the
+    user of a row that names it.
+
+    A turn is named by the links of a memory key whose newest version is a hit (`hit`),
+    which `erase_reached` takes whole, through every memory id its versions hold, and by
+    a raw-turn chunk that is a hit, through the chunk's links in
+    `loom.memory_chunk_sources` under the chunk's agent, to the turn whose evidence row
+    the chunk's user holds. A named turn stays while another row names it: a link of the
+    shadow or its target (`{target_ns}`) by a memory id that is no taken id, of the
+    shadow or of a key of the target that the plan's pass there takes whole
+    (`target_hit`, None when the plan does not reach the target), such as a memory of
+    another label, a key whose newest version stays, or a memory whose copy has not
+    reached ClickHouse; or a chunk the step leaves, neither a hit nor a dependent of a
+    key it takes whole, such as one of a set the plan leaves. The rows that keep a turn
+    are read by `IN` subqueries over the named turns, so the links are read once
+    whatever their number."""
+    at = f"org = {{org:String}} AND {NS_EQ}"
+    taken_keys = _taken_keys("{ns:String}", hit)
+    taken = (
+        f"SELECT memory_key, arrayJoin(ids) AS memory_id, user_id, session_id FROM ({taken_keys})"
+    )
+    target_taken = (
+        ""
+        if target_hit is None
+        else "AND memory_id NOT IN (SELECT arrayJoin(ids) AS memory_id"
+        f" FROM ({_taken_keys(f'{{{TARGET}ns:String}}', target_hit)}))"
+    )
     chunks = (
         "SELECT DISTINCT agent, user_id, session_id, chunk_index, content_sha256"
         f" FROM loom.memory_chunks WHERE {at} AND ({hit})"
@@ -360,7 +398,7 @@ def _reached_turns(hit: str) -> str:
         SELECT l.evidence_id AS evidence_id, t.session_id AS session_id, t.user_id AS user_id
         FROM (
             SELECT memory_key, memory_id, evidence_id FROM loom.memory_belief_sources
-            WHERE {at} AND memory_key IN (SELECT memory_key FROM ({keys}))
+            WHERE {at} AND memory_key IN (SELECT memory_key FROM ({taken_keys}))
         ) AS l
         INNER JOIN ({taken}) AS t USING (memory_key, memory_id)
         UNION ALL
@@ -383,11 +421,27 @@ def _reached_turns(hit: str) -> str:
             )
         ) AS e USING (evidence_id, agent, user_id, session_id)
     """
+    # The chunks the step leaves in the sessions of the rows that name a turn.
+    left = f"""
+        SELECT session_id, chunk_index, content_sha256 FROM loom.memory_chunks
+        WHERE {at} AND NOT ({hit})
+          AND session_id IN (
+              SELECT session_id FROM ({taken_keys}) UNION ALL SELECT session_id FROM ({chunks})
+          )
+          AND (agent, user_id, session_id, parent_memory_key) NOT IN (
+              SELECT agent, user_id, session_id, memory_key FROM ({taken_keys}) WHERE whole
+          )
+    """
     kept = f"""
         SELECT evidence_id FROM loom.memory_belief_sources
-        WHERE org = {{org:String}} AND namespace IN {{spaces:Array(String)}}
+        WHERE org = {{org:String}} AND namespace IN ({{ns:String}}, {{{TARGET}ns:String}})
           AND evidence_id IN (SELECT evidence_id FROM ({named}))
           AND memory_id NOT IN (SELECT memory_id FROM ({taken}))
+          {target_taken}
+        UNION ALL
+        SELECT assumeNotNull(evidence_id) FROM loom.memory_chunk_sources
+        WHERE {at} AND isNotNull(evidence_id)
+          AND (session_id, chunk_index, content_sha256) IN ({left})
     """
     return f"""
         SELECT DISTINCT toString(evidence_id) AS eid, session_id, user_id FROM ({named})
@@ -402,22 +456,31 @@ async def reached_turns(
     entries: Sequence[str],
     admitted: Sequence[int] | None,
     *,
+    target: TargetReach | None,
     ch: _CHClient | None = None,
 ) -> dict[str, set[tuple[str, str]]]:
     """In the derived shadow `namespace`, the turns a capture stored apart that the step
     takes (`loom.memory_evidence` carries no label column), by evidence id, each with the
     (session, user) of every row that names it, the plan admitting each (`_reached_turns`).
-    One statement, read before the step takes the rows that name them, so a rerun finds
-    them again. Sequentially consistent: a turn this read misses stays. The turns are held
-    in memory, as many as the shadow's reached rows name."""
+    `target` is the reach of the shadow's target in the plan, None when the plan does not
+    reach it: a key there that the plan's pass takes keeps no turn, so the pass over the
+    shadow runs before the one over its target. One statement, read before the step takes
+    the rows that name them, so a rerun finds them again. Sequentially consistent: a turn
+    this read misses stays. The turns are held in memory, as many as the shadow's reached
+    rows name."""
     params: dict[str, Any] = {
         "org": org,
-        "spaces": [namespace, target_of(namespace)],
         **_reach_params(namespace, sets, entries, admitted),
+        f"{TARGET}ns": target_of(namespace),
     }
+    target_hit = None
+    if target is not None:
+        params |= _reach_params(target_of(namespace), *target, TARGET)
+        target_hit = _hit(target[2], TARGET)
+    sql = _reached_turns(_hit(admitted), target_hit)
     named: dict[str, set[tuple[str, str]]] = {}
     with sequential_reads():
-        rows = await (ch or _default_client()).query_all(_reached_turns(_hit(admitted)), params)
+        rows = await (ch or _default_client()).query_all(sql, params)
     for r in rows:
         named.setdefault(str(r["eid"]), set()).add((str(r["session_id"]), str(r["user_id"])))
     return named

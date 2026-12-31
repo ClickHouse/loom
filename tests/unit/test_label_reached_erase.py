@@ -45,7 +45,7 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_marks import DocIdentity
-from server.memory.app import derived_erasure, labels
+from server.memory.app import derived_erasure, labels, projection_failures
 from server.memory.app.labels import Reached
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.memory.store import label_sets
@@ -383,12 +383,19 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "orphans": [],
         "episodes_deleted": [],
         "turns": {},
+        "targets": [],
+        "held_turns": set(),
     }
     seen["keys"] = _Keys({}, seen["order"])
 
-    async def reached_turns(org: str, ns: str, *_: Any) -> dict[str, Any]:
+    async def reached_turns(org: str, ns: str, *_: Any, target: Any) -> dict[str, Any]:
         seen["order"].append(f"turns:{ns}")
+        seen["targets"].append((ns, target))
         return dict(seen["turns"])
+
+    async def held_link_turns(org: str, ns: str) -> frozenset[str]:
+        seen["order"].append(f"held:{ns}")
+        return frozenset(seen["held_turns"])
 
     async def label_reached_rows(org: str, names: Any, *, before: int) -> Any:
         seen["before"] = before
@@ -459,6 +466,7 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(steps_labels, "reached_episodes", reached_episodes)
     monkeypatch.setattr(steps_labels, "delete_episodes", delete_episodes)
     monkeypatch.setattr(steps_labels, "reached_turns", reached_turns)
+    monkeypatch.setattr(projection_failures, "held_link_turns", held_link_turns)
     monkeypatch.setattr(hold_waits, "run_page", run_page)
     monkeypatch.setattr(hold_waits, "record_waits", record_waits)
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
@@ -1532,10 +1540,11 @@ async def test_the_postgres_heads_go_before_the_clickhouse_rows_and_the_document
     await _step({"c~derived": [7]})
     order = erased["order"]
     # The turns a capture stored apart go after the heads and before the rows that name
-    # them, so a rerun finds them again through those rows.
-    assert order[:2] == ["pg:c~derived", "turns:c~derived"]
+    # them, so a rerun finds them again through those rows; the links held for retry are
+    # read before the links.
+    assert order[:3] == ["pg:c~derived", "held:c~derived", "turns:c~derived"]
     assert order[-2:] == ["documents", "episodes:c~derived"]
-    assert set(order[2:-2]) == set(steps_labels.REACH_TABLES)
+    assert set(order[3:-2]) == set(steps_labels.REACH_TABLES)
 
 
 async def test_a_shadows_turns_are_taken_and_counted_with_its_rows(
@@ -1545,7 +1554,8 @@ async def test_a_shadows_turns_are_taken_and_counted_with_its_rows(
     turns stored apart, chunks first, but the reached chunks, which the step takes after
     them, and count among the rows erased; a target holds no such turn and is not read for
     one."""
-    erased["turns"] = {"e1": {("s1", "p1")}}
+    erased["turns"] = {"e1": {("s1", "p1")}, "e2": {("s1", "p1")}}
+    erased["held_turns"] = {"e2"}  # a link held for retry names it
     taken: list[tuple[str, Any, Any, bool]] = []
 
     async def shadow_turns(
@@ -1558,8 +1568,29 @@ async def test_a_shadows_turns_are_taken_and_counted_with_its_rows(
     n, _detail = await _step("org")
     left = steps_labels.reached_where("c~derived", (7, 8), (), None)
     assert taken == [("c~derived", {"e1": {("s1", "p1")}}, left, True)]
-    assert "turns:d" not in erased["order"]
+    assert "turns:d" not in erased["order"] and "held:d" not in erased["order"]
+    # The plan does not reach the shadow's target.
+    assert erased["targets"] == [("c~derived", None)]
     assert n == 2 * len(steps_labels.REACH_TABLES) + 2 + 2
+
+
+async def test_a_shadows_pass_runs_before_its_targets_and_reads_its_reach(
+    erased: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow's pass reads the turns before its target's pass deletes anything, with the
+    target's reach and the set ids the plan admits there, whichever order the reach lists
+    them in."""
+
+    async def label_reached_rows(org: str, names: Any, *, before: int) -> Any:
+        return {"c": Reached((), ("r#5:everyone",)), "c~derived": Reached((7,), ())}
+
+    monkeypatch.setattr(labels, "label_reached_rows", label_reached_rows)
+    await _step({"c": [0], "c~derived": [7]})
+    order = erased["order"]
+    assert order.index("turns:c~derived") < order.index("episodes:c~derived")
+    assert erased["targets"] == [("c~derived", ((), ("r#5:everyone",), [0]))]
+    # The target's rows go in the pass after the shadow's.
+    assert [d[2]["ns"] for d in erased["deletes"]][-1] == "c"
 
 
 def _sort_keys() -> dict[str, list[str]]:
@@ -2314,9 +2345,14 @@ def census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
     monkeypatch.setattr(label_reach.pg_steps, "count_pg_reached", count_pg_reached)
 
-    async def reached_turns(org: str, ns: str, sets: Any, entries: Any, admitted: Any) -> Any:
-        seen["turns_read"].append((ns, admitted))
+    async def reached_turns(
+        org: str, ns: str, sets: Any, entries: Any, admitted: Any, *, target: Any
+    ) -> Any:
+        seen["turns_read"].append((ns, admitted, target))
         return dict(seen["turns"])
+
+    async def held_link_turns(org: str, ns: str) -> frozenset[str]:
+        return frozenset()
 
     async def shadow_turns(
         org: str, ns: str, named: Any, *, left: Any, apply: bool
@@ -2327,6 +2363,7 @@ def census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     seen |= {"turns": {}, "turns_read": [], "left": []}
     monkeypatch.setattr(steps_labels, "reached_turns", reached_turns)
+    monkeypatch.setattr(projection_failures, "held_link_turns", held_link_turns)
     monkeypatch.setattr(derived_erasure, "shadow_turns", shadow_turns)
     return seen
 
@@ -2392,7 +2429,7 @@ async def test_the_census_counts_the_turns_a_shadows_reached_rows_still_name(
     counts = await _residue({"c~derived": [7], "d": [0]})
     prefix = label_reach.REACHED_RESIDUE
     assert (counts[f"{prefix}loom.memory"], counts[f"{prefix}loom.memory_evidence"]) == (1, 2)
-    assert census["turns_read"] == [("c~derived", [7])]
+    assert census["turns_read"] == [("c~derived", [7], None)]
     # The reached chunks are counted with their table, not again with the turns.
     assert census["left"] == [steps_labels.reached_where("c~derived", (7, 8), (), [7])]
 

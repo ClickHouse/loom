@@ -316,6 +316,23 @@ async def test_a_user_erasure_takes_out_a_retirement_naming_the_user(dsn: str) -
     assert "alice" not in json.dumps((await _job(both))["payload"])
 
 
+async def test_a_label_erasure_reads_the_turns_every_held_link_failure_names(dsn: str) -> None:
+    """Fails when the read of the turns that evidence links held for retry name misses a
+    job's payload part, a failure of the shadow or of the target: the label erasure would
+    delete a turn a memory's retry links once the erasure ends. A resolved failure and a
+    failure of another projection name none."""
+    shadow = f"{NS}~derived"
+    apart = {"projection": pf.BELIEF_SOURCES_APART, "namespace": shadow}
+    for n in range(3):
+        await _record(**apart, payload={"evidence_ids": [f"e-{n}"], "memory_ids": ["m"]})
+    await _record("memory_belief_sources", payload={"evidence_ids": ["e-t"]}, user_id="u2")
+    done = await _record(**apart, payload={"evidence_ids": ["e-done"], "memory_ids": ["m"]})
+    await pf.mark_projection_failures_resolved(org=ORG, failure_ids=[done])
+    await _record("memory_chunks", namespace=shadow, payload={"evidence_ids": ["e-chunk"]})
+
+    assert await pf.held_link_turns(ORG, shadow) == {"e-0", "e-1", "e-2", "e-t"}
+
+
 async def test_the_list_reads_its_index(dsn: str, monkeypatch: pytest.MonkeyPatch) -> None:
     for n in range(300):
         await _record(namespace=f"n{n % 30}")

@@ -32958,22 +32958,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `projection_failures.held_link_turns`, `label_reach.residue`). In a derived shadow,
       N's `label_reached.erase` deletes, before the rows that name them, the evidence rows
       of the turns that the links of a memory key it takes whole, or a reached raw-turn
-      chunk, name, unless a link of another memory names them in the shadow or its target,
-      or a link held for retry does, and the chunks that copy them but the reached ones
-      first. N's census counts the turns the reached rows its plan admits still name, as
-      `label_reached:loom.memory_evidence` and `label_reached:loom.memory_chunks`. N-1
-      takes the facts and their chunks and leaves the turns, which no memory then links
-      and no read serves, and its census counts none of them. N's plan for a namespace
-      erasure whose reach names another namespace waits for every live process to run
-      migration 548 (503 `rollout_incomplete`, with nothing written), so N-1 resumes no
-      saga N starts. A saga N-1 starts runs N-1's step wherever it completes, and a saga N
-      failed on one of those keys and N-1 resumes runs N-1's step again and completes.
-      Such a saga, and every label erasure a build before N completed, leaves those turns:
-      once their facts are gone no census finds them, so `loom erasure-re-verify` does not
-      count them. N leaves a turn too when a link names it by a memory id that never lands
-      in ClickHouse. Such turns stay, served to no one, until an erasure of the target's
-      namespace, of the session they were captured in or of the user they are stored under
-      deletes them. A rollback needs no step. `tests/unit/test_label_reach_turns.py` and
+      chunk, name, unless another row names them: a link of a memory the erasure does not
+      take, in the shadow or its target, a chunk the step does not take, or a link held for
+      retry. It deletes the chunks that copy them but the reached ones first, and runs the
+      pass over a shadow before the pass over its target. N's census counts the turns the
+      reached rows its plan admits still name, as `label_reached:loom.memory_evidence` and
+      `label_reached:loom.memory_chunks`. N-1 takes the facts and their chunks and leaves
+      the turns, which no memory then links and no read serves, and its census counts none
+      of them. N's plan for a namespace erasure whose reach names another namespace waits
+      for every live process to run migration 548 (503 `rollout_incomplete`, with nothing
+      written), so N-1 resumes no saga N starts. A saga N-1 starts runs N-1's step wherever
+      it completes, and a saga N failed on one of those keys and N-1 resumes runs N-1's step
+      again and completes. Such a saga, and every label erasure a build before N completed,
+      leaves those turns: once their facts are gone no census finds them, so
+      `loom erasure-re-verify` does not count them. N leaves a turn too, uncounted: one a
+      link names by a memory id that never lands in ClickHouse or of a memory deleted since,
+      one of a capture whose links land after the step took its facts, and one that only the
+      links of a reached head whose copy never reached ClickHouse name. Such turns stay,
+      served to no one, until an erasure of the target's namespace, of the session they were
+      captured in or of the user they are stored under deletes them. A rollback needs no
+      step. `tests/unit/test_label_reach_turns.py` and
       `tests/unit/test_label_reached_erase.py` check N's side; the mixed-version gate does
       not check this rule.
 

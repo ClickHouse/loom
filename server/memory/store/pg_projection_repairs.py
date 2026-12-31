@@ -6,8 +6,8 @@ each row a retirement names), beside the failure's `memory_keys`, `source_resour
 operation. A failure is active while its job is ready or running, resolved once done and
 abandoned once failed, the reason it was given up on its `last_error`.
 
-The kind's own statements are here: the list and an operator's resolve and retry. The
-claims and a run's writes are the jobs core's."""
+The kind's own statements are here: the list, the turns held failures name and an
+operator's resolve and retry. The claims and a run's writes are the jobs core's."""
 
 from __future__ import annotations
 
@@ -79,6 +79,34 @@ async def page(
         "ON j.org = p.org AND j.id = p.id ORDER BY j.created_at DESC, j.id DESC",
         *args.values,
     )
+
+
+# The turns the active failures of the namespaces and projections ($2, $3, paired) name, as
+# each user's part of a job's payload records them (`projection_failures._by_user`).
+_HELD_TURNS = (
+    "SELECT DISTINCT e.eid FROM loom.jobs j"
+    " CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(j.payload->'users') = 'object'"
+    " THEN j.payload->'users' ELSE '{}'::jsonb END) AS u(name, part)"
+    " CROSS JOIN LATERAL jsonb_array_elements_text("
+    "CASE WHEN jsonb_typeof(u.part->'evidence_ids') = 'array'"
+    " THEN u.part->'evidence_ids' ELSE '[]'::jsonb END) AS e(eid)"
+    " WHERE j.org = $1 AND j.kind = 'projection_repair' AND j.state = ANY($4::text[])"
+    " AND (j.namespace, j.summary->>'projection') IN"
+    " (SELECT * FROM unnest($2::text[], $3::text[]))"
+)
+
+
+async def held_turns(org: str, held: Sequence[tuple[str, str]]) -> list[str]:
+    """The evidence ids the active failures of each (namespace, projection) of `held` name,
+    each once, every failure read."""
+    rows = await pg.fetch(
+        _HELD_TURNS,
+        org,
+        [namespace for namespace, _ in held],
+        [projection for _, projection in held],
+        list(STATES["active"]),
+    )
+    return [str(r["eid"]) for r in rows]
 
 
 async def resolve(org: str, ids: Sequence[UUID], *, scope: pg.Scope | None) -> None:
