@@ -29539,8 +29539,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       check (`grant_sql.VERIFIED_EMAIL_SQL`), a reader's contact rows and `person.remove`'s
       read of a released account's links. A sign-in's read of an email's unlinked accounts
       (`sso_links.unlinked_accounts`) reads the email's links on the table's key. N-1 reads
-      every org's links with FINAL. Both answer alike, but for a link and an unlink of one
-      account stored at the same version: N answers the unlink, N-1 the row written last.
+      every org's links with FINAL. Both answer alike, but for two rows of one account
+      stored at the same version while they are in separate parts: of a link and an unlink
+      N answers the unlink and N-1 the row written last, and of two links with a different
+      `hosted_domain` or `issuer` N may take either row's and N-1 the one written last. A
+      merge keeps the row written last, as FINAL answers, and N answers it from then. Two
+      writes on one email take one version when they run at once while the email's newest
+      version plus one is ahead of the server's clock (`versions.next_version`: a replica
+      whose clock ran ahead wrote it, or an imported or absorbed link carries another
+      deployment's version), and otherwise only in the same nanosecond.
       `MATERIALIZE PROJECTION` is a mutation that writes the sorted copy into each
       stored part in the background, and the migration waits for it as rule 124 says; a
       part that does not hold the projection yet is read in the table's order, so it

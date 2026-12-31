@@ -285,13 +285,36 @@ _LINK = (
     "INSERT INTO loom.sso_links (email, org, namespace, linked, linked_by, linked_at, version,"
     " hosted_domain, issuer) VALUES"
 )
+_Row = tuple[str, str, int, int, str, str]
+
+
+def _inserts(rows: list[_Row]) -> list[str]:
+    """One insert per row of the org, so each is a part of its own, then another org's link of
+    the same key."""
+    values = [
+        f"('{email}', 'o', '{ns}', {linked}, 'op', now64(3), {version}, '{hd}', '{iss}')"
+        for email, ns, linked, version, hd, iss in rows
+    ]
+    return [
+        *(f"{_LINK} {v}" for v in values),
+        f"{_LINK} ('a@x', 'p', 'n', 1, 'op', now64(3), 9, '', '')",
+    ]
+
+
+def _shown_links(found: list[dict[str, Any]]) -> list[tuple[str, str, str, str]]:
+    return [(r["email"], r["namespace"], r["hosted_domain"], r["issuer"]) for r in found]
+
+
+_FOLDED = (
+    "SELECT email, namespace, hosted_domain, issuer"
+    f" FROM ({org_links_sql('hosted_domain', 'issuer')}) ORDER BY ALL"
+)
 
 
 @pytest.mark.parametrize(
     ("rows", "answer"),
     [
         ([("a@x", "n", 1, 1, "d.example", "")], [("a@x", "n", "d.example", "")]),
-        # Each version in a part of its own, as before a merge.
         ([("a@x", "n", 1, 1, "", ""), ("a@x", "n", 0, 2, "", "")], []),
         (
             [("a@x", "n", 1, 1, "", ""), ("a@x", "n", 0, 2, "", ""), ("a@x", "n", 1, 3, "", "i")],
@@ -299,7 +322,7 @@ _LINK = (
         ),
         # The highest version wins, whatever the order of the writes.
         ([("a@x", "n", 0, 5, "", ""), ("a@x", "n", 1, 4, "d.example", "")], []),
-        # A link and an unlink of one version: the unlink.
+        # A link and an unlink of one version in two parts: the unlink.
         ([("a@x", "n", 1, 7, "", ""), ("a@x", "n", 0, 7, "", "")], []),
         ([("a@x", "n", 0, 7, "", ""), ("a@x", "n", 1, 7, "", "")], []),
         # One email's links to two accounts, and another org's link of the same key.
@@ -310,23 +333,44 @@ _LINK = (
     ],
     ids=["linked", "unlinked", "linked again", "out of order", "tie", "tie reversed", "keys"],
 )
-def test_the_fold_answers_each_keys_newest_version(
-    tmp_path: Path, rows: list[tuple[str, str, int, int, str, str]], answer: list[Any]
-) -> None:
+def test_the_fold_answers_each_keys_newest_version(rows: list[_Row], answer: list[Any]) -> None:
     """Fails when the org's links read from the projection answer otherwise than each key's
     newest version: the projection is read without FINAL, so the fold picks the row of the
-    highest version, an unlink on a tie, and leaves out an unlinked key."""
+    highest version, an unlink on a version tie while the two rows are in separate parts,
+    and leaves out an unlinked key. Merges are stopped, so each row stays in its part."""
     if CLICKHOUSE is None:
         pytest.skip("clickhouse binary not installed")
-    inserts = [
-        f"{_LINK} ('{email}', 'o', '{ns}', {linked}, 'op', now64(3), {version}, '{hd}', '{iss}')"
-        for email, ns, linked, version, hd, iss in rows
-    ]
-    other = f"{_LINK} ('a@x', 'p', 'n', 1, 'op', now64(3), 9, '', '')"
-    links = org_links_sql("hosted_domain", "issuer")
-    found = run(
-        [ddl("sso_links"), *inserts, other],
-        f"SELECT email, namespace, hosted_domain, issuer FROM ({links}) ORDER BY ALL",
+    setup = [ddl("sso_links"), "SYSTEM STOP MERGES loom.sso_links", *_inserts(rows)]
+    assert _shown_links(run(setup, _FOLDED, {"org": ORG})) == answer
+
+
+@pytest.mark.parametrize(
+    ("rows", "answer"),
+    [
+        ([("a@x", "n", 1, 7, "", ""), ("a@x", "n", 0, 7, "", "")], []),
+        ([("a@x", "n", 0, 7, "", ""), ("a@x", "n", 1, 7, "", "")], [("a@x", "n", "", "")]),
+        (
+            [("a@x", "n", 1, 7, "a.example", ""), ("a@x", "n", 1, 7, "b.example", "")],
+            [("a@x", "n", "b.example", "")],
+        ),
+    ],
+    ids=["unlink last", "link last", "domain last"],
+)
+def test_a_merge_keeps_the_tied_row_written_last(
+    tmp_path: Path, rows: list[_Row], answer: list[Any]
+) -> None:
+    """Pins what the fold answers for two rows of one version once a merge has met them: the
+    part keeps the row written last, as FINAL answers, so the unlink wins a tie only until
+    then, and of two links the one written last gives the signed domain and issuer."""
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    setup = [ddl("sso_links"), *_inserts(rows), "OPTIMIZE TABLE loom.sso_links FINAL"]
+    folded = _shown_links(run(setup, _FOLDED, {"org": ORG}, path=tmp_path))
+    final = run(
+        [],
+        "SELECT email, namespace, hosted_domain, issuer FROM loom.sso_links FINAL"
+        " WHERE org = {org:String} AND linked = 1 ORDER BY ALL",
         {"org": ORG},
+        path=tmp_path,
     )
-    assert [(r["email"], r["namespace"], r["hosted_domain"], r["issuer"]) for r in found] == answer
+    assert folded == _shown_links(final) == answer

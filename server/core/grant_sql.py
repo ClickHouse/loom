@@ -105,7 +105,9 @@ def org_links_sql(*columns: str, where: str = "") -> str:
     the key columns, each led by AND). `loom.sso_links` sorts by `email` first, so an `org`
     filter on the table prunes nothing; this reads its `by_org` projection, sorted by
     `(org, namespace, email)`, which no FINAL read takes. So it keeps each key's newest row
-    itself: the one of the highest version, an unlink on a tie."""
+    itself: the one of the highest version, and on a version tie an unlink while the two
+    rows are in separate parts (of two links, either one's columns); a merge keeps the row
+    written last, as FINAL answers."""
     newest = ", ".join(("linked", *columns))
     picked = "".join(f", newest.{i} AS {column}" for i, column in enumerate(columns, 2))
     return (
