@@ -4,7 +4,10 @@ figures, so the `ch` and `pg` parts of `Server-Timing` and the ledger row's `out
 `out_pg_*` columns never tell another person's report from none. Whether the caller
 administers the namespace is decided before the read, in both worlds; for anyone else
 the read runs as private work (`ch.uncounted_in_request`), since a report another person
-filed is theirs to read only as a maintainer. A maintainer's read stays counted.
+filed is theirs to read only as a maintainer. A maintainer's read stays counted, except
+that of `knowledge.reports.evidence`, which answers the reporter alone and is private work
+for every caller, and that of the report origins of suite cases, read in one statement,
+which is private work unless the caller administers every namespace it reads.
 
 The reads: `knowledge.reports.get` (whose rule `run.revision_runs` shares), the related
 reports it lists, the related reports a filing names, `knowledge.reports.evidence`, a

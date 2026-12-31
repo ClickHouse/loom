@@ -416,6 +416,10 @@ async def test_a_document_is_judged_by_its_newest_row_a_deleted_one_included(
     assert [r["source_uri"] for r in rows] == [NEWEST_READ, DELETED_READ]
 
 
+async def _admin() -> bool:
+    return True
+
+
 class _Sync:
     held_now: int | None = None
 
@@ -438,7 +442,7 @@ async def test_held_now_counts_no_value_of_a_document_the_callers_labels_hide(
         client = held.at(worlds[("docs", hidden)], _documents(hidden))
         entries = [_Entry()]
         _, timing, ledger, withheld = await _answered(
-            lambda: sources._count_held("acme", "docs", [source()], entries)  # type: ignore[arg-type]
+            lambda: sources._count_held("acme", "docs", [source()], entries, admin=_admin)  # type: ignore[arg-type]
         )
         return entries[0].sync.held_now, client.sent, timing, ledger, withheld
 
@@ -466,7 +470,7 @@ async def test_a_read_past_its_rows_budget_refuses_the_list_and_leaves_held_now_
     held.at(worlds[("docs", False)], _documents(False))
     entries = [_Entry()]
     degradations.begin()
-    await sources._count_held("acme", "docs", [source()], entries)  # type: ignore[arg-type]
+    await sources._count_held("acme", "docs", [source()], entries, admin=_admin)  # type: ignore[arg-type]
     assert entries[0].sync.held_now is None
     assert degradations.current() == [
         "knowledge.source.list: held_counts_unread (HeldScanTooLarge)"
@@ -485,7 +489,7 @@ async def test_a_scope_that_leaves_nothing_out_reads_under_no_rows_budget(
     assert [i["source_uri"] for i in items] == [OPEN] and at == ""
     held.at(worlds[("docs", False)], _documents(False))
     entries = [_Entry()]
-    await sources._count_held("acme", "docs", [source()], entries)  # type: ignore[arg-type]
+    await sources._count_held("acme", "docs", [source()], entries, admin=_admin)  # type: ignore[arg-type]
     assert entries[0].sync.held_now == 1
 
 

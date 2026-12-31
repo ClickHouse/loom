@@ -57,7 +57,7 @@ from server.memory.domain.entity_kinds import (
 )
 from server.memory.domain.person_identity import PERSON_IDENTITY_MIGRATION
 from server.memory.domain.protection import MEMORY_PROTECTION_MIGRATION
-from server.memory.domain.usage_score import USAGE_FORMULA_MIGRATION
+from server.memory.domain.usage_score import FOLD_MIGRATION
 from server.memory.domain.vector_index import SCOPE_BUILD_MIGRATION
 from server.memory.store.capture_inbox import MIGRATION as CAPTURE_INBOX_MIGRATION
 from server.tracker.domain.store_loom import LINK_TABLES_MIGRATION
@@ -683,6 +683,7 @@ def test_the_journal_files() -> None:
         "547_worker_status_next_wait.sql",
         "548_document_draft_address.sql",
         "549_sql_views_high_row_tags.sql",
+        "550_memory_folds.sql",
     ]
 
 
@@ -707,7 +708,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{MEMORY_PROTECTION_MIGRATION}_memory_protection_gate.sql").is_file()
     assert (MIGRATIONS / f"{PRIVATE_NOTES_MIGRATION}_private_notes_gate.sql").is_file()
     assert (MIGRATIONS / f"{RECORDING_SCOPE_MIGRATION}_recording_scope_gate.sql").is_file()
-    assert (MIGRATIONS / f"{USAGE_FORMULA_MIGRATION}_usage_formula_gate.sql").is_file()
+    assert (MIGRATIONS / f"{FOLD_MIGRATION}_memory_folds.sql").is_file()
     assert (MIGRATIONS / f"{WRITE_LABELS_MIGRATION}_write_labels_gate.sql").is_file()
     assert (MIGRATIONS / f"{PERSON_IDENTITY_MIGRATION}_person_identities.sql").is_file()
     assert (MIGRATIONS / f"{RECORDING_CONTENT_MIGRATION}_recording_content_gate.sql").is_file()

@@ -79,6 +79,7 @@ from typing import Any, Final, Literal
 
 from server.auth import authz, sharing
 from server.auth.context import current_auth
+from server.auth.fail_closed import keeping_unverified
 from server.core import governance_journal, leases, request_work
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
@@ -702,11 +703,12 @@ async def _opened(
         for s in await store.active_sources_in(org, under)
         if s.source_id not in skipped and counts_shown(s)
     ]
-    readable = set(
-        await authz.readable_among(
-            org, [s.namespace for s in found], unverified="source_opens_unverified"
+    with keeping_unverified():
+        readable = set(
+            await authz.readable_among(
+                org, [s.namespace for s in found], unverified="source_opens_unverified"
+            )
         )
-    )
     found = [s for s in found if s.namespace in readable]
     found.sort(key=lambda s: (s.namespace, s.name))
     shown = found[:CONSOLIDATE_OPENS_MAX]
