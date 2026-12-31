@@ -13,7 +13,6 @@ import itertools
 import json
 import logging
 import random
-import subprocess
 import sys
 import time
 from collections.abc import Iterator, Mapping, Sequence
@@ -45,6 +44,7 @@ from server.workers import pass_context
 from server.workers.registry import worker_spec
 from server.workers.status import public_counts_of
 from server.workers.supervisor import next_interval_seconds
+from tests._inner_run import run_inner
 from tests.unit.test_privacy_remove_heads import Unread, _head_read, _unread_heads
 
 ORG, NS = "acme", "eng"
@@ -305,7 +305,8 @@ def run_ns(
     "first", ["server.knowledge.app.legal_holds", "server.knowledge.app.hold_release"]
 )
 def test_either_module_of_the_cycle_imports_first(first: str) -> None:
-    subprocess.run([sys.executable, "-c", f"import {first}"], check=True, timeout=120)
+    done = run_inner([sys.executable, "-c", f"import {first}"])
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_the_three_causes_are_registered_after_importing_the_leg_alone() -> None:
@@ -316,7 +317,8 @@ def test_the_three_causes_are_registered_after_importing_the_leg_alone() -> None
         "assert h.evaluator_for(None, 'optout') is None\n"
         "assert not hasattr(h, 'EVALUATORS')\n"
     )
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+    done = run_inner([sys.executable, "-c", code])
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_register_refuses_a_duplicate_and_an_unknown_cause() -> None:

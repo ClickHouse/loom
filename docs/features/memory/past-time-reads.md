@@ -225,7 +225,9 @@ A read of the past serves nothing its writer removed since.
   versions are not served. The key answers as one that never existed.
 - **A key an erasure may reach.** While an erasure of the namespace, of a namespace list
   that names it or of the key's user is unfinished, the key answers as one that never
-  existed. So does a key an erasure stamped deleted in place.
+  existed. So does a key the decision extractor wrote while an erasure of a person's
+  words whose decisions reach the namespace is unfinished, and a key an erasure stamped
+  deleted in place.
 - **A key past the retention window.** It answers `not_retained` until a merge removes
   its row, after which it answers as a key with no row today. Under a window a key
   leaves at its own expiry or one window after its first write, whichever is earlier.
@@ -977,9 +979,11 @@ record is never before the retained history, so by default the read asks where t
 history starts only for an empty answer. With `LOOM_PAST_TIME_RETAINED_FROM=true` every
 read asks and reports it as `retained_from` ([coverage](#coverage)). A record an erasure
 removed is not returned at any time: the erasure deletes its version history, a read that
-runs during the erasure drops the records it may reach, and a record whose current row is
-gone or was tombstoned in place is dropped. A redaction of a decision deletes its record,
-and no other record stands in for it.
+runs during the erasure drops the records it may reach (a user erasure's user's, and under
+an erasure of a person's words whose decisions reach the namespace the decision
+extractor's), and a record whose current row is gone or was tombstoned in place is
+dropped. `memory.record.history` drops the versions of those records too. A redaction of
+a decision deletes its record, and no other record stands in for it.
 
 `memory.definitions.list` takes `known_as_of`. It lists the definitions the namespace
 shared at that record time, from the history of shared copies, and grades each against

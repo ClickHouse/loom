@@ -1339,9 +1339,10 @@ def mark_mirrored() -> bool:
 def withhold_store_parts() -> None:
     """Leave the statements counted and the bytes read out of the answer's
     `Server-Timing`: the request asked for rows that may be a per-item copy or decision
-    its caller is not admitted to. The bytes read tell a row a skip index finds and the
-    check then refuses from no row, however the check itself is counted, so every answer
-    of such a request leaves them out, whether or not anything was refused. Inside private
+    its caller is not admitted to, or named a person in a filter that keeps no `high`
+    decision. The bytes read tell a row a skip index finds and the check then refuses
+    from no row, however the check itself is counted, so every answer of such a request
+    leaves them out, whether or not anything was refused. Inside private
     work (`diagnostics.private_work`), whose statements the request does not count, it
     holds nothing back: a private check of a row the caller may not read must not tell by
     the answer's diagnostics that it ran."""

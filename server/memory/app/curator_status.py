@@ -997,14 +997,15 @@ def _shown(
     section's order and `section.count` at most: what the answer lists and the scheduled
     pass counts. A fact with no live revision is left out: it changed after the section
     read it. So is a fact the revision names at another key, version or namespace than
-    the section found it at, and a fact whose count is kept by its id (harm reports,
-    days served) where the report reads the id at several keys. The revision read, over
+    the section found it at, except an unpin pin `_pin_copy` judges by its own row, and
+    a fact whose count is kept by its id (harm reports, days served) where the report
+    reads the id at several keys. The revision read, over
     the rows the report reads, decides it: the count of an id's write targets takes only
     the write away (`_apply`) and leaves the fact listed."""
     shown: list[tuple[_Listed, Mapping[str, Any]]] = []
     cited: set[str] = set()
     for f in section.listed:
-        revision = revisions.get(f.memory_id)
+        revision = _pin_copy(f, revisions.get(f.memory_id), ns)
         if (
             revision is None
             # Usage and pin eligibility are counted by ID even when a reader
@@ -1064,6 +1065,38 @@ def _findings(
         partial=partial,
         citing_unavailable=section.citing_unavailable,
     )
+
+
+def _pin_copy(f: _Listed, revision: dict[str, Any] | None, ns: str) -> Mapping[str, Any] | None:
+    """The revision a finding of `f` is judged by: the one the read cites for its id. An
+    `unpin` finding is one stored copy of its id: a person's kept version beside the
+    shared row, or a restored copy at another key, is a pin of its own (`_unpin`), and
+    the read cites one copy an id. A pin it does not cite, while it cites another copy of
+    the id under the other name at the pin's key, or at another key while it reads the id
+    at several keys (`ambiguous_id`), is judged as the read of the pinned rows listed it,
+    and names no write: no write names that copy alone. The revision read alone decides
+    it, over the rows the report reads, as it decides what `_shown` leaves out."""
+    if revision is None or f.code not in (codes.UNUSED_PIN, codes.OVER_BUDGET_PIN) or not f.at_key:
+        return revision
+    same_key = key_in_namespace(revision) == f.at_key
+    # The cited copy is judged by its revision, so one revised or unpinned since the
+    # pinned rows were read is left out at its version check; a copy at another key, with
+    # the id read at that key alone, is the pin moved, left out at its key check.
+    if (same_key and revision.get("stored_namespace", ns) == f.stored_namespace) or not (
+        same_key or revision.get("ambiguous_id")
+    ):
+        return revision
+    agent, user_id, session_id, memory_key = f.at_key
+    return {
+        "memory_id": f.memory_id,
+        "memory_key": memory_key,
+        "agent": agent,
+        "user_id": user_id,
+        "session_id": session_id,
+        "version": f.version,
+        "stored_namespace": f.stored_namespace,
+        "not_one_target": True,
+    }
 
 
 def _flagged_findings(
