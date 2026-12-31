@@ -44,6 +44,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "runtime_overrides": "empty by design",
     "provider_configuration": "empty by design",
     "org_model_calls": "empty by design",
+    "org_embedding_endpoints": "empty by design",
     "namespace_types": "empty by design",
     "org_retention": "empty by design",
     "sql_access": "empty by design",

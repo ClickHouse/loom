@@ -2033,12 +2033,17 @@ it, so the write stores only what such a record can carry:
   `limit: 0`, naming the label's namespaces (`write._set_fetch_existing`). So is one a
   held restatement makes a kind's row by keeping the held head's type (`_as_held`),
   judged again by its final type and tags, and a revision or a restore of one stored in
-  the shadow, naming none (`labels.refuse_kind_row_in_shadow`); nothing is stored. This
-  change leaves writers that set no flag and still store one there, until they refuse it
-  too: `memory.move`, the copies (`memory.copy_to`, `memory.cross_promote`, a copy rule's
-  run) and the server's rewrites (a correction plan's `revise`, a curator's rewrite),
-  which write under the row's type and the served version's label. Such a row pairs with
-  no record, and the key's records stay paired with its versions under the target, so a
+  the shadow, naming none (`labels.refuse_kind_row_in_shadow`); nothing is stored. A copy
+  keeps its source's type and tags, so a copy of such a row (`memory.copy_to`,
+  `memory.cross_promote`, a copy rule's run) whose own label names a namespace or a
+  person is refused too, naming them (`labels.label_for_copy`). It is judged by the
+  source row the caller is served and the label the copy computes, before the destination
+  is read, so the refusal says nothing of what the destination holds; a copy rule's run
+  reports the row `refused` with `kind_row_apart`
+  ([copy rules](./copy-rules.md#refusals-and-failures)). `memory.move`, a correction
+  plan's item, a disclosure's copy of a kept row and `namespace.restore` judge no kind's
+  row and still store one there when its label is stored apart. Such a row pairs with no
+  record, and the key's records stay paired with its versions under the target, so a
   redaction of the target version a record was written with purges the record even while
   the row in the shadow states its text.
 - The removal entries of the namespaces every reader of the target reaches anyway (its

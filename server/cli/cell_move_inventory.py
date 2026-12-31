@@ -148,7 +148,11 @@ POSTGRES: Mapping[str, Table] = {
     "record_fields": Table("fenced", parent="records"),
     "shared_sources": Table("fenced", parent="shared_current"),
     # Values sealed under the cell's root, which the target opens only once re-sealed.
-    **_all("fenced", "code_repos knowledge_sources knowledge_source_push", rule="reseal"),
+    **_all(
+        "fenced",
+        "code_repos knowledge_sources knowledge_source_push org_embedding_endpoints",
+        rule="reseal",
+    ),
     **_all("fenced", "content_keys content_key_retirements", rule="reseal"),
     "content_key_wraps": Table("fenced", rule="reseal", parent="content_key_retirements"),
     # Rows naming objects in the cell's bucket, whose locations the copy rewrites. An
@@ -512,7 +516,12 @@ CLICKHOUSE: Mapping[str, Table] = {
     },
     **{
         f"loom.{n}": Table("fenced", rule="reseal")
-        for n in ("connected_accounts", "query_history_sources", "qa_sources")
+        for n in (
+            "connected_accounts",
+            "query_history_sources",
+            "qa_sources",
+            "org_embedding_endpoints",
+        )
     },
     **{f"loom.{n}": Table("fenced", rule="objects") for n in ("blob_uploads", "document_blobs")},
     **{

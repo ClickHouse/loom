@@ -610,6 +610,9 @@ server/llm/cache.py::CachedLLMClient._put::2                                    
 server/llm/cache.py::CachedLLMClient.complete::1                                       telemetry  # the saved-cost counter of a hit
 server/llm/cache.py::_record::1                                                        telemetry  # the response-cache metric
 server/llm/cache.py::wrap_scoped::1                                                    cache_fallback  # a client the cache cannot wrap calls the provider uncached
+server/llm/embedding_route.py::_keep_error::1                                          write  # the route's stored last error: a lost one leaves the log line, and the next failure or answer writes it again
+server/llm/embedding_route.py::_read_registry::1                                       logged_only_nonanswer  # the background read of the routed orgs' repositories: a failed one keeps the copy, which past its age bound classifies nothing, so in_scope answers None and the call is held or sent to the deployment as the route's fallback says
+server/llm/embedding_route.py::in_scope::1                                             fail_closed  # an unread restricted or labelled set: the namespace is unclassified, so the call is never routed and is held or sent to the deployment as the route's fallback says
 server/llm/fallback.py::FallbackLLMClient.complete::1                                  full_answer_fallback  # the secondary model answers in full; complete notes fallback_model_answered once it has
 server/llm/fallback.py::FallbackLLMClient.complete::2                                  telemetry  # the fallback metric; the answer and its note stand
 server/llm/identity.py::_kept_read::1                                                  full_answer_fallback  # the kept copy names the same identity; both change only on re-registration

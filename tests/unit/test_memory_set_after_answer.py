@@ -1206,6 +1206,53 @@ async def test_a_step_that_fails_before_its_document_queues_the_row_for_the_work
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("served", [True, False], ids=["served", "held"])
+async def test_an_org_whose_route_holds_its_text_embeds_before_it_answers(
+    monkeypatch, served: bool
+) -> None:
+    """An org whose embedding route keeps its text from the deployment's provider
+    (fallback off) embeds a new key before the answer: a held embed refuses the write with
+    nothing stored, and a served one answers its verdict as a write that waits does. An
+    org whose route falls back answers first (`test_a_new_key_answers_pending_once...`)."""
+    from server.core.errors import EmbeddingRouteHeld
+    from server.llm.embedding_route import Route
+    from tests.unit.switch_state import routes_read_now
+
+    route = Route(
+        org="test",
+        base_url="https://embed.test.example/v1",
+        key="k",
+        key_lost=False,
+        fallback=False,
+        concurrency=4,
+        spaces=frozenset(),
+        generation=1,
+        held=False,
+        admitted_host="",
+        admitted_private=False,
+        admitted_ranges=(),
+    )
+    routes_read_now({"test": route})
+    ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    if not served:
+
+        class _Held(_Embedder):
+            async def embed(self, _text: str) -> list[float]:
+                raise EmbeddingRouteHeld("the org's embedding route is held", hold_s=30)
+
+        monkeypatch.setattr("server.memory.app.write.get_embedder", lambda: _Held())
+        with pytest.raises(EmbeddingRouteHeld):
+            await write_mod.handle_memory_set(_new())
+        await _steps_ran()
+        assert ch.inserts == [] and calls.check == []
+        return
+    out = await write_mod.handle_memory_set(_new())
+    assert (out.conflict_verdict, out.status) == ("clear", "active")
+    assert _tables(ch) == ["loom.memory", "loom.memory_embeddings"]
+    assert len(calls.check) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_step_that_fails_after_its_document_leaves_the_row_unjudged(monkeypatch) -> None:
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     outcomes = _counted(monkeypatch)
