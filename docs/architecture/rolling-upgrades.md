@@ -30213,7 +30213,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       operator step. `tests/unit/test_key_axis_auto.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1159. **A `memory.move` with a `value` stores the mover's label joined with its row's**
+1157. **A `memory.move` with a `value` stores the mover's label joined with its row's**
       (no migration, setting or wire field; the label a destination row stores, the move's
       audit receipt, its refusals and the counters they reach differ by build). On N the
       destination of a move that sends a `value` is labelled as `memory.set` labels a
@@ -30263,7 +30263,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_labelled_row_rewrites.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1160. **A mark episode of a document stored in a derived shadow, open or closed, is served
+1158. **A mark episode of a document stored in a derived shadow, open or closed, is served
       to the readers of the document version it belongs to** (migration
       `539_document_mark_labels.sql`: `label_set_id`, `reach_removed` and `withheld` on
       `loom.document_marks`, metadata only; no setting, no wire field;
