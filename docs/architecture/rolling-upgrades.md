@@ -30444,16 +30444,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the stored row unchanged writes none. N deletes no operand while the key's live head
       still holds the redacted text; once the head holds other text, a redaction of the
       copy that is left deletes them. N deletes the operands before it stamps the version,
-      so a version N stamped `redacted_at` has had them deleted. No statement of N-1's
-      `memory.redact` names the table. Under the Postgres memory authority the operands
-      stay in ClickHouse and the redaction deletes them the same way. After a rollback
-      N-1 writes operands that carry the empty string, and the operands N stamped keep
-      their hash. The upgrade itself deletes no operand: once every replica runs N, an
-      operator repeats `memory.redact` on each `(memory_id, version)` stamped
-      `redacted_at` before then, whichever call stamped it (`memory.redact`, a person
-      erasure or a decision's removal), which deletes the operands of its text.
-      `loom.memory_versions` holds the stamp, and `memory.history` shows it for each
-      version of a memory.
+      so a delete that fails stamps nothing. Under the Postgres memory authority the
+      operands stay in ClickHouse and the redaction deletes them the same way. After a
+      rollback N-1 writes operands that carry the empty string, and the operands N stamped
+      keep their hash. The upgrade itself deletes no operand: once every replica runs N,
+      an operator repeats `memory.redact` on each `(memory_id, version)` that a
+      `memory.redact` call stamped `redacted_at` before then, which deletes the operands
+      of its text. `loom.memory_versions` holds the stamp and its `redaction_reason`, and
+      `memory.history` shows both for each version of a memory. A version stamped by a
+      person erasure or a decision's removal (`person erasure`, `source removal`) is left
+      out of the step: a `memory.redact` of it is a caller's redaction, which also deletes
+      the typed records that scrub kept.
       `tests/unit/test_redact_derived_facts.py` and
       `tests/unit/test_derived_facts_plane.py` check N's side, and
       `tests/integration/test_memory_history_redact.py` the redaction against a running

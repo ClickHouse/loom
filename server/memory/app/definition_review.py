@@ -34,7 +34,7 @@ from server.memory.domain.definitions import (
 )
 from server.memory.domain.delete_marks import correction_of
 from server.memory.domain.protection import MemoryProtectedError
-from server.memory.domain.redaction_lineage import is_content_hash
+from server.memory.domain.redaction_lineage import same_text
 from server.memory.store import shared as shared_repo
 from server.settings import settings
 
@@ -209,10 +209,8 @@ async def redact_candidates(org: str, target: Any, head: Any, copies: Sequence[i
     from server.memory.app import curator_draft_review
     from server.memory.store import learnings
 
-    # The head holds the redacted text when their hashes are equal and real: two versions
-    # stored without a content hash hold the same placeholder and not the same text.
-    sha = target.content_sha256
-    if head is not None and is_content_hash(sha) and head.content_sha256 == sha:
+    # The drafts are the head's while it holds the redacted text.
+    if head is not None and same_text(target.content_sha256, head.content_sha256):
         return
     home = target_of(target.namespace)
     # A version an accepted plan published, the named one or a copy scrubbed with it:

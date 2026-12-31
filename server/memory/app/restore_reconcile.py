@@ -81,7 +81,7 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
     an earlier build, whose `memory.redact` took them, is replayed by that rule too."""
     import server.memory.store as memory_repo
     from server.core.datetimes import naive_utc_now
-    from server.memory.app.curation import redact_version, redaction_removal
+    from server.memory.app.curation import purge_operands, redact_version, redaction_removal
     from server.memory.domain.delete_marks import correction_of
     from server.memory.domain.redaction_lineage import STATED_ONLY_REASONS
 
@@ -121,6 +121,9 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
         org, target.namespace, target.user_id, memory_id
     )
     async with redaction_removal(org, target, memory_id, version):
+        # The operands stated beside the head's text at the key: `memory.redact` refuses
+        # a live head, so this path deletes them, first, as the version scrub does.
+        await purge_operands(org, target, memory_id, version)
         await memory_repo.redact_versions(
             key,
             memory_id,
@@ -137,9 +140,6 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
             from server.knowledge.app import corrections
 
             await corrections.redact_item(org, target.namespace, *published, target.content_sha256)
-        # The operands stated beside the head's text at the key: `memory.redact` refuses
-        # a live head, so this path deletes them.
-        await memory_repo.purge_derived_facts(key, target.content_sha256)
     return "redacted"
 
 

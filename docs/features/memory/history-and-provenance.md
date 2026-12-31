@@ -1278,10 +1278,12 @@ hash, as a server one release behind writes it, is deleted with any redaction of
 that deletes operands, one the live head stated included, since no column names the text
 it was stated beside. It is stored again only by a `memory.bulk_set` entry that writes a
 version of the key: an entry that restates the stored row unchanged writes none. The
-operands are deleted before the version is stamped, so a version that reads as redacted
-has had them deleted, and a redaction that fails there stamps nothing. After an upgrade
-from a server that stored no hash, an operator repeats `memory.redact` on each
-`(memory_id, version)` that carries `redacted_at`, which deletes the operands of its text
+operands are deleted before the version is stamped, so a redaction that fails there
+stamps nothing. After an upgrade from a server that stored no hash, an operator repeats
+`memory.redact` on each `(memory_id, version)` that a `memory.redact` call stamped
+`redacted_at`, which deletes the operands of its text. A version that a person erasure or
+a decision's removal stamped is left out: a `memory.redact` of it is a caller's
+redaction, which also deletes the typed records that scrub kept
 ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
 
 A reviewer's reason can quote the value it rejects, so a rejected version that is scrubbed
@@ -1372,8 +1374,10 @@ A redaction deletes the operands the table holds when it runs, judged by the liv
 it read first. `memory.bulk_set` stores an entry's operands after its memory row, without
 waiting for the table to take them: a repeat of the redaction deletes an operand stored
 after it. An entry that writes the redacted text at the key again while the redaction
-runs is not the head it read, so its operands go with the older copies'; writing the
-entry again stores them.
+runs is not the head it read, so its operands go with the older copies'; only an entry
+that writes a version of the key stores them again. Under the Postgres memory authority
+the operands go before the authority checks the key's head, so a redaction it then
+refuses because the head moved has deleted them.
 
 A copy that a later promotion of its key replaced, and that `loom.shared` has since merged
 away, is found in `loom.shared_versions`, the history of shared copies, and scrubbed

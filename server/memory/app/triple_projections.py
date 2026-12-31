@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any
 from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.error_summary import error_summary
-from server.core.hashing import sha256_value
 from server.identity.app import namespace_ontology
 from server.identity.app.namespace_ontology import relation_map_or_identity
 from server.identity.domain.ontology_notes import named_set
@@ -41,6 +40,7 @@ from server.memory.app.projections import (
     repair_intervals,
     restated_types,
     triple_row_link,
+    value_sha256,
     write_entity_triples,
 )
 from server.memory.app.provenance import writer_actor
@@ -617,7 +617,7 @@ async def write_derived_facts(
     time. Mirrors write_entity_triples: shared canonicalizer, names as written,
     fail-open, async insert. Empty `derived` produces zero rows. Each row carries the
     content hash of the memory row its entry wrote, as the row builder stores it
-    (`sha256_value` of the entry's value), by which a redaction of that text at the key
+    (`projections.value_sha256`), by which a redaction of that text at the key
     deletes it (`redaction.derived_fact_scrub`). `memory.bulk_set` passes the results
     that wrote a row (`bulk_set._projected`). A result that names none (no id, or no
     version above 0) stamps no hash, so its facts are tied to no text and go with a
@@ -639,7 +639,7 @@ async def write_derived_facts(
             continue
         _conf = float(getattr(entry, "confidence", 1.0) or 1.0)
         wrote = bool(result.memory_id) and result.version > 0
-        content_sha256 = sha256_value(entry.value) if wrote else ""
+        content_sha256 = value_sha256(entry) if wrote else ""
         kept = 0
         for d in derived:
             if kept >= _MAX_DERIVED_PER_MEMORY:

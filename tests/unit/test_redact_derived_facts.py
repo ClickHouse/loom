@@ -431,10 +431,8 @@ async def test_a_version_with_no_content_hash_deletes_the_facts_of_no_row_under_
 async def test_a_failed_delete_of_the_facts_stamps_no_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The facts go before a version is stamped, so a version that carries `redacted_at`
-    has had its facts deleted. A redaction whose delete of the facts fails raises with
-    no version stamped. Fails when the stamp is made first: version 2 reads as redacted
-    with its facts left."""
+    """The facts go before a version is stamped: a redaction whose delete of the facts
+    fails raises with no version stamped. Fails when the stamp is made first."""
     import server.memory.store as memory_repo
 
     ch, _rows = await _ready(monkeypatch)

@@ -113,6 +113,7 @@ from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
     is_content_hash,
     records_of_versions,
+    same_text,
 )
 from server.memory.domain.sensitivity import listed_text, value_reads_high
 from server.memory.domain.suite_gate import served_hash
@@ -1149,10 +1150,10 @@ async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
     scrubs no live version. It deletes the operands stated beside the redacted text at
     the key and those stored with no content hash, the live head's among the latter,
     unless the live head still holds the redacted text (`redaction.derived_fact_scrub`),
-    and logs how many. A lock on
-    the memory's key, under either of its names, or on a profile key built from it,
-    refuses the whole redact. A version the caller's label scope of its target does not
-    admit is scrubbed all the same and answered as a missing one, with no announcement.
+    and logs how many. A lock on the memory's key, under either of its names, or on a
+    profile key built from it, refuses the whole redact. A version the caller's label
+    scope of its target does not admit is scrubbed all the same and answered as a missing
+    one, with no announcement.
     """
     import server.memory.store as memory_repo
 
@@ -1375,22 +1376,11 @@ async def _scrub_version(
         target.session_id,
         target.memory_key,
     )
-    # The operands stated beside the redacted text go first (`derived_fact_scrub`),
-    # unless the head read with the refusals still serves that text, whose operands they
-    # then are. A version that carries `redacted_at` has had this delete, so a caller
-    # that passes over a stamped version has none left to make, and no answer cached
-    # after the deletes below reads an operand. A failure here stamps nothing.
+    # The operands stated beside the redacted text go first, unless the head read with
+    # the refusals still serves that text, whose operands they then are: a failure here
+    # stamps nothing, and no answer cached after the deletes below reads one of them.
     if not _head_holds_text(target, heads.by_name().get(target.namespace)):
-        facts = await memory_repo.purge_derived_facts(at_key, target.content_sha256)
-        if facts:
-            log.info(
-                "memory.redact deleted %d derived facts of memory %s version %d in %s/%s",
-                facts,
-                memory_id,
-                version,
-                org,
-                target.namespace,
-            )
+        await purge_operands(org, target, memory_id, version)
     # The named version, its copies on the key and every profile version built from it go
     # in one call: two mutations. A failure after them is reported, and a retry reaches
     # the same rows, since the lookups count redacted versions too.
@@ -1727,12 +1717,36 @@ def _live_sha(head: MemoryRow | None) -> str:
     return head.content_sha256 if head is not None else ""
 
 
+async def purge_operands(org: str, target: HistoryTarget, memory_id: str, version: int) -> None:
+    """Delete the operands stated beside `target`'s text at its key and those stored
+    there with no content hash (`redaction.derived_fact_scrub`), and log how many: the
+    first write of a scrub of `version`, so a failure of it stamps nothing."""
+    import server.memory.store as memory_repo
+
+    key = (
+        org,
+        target.namespace,
+        target.agent,
+        target.user_id,
+        target.session_id,
+        target.memory_key,
+    )
+    facts = await memory_repo.purge_derived_facts(key, target.content_sha256)
+    if facts:
+        log.info(
+            "memory.redact deleted %d derived facts of memory %s version %d in %s/%s",
+            facts,
+            memory_id,
+            version,
+            org,
+            target.namespace,
+        )
+
+
 def _head_holds_text(target: HistoryTarget, head: MemoryRow | None) -> bool:
     """Whether the key's live `head` holds the text of the redacted `target`, under
-    whichever memory id: their content hashes are equal and real (`is_content_hash`). A
-    version stored without a content hash names no text, so two that hold the same
-    placeholder for one are not the same text."""
-    return is_content_hash(target.content_sha256) and target.content_sha256 == _live_sha(head)
+    whichever memory id (`redaction_lineage.same_text`)."""
+    return same_text(target.content_sha256, _live_sha(head))
 
 
 def _drafts_head(target: HistoryTarget, heads: Mapping[str, MemoryRow]) -> MemoryRow | None:

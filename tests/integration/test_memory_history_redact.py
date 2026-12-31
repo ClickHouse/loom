@@ -335,8 +335,7 @@ async def test_a_redact_deletes_the_operands_its_version_stated(
 ) -> None:
     """Two versions of a key each state one operand. A redact of the first deletes that
     version's operand, and the aggregate serves the second's alone. Fails when the
-    operands of a scrubbed version stay stored: the key is live, so the aggregate
-    counts them."""
+    aggregate still counts the first version's operand."""
     from loom import Agent
 
     from server.core.ch import get_client
